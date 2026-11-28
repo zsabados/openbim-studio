@@ -23,12 +23,6 @@ struct FiltrarArestasZOut {
     Intervalos<int64_t> hid;
 };
 
-struct ProcessarCelsOut {
-    Intervalos<int64_t> iv;
-    int64_t t_ini_py = 0;
-    int64_t t_fim_py = 0;
-};
-
 SubsegCelsOut subseg_cels(
     View2D<double> a, View2D<double> d, View1D<int64_t> nsub,
     double mn_x, double mn_y, double cg, int64_t Wc, int64_t Hc
@@ -51,7 +45,7 @@ Intervalos<int64_t> subgrade_celulas_densas(
     const MalhaClipViews& mv, double tol_z, double d_eps
 );
 
-ProcessarCelsOut processar_celulas_e_recortar(
+Intervalos<int64_t> processar_celulas_e_recortar(
     View1D<int64_t> t_s, View1D<int64_t> iy_s, View1D<int64_t> ix0_s, View1D<int64_t> ix1_s,
     View1D<int64_t> ek_idx, View1D<double> zf_flat, bool filtrar_zf,
     double mn_x, double mn_y, double cg, int64_t Wc, int64_t Hc,

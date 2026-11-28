@@ -532,7 +532,7 @@ FiltrarArestasZOut filtrar_arestas_mapa_z(
     return out;
 }
 
-ProcessarCelsOut processar_celulas_e_recortar(
+Intervalos<int64_t> processar_celulas_e_recortar(
     View1D<int64_t> t_s, View1D<int64_t> iy_s, View1D<int64_t> ix0_s, View1D<int64_t> ix1_s,
     View1D<int64_t> ek_idx, View1D<double> zf_flat, bool filtrar_zf,
     double mn_x, double mn_y, double cg, int64_t Wc, int64_t Hc,
@@ -564,12 +564,15 @@ ProcessarCelsOut processar_celulas_e_recortar(
             throw std::out_of_range("coordenada de celula fora dos limites");
         w_s[static_cast<size_t>(si)] = w;
     }
-    if (n_spans == 0 || n_ek == 0) return {Intervalos<int64_t>{}, n_spans, n_spans};
+    if (n_spans == 0 || n_ek == 0) return {};
 
     const double eps = std::abs(d_eps);
+    struct ArestaCelsRange { int64_t e; size_t beg, end; };
     Intervalos<int64_t> out;
     std::vector<TriCel> buf_tc;
     std::vector<int64_t> cont, ini_cel, pos_cel, tri_por_cel, cels_e, tris_e;
+    std::vector<int64_t> flat_cels_e, dense_cels_u, dense_eo_u;
+    std::vector<ArestaCelsRange> slice_edges;
     std::vector<double> cell_tzmax;
     std::vector<ParLoHi> buf_grupo;
     cels_e.reserve(64); tris_e.reserve(256); buf_grupo.reserve(64);
@@ -578,7 +581,6 @@ ProcessarCelsOut processar_celulas_e_recortar(
     while (t0 < n_spans) {
         int64_t sum_w = 0;
         const int64_t t1 = prox_fatia([&](int64_t i) { return w_s[static_cast<size_t>(i)]; }, t0, n_spans, lim_t_bloco, &sum_w);
-        const size_t mark = out.he.size();
         buf_tc.clear();
         buf_tc.reserve(std::min<size_t>(static_cast<size_t>(sum_w), 4'000'000));
         int64_t bx0 = kI64Max, bx1 = kI64Min, by0 = kI64Max, by1 = kI64Min;
@@ -621,10 +623,21 @@ ProcessarCelsOut processar_celulas_e_recortar(
             tri_por_cel[static_cast<size_t>(pos_cel[c]++)] = tc.t;
         }
 
+        auto coletar_tris_cel = [&](const ArestaCache& ac, int64_t c) {
+            const int64_t beg = ini_cel[static_cast<size_t>(c)];
+            const int64_t end = beg + cont[static_cast<size_t>(c)];
+            for (int64_t idx = beg; idx < end; ++idx) {
+                const int64_t t = tri_por_cel[static_cast<size_t>(idx)];
+                if (passa_aabb_z(ac, t, mv, tol_z)) tris_e.push_back(t);
+            }
+        };
+
         const bool checar_densa = usar_subgrade && tem_cel_densa;
         for (int64_t e0 = 0, e1; e0 < n_ek; e0 = e1) {
             e1 = checar_densa ? prox_fatia([&](int64_t i) { return nsub_c[static_cast<size_t>(i)]; }, e0, n_ek, lim_e_bloco) : n_ek;
             int64_t dense_pair_sum = 0;
+            bool tem_par_denso = false;
+            if (checar_densa) { flat_cels_e.clear(); slice_edges.clear(); }
             for (int64_t ie = e0; ie < e1; ++ie) {
                 const int64_t e = ek_idx(ie), nsub = nsub_c[static_cast<size_t>(ie)];
                 const ArestaCache ac = carregar_aresta(e, mv);
@@ -651,29 +664,62 @@ ProcessarCelsOut processar_celulas_e_recortar(
                 if (cels_e.empty()) continue;
                 std::sort(cels_e.begin(), cels_e.end());
                 cels_e.erase(std::unique(cels_e.begin(), cels_e.end()), cels_e.end());
-                tris_e.clear();
+                if (!checar_densa) {
+                    tris_e.clear();
+                    for (int64_t c : cels_e) coletar_tris_cel(ac, c);
+                    emitir_tris_aresta(ac, tris_e, mv, tol_z, d_eps, eps, buf_grupo, out);
+                    continue;
+                }
+                const size_t c_beg = flat_cels_e.size();
+                flat_cels_e.insert(flat_cels_e.end(), cels_e.begin(), cels_e.end());
+                slice_edges.push_back({e, c_beg, flat_cels_e.size()});
                 for (int64_t c : cels_e) {
                     const int64_t cnt = cont[static_cast<size_t>(c)];
-                    if (cnt == 0) continue;
-                    if (checar_densa && cnt >= 128) {
+                    if (cnt >= 128) {
+                        tem_par_denso = true;
                         dense_pair_sum = (cnt > kI64Max - dense_pair_sum) ? kI64Max : (dense_pair_sum + cnt);
-                        if (dense_pair_sum >= lim_denso_pares) {
-                            out.he.resize(mark); out.hlo.resize(mark); out.hhi.resize(mark);
-                            return {finalizar_intervalos(std::move(out)), t0, t1};
-                        }
-                    }
-                    const int64_t beg = ini_cel[static_cast<size_t>(c)], end = beg + cnt;
-                    for (int64_t idx = beg; idx < end; ++idx) {
-                        const int64_t t = tri_por_cel[static_cast<size_t>(idx)];
-                        if (passa_aabb_z(ac, t, mv, tol_z)) tris_e.push_back(t);
                     }
                 }
-                emitir_tris_aresta(ac, tris_e, mv, tol_z, d_eps, eps, buf_grupo, out);
+            }
+            if (checar_densa && !slice_edges.empty()) {
+                if (tem_par_denso && dense_pair_sum >= lim_denso_pares) {
+                    dense_cels_u.clear(); dense_eo_u.clear();
+                    for (const auto& er : slice_edges) {
+                        ArestaCache ac{};
+                        bool ac_ok = false;
+                        tris_e.clear();
+                        for (size_t ic = er.beg; ic < er.end; ++ic) {
+                            const int64_t c = flat_cels_e[ic];
+                            if (cont[static_cast<size_t>(c)] >= 128) {
+                                dense_eo_u.push_back(er.e);
+                                dense_cels_u.push_back(c);
+                            } else {
+                                if (!ac_ok) { ac = carregar_aresta(er.e, mv); ac_ok = true; }
+                                coletar_tris_cel(ac, c);
+                            }
+                        }
+                        if (ac_ok) emitir_tris_aresta(ac, tris_e, mv, tol_z, d_eps, eps, buf_grupo, out);
+                    }
+                    executar_subgrade_densas(
+                        dense_cels_u, dense_eo_u,
+                        View1D<int64_t>{cont.data(), ncel_l, 1},
+                        View1D<int64_t>{ini_cel.data(), ncel_l, 1},
+                        View1D<int64_t>{tri_por_cel.data(), static_cast<int64_t>(tri_por_cel.size()), 1},
+                        bx0, by0, Wl, mn_x, mn_y, cg, mv, tol_z, d_eps, out
+                    );
+                } else {
+                    for (const auto& er : slice_edges) {
+                        const ArestaCache ac = carregar_aresta(er.e, mv);
+                        tris_e.clear();
+                        for (size_t ic = er.beg; ic < er.end; ++ic) coletar_tris_cel(ac, flat_cels_e[ic]);
+                        emitir_tris_aresta(ac, tris_e, mv, tol_z, d_eps, eps, buf_grupo, out);
+                    }
+                }
             }
         }
         t0 = t1;
     }
-    return {finalizar_intervalos(std::move(out)), n_spans, n_spans};
+    return finalizar_intervalos(std::move(out));
 }
 
 Intervalos<int64_t> subgrade_celulas_densas(

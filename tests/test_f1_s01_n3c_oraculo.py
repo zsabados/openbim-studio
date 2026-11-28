@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Oraculo F1-S01-N3c: `obimvisib.processar_celulas_e_recortar` e queda hibrida em `visib_mapa`.
+"""Oraculo F1-S01-N3c (contrato N4b): `obimvisib.processar_celulas_e_recortar` unificada em `visib_mapa`.
 
 Limites aceitos: sinal de zero e bits de NaN em empates de `hhi` (`np.argsort` instavel no Python).
 """
@@ -134,10 +134,12 @@ def _cena(
 
 
 def _chamar_nativo(mod, c: dict, *, com_lims: bool = True):
-    """Helper unico da ponte `obimvisib.processar_celulas_e_recortar` (ordem exata da spec N3c)."""
+    """Helper unico da ponte `obimvisib.processar_celulas_e_recortar` (contrato 3-tupla da spec N4b)."""
     base = (c["t_s"], c["iy_s"], c["ix0_s"], c["ix1_s"], c["ek_idx"], c["zf_flat"], c["filtrar_zf"],
             c["mn_x"], c["mn_y"], c["cg"], c["Wc"], c["Hc"], *(c[k] for k in _MALHA), c["tol_z"], c["d_eps"], c["usar_subgrade"])
-    return mod.processar_celulas_e_recortar(*base, *((c["lim_t_bloco"], c["lim_e_bloco"], c["lim_denso_pares"]) if com_lims else ()))
+    res = mod.processar_celulas_e_recortar(*base, *((c["lim_t_bloco"], c["lim_e_bloco"], c["lim_denso_pares"]) if com_lims else ()))
+    assert isinstance(res, tuple) and len(res) == 3
+    return res
 
 
 def _chamar_py(fn, c: dict, H_l: list) -> None:
@@ -146,12 +148,11 @@ def _chamar_py(fn, c: dict, H_l: list) -> None:
        lim_t_bloco=c["lim_t_bloco"], lim_e_bloco=c["lim_e_bloco"], lim_denso_pares=c["lim_denso_pares"])
 
 
-def _comparar_sem_queda(mod, c: dict, *, com_lims: bool = True):
+def _comparar(mod, c: dict, *, com_lims: bool = True):
     H_ref: list = []
     _chamar_py(_ref_pares_celulas, c, H_ref)
     nat = _chamar_nativo(mod, c, com_lims=com_lims)
-    assert isinstance(nat, tuple) and len(nat) == 5 and nat[3] == len(c["t_s"]) and nat[4] == len(c["t_s"])
-    _igual_h(nat[:3], _compactar_py(H_ref))
+    _igual_h(nat, _compactar_py(H_ref))
     return nat
 
 
@@ -234,23 +235,23 @@ def test_bordas_zf_poda_m3_dedup_e_m4(obimvisib_mod, monkeypatch):
     # Bordas: tzmax == zf - 1e-9 vs nextafter; cell_tzmax > zmin_sub + tol_z (M3); dedup + finalizar_intervalos (M4).
     monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
     t0, a0 = [[(0, 0, 5), (2, 0, 5), (0, 2, 5)]], [[(0.1, 0.2, 0), (0.8, 0.2, 0)]]
-    assert len(_comparar_sem_queda(obimvisib_mod, _cena(t0, a0, []), com_lims=False)[0]) == 0
-    assert len(_comparar_sem_queda(obimvisib_mod, _cena(t0, a0, [(0, 0, 0, 0)], ek_idx=[]))[0]) == 0
+    assert len(_comparar(obimvisib_mod, _cena(t0, a0, []), com_lims=False)[0]) == 0
+    assert len(_comparar(obimvisib_mod, _cena(t0, a0, [(0, 0, 0, 0)], ek_idx=[]))[0]) == 0
     zf_v = 5.0
     lim_zf, ab_zf = zf_v - 1e-9, float(np.nextafter(zf_v - 1e-9, -np.inf))
     t_zf = [[(0, 0, lim_zf), (2, 0, lim_zf), (0, 2, lim_zf)], [(1, 0, ab_zf), (3, 0, ab_zf), (1, 2, ab_zf)]]
     a_zf, sp_zf = [[(0.1, 0.2, 0), (0.8, 0.2, 0)], [(1.1, 0.2, 0), (1.8, 0.2, 0)]], [(0, 0, 0, 0), (1, 0, 1, 1)]
-    assert _comparar_sem_queda(obimvisib_mod, _cena(t_zf, a_zf, sp_zf, zf_flat=np.full(8, zf_v), filtrar_zf=True, tol_z=0.0))[0].tolist() == [0]
-    assert _comparar_sem_queda(obimvisib_mod, _cena(t_zf, a_zf, sp_zf, zf_flat=np.zeros(0), filtrar_zf=False, tol_z=0.0))[0].tolist() == [0, 1]
+    assert _comparar(obimvisib_mod, _cena(t_zf, a_zf, sp_zf, zf_flat=np.full(8, zf_v), filtrar_zf=True, tol_z=0.0))[0].tolist() == [0]
+    assert _comparar(obimvisib_mod, _cena(t_zf, a_zf, sp_zf, zf_flat=np.zeros(0), filtrar_zf=False, tol_z=0.0))[0].tolist() == [0, 1]
     # M3: trocar > por >= em cell_tzmax > zmin_sub + tol_z deixa e=0 parear com t=0 e gerar [0.0, 0.5].
     lim_c, ac_c = 1.25, float(np.nextafter(1.25, 2.0))
     t_m3 = [[(0, 0, lim_c), (2.5, 0, lim_c), (0, 2.5, lim_c)], [(0, 1, ac_c), (2.5, 1, ac_c), (0, 3.5, ac_c)]]
     a_m3 = [[(0.0, 0.2, 0.0), (1.8, 0.2, 2.0)], [(0.0, 1.2, 0.0), (1.8, 1.2, 2.0)]]
-    assert _comparar_sem_queda(obimvisib_mod, _cena(t_m3, a_m3, [(0, 0, 1, 1), (1, 1, 1, 1)], tol_z=0.25))[0].tolist() == [1]
+    assert _comparar(obimvisib_mod, _cena(t_m3, a_m3, [(0, 0, 1, 1), (1, 1, 1, 1)], tol_z=0.25))[0].tolist() == [1]
     # Dedup de triangulo cobrindo 3 celulas + M4 (esquecer finalizar_intervalos entre 3 blocos: [1, 1, 0] -> [0, 1]).
     t_m4 = [[(0, 0, 5), (4, 0, 5), (0, 4, 5)], [(0.5, 0, 6), (4.5, 0, 6), (0.5, 4, 6)], [(0, 1, 5), (4, 1, 5), (0, 5, 5)]]
     a_m4 = [[(0.1, 1.2, 0), (1.5, 1.2, 0)], [(0.1, 0.2, 0), (2.2, 0.2, 0)]]
-    assert _comparar_sem_queda(obimvisib_mod, _cena(t_m4, a_m4, [(0, 0, 0, 2), (1, 0, 1, 2), (2, 1, 0, 1)], lim_t_bloco=3))[0].tolist() == [0, 1]
+    assert _comparar(obimvisib_mod, _cena(t_m4, a_m4, [(0, 0, 0, 2), (1, 0, 1, 2), (2, 1, 0, 1)], lim_t_bloco=3))[0].tolist() == [0, 1]
 
 
 def _denso(cx: int, cy: int = 0, n: int = 128) -> list:
@@ -282,19 +283,17 @@ def test_ramo_denso_queda_hibrida_m1_m2_w0_e_sinal_zero(obimvisib_mod, monkeypat
     ars = [[(0.1, 0.2, 0), (1.8, 0.2, 0)], [(4.05, 0.15, 0), (4.9, 0.15, 0)], [(4.05, 0.35, 0), (4.9, 0.35, 0)], [(7.1, 0.2, 0), (7.9, 0.2, 0)]]
     spans = [(k % 2, 0, 0, 1) for k in range(65)] + [(0, 0, 1, 0)] + [(2 + k, 0, 4, 4) for k in range(130)] + [(132, 0, 7, 7), (133, 0, 7, 7)]
     c = _cena(tris, ars, spans, Wc=10, Hc=2, lim_t_bloco=130, lim_e_bloco=400_000, lim_denso_pares=200)
-    # Direta C++: cai em B1=[66, 196) e He contem so B0=[0] (mata M1 rollback, bug w==0 e t_fim_py errado).
+    # N4b unificada: B0 + B1 (sub-grade interna C++) + B2 devolvem 3-tupla completa; ligado == desligado bit a bit e Py == 0.
     monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
-    H_b0: list = []
-    _chamar_py(_ref_pares_celulas, dict(c, **{k: c[k][:66] for k in ("t_s", "iy_s", "ix0_s", "ix1_s")}), H_b0)
-    he_q, lo_q, hi_q, ti, tf = _chamar_nativo(obimvisib_mod, c)
-    assert (ti, tf) == (66, 196) and he_q.tolist() == [0]
-    _igual_h((he_q, lo_q, hi_q), _compactar_py(H_b0))
-    # Queda hibrida via glue: B0 C++, B1 cai para bloco Python -> subgrade nativa (contador Py==0), B2 retoma C++; bit a bit == Python e ref.
     H_ref, H_py, H_nat = [], [], []
     _chamar_py(_ref_pares_celulas, c, H_ref)
     visib_mapa._zerar_chamadas_py()
     _chamar_py(visib_mapa._pares_celulas_e_recortar, c, H_py)
     assert visib_mapa._obter_chamadas_py()["pares_celulas"] == 1 and visib_mapa._obter_chamadas_py()["subgrade_celulas_densas"] == 1
+    res_dir = _chamar_nativo(obimvisib_mod, c)
+    assert res_dir[0].tolist() == [0, 1, 2, 3]
+    _igual_h(res_dir, _compactar_py(H_ref))
+    _igual_h(res_dir, _compactar_py(H_py))
     monkeypatch.setenv("OBIM_VISIB_NATIVO", "1")
     with monkeypatch.context() as mp:
         blocos, n_sub = _rastrear_queda(mp)
@@ -302,59 +301,63 @@ def test_ramo_denso_queda_hibrida_m1_m2_w0_e_sinal_zero(obimvisib_mod, monkeypat
         _chamar_py(visib_mapa._pares_celulas_e_recortar, c, H_nat)
     cnt = visib_mapa._obter_chamadas_py()
     assert cnt["subgrade_celulas_densas"] == 0 and all(cnt[k] == 0 for k in _NATIVOS)
-    assert blocos == [130] and n_sub == [1]
+    assert blocos == [] and n_sub == [0] and len(H_nat) == 1
     res_nat = _compactar_py(H_nat)
     assert res_nat[0].tolist() == [0, 1, 2, 3]
     _igual_h(res_nat, _compactar_py(H_py))
     _igual_h(res_nat, _compactar_py(H_ref))
-    # cont == 130 mas dense_pair_sum < 200 (mata M2), usar_subgrade=False e lim_e_bloco=1: 100% C++ (sem queda, subgrade==0).
+    # cont == 130 mas dense_pair_sum < 200 (mata M2), usar_subgrade=False e lim_e_bloco=1: 100% C++ (sem fallback, Py==0).
     for c_sem in (dict(c, ek_idx=_i64(0, 1, 3)), dict(c, usar_subgrade=False), dict(c, lim_e_bloco=1)):
         monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
-        _comparar_sem_queda(obimvisib_mod, c_sem)
+        esp_sem = _comparar(obimvisib_mod, c_sem)
+        H_sem_py: list = []
+        _chamar_py(visib_mapa._pares_celulas_e_recortar, c_sem, H_sem_py)
         monkeypatch.setenv("OBIM_VISIB_NATIVO", "1")
         with monkeypatch.context() as mp:
             blocos_sem, n_sub_sem = _rastrear_queda(mp)
             visib_mapa._zerar_chamadas_py()
-            _chamar_py(visib_mapa._pares_celulas_e_recortar, c_sem, [])
+            H_sem_nat: list = []
+            _chamar_py(visib_mapa._pares_celulas_e_recortar, c_sem, H_sem_nat)
         cnt_sem = visib_mapa._obter_chamadas_py()
         assert cnt_sem["subgrade_celulas_densas"] == 0 and all(cnt_sem[k] == 0 for k in _NATIVOS)
-        assert blocos_sem == [] and n_sub_sem == [0]
-    # Spec 3.8: celula densa (cont=130, t=0 com tx0=-0.0) + celula normal (t=130) abaixo do limiar preserva -0.0.
+        assert blocos_sem == [] and n_sub_sem == [0] and len(H_sem_nat) == 1
+        _igual_h(_compactar_py(H_sem_nat), _compactar_py(H_sem_py))
+        _igual_h(_compactar_py(H_sem_nat), esp_sem)
+    # Spec 3.1 (N4b): celula densa (cont=130, t=0 com tx0=-0.0) + celula normal (t=130) abaixo do limiar preserva -0.0.
     monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
     t_s0 = [[(-1, -1, 5.0 + 0.001 * k), (3, -1, 5.0 + 0.001 * k), (-1, 3, 5.0 + 0.001 * k)] for k in range(131)]
     c_s0 = _cena(t_s0, [[(0.0, 0.2, 0.0), (1.5, 0.2, 0.0)]], [(k, 0, 0, 0) for k in range(130)] + [(130, 0, 1, 1)], Wc=3, Hc=1, lim_denso_pares=200)
     c_s0["tx0"] = np.zeros(131, dtype=np.float64)
     c_s0["tx0"][0] = -0.0
-    assert int(_bits(_comparar_sem_queda(obimvisib_mod, c_s0)[1])[0]) == 0x8000000000000000
+    assert int(_bits(_comparar(obimvisib_mod, c_s0)[1])[0]) == 0x8000000000000000
 
 
 def test_quedas_fronteiras_m6_m7_m13_m15_e_duas_quedas_g3(obimvisib_mod, monkeypatch):
-    # M15 (w=[lim,0,1] na fronteira lim_t_bloco=128) + M13 (cont==128 exato) + M7 (dense_pair_sum==lim_denso_pares==256).
+    # M15 (w=[lim,0,1] na fronteira lim_t_bloco=128) + cont==128 exato + dense_pair_sum==lim_denso_pares==256 vs 257 (resultado unificado).
     monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
     t_b = [[(0, 0, 5), (2, 0, 5), (0, 2, 5)], *_denso(0, 1, 128)]
     a_b = [[(0.1, 0.2, 0), (0.8, 0.2, 0)], [(0.05, 1.15, 0), (0.9, 1.15, 0)], [(0.05, 1.35, 0), (0.9, 1.35, 0)]]
     sp_b = [(0, 0, 0, 127), (0, 0, 1, 0)] + [(1 + k, 1, 0, 0) for k in range(128)]
     c_b = _cena(t_b, a_b, sp_b, Wc=130, Hc=2, lim_t_bloco=128, lim_denso_pares=256)
-    he_b, lo_b, hi_b, ti_b, tf_b = _chamar_nativo(obimvisib_mod, c_b)
-    assert (ti_b, tf_b) == (2, 130) and he_b.tolist() == [0]
-    _comparar_sem_queda(obimvisib_mod, dict(c_b, lim_denso_pares=257))
-    # M6: finalizar_intervalos no retorno da queda (B0 emite e1; B1 emite e0 e e1 sobreposto -> bruto [1,0,1], unido [0,1]).
+    assert _comparar(obimvisib_mod, c_b)[0].tolist() == [0, 1, 2]
+    assert _comparar(obimvisib_mod, dict(c_b, lim_denso_pares=257))[0].tolist() == [0, 1, 2]
+    # M6 unificado: B0 emite e1, B1 emite e0 e e1 sobreposto, B2 denso emite e2 e e3 -> finalizar_intervalos une em [0,1,2,3].
     t_m6 = [[(0.0, 0.0, 5), (0.7, 0.0, 5), (0.0, 1.0, 5)], [(0.4, 0.0, 6), (1.2, 0.0, 6), (0.4, 1.0, 6)], [(2.0, 0.0, 5), (3.0, 0.0, 5), (2.0, 1.0, 5)], *_denso(0, 1, 128)]
     a_m6 = [[(2.1, 0.2, 0), (2.7, 0.2, 0)], [(0.1, 0.2, 0), (0.9, 0.2, 0)], [(0.05, 1.15, 0), (0.9, 1.15, 0)], [(0.05, 1.35, 0), (0.9, 1.35, 0)]]
     sp_m6 = [(0, 0, 0, 127), (1, 0, 0, 63), (2, 0, 2, 65)] + [(3 + k, 1, 0, 0) for k in range(128)]
     c_m6 = _cena(t_m6, a_m6, sp_m6, Wc=130, Hc=2, lim_t_bloco=128, lim_denso_pares=256)
-    H_m6: list = []
-    _chamar_py(_ref_pares_celulas, dict(c_m6, **{k: c_m6[k][:3] for k in ("t_s", "iy_s", "ix0_s", "ix1_s")}), H_m6)
-    he_6, lo_6, hi_6, ti_6, tf_6 = _chamar_nativo(obimvisib_mod, c_m6)
-    assert (ti_6, tf_6) == (3, 131) and he_6.tolist() == [0, 1]
-    _igual_h((he_6, lo_6, hi_6), _compactar_py(H_m6))
-    # G3: duas quedas no mesmo laco do cursor (B0 denso, B1 C++, B2 denso, B3 C++), bit a bit contra _ref_pares_celulas.
+    assert _comparar(obimvisib_mod, c_m6)[0].tolist() == [0, 1, 2, 3]
+    # G3 unificado: 4 blocos alternados (B0 denso, B1 normal, B2 denso, B3 normal) sem queda por bloco; ligado == desligado bit a bit.
     t_g3 = [*_denso(0, 0, 128), [(2, 0, 5), (3.5, 0, 5), (2, 1.5, 5)], [(2.3, 0, 6), (3.8, 0, 6), (2.3, 1.5, 6)], *_denso(1, 1, 128), [(5, 1, 5), (6.5, 1, 5), (5, 2.5, 5)], [(5.3, 1, 6), (6.8, 1, 6), (5.3, 2.5, 6)]]
     a_g3 = [[(0.05, 0.15, 0), (0.9, 0.15, 0)], [(0.05, 0.35, 0), (0.9, 0.35, 0)], [(2.1, 0.2, 0), (2.9, 0.2, 0)], [(1.05, 1.15, 0), (1.9, 1.15, 0)], [(1.05, 1.35, 0), (1.9, 1.35, 0)], [(5.1, 1.2, 0), (5.9, 1.2, 0)]]
     sp_g3 = [(k, 0, 0, 0) for k in range(128)] + [(128, 0, 2, 65), (129, 0, 2, 65)] + [(130 + k, 1, 1, 1) for k in range(128)] + [(258, 1, 5, 5), (259, 1, 5, 5)]
     c_g3 = _cena(t_g3, a_g3, sp_g3, Wc=130, Hc=2, lim_t_bloco=128, lim_denso_pares=256)
-    H_ref, H_nat = [], []
+    H_ref, H_py, H_nat = [], [], []
     _chamar_py(_ref_pares_celulas, c_g3, H_ref)
+    visib_mapa._zerar_chamadas_py()
+    _chamar_py(visib_mapa._pares_celulas_e_recortar, c_g3, H_py)
+    assert visib_mapa._obter_chamadas_py()["pares_celulas"] == 1 and visib_mapa._obter_chamadas_py()["subgrade_celulas_densas"] == 2
+    assert _comparar(obimvisib_mod, c_g3)[0].tolist() == [0, 1, 2, 3, 4, 5]
     monkeypatch.setenv("OBIM_VISIB_NATIVO", "1")
     with monkeypatch.context() as mp:
         blocos_g3, n_sub_g3 = _rastrear_queda(mp)
@@ -362,9 +365,10 @@ def test_quedas_fronteiras_m6_m7_m13_m15_e_duas_quedas_g3(obimvisib_mod, monkeyp
         _chamar_py(visib_mapa._pares_celulas_e_recortar, c_g3, H_nat)
     cnt = visib_mapa._obter_chamadas_py()
     assert cnt["subgrade_celulas_densas"] == 0 and all(cnt[k] == 0 for k in _NATIVOS)
-    assert blocos_g3 == [128, 128] and n_sub_g3 == [2]
+    assert blocos_g3 == [] and n_sub_g3 == [0] and len(H_nat) == 1
     res_g3 = _compactar_py(H_nat)
     assert res_g3[0].tolist() == [0, 1, 2, 3, 4, 5]
+    _igual_h(res_g3, _compactar_py(H_py))
     _igual_h(res_g3, _compactar_py(H_ref))
 
 
@@ -374,12 +378,12 @@ def test_tzmax_nan_m17_e_kt1_inline_m18(obimvisib_mod, monkeypatch):
     t_nan = [[(0, 0, 5), (2, 0, 5), (0, 2, 5)], [(0, 0, 4), (2, 0, 4), (0, 2, 4)]]
     c_nan = _cena(t_nan, [[(0.1, 0.2, 0), (0.8, 0.2, 0)]], [(0, 0, 0, 0), (1, 0, 0, 0)], zf_flat=np.zeros(8), filtrar_zf=False)
     c_nan["tzmax"][1] = np.nan
-    assert _comparar_sem_queda(obimvisib_mod, c_nan)[0].tolist() == []
-    assert _comparar_sem_queda(obimvisib_mod, dict(c_nan, filtrar_zf=True))[0].tolist() == [0]
+    assert _comparar(obimvisib_mod, c_nan)[0].tolist() == []
+    assert _comparar(obimvisib_mod, dict(c_nan, filtrar_zf=True))[0].tolist() == [0]
     # M18: kt1=(k+1)/dn vs kt0+1/dn no laco inline (nsub=5, k=2: 3/5 < 2/5+1/5 por 1 ULP; em nsub=3 sao iguais em float64).
     dy = float(np.nextafter(5.0 / 3.0, -np.inf))
     c_m18 = _cena([[(0, 0, 5), (5, 0, 5), (0, 5, 5)]], [[(0.0, 0.0, 0.0), (4.5, dy, 0.0)]], [(0, 1, 1, 1)], Wc=6, Hc=3)
-    assert _comparar_sem_queda(obimvisib_mod, c_m18)[0].tolist() == []
+    assert _comparar(obimvisib_mod, c_m18)[0].tolist() == []
 
 
 def test_validacoes_erros_e_limites_secao4(obimvisib_mod, monkeypatch):
@@ -405,7 +409,7 @@ def test_validacoes_erros_e_limites_secao4(obimvisib_mod, monkeypatch):
         with pytest.raises(IndexError):
             _chamar_nativo(obimvisib_mod, dict(c, **ov))
     monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
-    _comparar_sem_queda(obimvisib_mod, dict(c, lim_t_bloco=(1 << 63) - 1, lim_e_bloco=(1 << 63) - 1))
+    _comparar(obimvisib_mod, dict(c, lim_t_bloco=(1 << 63) - 1, lim_e_bloco=(1 << 63) - 1))
 
 
 def test_nao_contiguos_somente_leitura_e_threads(obimvisib_mod, monkeypatch):
@@ -417,7 +421,7 @@ def test_nao_contiguos_somente_leitura_e_threads(obimvisib_mod, monkeypatch):
     ars = np.stack([rng.uniform(0.0, 7.5, (ne, 3)), rng.uniform(0.0, 7.5, (ne, 3))], axis=1)
     spans = [(t, iy, max(0, int(tris[t, :, 0].min())), min(Wc - 1, int(tris[t, :, 0].max()))) for t in range(nt) for iy in range(max(0, int(tris[t, :, 1].min())), min(Hc, int(tris[t, :, 1].max()) + 1))]
     c = _cena(tris, ars, spans, Wc=Wc, Hc=Hc, zf_flat=rng.uniform(-2.0, 3.0, Wc * Hc), filtrar_zf=True, lim_t_bloco=25)
-    esp = _comparar_sem_queda(obimvisib_mod, c)[:3]
+    esp = _comparar(obimvisib_mod, c)
 
     def _nc(x, inv: bool):
         if not isinstance(x, np.ndarray):
@@ -428,17 +432,13 @@ def test_nao_contiguos_somente_leitura_e_threads(obimvisib_mod, monkeypatch):
         return arr
 
     c_nc = {k: _nc(v, k in ("t_s", "iy_s", "ix0_s", "ix1_s", "ek_idx", "a", "A")) for k, v in c.items()}
-    nat_nc = _chamar_nativo(obimvisib_mod, c_nc)
-    assert nat_nc[3] == len(c["t_s"]) and nat_nc[4] == len(c["t_s"])
-    _igual_h(nat_nc[:3], esp)
+    _igual_h(_chamar_nativo(obimvisib_mod, c_nc), esp)
     monkeypatch.setenv("OBIM_VISIB_NATIVO", "1")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
         futs_c = [ex.submit(_chamar_nativo, obimvisib_mod, c_nc) for _ in range(8)]
         futs_g = [ex.submit(lambda: (h := [], _chamar_py(visib_mapa._pares_celulas_e_recortar, c, h), h)[2]) for _ in range(8)]
         for f in futs_c:
-            r = f.result()
-            assert r[3] == len(c["t_s"]) and r[4] == len(c["t_s"])
-            _igual_h(r[:3], esp)
+            _igual_h(f.result(), esp)
         for f in futs_g:
             _igual_h(_compactar_py(f.result()), esp)
 
