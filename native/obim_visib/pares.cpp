@@ -112,6 +112,258 @@ inline void check_cel_coord(int64_t x, int64_t y, int64_t nx) {
     }
 }
 
+void executar_subgrade_densas(
+    std::vector<int64_t>& cels_u,
+    std::vector<int64_t>& eo_u,
+    View1D<int64_t> cont,
+    View1D<int64_t> ini_cel,
+    View1D<int64_t> tri_por_cel,
+    int64_t bx0, int64_t by0, int64_t Wl,
+    double mn_x, double mn_y, double cg,
+    const MalhaClipViews& mv, double tol_z, double d_eps,
+    Intervalos<int64_t>& out
+) {
+    if (cels_u.empty() || eo_u.empty()) return;
+    std::sort(cels_u.begin(), cels_u.end());
+    cels_u.erase(std::unique(cels_u.begin(), cels_u.end()), cels_u.end());
+    std::sort(eo_u.begin(), eo_u.end());
+    eo_u.erase(std::unique(eo_u.begin(), eo_u.end()), eo_u.end());
+
+    const int64_t nt = mv.A.n0;
+    int64_t est_tris = 0;
+    for (int64_t c : cels_u) {
+        const int64_t cnt = cont(c);
+        const int64_t beg = ini_cel(c);
+        if (cnt < 0 || beg < 0) throw std::invalid_argument("cont e ini_cel nao podem ser negativos");
+        if (beg > tri_por_cel.n || cnt > tri_por_cel.n - beg) {
+            throw std::out_of_range("fatia CSR fora dos limites de tri_por_cel");
+        }
+        if (cnt > kMaxTotalCels - est_tris) {
+            throw std::invalid_argument("total de triangulos nas celulas densas excede o limite");
+        }
+        est_tris += cnt;
+    }
+
+    std::vector<int64_t> t_densos;
+    t_densos.reserve(static_cast<size_t>(est_tris));
+    for (int64_t c : cels_u) {
+        const int64_t beg = ini_cel(c);
+        const int64_t end = beg + cont(c);
+        for (int64_t idx = beg; idx < end; ++idx) {
+            const int64_t t = tri_por_cel(idx);
+            if (t < 0 || t >= nt) throw std::out_of_range("indice de triangulo fora dos limites");
+            t_densos.push_back(t);
+        }
+    }
+    if (t_densos.empty()) return;
+    std::sort(t_densos.begin(), t_densos.end());
+    t_densos.erase(std::unique(t_densos.begin(), t_densos.end()), t_densos.end());
+
+    int64_t cx_min = kI64Max, cx_max = kI64Min, cy_min = kI64Max, cy_max = kI64Min;
+    for (int64_t c : cels_u) {
+        const int64_t q = c / Wl, r = c % Wl;
+        if ((q > 0 && by0 > kI64Max - q) || (r > 0 && bx0 > kI64Max - r)) {
+            throw std::invalid_argument("estouro em coordenada de celula");
+        }
+        const int64_t cy_d = by0 + q, cx_d = bx0 + r;
+        cx_min = std::min(cx_min, cx_d); cx_max = std::max(cx_max, cx_d);
+        cy_min = std::min(cy_min, cy_d); cy_max = std::max(cy_max, cy_d);
+    }
+    if (cx_max == kI64Max || cy_max == kI64Max) {
+        throw std::invalid_argument("estouro em coordenada de celula");
+    }
+
+    const double sub_x0 = mn_x + static_cast<double>(cx_min) * cg;
+    const double sub_x1 = mn_x + static_cast<double>(cx_max + 1) * cg;
+    const double sub_y0 = mn_y + static_cast<double>(cy_min) * cg;
+    const double sub_y1 = mn_y + static_cast<double>(cy_max + 1) * cg;
+    const double dx_s = std::max(sub_x1 - sub_x0, cg);
+    const double dy_s = std::max(sub_y1 - sub_y0, cg);
+    const double area_d = static_cast<double>(cels_u.size()) * cg * cg;
+    if (!std::isfinite(sub_x0) || !std::isfinite(sub_x1) || !std::isfinite(sub_y0) || !std::isfinite(sub_y1) ||
+        !std::isfinite(dx_s) || !std::isfinite(dy_s) || !std::isfinite(area_d)) {
+        throw std::invalid_argument("dimensoes da sub-grade nao finitas");
+    }
+    double cg_sub = std::max(
+        1e-4,
+        std::min(cg / 4.0, std::sqrt(area_d / std::max(static_cast<double>(t_densos.size()) / 4.0, 1.0)))
+    );
+    // Iterar em double evita overflow de Ws*Hs > INT64_MAX em clusters distantes.
+    double w_d = std::ceil(dx_s / cg_sub) + 2.0, h_d = std::ceil(dy_s / cg_sub) + 2.0;
+    while (w_d * h_d > 2000000.0) {
+        cg_sub *= 1.5;
+        if (!std::isfinite(cg_sub)) throw std::invalid_argument("passo da sub-grade excedeu limite finito");
+        w_d = std::ceil(dx_s / cg_sub) + 2.0;
+        h_d = std::ceil(dy_s / cg_sub) + 2.0;
+    }
+    if (!std::isfinite(w_d) || !std::isfinite(h_d)) {
+        throw std::invalid_argument("dimensoes da sub-grade invalidas");
+    }
+    const int64_t Ws = static_cast<int64_t>(w_d), Hs = static_cast<int64_t>(h_d);
+
+    const double eps = std::abs(d_eps);
+    struct TriFino { int64_t t, ix0, ix1, iy0, iy1; };
+    std::vector<int64_t> t_grd;
+    std::vector<TriFino> t_fino;
+    t_fino.reserve(t_densos.size());
+
+    int64_t n_sub_entries = 0;
+    for (int64_t t : t_densos) {
+        const int64_t ix0 = cel_clamp(mv.tx0(t) - eps, sub_x0, cg_sub, Ws);
+        const int64_t ix1 = cel_clamp(mv.tx1(t) + eps, sub_x0, cg_sub, Ws);
+        const int64_t iy0 = cel_clamp(mv.ty0(t) - eps, sub_y0, cg_sub, Hs);
+        const int64_t iy1 = cel_clamp(mv.ty1(t) + eps, sub_y0, cg_sub, Hs);
+        const int64_t w = calc_span(ix0, ix1), h = calc_span(iy0, iy1);
+        if (w == 0 || h == 0) continue;
+        if (h > kI64Max / w) throw std::invalid_argument("estouro no tamanho da caixa de sub-celulas");
+        const int64_t n_sub = w * h;
+        if (n_sub > 64) {
+            t_grd.push_back(t);
+        } else {
+            if (n_sub > kMaxTotalCels - n_sub_entries) {
+                throw std::invalid_argument("total de sub-celulas excede o limite");
+            }
+            t_fino.push_back({t, ix0, ix1, iy0, iy1});
+            n_sub_entries += n_sub;
+        }
+    }
+
+    std::vector<ParLoHi> buf_grupo;
+    buf_grupo.reserve(64);
+
+    if (!t_grd.empty()) {
+        // So aplica poda agregada g_* acima de 200k pares, como no Python (evita contaminacao por NaN).
+        const bool usar_prefiltro = static_cast<size_t>(eo_u.size()) > (200'000ULL / t_grd.size());
+        double g_tx0 = std::numeric_limits<double>::infinity(), g_tx1 = -std::numeric_limits<double>::infinity();
+        double g_ty0 = std::numeric_limits<double>::infinity(), g_ty1 = -std::numeric_limits<double>::infinity();
+        double g_tzmax = -std::numeric_limits<double>::infinity();
+        if (usar_prefiltro) {
+            for (int64_t t : t_grd) {
+                g_tx0 = min_f(g_tx0, mv.tx0(t)); g_tx1 = max_f(g_tx1, mv.tx1(t));
+                g_ty0 = min_f(g_ty0, mv.ty0(t)); g_ty1 = max_f(g_ty1, mv.ty1(t));
+                g_tzmax = max_f(g_tzmax, mv.tzmax(t));
+            }
+        }
+        for (int64_t e : eo_u) {
+            const ArestaCache ac = carregar_aresta(e, mv);
+            if (usar_prefiltro && !(ac.ex1 >= g_tx0 && ac.ex0 <= g_tx1 && ac.ey1 >= g_ty0 && ac.ey0 <= g_ty1 && g_tzmax > ac.ezmin + tol_z)) {
+                continue;
+            }
+            buf_grupo.clear();
+            for (int64_t t : t_grd) {
+                if (passa_aabb_z(ac, t, mv, tol_z)) recortar_aresta_tri(ac, t, mv, tol_z, d_eps, eps, buf_grupo);
+            }
+            emitir_grupo_aresta(e, buf_grupo, out);
+        }
+    }
+
+    if (t_fino.empty()) return;
+
+    const int64_t ncel_s = Ws * Hs;
+    std::vector<int64_t> cont_s(static_cast<size_t>(ncel_s), 0);
+    std::vector<double> sub_tzmax(static_cast<size_t>(ncel_s), -std::numeric_limits<double>::infinity());
+    for (const auto& tf : t_fino) {
+        const int64_t t = tf.t;
+        const double gxt = mv.gx(t), gyt = mv.gy(t);
+        const double x_ref = (gxt >= 0.0) ? (mv.tx1(t) + eps) : (mv.tx0(t) - eps);
+        const double y_ref = (gyt >= 0.0) ? (mv.ty1(t) + eps) : (mv.ty0(t) - eps);
+        const double z_dil = mv.A(t, 2) + gxt * (x_ref - mv.A(t, 0)) + gyt * (y_ref - mv.A(t, 1));
+        const double z_eff = max_f(mv.tzmax(t), z_dil);
+        for (int64_t iy = tf.iy0; iy <= tf.iy1; ++iy) {
+            const int64_t row = iy * Ws;
+            for (int64_t ix = tf.ix0; ix <= tf.ix1; ++ix) {
+                const size_t c = static_cast<size_t>(row + ix);
+                cont_s[c] += 1;
+                sub_tzmax[c] = max_f(sub_tzmax[c], z_eff);
+            }
+        }
+    }
+
+    std::vector<int64_t> ini_s(static_cast<size_t>(ncel_s), 0);
+    int64_t acum = 0;
+    for (int64_t c = 0; c < ncel_s; ++c) {
+        ini_s[static_cast<size_t>(c)] = acum;
+        acum += cont_s[static_cast<size_t>(c)];
+    }
+    std::vector<int64_t> pos_s = ini_s;
+    std::vector<int64_t> tri_sub(static_cast<size_t>(n_sub_entries));
+    for (const auto& tf : t_fino) {
+        const int64_t t = tf.t;
+        for (int64_t iy = tf.iy0; iy <= tf.iy1; ++iy) {
+            const int64_t row = iy * Ws;
+            for (int64_t ix = tf.ix0; ix <= tf.ix1; ++ix) {
+                tri_sub[static_cast<size_t>(pos_s[static_cast<size_t>(row + ix)]++)] = t;
+            }
+        }
+    }
+
+    const double pad_box = eps + 1e-9;
+    const double lo_bx = sub_x0 - pad_box, hi_bx = sub_x1 + pad_box;
+    const double lo_by = sub_y0 - pad_box, hi_by = sub_y1 + pad_box;
+    const double step_s = 0.999 * cg_sub;
+    std::vector<int64_t> cels_e, tris_e;
+    cels_e.reserve(64); tris_e.reserve(256);
+
+    for (int64_t e : eo_u) {
+        const ArestaCache ac = carregar_aresta(e, mv);
+        double t_lo = 0.0, t_hi = 1.0;
+        auto clip_eixo = [&](double comp_d, double comp_p, double lo_b, double hi_b) noexcept {
+            if (std::abs(comp_d) > 1e-15) {
+                const double inv = 1.0 / comp_d;
+                const double ta = (lo_b - comp_p) * inv, tb = (hi_b - comp_p) * inv;
+                t_lo = max_f(t_lo, min_f(ta, tb));
+                t_hi = min_f(t_hi, max_f(ta, tb));
+            } else if (comp_p < lo_b || comp_p > hi_b) {
+                t_hi = -1.0;
+            }
+        };
+        clip_eixo(ac.dx, ac.p0x, lo_bx, hi_bx);
+        clip_eixo(ac.dy, ac.p0y, lo_by, hi_by);
+        if (!(t_hi >= t_lo - 1e-12)) continue;
+        t_lo = min_f(max_f(t_lo, 0.0), 1.0);
+        t_hi = min_f(max_f(t_hi, 0.0), 1.0);
+        const double dt = t_hi - t_lo;
+        const double acx = ac.p0x + t_lo * ac.dx, acy = ac.p0y + t_lo * ac.dy, acz = ac.a_z + t_lo * ac.dz;
+        const double dcx = dt * ac.dx, dcy = dt * ac.dy, dcz = dt * ac.dz;
+        const int64_t nsub = calc_nsub(max_f(std::abs(dcx), std::abs(dcy)), step_s);
+        const double dn = static_cast<double>(nsub);
+
+        cels_e.clear();
+        for (int64_t k = 0; k < nsub; ++k) {
+            const double kt0 = static_cast<double>(k) / dn, kt1 = static_cast<double>(k + 1) / dn;
+            const double sa0 = acx + kt0 * dcx, sa1 = acy + kt0 * dcy, sa2 = acz + kt0 * dcz;
+            const double sb0 = acx + kt1 * dcx, sb1 = acy + kt1 * dcy, sb2 = acz + kt1 * dcz;
+            const int64_t sx0 = cel_clamp(min_f(sa0, sb0), sub_x0, cg_sub, Ws);
+            const int64_t sx1 = cel_clamp(max_f(sa0, sb0), sub_x0, cg_sub, Ws);
+            const int64_t sy0 = cel_clamp(min_f(sa1, sb1), sub_y0, cg_sub, Hs);
+            const int64_t sy1 = cel_clamp(max_f(sa1, sb1), sub_y0, cg_sub, Hs);
+            const double zmin_sub = min_f(sa2, sb2);
+            for (int64_t cy = sy0; cy <= sy1; ++cy) {
+                const int64_t row = cy * Ws;
+                for (int64_t cx = sx0; cx <= sx1; ++cx) {
+                    const int64_t c = row + cx;
+                    if (cont_s[static_cast<size_t>(c)] > 0 && sub_tzmax[static_cast<size_t>(c)] > zmin_sub + tol_z) {
+                        cels_e.push_back(c);
+                    }
+                }
+            }
+        }
+        if (cels_e.empty()) continue;
+        std::sort(cels_e.begin(), cels_e.end());
+        cels_e.erase(std::unique(cels_e.begin(), cels_e.end()), cels_e.end());
+
+        tris_e.clear();
+        for (int64_t c : cels_e) {
+            const int64_t beg = ini_s[static_cast<size_t>(c)], end = beg + cont_s[static_cast<size_t>(c)];
+            for (int64_t idx = beg; idx < end; ++idx) {
+                const int64_t t = tri_sub[static_cast<size_t>(idx)];
+                if (passa_aabb_z(ac, t, mv, tol_z)) tris_e.push_back(t);
+            }
+        }
+        emitir_tris_aresta(ac, tris_e, mv, tol_z, d_eps, eps, buf_grupo, out);
+    }
+}
+
 }  // namespace
 
 SubsegCelsOut subseg_cels(
@@ -422,6 +674,39 @@ ProcessarCelsOut processar_celulas_e_recortar(
         t0 = t1;
     }
     return {finalizar_intervalos(std::move(out)), n_spans, n_spans};
+}
+
+Intervalos<int64_t> subgrade_celulas_densas(
+    View1D<int64_t> eobj_d, View1D<int64_t> ecel_d,
+    View1D<int64_t> cont, View1D<int64_t> ini_cel, View1D<int64_t> tri_por_cel,
+    int64_t bx0, int64_t by0, int64_t Wl, double mn_x, double mn_y, double cg,
+    const MalhaClipViews& mv, double tol_z, double d_eps
+) {
+    validar_malha_views(mv);
+    if (cont.n != ini_cel.n) throw std::invalid_argument("cont e ini_cel devem ter o mesmo comprimento");
+    if (Wl <= 0 || !std::isfinite(cg) || cg <= 0.0 || !std::isfinite(mn_x) || !std::isfinite(mn_y)) {
+        throw std::invalid_argument("parametros de grade invalidos");
+    }
+    const int64_t ne = mv.a.n0, ncel = cont.n;
+    std::vector<int64_t> eo_u(static_cast<size_t>(eobj_d.n));
+    for (int64_t i = 0; i < eobj_d.n; ++i) {
+        const int64_t e = eobj_d(i);
+        if (e < 0 || e >= ne) throw std::out_of_range("indice de aresta fora dos limites");
+        eo_u[static_cast<size_t>(i)] = e;
+    }
+    std::vector<int64_t> cels_u(static_cast<size_t>(ecel_d.n));
+    for (int64_t i = 0; i < ecel_d.n; ++i) {
+        const int64_t c = ecel_d(i);
+        if (c < 0 || c >= ncel) throw std::out_of_range("indice de celula fora dos limites");
+        cels_u[static_cast<size_t>(i)] = c;
+    }
+    Intervalos<int64_t> out;
+    if (eo_u.empty() || cels_u.empty()) return out;
+    executar_subgrade_densas(
+        cels_u, eo_u, cont, ini_cel, tri_por_cel,
+        bx0, by0, Wl, mn_x, mn_y, cg, mv, tol_z, d_eps, out
+    );
+    return finalizar_intervalos(std::move(out));
 }
 
 }  // namespace obim::visib

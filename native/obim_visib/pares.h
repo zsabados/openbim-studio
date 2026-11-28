@@ -44,6 +44,13 @@ FiltrarArestasZOut filtrar_arestas_mapa_z(
     double mn_x, double mn_y, double g, double tol_z
 );
 
+Intervalos<int64_t> subgrade_celulas_densas(
+    View1D<int64_t> eobj_d, View1D<int64_t> ecel_d,
+    View1D<int64_t> cont, View1D<int64_t> ini_cel, View1D<int64_t> tri_por_cel,
+    int64_t bx0, int64_t by0, int64_t Wl, double mn_x, double mn_y, double cg,
+    const MalhaClipViews& mv, double tol_z, double d_eps
+);
+
 ProcessarCelsOut processar_celulas_e_recortar(
     View1D<int64_t> t_s, View1D<int64_t> iy_s, View1D<int64_t> ix0_s, View1D<int64_t> ix1_s,
     View1D<int64_t> ek_idx, View1D<double> zf_flat, bool filtrar_zf,

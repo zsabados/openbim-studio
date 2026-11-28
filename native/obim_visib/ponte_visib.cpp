@@ -211,6 +211,24 @@ nb::tuple py_processar_celulas_e_recortar(
     return nb::make_tuple(vetor_numpy(std::move(res.iv.he)), vetor_numpy(std::move(res.iv.hlo)), vetor_numpy(std::move(res.iv.hhi)), res.t_ini_py, res.t_fim_py);
 }
 
+nb::tuple py_subgrade_celulas_densas(
+    Arr1I eobj_d, Arr1I ecel_d, Arr1I cont, Arr1I ini_cel, Arr1I tri_por_cel,
+    int64_t bx0, int64_t by0, int64_t Wl, double mn_x, double mn_y, double cg,
+    Arr2D a, Arr2D b, Arr2D d, Arr1I ea, Arr1I eb, Arr2I tv, Arr2D A, Arr1D gx, Arr1D gy,
+    Arr2D nx_, Arr2D ny_, Arr2D cc_, Arr1D tx0, Arr1D tx1, Arr1D ty0, Arr1D ty1, Arr1D tzmax,
+    Arr1D ex0, Arr1D ex1, Arr1D ey0, Arr1D ey1, Arr1D ezmin, double tol_z, double d_eps
+) {
+    const auto veobj = v1(eobj_d), vecel = v1(ecel_d), vcont = v1(cont), vini = v1(ini_cel), vtri = v1(tri_por_cel);
+    const auto mv = empacotar_malha(a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin);
+    obim::visib::Intervalos<int64_t> res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::subgrade_celulas_densas(
+            veobj, vecel, vcont, vini, vtri, bx0, by0, Wl, mn_x, mn_y, cg, mv, tol_z, d_eps);
+    }
+    return empacotar_intervalos(std::move(res));
+}
+
 }  // namespace
 
 NB_MODULE(_obimvisib, m) {
@@ -255,4 +273,18 @@ NB_MODULE(_obimvisib, m) {
           nb::arg("tol_z"), nb::arg("d_eps"), nb::arg("usar_subgrade"),
           nb::arg("lim_t_bloco") = 2000000, nb::arg("lim_e_bloco") = 400000,
           nb::arg("lim_denso_pares") = 20000000);
+    m.def("subgrade_celulas_densas", &py_subgrade_celulas_densas,
+          nb::arg("eobj_d").noconvert(), nb::arg("ecel_d").noconvert(),
+          nb::arg("cont").noconvert(), nb::arg("ini_cel").noconvert(), nb::arg("tri_por_cel").noconvert(),
+          nb::arg("bx0"), nb::arg("by0"), nb::arg("Wl"),
+          nb::arg("mn_x"), nb::arg("mn_y"), nb::arg("cg"),
+          nb::arg("a").noconvert(), nb::arg("b").noconvert(), nb::arg("d").noconvert(),
+          nb::arg("ea").noconvert(), nb::arg("eb").noconvert(), nb::arg("tv").noconvert(),
+          nb::arg("A").noconvert(), nb::arg("gx").noconvert(), nb::arg("gy").noconvert(),
+          nb::arg("nx_").noconvert(), nb::arg("ny_").noconvert(), nb::arg("cc_").noconvert(),
+          nb::arg("tx0").noconvert(), nb::arg("tx1").noconvert(), nb::arg("ty0").noconvert(),
+          nb::arg("ty1").noconvert(), nb::arg("tzmax").noconvert(),
+          nb::arg("ex0").noconvert(), nb::arg("ex1").noconvert(), nb::arg("ey0").noconvert(),
+          nb::arg("ey1").noconvert(), nb::arg("ezmin").noconvert(),
+          nb::arg("tol_z"), nb::arg("d_eps"));
 }
