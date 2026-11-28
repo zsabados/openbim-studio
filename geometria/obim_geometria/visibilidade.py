@@ -261,6 +261,13 @@ def _dedup_triangulos(Tw: np.ndarray) -> np.ndarray:
     Tw = Tw[(Tw[:, 0] != Tw[:, 1]) & (Tw[:, 1] != Tw[:, 2]) & (Tw[:, 0] != Tw[:, 2])]
     if len(Tw) == 0:
         return Tw
+    n = int(Tw.max()) + 1
+    # shortcut: chave inteira empacotada cabe em int64 sem estouro enquanto n <= 2**21 e indices >= 0.
+    if n <= 2**21 and int(Tw.min()) >= 0:
+        s = np.sort(Tw, axis=1).astype(np.int64, copy=False)
+        k = (s[:, 0] * n + s[:, 1]) * n + s[:, 2]
+        _, u = np.unique(k, return_index=True)
+        return Tw[np.sort(u)]
     _, u_idx = np.unique(np.sort(Tw, axis=1), axis=0, return_index=True)
     return Tw[np.sort(u_idx)]
 
@@ -408,10 +415,14 @@ def linhas_visiveis_multi(
     if not v_parts:
         return [[] for _ in pecas_l]
     V_all = v_parts[0] if len(v_parts) == 1 else np.vstack(v_parts)
-    _, idx, inv = np.unique(
-        np.round(V_all / 1e-6).astype(np.int64), axis=0, return_index=True, return_inverse=True
-    )
-    P, inv_flat = V_all[idx], inv.ravel()
+    R = np.round(V_all / 1e-6).astype(np.int64)
+    o = np.lexsort((R[:, 2], R[:, 1], R[:, 0]))
+    Ro = R[o]
+    nv = np.concatenate([[True], np.any(Ro[1:] != Ro[:-1], axis=1)])
+    idx = o[nv]
+    inv = np.empty(len(R), dtype=np.int64)
+    inv[o] = np.cumsum(nv) - 1
+    P, inv_flat = V_all[idx], inv
     cands, tw_oks = [None] * len(pecas_l), []
     for i, off_t in enumerate(offsets):
         if off_t is None:

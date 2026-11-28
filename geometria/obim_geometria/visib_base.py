@@ -135,7 +135,7 @@ def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray):
     lo = e.min(1)
     hi = e.max(1)
     chave = lo.astype(np.int64) * (len(P) + 1) + hi
-    ordem = np.argsort(chave, kind="stable")
+    ordem = np.argsort(chave)
     chave_o = chave[ordem]
     fid_o = fid[ordem]
     idx = np.nonzero(np.concatenate([[True], chave_o[1:] != chave_o[:-1]]))[0]
@@ -155,11 +155,20 @@ def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray):
 
 def _preparar_triangulos(P: np.ndarray, Tw: np.ndarray):
     """Orienta triangulos nao-verticais CCW em planta e pre-calcula planos e caixas."""
-    A = P[Tw[:, 0]].copy()
-    B = P[Tw[:, 1]].copy()
-    C = P[Tw[:, 2]].copy()
-    D = (B[:, 0] - A[:, 0]) * (C[:, 1] - A[:, 1]) - (C[:, 0] - A[:, 0]) * (B[:, 1] - A[:, 1])
-    ln3 = np.linalg.norm(np.cross(B - A, C - A), axis=1)
+    A = P[Tw[:, 0]]
+    B = P[Tw[:, 1]]
+    C = P[Tw[:, 2]]
+    bx = B[:, 0] - A[:, 0]
+    by = B[:, 1] - A[:, 1]
+    bz = B[:, 2] - A[:, 2]
+    cx = C[:, 0] - A[:, 0]
+    cy = C[:, 1] - A[:, 1]
+    cz = C[:, 2] - A[:, 2]
+    n0 = by * cz - bz * cy
+    n1 = bz * cx - bx * cz
+    n2 = bx * cy - by * cx
+    D = n2
+    ln3 = np.sqrt((n0 * n0 + n1 * n1) + n2 * n2)
     # Limiar relativo ao tamanho: |sin(inclinacao)| > 1e-8 evita quase-verticais em qualquer escala.
     ok = (ln3 > 1e-14) & (np.abs(D) > 1e-8 * ln3)
     A = A[ok]
@@ -173,18 +182,26 @@ def _preparar_triangulos(P: np.ndarray, Tw: np.ndarray):
     D = np.abs(D)
     gx = ((B2[:, 2] - A[:, 2]) * (C2[:, 1] - A[:, 1]) - (C2[:, 2] - A[:, 2]) * (B2[:, 1] - A[:, 1])) / D
     gy = ((B2[:, 0] - A[:, 0]) * (C2[:, 2] - A[:, 2]) - (C2[:, 0] - A[:, 0]) * (B2[:, 2] - A[:, 2])) / D
-    V3 = np.stack([A, B2, C2], axis=1)
-    Q3 = np.roll(V3, -1, axis=1)
-    dx = Q3[:, :, 0] - V3[:, :, 0]
-    dy = Q3[:, :, 1] - V3[:, :, 1]
-    h = np.hypot(dx, dy)
-    ln = np.where(h < 1e-12, 1.0, h)
-    nx_ = -dy / ln
-    ny_ = dx / ln
-    cc_ = (dy * V3[:, :, 0] - dx * V3[:, :, 1]) / ln
+    n = len(A)
+    nx_ = np.empty((n, 3), dtype=np.float64)
+    ny_ = np.empty((n, 3), dtype=np.float64)
+    cc_ = np.empty((n, 3), dtype=np.float64)
+    for j, (P0, P1) in enumerate(((A, B2), (B2, C2), (C2, A))):
+        dx = P1[:, 0] - P0[:, 0]
+        dy = P1[:, 1] - P0[:, 1]
+        h = np.hypot(dx, dy)
+        ln = np.where(h < 1e-12, 1.0, h)
+        nx_[:, j] = -dy / ln
+        ny_[:, j] = dx / ln
+        cc_[:, j] = (dy * P0[:, 0] - dx * P0[:, 1]) / ln
     return (
-        A, gx, gy, nx_, ny_, cc_, V3[:, :, 0].min(1), V3[:, :, 0].max(1),
-        V3[:, :, 1].min(1), V3[:, :, 1].max(1), V3[:, :, 2].max(1), tv, 0.5 * D,
+        A, gx, gy, nx_, ny_, cc_,
+        np.minimum(np.minimum(A[:, 0], B2[:, 0]), C2[:, 0]),
+        np.maximum(np.maximum(A[:, 0], B2[:, 0]), C2[:, 0]),
+        np.minimum(np.minimum(A[:, 1], B2[:, 1]), C2[:, 1]),
+        np.maximum(np.maximum(A[:, 1], B2[:, 1]), C2[:, 1]),
+        np.maximum(np.maximum(A[:, 2], B2[:, 2]), C2[:, 2]),
+        tv, 0.5 * D,
     )
 
 
