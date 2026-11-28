@@ -66,6 +66,11 @@ import pytest  # noqa: E402
 def _registro_isolado(tmp_path, monkeypatch):
     """O registro de erros grava numa pasta do teste e solta os ganchos ao fim; nada vai à pasta real do usuário."""
     monkeypatch.setenv("OPENBIM_LOG_DIR", str(tmp_path / "logs-openbim"))
+    # Hipótese forte (F1-LIMPEZA-REG): lixo cíclico de testes anteriores (objetos Qt) era coletado pelo GC dentro da thread
+    # do gancho, num ponto de alocação da formatação, e o destrutor travava com o lock do handler preso pela main.
+    # Coletar aqui, na thread principal, tira esse lixo do caminho.
+    import gc
+    gc.collect()
     yield
     from openbim_app import registro
     registro.parar()
