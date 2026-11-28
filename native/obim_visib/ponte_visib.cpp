@@ -201,14 +201,14 @@ nb::tuple py_processar_celulas_e_recortar(
     const auto vt = v1(t_s), viy = v1(iy_s), vix0 = v1(ix0_s), vix1 = v1(ix1_s), vek = v1(ek_idx);
     const auto vzf = v1(zf_flat);
     const auto mv = empacotar_malha(a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin);
-    obim::visib::ProcessarCelsOut res;
+    obim::visib::Intervalos<int64_t> res;
     {
         nb::gil_scoped_release solto;
         res = obim::visib::processar_celulas_e_recortar(
             vt, viy, vix0, vix1, vek, vzf, filtrar_zf, mn_x, mn_y, cg, Wc, Hc, mv,
             tol_z, d_eps, usar_subgrade, lim_t_bloco, lim_e_bloco, lim_denso_pares);
     }
-    return nb::make_tuple(vetor_numpy(std::move(res.iv.he)), vetor_numpy(std::move(res.iv.hlo)), vetor_numpy(std::move(res.iv.hhi)), res.t_ini_py, res.t_fim_py);
+    return empacotar_intervalos(std::move(res));
 }
 
 nb::tuple py_subgrade_celulas_densas(
