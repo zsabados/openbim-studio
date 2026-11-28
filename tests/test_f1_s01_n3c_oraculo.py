@@ -21,7 +21,7 @@ BUILD_SH, VISIB_PY = PASTA_NATIVO / "build.sh", RAIZ / "geometria" / "obim_geome
 _GUARD_MSVC = re.compile(r"#\s*(?:if\b[^\n]*_M_FP_PRECISE|ifndef\s+_M_FP_PRECISE\b)(?:(?!#\s*(?:else|elif|endif)\b)[\s\S])*?#\s*error\b")
 _GUARD_FM = re.compile(r"#\s*(?:ifdef\s+__FAST_MATH__\b|if\s+defined(?:\s*\(\s*__FAST_MATH__\s*\)|\s+__FAST_MATH__\b))(?:(?!#\s*(?:else|elif|endif)\b)[\s\S])*?#\s*error\b")
 _MALHA = ("a", "b", "d", "ea", "eb", "tv", "A", "gx", "gy", "nx_", "ny_", "cc_", "tx0", "tx1", "ty0", "ty1", "tzmax", "ex0", "ex1", "ey0", "ey1", "ezmin")
-_NATIVOS = ("unir_intervalos", "filtrar_e_recortar", "expandir_celulas", "subseg_cels", "filtrar_arestas_mapa_z", "pares_celulas")
+_NATIVOS = ("unir_intervalos", "filtrar_e_recortar", "expandir_celulas", "subseg_cels", "filtrar_arestas_mapa_z", "pares_celulas", "subgrade_celulas_densas")
 
 
 def _i64(*v) -> np.ndarray:
@@ -257,6 +257,23 @@ def _denso(cx: int, cy: int = 0, n: int = 128) -> list:
     return [[(cx + 0.02 + 0.002 * k, cy + 0.02, 5.0 + 0.005 * k), (cx + 0.98, cy + 0.02, 5.0 + 0.005 * k), (cx + 0.02 + 0.002 * k, cy + 0.98, 5.0 + 0.005 * k)] for k in range(n)]
 
 
+def _rastrear_queda(monkeypatch) -> tuple[list[int], list[int]]:
+    blocos, sub = [], [0]
+    orig_bloco, orig_sub = visib_mapa._pares_celulas_bloco_py, visib_mapa._subgrade_celulas_densas
+
+    def _bloco(t_b, *args, **kwargs):
+        blocos.append(len(t_b))
+        return orig_bloco(t_b, *args, **kwargs)
+
+    def _sub(*args, **kwargs):
+        sub[0] += 1
+        return orig_sub(*args, **kwargs)
+
+    monkeypatch.setattr(visib_mapa, "_pares_celulas_bloco_py", _bloco)
+    monkeypatch.setattr(visib_mapa, "_subgrade_celulas_densas", _sub)
+    return blocos, sub
+
+
 def test_ramo_denso_queda_hibrida_m1_m2_w0_e_sinal_zero(obimvisib_mod, monkeypatch):
     # 3 blocos: B0=[0,66) (cont=65 + w=0 na fronteira lim_t_bloco=130), B1=[66,196) (cont=130 denso), B2=[196,198).
     tris = [[(0, 0, 5), (2.5, 0, 5), (0, 2.5, 5)], [(0.4, 0, 6), (2.5, 0, 6), (0.4, 2.5, 6)]]
@@ -272,29 +289,36 @@ def test_ramo_denso_queda_hibrida_m1_m2_w0_e_sinal_zero(obimvisib_mod, monkeypat
     he_q, lo_q, hi_q, ti, tf = _chamar_nativo(obimvisib_mod, c)
     assert (ti, tf) == (66, 196) and he_q.tolist() == [0]
     _igual_h((he_q, lo_q, hi_q), _compactar_py(H_b0))
-    # Queda hibrida via glue: B0 C++, B1 subgrade Python (contador==1), B2 retoma C++; bit a bit == Python e ref.
+    # Queda hibrida via glue: B0 C++, B1 cai para bloco Python -> subgrade nativa (contador Py==0), B2 retoma C++; bit a bit == Python e ref.
     H_ref, H_py, H_nat = [], [], []
     _chamar_py(_ref_pares_celulas, c, H_ref)
     visib_mapa._zerar_chamadas_py()
     _chamar_py(visib_mapa._pares_celulas_e_recortar, c, H_py)
     assert visib_mapa._obter_chamadas_py()["pares_celulas"] == 1 and visib_mapa._obter_chamadas_py()["subgrade_celulas_densas"] == 1
     monkeypatch.setenv("OBIM_VISIB_NATIVO", "1")
-    visib_mapa._zerar_chamadas_py()
-    _chamar_py(visib_mapa._pares_celulas_e_recortar, c, H_nat)
+    with monkeypatch.context() as mp:
+        blocos, n_sub = _rastrear_queda(mp)
+        visib_mapa._zerar_chamadas_py()
+        _chamar_py(visib_mapa._pares_celulas_e_recortar, c, H_nat)
     cnt = visib_mapa._obter_chamadas_py()
-    assert cnt["subgrade_celulas_densas"] == 1 and all(cnt[k] == 0 for k in _NATIVOS)
+    assert cnt["subgrade_celulas_densas"] == 0 and all(cnt[k] == 0 for k in _NATIVOS)
+    assert blocos == [130] and n_sub == [1]
     res_nat = _compactar_py(H_nat)
     assert res_nat[0].tolist() == [0, 1, 2, 3]
     _igual_h(res_nat, _compactar_py(H_py))
     _igual_h(res_nat, _compactar_py(H_ref))
-    # cont == 130 mas dense_pair_sum < 200 (mata M2), usar_subgrade=False e lim_e_bloco=1: 100% C++ (subgrade==0).
+    # cont == 130 mas dense_pair_sum < 200 (mata M2), usar_subgrade=False e lim_e_bloco=1: 100% C++ (sem queda, subgrade==0).
     for c_sem in (dict(c, ek_idx=_i64(0, 1, 3)), dict(c, usar_subgrade=False), dict(c, lim_e_bloco=1)):
         monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
         _comparar_sem_queda(obimvisib_mod, c_sem)
         monkeypatch.setenv("OBIM_VISIB_NATIVO", "1")
-        visib_mapa._zerar_chamadas_py()
-        _chamar_py(visib_mapa._pares_celulas_e_recortar, c_sem, [])
-        assert visib_mapa._obter_chamadas_py()["subgrade_celulas_densas"] == 0 and visib_mapa._obter_chamadas_py()["pares_celulas"] == 0
+        with monkeypatch.context() as mp:
+            blocos_sem, n_sub_sem = _rastrear_queda(mp)
+            visib_mapa._zerar_chamadas_py()
+            _chamar_py(visib_mapa._pares_celulas_e_recortar, c_sem, [])
+        cnt_sem = visib_mapa._obter_chamadas_py()
+        assert cnt_sem["subgrade_celulas_densas"] == 0 and all(cnt_sem[k] == 0 for k in _NATIVOS)
+        assert blocos_sem == [] and n_sub_sem == [0]
     # Spec 3.8: celula densa (cont=130, t=0 com tx0=-0.0) + celula normal (t=130) abaixo do limiar preserva -0.0.
     monkeypatch.delenv("OBIM_VISIB_NATIVO", raising=False)
     t_s0 = [[(-1, -1, 5.0 + 0.001 * k), (3, -1, 5.0 + 0.001 * k), (-1, 3, 5.0 + 0.001 * k)] for k in range(131)]
@@ -332,10 +356,13 @@ def test_quedas_fronteiras_m6_m7_m13_m15_e_duas_quedas_g3(obimvisib_mod, monkeyp
     H_ref, H_nat = [], []
     _chamar_py(_ref_pares_celulas, c_g3, H_ref)
     monkeypatch.setenv("OBIM_VISIB_NATIVO", "1")
-    visib_mapa._zerar_chamadas_py()
-    _chamar_py(visib_mapa._pares_celulas_e_recortar, c_g3, H_nat)
+    with monkeypatch.context() as mp:
+        blocos_g3, n_sub_g3 = _rastrear_queda(mp)
+        visib_mapa._zerar_chamadas_py()
+        _chamar_py(visib_mapa._pares_celulas_e_recortar, c_g3, H_nat)
     cnt = visib_mapa._obter_chamadas_py()
-    assert cnt["subgrade_celulas_densas"] == 2 and all(cnt[k] == 0 for k in _NATIVOS)
+    assert cnt["subgrade_celulas_densas"] == 0 and all(cnt[k] == 0 for k in _NATIVOS)
+    assert blocos_g3 == [128, 128] and n_sub_g3 == [2]
     res_g3 = _compactar_py(H_nat)
     assert res_g3[0].tolist() == [0, 1, 2, 3, 4, 5]
     _igual_h(res_g3, _compactar_py(H_ref))

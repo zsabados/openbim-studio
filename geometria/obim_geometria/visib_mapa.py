@@ -295,14 +295,14 @@ def _filtrar_e_recortar(
     _anexar_H(H_l, mod.filtrar_e_recortar(*args_c, int(nt_all), float(tol_z), float(d_eps)))
 
 
-def _subgrade_celulas_densas(
+def _subgrade_celulas_densas_py(
     eobj_d, ecel_d, cont, ini_cel, tri_por_cel, bx0: int, by0: int, Wl: int,
     mn_x: float, mn_y: float, cg: float,
     a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_,
     tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin, nt_all: int,
     tol_z: float, d_eps: float, H_l: list,
 ):
-    """Subdivide apenas celulas densas em grade de 2o nivel preservando a, b, d originais."""
+    """Subdivide apenas celulas densas em grade de 2o nivel preservando a, b, d originais (versao Python)."""
     visib_nativo.registrar_chamada_py("subgrade_celulas_densas")
     cels_u = np.unique(ecel_d)
     ts_parts = [tri_por_cel[ini_cel[c]:ini_cel[c] + cont[c]] for c in cels_u]
@@ -432,6 +432,48 @@ def _subgrade_celulas_densas(
                 tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin, nt_all,
                 tol_z, d_eps, H_l,
             )
+
+
+def _subgrade_celulas_densas_nativo(
+    eobj_d, ecel_d, cont, ini_cel, tri_por_cel, bx0: int, by0: int, Wl: int,
+    mn_x: float, mn_y: float, cg: float,
+    a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_,
+    tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin, nt_all: int,
+    tol_z: float, d_eps: float, H_l: list,
+):
+    """Subdivide celulas densas em grade de 2o nivel diretamente em C++ nativo."""
+    del nt_all
+    fn = visib_nativo.exigir("subgrade_celulas_densas")
+    csr = (np.asarray(v, dtype=np.int64) for v in (eobj_d, ecel_d, cont, ini_cel, tri_por_cel))
+    malha = (
+        np.asarray(v, dtype=np.int64 if i in (3, 4, 5) else np.float64)
+        for i, v in enumerate((a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin))
+    )
+    res = fn(*csr, int(bx0), int(by0), int(Wl), float(mn_x), float(mn_y), float(cg), *malha, float(tol_z), float(d_eps))
+    _anexar_H(H_l, res)
+
+
+def _subgrade_celulas_densas(
+    eobj_d, ecel_d, cont, ini_cel, tri_por_cel, bx0: int, by0: int, Wl: int,
+    mn_x: float, mn_y: float, cg: float,
+    a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_,
+    tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin, nt_all: int,
+    tol_z: float, d_eps: float, H_l: list,
+):
+    """Despachante da sub-grade de 2o nivel para celulas densas.
+
+    Diferencas do caminho nativo frente a `_subgrade_celulas_densas_py` fora do uso real:
+    - Valida malha, `cont`/`ini_cel`, parametros de grade e faixas de indices antes de retornar vazio;
+      indices negativos ou fora de faixa levantam `IndexError` e `ix1 < ix0 - 1` / `nsub > 1e8` levantam `ValueError`.
+    - `cel_clamp` retorna `dim - 1` para `+inf` ou `>= 2**63` (Python usa `0`), e `nt_all` e ignorado.
+    """
+    fn = _subgrade_celulas_densas_nativo if visib_nativo.visib_nativo_ligado() else _subgrade_celulas_densas_py
+    fn(
+        eobj_d, ecel_d, cont, ini_cel, tri_por_cel, bx0, by0, Wl, mn_x, mn_y, cg,
+        a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_,
+        tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin, nt_all,
+        tol_z, d_eps, H_l,
+    )
 
 
 def _filtrar_arestas_mapa_z_py(a, d, z_full, mn_x: float, mn_y: float, g: float, tol_z: float, H_l: list):
