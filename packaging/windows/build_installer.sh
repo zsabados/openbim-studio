@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Monta o instalador Windows (NSIS): pasta do ambiente conda de runtime + código de app/ + textos de licença.
-# Uso: OBIMCORE_DIR=pasta/obimcore build_installer.sh RUNTIME_ENV SAIDA_DIR   (rodar no bash do Git for Windows, com makensis no PATH)
-#   RUNTIME_ENV  ambiente criado com: conda env create -f packaging/runtime-environment.yml -p <pasta>
-#   SAIDA_DIR    pasta de trabalho/saída (fora do repositório); recebe pacote/ e OpenBIM-Studio-Setup.exe
-#   OBIMCORE_DIR (obrigatória): a pasta obimcore/ (com __init__.py e UM _obimcore*.pyd) que native/obimcore/build.sh gera.
-#   O pacote não tem compilador: o módulo vem pronto do ambiente de desenvolvimento e entra em app\obimcore\.
+# Uso: OBIMCORE_DIR=pasta/obimcore OBIMVISIB_DIR=pasta/obimvisib build_installer.sh RUNTIME_ENV SAIDA_DIR   (rodar no bash do Git for Windows, com makensis no PATH)
+#   RUNTIME_ENV   ambiente criado com: conda env create -f packaging/runtime-environment.yml -p <pasta>
+#   SAIDA_DIR     pasta de trabalho/saída (fora do repositório); recebe pacote/ e OpenBIM-Studio-Setup.exe
+#   OBIMCORE_DIR  (obrigatória): a pasta obimcore/ (com __init__.py e UM _obimcore*.pyd) que native/obimcore/build.sh gera.
+#   OBIMVISIB_DIR (obrigatória): a pasta obimvisib/ (com __init__.py e UM _obimvisib*.pyd) que native/obim_visib/build.sh gera.
+#   O pacote não tem compilador: os módulos vêm prontos do ambiente de desenvolvimento e entram em app\obimcore\ e app\obimvisib\.
 set -euo pipefail
 export PYTHONUTF8=1
 
@@ -18,19 +19,25 @@ EXE="$OUT/OpenBIM-Studio-Setup.exe"
 VERSAO="0.0.1-f0"
 START=$(date +%s)
 
-# O pacote sem o módulo C++ não é mais um pacote válido: falha com mensagem clara, antes de apagar ou copiar qualquer coisa.
+# O pacote sem os módulos C++ não é mais um pacote válido: falha com mensagem clara, antes de apagar ou copiar qualquer coisa.
 OBIMCORE_DIR="${OBIMCORE_DIR:-}"
 shopt -s nullglob; PYDS=("$OBIMCORE_DIR"/_obimcore*.pyd); shopt -u nullglob
 if [ ! -f "$OBIMCORE_DIR/__init__.py" ] || [ "${#PYDS[@]}" -ne 1 ]; then
   echo "Falta o módulo obimcore: defina OBIMCORE_DIR com a pasta obimcore/ (__init__.py e exatamente um _obimcore*.pyd) gerada por native/obimcore/build.sh (valor atual: '${OBIMCORE_DIR}', .pyd achados: ${#PYDS[@]})" >&2
   exit 1
 fi
-# R-ABI: o módulo foi compilado no ambiente de desenvolvimento; as travas dos dois ambientes (e o ambiente de runtime de verdade) têm de ter a MESMA
+OBIMVISIB_DIR="${OBIMVISIB_DIR:-}"
+shopt -s nullglob; VPYDS=("$OBIMVISIB_DIR"/_obimvisib*.pyd); shopt -u nullglob
+if [ ! -f "$OBIMVISIB_DIR/__init__.py" ] || [ "${#VPYDS[@]}" -ne 1 ]; then
+  echo "Falta o módulo obimvisib: defina OBIMVISIB_DIR com a pasta obimvisib/ (__init__.py e exatamente um _obimvisib*.pyd) gerada por native/obim_visib/build.sh (valor atual: '${OBIMVISIB_DIR}', .pyd achados: ${#VPYDS[@]})" >&2
+  exit 1
+fi
+# R-ABI: os módulos foram compilados no ambiente de desenvolvimento; as travas dos dois ambientes (e o ambiente de runtime de verdade) têm de ter a MESMA
 # compilação destes pacotes. O ambiente real conta porque, numa montagem local, ele pode estar atrás da trava.
-for pkg in ifcopenshell occt pyside6 qt6-main; do
+for pkg in ifcopenshell occt pyside6 qt6-main vc14_runtime ucrt; do
   dev="$(tr -d '\r' < "$REPO/environment.win-64.lock" | grep -m1 -oE "/$pkg-[0-9][^/#]*" || true)"
   run="$(tr -d '\r' < "$REPO/packaging/runtime-environment.win-64.lock" | grep -m1 -oE "/$pkg-[0-9][^/#]*" || true)"
-  [ -n "$dev" ] && [ "$dev" = "$run" ] || { echo "R-ABI: $pkg difere entre a trava de desenvolvimento ('$dev') e a de runtime ('$run'); o módulo obimcore não serve neste pacote" >&2; exit 1; }
+  [ -n "$dev" ] && [ "$dev" = "$run" ] || { echo "R-ABI: $pkg difere entre a trava de desenvolvimento ('$dev') e a de runtime ('$run'); os módulos nativos não servem neste pacote" >&2; exit 1; }
   nome="${dev#/}"; nome="${nome%.conda}"; nome="${nome%.tar.bz2}"
   [ -f "$ENV_DIR/conda-meta/$nome.json" ] || { echo "R-ABI: o ambiente de runtime $ENV_DIR não tem $nome (a trava pede este build); refaça o ambiente pela trava" >&2; exit 1; }
 done
@@ -72,7 +79,7 @@ du -sm "$PKG"/env/* "$PKG"/env/Library/* "$PKG"/env/Lib/site-packages/* 2>/dev/n
 # 1d. Runtime do Visual C++ (prova 7 do ADR-005 §7.1). O python.exe procura o vcruntime140.dll primeiro na própria pasta (env\) e só depois
 # no Windows; sem a cópia aqui, o pacote usaria o do sistema (que pode ser mais velho que o do compilador do módulo, ou faltar em outra máquina).
 # Só usa o que o próprio pacote conda vc14_runtime já traz (fixado na trava): se estiver só em Library\bin, copia para env\.
-for f in "$PKG"/env/Library/bin/vcruntime140*.dll; do
+for f in "$PKG"/env/Library/bin/vcruntime140*.dll "$PKG"/env/Library/bin/msvcp140*.dll; do
   if [ -f "$f" ] && [ ! -f "$PKG/env/$(basename "$f")" ]; then cp "$f" "$PKG/env/"; fi
 done
 [ -f "$PKG/env/vcruntime140.dll" ] || { echo "Prova 7: o ambiente de runtime não traz vcruntime140.dll (nem em env\\, nem em env\\Library\\bin); o vc14_runtime da trava deveria trazer" >&2; exit 1; }
@@ -84,11 +91,12 @@ cp -a "$REPO/app/openbim_app" "$PKG/app/"
 # Processo auxiliar de geometria (T07e4): o filho sob -I acha app\obim_geometria ao lado de app\openbim_app (o find abaixo limpa o __pycache__).
 cp -a "$REPO/geometria/obim_geometria" "$PKG/app/"
 find "$PKG/app" -name __pycache__ -type d -prune -exec rm -rf {} +
-mkdir -p "$PKG/app/obimcore"  # só o __init__.py e o .pyd, nada do diretório de compilação
+mkdir -p "$PKG/app/obimcore" "$PKG/app/obimvisib"  # só o __init__.py e o .pyd de cada módulo, nada do diretório de compilação
 cp "$OBIMCORE_DIR/__init__.py" "${PYDS[0]}" "$PKG/app/obimcore/"
+cp "$OBIMVISIB_DIR/__init__.py" "${VPYDS[0]}" "$PKG/app/obimvisib/"
 cp "$HERE/OpenBIM-Studio.pyw" "$PKG/app/"
-# Prova 7 já aqui (o teste test_instalador_ponte.sh repete depois de instalar): runtime do pacote >= ligador do .pyd. Falhar agora poupa montar 300 MB à toa.
-python -I "$HERE/ponte_no_pacote_win.py" vcrt "$(cygpath -w "$PKG")" || { echo "Prova 7 reprovou: runtime do Visual C++ do pacote mais velho que o compilador do obimcore (ver acima)" >&2; exit 1; }
+# Prova 7 já aqui (o teste test_instalador_ponte.sh repete depois de instalar): runtime do pacote >= ligador dos .pyd. Falhar agora poupa montar 300 MB à toa.
+python -I "$HERE/ponte_no_pacote_win.py" vcrt "$(cygpath -w "$PKG")" || { echo "Prova 7 reprovou: runtime do Visual C++ do pacote mais velho que o compilador de um módulo nativo (ver acima)" >&2; exit 1; }
 
 # 3. Licenças, como trocar, fontes
 cp "$REPO/LICENSES/AGPL-3.0-or-later.txt" "$PKG/licenses/"
@@ -103,6 +111,7 @@ printf '
 # O módulo obimcore leva código de terceiros que não é pacote do ambiente de runtime, então o inventário não o lista:
 # nanobind (BSD-3-Clause) e tsl::robin_map (MIT) vão compilados DENTRO do módulo (avisos nesta pasta); Eigen (MPL-2.0) e Boost (BSL-1.0) só como cabeçalhos na compilação.
 printf '\n> Nota: o módulo `app\\obimcore` (código do projeto) leva compilados dentro dele o **nanobind 3.1.0 (BSD-3-Clause)** e o **tsl::robin_map (MIT)**, com os avisos de copyright em `nanobind-BSD-3-Clause.txt` e `tsl-robin-map-MIT.txt` (esta pasta); usou cabeçalhos do Eigen (MPL-2.0) e do Boost (BSL-1.0) só na compilação; e usa IfcOpenShell, OCCT e Qt por bibliotecas dinâmicas (pasta `env\\`, LGPL-COMO-TROCAR.md).\n' >> "$PKG/licenses/INVENTARIO.md"
+printf '\n> Nota: o módulo `app\\obimvisib` (código do projeto) leva compilados dentro dele o **nanobind 3.1.0 (BSD-3-Clause)** e o **tsl::robin_map (MIT)**, com os avisos de copyright em `nanobind-BSD-3-Clause.txt` e `tsl-robin-map-MIT.txt` (esta pasta).\n' >> "$PKG/licenses/INVENTARIO.md"
 python "$REPO/scripts/collect_package_licenses.py" "$ENV_DIR" "$PKG/licenses/pacotes" | tee "$OUT/licencas-coletadas.txt"
 cp "$HERE/LGPL-COMO-TROCAR.md" "$PKG/"
 SPDX_ID="SPDX-License-Identifier"  # montado assim para o reuse lint nao ler como etiqueta deste script

@@ -47,6 +47,8 @@ HW="$(wp "$HERE/ponte_no_pacote_win.py")"; DW="$(wp "$D")"
 
 s_modulo() { [ -f "$D/app/obimcore/__init__.py" ] || falha "faltou app/obimcore/__init__.py dentro da pasta instalada"
   local n; n="$(compgen -G "$D/app/obimcore/_obimcore*.$EXT" | wc -l)"; [ "$n" = 1 ] || falha "esperava 1 app/obimcore/_obimcore*.$EXT, achei $n"
+  [ -f "$D/app/obimvisib/__init__.py" ] || falha "faltou app/obimvisib/__init__.py dentro da pasta instalada"
+  n="$(compgen -G "$D/app/obimvisib/_obimvisib*.$EXT" | wc -l)"; [ "$n" = 1 ] || falha "esperava 1 app/obimvisib/_obimvisib*.$EXT, achei $n"
   [ -f "$PY" ] || falha "faltou o Python do pacote ($PY)"; }
 s_libbin() { { [ "$SIM" = 1 ] || [ -d "$D/env/Library/bin" ]; } || falha "faltou env/Library/bin (pasta das DLLs que o __init__.py do modulo mostra ao carregador)"; }
 s_sem_pytest() { local ach; ach="$(compgen -G "$SP/_pytest"; compgen -G "$SP/pytest"; compgen -G "$D/env/conda-meta/pytest-*.json")"
@@ -116,7 +118,7 @@ etapa() {  # etapa ID DESCRICAO FUNCAO [DEPENDE_DE_ID...]
   for d in "$@"; do case "$FALHOU$NAOEXEC" in *" $d "*) echo "NAO EXECUTADA por causa de '$d' (nao passou)"; NAOEXEC="$NAOEXEC$id "; return 0 ;; esac; done
   ( "$fn" ) || FALHOU="$FALHOU$id "
 }
-etapa modulo "app/obimcore com __init__.py e um modulo compilado; Python do pacote" s_modulo
+etapa modulo "app/obimcore e app/obimvisib com __init__.py e um modulo compilado cada; Python do pacote" s_modulo
 etapa libbin "env/Library/bin existe" s_libbin
 etapa sem_pytest "sem pytest dentro do pacote" s_sem_pytest
 etapa licencas "nanobind (BSD-3-Clause) e tsl::robin_map (MIT) no pacote, texto igual ao do repositorio" s_licencas

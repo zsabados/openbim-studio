@@ -25,9 +25,9 @@ SAIDA = None
 PYTEST_MODULOS = {"pytest", "_pytest", "pluggy", "iniconfig", "pygments", "packaging", "colorama", "py"}  # só estes vêm de fora (passo de teste)
 PERMITIDOS = PYTEST_MODULOS | {"test_s04_ponte", "s04_aux", "gerar_modelo_grande", "ponte_no_pacote", "__main__", "__mp_main__"}
 # Estes NUNCA podem vir do Windows: têm de ser os do pacote (um Qt, OCCT ou runtime do sistema passaria despercebido).
-NUCLEO = re.compile(r"^(qt6|pyside|shiboken|tk[a-z0-9]+\.dll|.*ifcopenshell|.*ifcgeom|.*obimcore|python3|vcruntime140|msvcp140|vcomp140|concrt140|vccorlib140|boost_|libopenblas)", re.I)
+NUCLEO = re.compile(r"^(qt6|pyside|shiboken|tk[a-z0-9]+\.dll|.*ifcopenshell|.*ifcgeom|.*obimcore|.*obimvisib|python3|vcruntime140|msvcp140|vcomp140|concrt140|vccorlib140|boost_|libopenblas)", re.I)
 EXIGIDAS = {"ifcopenshell": r"_ifcopenshell_wrapper", "Qt6Core": r"^Qt6Core\.dll", "PySide6 QtCore": r"^QtCore\.(pyd|abi3\.pyd|cp\d+)",
-            "obimcore": r"^_obimcore", "TKernel": r"^TKernel\.dll", "vcruntime140": r"^vcruntime140\.dll", "python": r"^python3\d*\.dll"}
+            "obimcore": r"^_obimcore", "obimvisib": r"^_obimvisib", "TKernel": r"^TKernel\.dll", "vcruntime140": r"^vcruntime140\.dll", "python": r"^python3\d*\.dll"}
 EXIGIDAS_FIM = {**EXIGIDAS, "OCCT da geometria": r"^TK(BRep|Geom|Prim|Mesh|BO)"}  # só carregam quando a geometria roda
 
 def dizer(*partes):
@@ -63,7 +63,7 @@ def preparar(raiz):  # igual ao lançador: PATH e pastas de DLL do env\, depois 
 
 def modulos_do_pacote(raiz):
     erros = []
-    for nome in ("obimcore", "ifcopenshell", "PySide6"):
+    for nome in ("obimcore", "obimvisib", "ifcopenshell", "PySide6"):
         arq = getattr(sys.modules.get(nome), "__file__", None)
         if not arq or not dentro(arq, raiz):
             erros.append(f"o módulo {nome} não veio do pacote: {arq}")
@@ -99,16 +99,24 @@ def ler(caminho):
 
 RT = re.compile(r"(vcruntime140|msvcp140|vcomp140|concrt140|vccorlib140)\w*\.dll", re.I)
 
-def ligador_do_pyd(raiz):  # (versão do ligador, erros); só o app\obimcore\_obimcore*.pyd que o build.sh gerou
-    pasta = os.path.join(raiz, "app", "obimcore")
-    achados = [n for n in sorted(os.listdir(pasta)) if re.fullmatch(r"_obimcore.*\.pyd", n)]
-    if len(achados) != 1:
-        return None, [f"esperava 1 app\\obimcore\\_obimcore*.pyd, achei {len(achados)}"]
-    try:
-        lig = versao_ligador(ler(os.path.join(pasta, achados[0])))
-    except ValueError as e:
-        return None, [f"{achados[0]}: {e}"]
-    return lig, [f"ligador {lig[0]}.{lig[1]} no .pyd: esperava 14.x; a leitura não é confiável"] * (lig[0] != 14)
+def ligador_do_pyd(raiz):  # (maior versão do ligador entre os .pyd, erros); app\obimcore\_obimcore*.pyd e app\obimvisib\_obimvisib*.pyd
+    ligs, erros = [], []
+    for nome, rx in (("obimcore", r"_obimcore.*\.pyd"), ("obimvisib", r"_obimvisib.*\.pyd")):
+        pasta = os.path.join(raiz, "app", nome)
+        achados = [n for n in sorted(os.listdir(pasta)) if re.fullmatch(rx, n)] if os.path.isdir(pasta) else []
+        if len(achados) != 1:
+            erros.append(f"esperava 1 app\\{nome}\\_{nome}*.pyd, achei {len(achados)}")
+            continue
+        try:
+            lig = versao_ligador(ler(os.path.join(pasta, achados[0])))
+        except ValueError as e:
+            erros.append(f"{achados[0]}: {e}")
+            continue
+        if lig[0] != 14:
+            erros.append(f"ligador {lig[0]}.{lig[1]} em {achados[0]}: esperava 14.x; a leitura não é confiável")
+        else:
+            ligs.append(lig)
+    return (max(ligs) if len(ligs) == 2 and not erros else None), erros
 
 def runtime_vs_ligador(caminhos, lig, rotulo):
     erros = []
@@ -273,6 +281,7 @@ def cmd_dlls(raiz):
     import ifcopenshell.geom  # noqa: F401
     import PySide6.QtCore  # noqa: F401
     import obimcore  # noqa: F401
+    import obimvisib  # noqa: F401
     lig, erros = ligador_do_pyd(raiz)
     try:
         erros += usar_nucleos() + nucleos_do_modulo(raiz)
@@ -313,9 +322,11 @@ def cmd_freeze(raiz):
 
 def dobro(x, fila):  # alvo do filho; o spawn reimporta este arquivo (por isso o guarda `__main__` no fim). No Windows, obimcore ANTES do ifcopenshell:
     try:  # pythonw não tem saída de erro: o erro do filho volta pela fila
+        import obimvisib  # primeiro: sem o obimcore carregado antes, prova que o .pyd acha sozinho o msvcp140 do env\
         import obimcore  # o __init__ dele mostra ao carregador onde estão as DLLs do env\; um filho não herda add_dll_directory do pai
         import ifcopenshell  # noqa: F401
-        fila.put({"valor": 2 * x, "isolado": sys.flags.isolated, "exe": sys.executable, "modulo": obimcore.__file__})
+        fila.put({"valor": 2 * x, "isolado": sys.flags.isolated, "exe": sys.executable, "modulo": obimcore.__file__,
+                  "visib_modulo": obimvisib.__file__, "visib_versao": obimvisib.versao()})
     except BaseException:  # noqa: BLE001
         fila.put({"erro": traceback.format_exc(), "exe": sys.executable, "isolado": sys.flags.isolated})
 
@@ -335,12 +346,14 @@ def cmd_spawn(raiz, saida):
         return [f"o filho spawn caiu com código {filho.exitcode}"]
     r = fila.get(timeout=10)
     if "erro" in r:
-        return [f"o filho spawn não importou o obimcore (exe={r['exe']}, isolado={r['isolado']}, PATH começa por {os.environ['PATH'][:300]}):\n{r['erro']}"]
-    dizer(f"filho spawn: valor={r['valor']} isolado={r['isolado']} exe={r['exe']} obimcore={r['modulo']}")
+        return [f"o filho spawn não importou os módulos nativos (exe={r['exe']}, isolado={r['isolado']}, PATH começa por {os.environ['PATH'][:300]}):\n{r['erro']}"]
+    dizer(f"filho spawn: valor={r['valor']} isolado={r['isolado']} exe={r['exe']} obimcore={r['modulo']} obimvisib={r['visib_modulo']} v={r['visib_versao']}")
     return ([f"o filho devolveu {r['valor']}, não 42"] * (r["valor"] != 42) + ["o filho não está em modo isolado (-I)"] * (r["isolado"] != 1) +
             [f"o filho não é o Python do pacote: {r['exe']}"] * (not dentro(r["exe"], raiz)) +
             [f"o filho roda {r['exe']}, o pai roda {sys.executable}"] * (norm(r["exe"]) != norm(sys.executable)) +
-            [f"o filho importou o obimcore de fora do pacote: {r['modulo']}"] * (not dentro(r["modulo"], raiz)))
+            [f"o filho importou o obimcore de fora do pacote: {r['modulo']}"] * (not dentro(r["modulo"], raiz)) +
+            [f"o filho importou o obimvisib de fora do pacote: {r['visib_modulo']}"] * (not dentro(r["visib_modulo"], raiz)) +
+            [f"versao() inesperada de obimvisib no filho: {r['visib_versao']!r}"] * (not r["visib_versao"]))
 
 class PytestDeFora:  # no FIM do meta_path: só o que o pacote não tem e só os nomes de PYTEST_MODULOS, vindos da pasta `site`
     def __init__(self, site):
@@ -377,6 +390,7 @@ def cmd_pytest(raiz, testes, site, pasta):
         ruins = [n for n, f in casos.items() if [f.get(k) for k in ("setup", "call", "teardown")] != ["passed"] * 3]
         erros += [f"{prefixo}*: só {len(casos)} caso(s) rodaram, esperava {minimo} ou mais (não rodou)"] * (len(casos) < minimo)
         erros += [f"não passou (pulado, reprovado ou com erro): {n} {c.res[n]}" for n in ruins]
+    import obimvisib  # noqa: F401  (test_s04_ponte nao importa obimvisib; carregar antes da auditoria final)
     erros += modulos_do_pacote(raiz) + ([] if SIM else auditar_dlls(raiz, EXIGIDAS_FIM))  # de novo no fim: agora a geometria já rodou
     if erros and not SIM:
         diagnostico(raiz)
@@ -431,6 +445,23 @@ def cmd_autoteste():
     p = os.path.join(raiz, "x.dll")
     open(p, "wb").write(imp_pe)
     ok(importados(p) == {"liblzma.dll", "kernel32.dll"}, f"tabela de importação fabricada: {importados(p)}")
+    with tempfile.TemporaryDirectory() as vc:
+        for sub in ("env", os.path.join("app", "obimcore"), os.path.join("app", "obimvisib")):
+            os.makedirs(os.path.join(vc, sub))
+        for dll in ("vcruntime140.dll", "msvcp140.dll"):
+            open(os.path.join(vc, "env", dll), "wb").write(pe_falso(versao=(14, 44, 0, 0)))
+        c_pyd = os.path.join(vc, "app", "obimcore", "_obimcore.cp312-win_amd64.pyd")
+        v_pyd = os.path.join(vc, "app", "obimvisib", "_obimvisib.cp312-win_amd64.pyd")
+        open(c_pyd, "wb").write(pe_falso(ligador=(14, 44)))
+        open(v_pyd, "wb").write(pe_falso(ligador=(14, 44)))
+        ok(not cmd_vcrt(vc), "prova 7 com obimcore e obimvisib compativeis")
+        open(c_pyd, "wb").write(pe_falso(ligador=(14, 50)))
+        ok(bool(cmd_vcrt(vc)), "prova 7 deve reprovar obimcore com ligador mais novo")
+        open(c_pyd, "wb").write(pe_falso(ligador=(14, 44)))
+        open(v_pyd, "wb").write(pe_falso(ligador=(14, 50)))
+        ok(bool(cmd_vcrt(vc)), "prova 7 deve reprovar obimvisib com ligador mais novo")
+        os.remove(v_pyd)
+        ok(bool(cmd_vcrt(vc)), "prova 7 deve reprovar obimvisib ausente")
     bons = [fonte(blk="    " + F), fonte(topo=F), fonte(ini="    " + F + "    from x import main\n")]
     ruins = [fonte(), fonte(fim="    " + F), fonte(imp="", blk="    " + F), fonte(ini="    from x import main\n    " + F)]
     erros += [f"freeze_no_pyw reprovou um caso bom #{i}" for i, t in enumerate(bons) if not freeze_no_pyw(t)]
