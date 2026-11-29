@@ -13,6 +13,7 @@ import numpy as np
 from obim_geometria.visib_base import (
     _arestas_candidatas,
     _cel_caixa,
+    _dedup_triangulos,
     _expandir_celulas,
     _ler_quadro,
     _preparar_triangulos,
@@ -254,22 +255,6 @@ def _limpar_malha(verts: np.ndarray, tris: np.ndarray) -> tuple[np.ndarray, np.n
     if np.abs(V).max() > 1e12:
         raise ValueError("coordenadas de verts excedem o limite de 1e12")
     return V, T
-
-
-def _dedup_triangulos(Tw: np.ndarray) -> np.ndarray:
-    """Remove triangulos degenerados em indice e duplicatas preservando a ordem."""
-    Tw = Tw[(Tw[:, 0] != Tw[:, 1]) & (Tw[:, 1] != Tw[:, 2]) & (Tw[:, 0] != Tw[:, 2])]
-    if len(Tw) == 0:
-        return Tw
-    n = int(Tw.max()) + 1
-    # shortcut: chave inteira empacotada cabe em int64 sem estouro enquanto n <= 2**21 e indices >= 0.
-    if n <= 2**21 and int(Tw.min()) >= 0:
-        s = np.sort(Tw, axis=1).astype(np.int64, copy=False)
-        k = (s[:, 0] * n + s[:, 1]) * n + s[:, 2]
-        _, u = np.unique(k, return_index=True)
-        return Tw[np.sort(u)]
-    _, u_idx = np.unique(np.sort(Tw, axis=1), axis=0, return_index=True)
-    return Tw[np.sort(u_idx)]
 
 
 def linhas_visiveis(

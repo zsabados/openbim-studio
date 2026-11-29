@@ -18,6 +18,8 @@ _CHAMADAS_PY = {
     "filtrar_arestas_mapa_z": 0,
     "pares_celulas": 0,
     "subgrade_celulas_densas": 0,
+    "dedup_triangulos": 0,
+    "agrupar_arestas": 0,
 }
 
 
