@@ -14,6 +14,7 @@
 #include <nanobind/ndarray.h>
 
 #include "pares.h"
+#include "preludio.h"
 #include "recorte.h"
 
 #include <cstddef>
@@ -229,6 +230,32 @@ nb::tuple py_subgrade_celulas_densas(
     return empacotar_intervalos(std::move(res));
 }
 
+nb::object py_dedup_triangulos(Arr2I Tw) {
+    const auto vtw = v2(Tw);
+    std::vector<int64_t> res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::dedup_triangulos(vtw);
+    }
+    return vetor_numpy(std::move(res));
+}
+
+nb::tuple py_agrupar_arestas(Arr2I Tw_ok, int64_t nP) {
+    const auto vtw = v2(Tw_ok);
+    obim::visib::AgruparArestasOut res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::agrupar_arestas(vtw, nP);
+    }
+    return nb::make_tuple(
+        vetor_numpy(std::move(res.ea)),
+        vetor_numpy(std::move(res.eb)),
+        vetor_numpy(std::move(res.f1)),
+        vetor_numpy(std::move(res.f2)),
+        res.n_m1
+    );
+}
+
 }  // namespace
 
 NB_MODULE(_obimvisib, m) {
@@ -287,4 +314,6 @@ NB_MODULE(_obimvisib, m) {
           nb::arg("ex0").noconvert(), nb::arg("ex1").noconvert(), nb::arg("ey0").noconvert(),
           nb::arg("ey1").noconvert(), nb::arg("ezmin").noconvert(),
           nb::arg("tol_z"), nb::arg("d_eps"));
+    m.def("dedup_triangulos", &py_dedup_triangulos, nb::arg("Tw").noconvert());
+    m.def("agrupar_arestas", &py_agrupar_arestas, nb::arg("Tw_ok").noconvert(), nb::arg("nP"));
 }

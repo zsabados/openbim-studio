@@ -118,6 +118,55 @@ def _varredura_x(nx_, ny_, cc_, tri_r, Y_r, x_lo, x_hi, folga: float, mn_x: floa
     return fin, ix0, ix1, ix1 >= ix0
 
 
+def _dedup_triangulos_py(Tw: np.ndarray) -> np.ndarray:
+    """Remove triangulos degenerados em indice e duplicatas preservando a ordem (versao Python)."""
+    visib_nativo.registrar_chamada_py("dedup_triangulos")
+    Tw = Tw[(Tw[:, 0] != Tw[:, 1]) & (Tw[:, 1] != Tw[:, 2]) & (Tw[:, 0] != Tw[:, 2])]
+    if len(Tw) == 0:
+        return Tw
+    n = int(Tw.max()) + 1
+    # shortcut: chave inteira empacotada cabe em int64 sem estouro enquanto n <= 2**21 e indices >= 0.
+    if n <= 2**21 and int(Tw.min()) >= 0:
+        s = np.sort(Tw, axis=1).astype(np.int64, copy=False)
+        k = (s[:, 0] * n + s[:, 1]) * n + s[:, 2]
+        _, u = np.unique(k, return_index=True)
+        return Tw[np.sort(u)]
+    _, u_idx = np.unique(np.sort(Tw, axis=1), axis=0, return_index=True)
+    return Tw[np.sort(u_idx)]
+
+
+def _dedup_triangulos(Tw: np.ndarray) -> np.ndarray:
+    """Remove triangulos degenerados em indice e duplicatas preservando a ordem."""
+    if visib_nativo.visib_nativo_ligado():
+        keep = visib_nativo.exigir("dedup_triangulos")(np.asarray(Tw, dtype=np.int64))
+        return Tw[keep]
+    return _dedup_triangulos_py(Tw)
+
+
+def _agrupar_arestas_py(Tw_ok: np.ndarray, nP: int):
+    """Agrupa arestas por chave de vertices e separa borda/nao-variedade de diedro (versao Python)."""
+    visib_nativo.registrar_chamada_py("agrupar_arestas")
+    nt = len(Tw_ok)
+    e = np.concatenate([Tw_ok[:, [0, 1]], Tw_ok[:, [1, 2]], Tw_ok[:, [2, 0]]])
+    fid = np.tile(np.arange(nt), 3)
+    lo = e.min(1)
+    hi = e.max(1)
+    chave = lo.astype(np.int64) * (nP + 1) + hi
+    ordem = np.argsort(chave)
+    chave_o = chave[ordem]
+    fid_o = fid[ordem]
+    idx = np.nonzero(np.concatenate([[True], chave_o[1:] != chave_o[:-1]]))[0]
+    cont = np.diff(np.concatenate([idx, [len(chave_o)]]))
+    m1 = (cont == 1) | (cont > 2)
+    m2 = np.nonzero(cont == 2)[0]
+    sel = np.concatenate([idx[m1], idx[m2]])
+    ea = np.ascontiguousarray(lo[ordem][sel], dtype=np.int64)
+    eb = np.ascontiguousarray(hi[ordem][sel], dtype=np.int64)
+    f1 = np.ascontiguousarray(fid_o[idx[m2]], dtype=np.int64)
+    f2 = np.ascontiguousarray(fid_o[idx[m2] + 1], dtype=np.int64)
+    return ea, eb, f1, f2, int(m1.sum())
+
+
 def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray):
     """Extrai arestas unicas com angulo diedro, silhueta e indices de vertices."""
     n = np.cross(P[Tw[:, 1]] - P[Tw[:, 0]], P[Tw[:, 2]] - P[Tw[:, 0]])
@@ -130,26 +179,15 @@ def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray):
         v0 = np.zeros((0, 3), dtype=np.float64)
         i0 = np.zeros(0, dtype=np.int64)
         return v0, v0, np.zeros(0), np.zeros(0, bool), Tw, i0, i0
-    e = np.concatenate([Tw[:, [0, 1]], Tw[:, [1, 2]], Tw[:, [2, 0]]])
-    fid = np.tile(np.arange(nt), 3)
-    lo = e.min(1)
-    hi = e.max(1)
-    chave = lo.astype(np.int64) * (len(P) + 1) + hi
-    ordem = np.argsort(chave)
-    chave_o = chave[ordem]
-    fid_o = fid[ordem]
-    idx = np.nonzero(np.concatenate([[True], chave_o[1:] != chave_o[:-1]]))[0]
-    cont = np.diff(np.concatenate([idx, [len(chave_o)]]))
-    m1 = (cont == 1) | (cont > 2)
-    m2 = np.nonzero(cont == 2)[0]
-    f1 = fid_o[idx[m2]]
-    f2 = fid_o[idx[m2] + 1]
+    if visib_nativo.visib_nativo_ligado():
+        ea, eb, f1, f2, n_m1 = visib_nativo.exigir("agrupar_arestas")(
+            np.asarray(Tw, dtype=np.int64), len(P)
+        )
+    else:
+        ea, eb, f1, f2, n_m1 = _agrupar_arestas_py(Tw, len(P))
     ang = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", n[f1], n[f2]), -1.0, 1.0)))
-    sel = np.concatenate([idx[m1], idx[m2]])
-    ang_all = np.concatenate([np.full(int(m1.sum()), 180.0), ang])
-    silh = np.concatenate([np.zeros(int(m1.sum()), bool), n[f1, 2] * n[f2, 2] < 0])
-    ea = lo[ordem][sel]
-    eb = hi[ordem][sel]
+    ang_all = np.concatenate([np.full(n_m1, 180.0), ang])
+    silh = np.concatenate([np.zeros(n_m1, bool), n[f1, 2] * n[f2, 2] < 0])
     return P[ea], P[eb], ang_all, silh, Tw, ea, eb
 
 
