@@ -20,6 +20,7 @@ _CHAMADAS_PY = {
     "subgrade_celulas_densas": 0,
     "dedup_triangulos": 0,
     "agrupar_arestas": 0,
+    "preparar_triangulos": 0,
 }
 
 

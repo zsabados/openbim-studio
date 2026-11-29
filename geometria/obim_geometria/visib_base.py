@@ -191,8 +191,9 @@ def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray):
     return P[ea], P[eb], ang_all, silh, Tw, ea, eb
 
 
-def _preparar_triangulos(P: np.ndarray, Tw: np.ndarray):
-    """Orienta triangulos nao-verticais CCW em planta e pre-calcula planos e caixas."""
+def _preparar_triangulos_py(P: np.ndarray, Tw: np.ndarray):
+    """Orienta triangulos nao-verticais CCW em planta e pre-calcula planos e caixas (versao Python)."""
+    visib_nativo.registrar_chamada_py("preparar_triangulos")
     A = P[Tw[:, 0]]
     B = P[Tw[:, 1]]
     C = P[Tw[:, 2]]
@@ -241,6 +242,16 @@ def _preparar_triangulos(P: np.ndarray, Tw: np.ndarray):
         np.maximum(np.maximum(A[:, 2], B2[:, 2]), C2[:, 2]),
         tv, 0.5 * D,
     )
+
+
+def _preparar_triangulos(P: np.ndarray, Tw: np.ndarray):
+    """Orienta triangulos nao-verticais CCW em planta e pre-calcula planos e caixas."""
+    if visib_nativo.visib_nativo_ligado():
+        return visib_nativo.exigir("preparar_triangulos")(
+            np.asarray(P, dtype=np.float64),
+            np.asarray(Tw, dtype=np.int64),
+        )
+    return _preparar_triangulos_py(P, Tw)
 
 
 def _ler_quadro(quadro) -> tuple[np.ndarray, np.ndarray]:

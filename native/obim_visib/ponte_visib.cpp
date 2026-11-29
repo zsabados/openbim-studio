@@ -15,6 +15,7 @@
 
 #include "pares.h"
 #include "preludio.h"
+#include "preparo.h"
 #include "recorte.h"
 
 #include <cstddef>
@@ -65,11 +66,12 @@ nb::object vetor_numpy(std::vector<T>&& v) {
     return nb::cast(nb::ndarray<nb::numpy, T, nb::ndim<1>>(dono->data(), 1, forma, limpa));
 }
 
-nb::object matriz_numpy_n3(std::vector<double>&& v, size_t nrows) {
-    auto* dono = new std::vector<double>(std::move(v));
-    nb::capsule limpa(dono, [](void* p) noexcept { delete static_cast<std::vector<double>*>(p); });
+template <typename T>
+nb::object matriz_numpy_n3(std::vector<T>&& v, size_t nrows) {
+    auto* dono = new std::vector<T>(std::move(v));
+    nb::capsule limpa(dono, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
     size_t forma[2] = {nrows, 3};
-    return nb::cast(nb::ndarray<nb::numpy, double, nb::ndim<2>>(dono->data(), 2, forma, limpa));
+    return nb::cast(nb::ndarray<nb::numpy, T, nb::ndim<2>>(dono->data(), 2, forma, limpa));
 }
 
 obim::visib::MalhaClipViews empacotar_malha(
@@ -256,6 +258,32 @@ nb::tuple py_agrupar_arestas(Arr2I Tw_ok, int64_t nP) {
     );
 }
 
+nb::tuple py_preparar_triangulos(Arr2D P, Arr2I Tw) {
+    const auto vp = v2(P);
+    const auto vtw = v2(Tw);
+    obim::visib::PrepararTriangulosOut res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::preparar_triangulos(vp, vtw);
+    }
+    const size_t nrows = static_cast<size_t>(res.k);
+    return nb::make_tuple(
+        matriz_numpy_n3(std::move(res.A), nrows),
+        vetor_numpy(std::move(res.gx)),
+        vetor_numpy(std::move(res.gy)),
+        matriz_numpy_n3(std::move(res.nx_), nrows),
+        matriz_numpy_n3(std::move(res.ny_), nrows),
+        matriz_numpy_n3(std::move(res.cc_), nrows),
+        vetor_numpy(std::move(res.xmin)),
+        vetor_numpy(std::move(res.xmax)),
+        vetor_numpy(std::move(res.ymin)),
+        vetor_numpy(std::move(res.ymax)),
+        vetor_numpy(std::move(res.zmax)),
+        matriz_numpy_n3(std::move(res.tv), nrows),
+        vetor_numpy(std::move(res.area_meia))
+    );
+}
+
 }  // namespace
 
 NB_MODULE(_obimvisib, m) {
@@ -316,4 +344,5 @@ NB_MODULE(_obimvisib, m) {
           nb::arg("tol_z"), nb::arg("d_eps"));
     m.def("dedup_triangulos", &py_dedup_triangulos, nb::arg("Tw").noconvert());
     m.def("agrupar_arestas", &py_agrupar_arestas, nb::arg("Tw_ok").noconvert(), nb::arg("nP"));
+    m.def("preparar_triangulos", &py_preparar_triangulos, nb::arg("P").noconvert(), nb::arg("Tw").noconvert());
 }
