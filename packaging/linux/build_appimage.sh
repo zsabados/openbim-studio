@@ -22,17 +22,22 @@ START=$(date +%s)
 
 [ -x "$ENV_DIR/bin/python" ] || { echo "Ambiente de runtime nao encontrado: $ENV_DIR" >&2; exit 1; }
 
-# O pacote sem o modulo C++ nao e mais um pacote valido: falha com mensagem clara.
+# O pacote sem os modulos C++ nao e mais um pacote valido: falha com mensagem clara.
 OBIMCORE_DIR="${OBIMCORE_DIR:-}"
 if [ ! -f "$OBIMCORE_DIR/__init__.py" ] || ! compgen -G "$OBIMCORE_DIR/_obimcore*.so" > /dev/null; then
   echo "Falta o modulo obimcore: defina OBIMCORE_DIR com a pasta obimcore/ (__init__.py e _obimcore*.so) gerada por native/obimcore/build.sh (valor atual: '${OBIMCORE_DIR}')" >&2
   exit 1
 fi
-# R-ABI: o modulo foi compilado no ambiente de desenvolvimento; as travas dos dois ambientes tem de ter a MESMA compilacao destes pacotes.
-for pkg in ifcopenshell occt pyside6 qt6-main; do
+OBIMVISIB_DIR="${OBIMVISIB_DIR:-}"
+if [ ! -f "$OBIMVISIB_DIR/__init__.py" ] || ! compgen -G "$OBIMVISIB_DIR/_obimvisib*.so" > /dev/null; then
+  echo "Falta o modulo obimvisib: defina OBIMVISIB_DIR com a pasta obimvisib/ (__init__.py e _obimvisib*.so) gerada por native/obim_visib/build.sh (valor atual: '${OBIMVISIB_DIR}')" >&2
+  exit 1
+fi
+# R-ABI: os modulos foram compilados no ambiente de desenvolvimento; as travas dos dois ambientes tem de ter a MESMA compilacao destes pacotes.
+for pkg in ifcopenshell occt pyside6 qt6-main libstdcxx libgcc; do
   dev="$(grep -oE "/$pkg-[0-9][^/#]*" "$REPO/environment.linux-64.lock" | head -n 1)"
   run="$(grep -oE "/$pkg-[0-9][^/#]*" "$REPO/packaging/runtime-environment.linux-64.lock" | head -n 1)"
-  [ -n "$dev" ] && [ "$dev" = "$run" ] || { echo "R-ABI: $pkg difere entre a trava de desenvolvimento ('$dev') e a de runtime ('$run'); o modulo obimcore nao serve neste pacote" >&2; exit 1; }
+  [ -n "$dev" ] && [ "$dev" = "$run" ] || { echo "R-ABI: $pkg difere entre a trava de desenvolvimento ('$dev') e a de runtime ('$run'); os modulos nativos nao servem neste pacote" >&2; exit 1; }
 done
 # RPATH do modulo: so o relativo ao pacote. Um modulo antigo (com o caminho do ambiente de desenvolvimento) faria o pacote carregar biblioteca de fora (R1-e).
 rpath_do_modulo() {  # imprime as entradas de RPATH/RUNPATH do .so, uma por linha (readelf se existir; senao Python puro)
@@ -54,9 +59,9 @@ for o in range(din[4], din[4] + din[5], 16):
 PY
   fi
 }
-for so in "$OBIMCORE_DIR"/_obimcore*.so; do
+for so in "$OBIMCORE_DIR"/_obimcore*.so "$OBIMVISIB_DIR"/_obimvisib*.so; do
   rp="$(rpath_do_modulo "$so")"
-  [ "$rp" = '$ORIGIN/../../env/lib' ] || { echo "RPATH do modulo $(basename "$so") deve ser so \$ORIGIN/../../env/lib e e '$rp'; recompile com native/obimcore/build.sh" >&2; exit 1; }
+  [ "$rp" = '$ORIGIN/../../env/lib' ] || { echo "RPATH do modulo $(basename "$so") deve ser so \$ORIGIN/../../env/lib e e '$rp'; recompile com o build.sh do modulo" >&2; exit 1; }
 done
 
 rm -rf "$APPDIR"
@@ -85,9 +90,10 @@ done
 cp -a "$REPO/app/openbim_app" "$APPDIR/app/"
 # Processo auxiliar de geometria (T07e4): o filho sob -I acha app/obim_geometria ao lado de app/openbim_app (o find abaixo limpa o __pycache__).
 cp -a "$REPO/geometria/obim_geometria" "$APPDIR/app/"
-# Modulo C++: so o __init__.py e o .so, nada do diretorio de compilacao. O RPATH dele ($ORIGIN/../../env/lib) acha o env/ do pacote.
-mkdir -p "$APPDIR/app/obimcore"
+# Modulos C++: so o __init__.py e o .so, nada do diretorio de compilacao. O RPATH deles ($ORIGIN/../../env/lib) acha o env/ do pacote.
+mkdir -p "$APPDIR/app/obimcore" "$APPDIR/app/obimvisib"
 cp "$OBIMCORE_DIR/__init__.py" "$OBIMCORE_DIR"/_obimcore*.so "$APPDIR/app/obimcore/"
+cp "$OBIMVISIB_DIR/__init__.py" "$OBIMVISIB_DIR"/_obimvisib*.so "$APPDIR/app/obimvisib/"
 find "$APPDIR/app" -name __pycache__ -type d -prune -exec rm -rf {} +
 install -m 755 "$HERE/AppRun" "$APPDIR/AppRun"
 cp "$HERE/openbim-studio.desktop" "$APPDIR/"
@@ -106,6 +112,7 @@ printf '\n> Nota: os pacotes listados em REMOVIDOS.md aparecem acima mas foram *
 # O modulo obimcore leva codigo de terceiros que nao e pacote do ambiente de runtime, entao o inventario nao o lista:
 # nanobind (BSD-3-Clause) e tsl::robin_map (MIT) vao compilados DENTRO do modulo (avisos nesta pasta); Eigen (MPL-2.0) e Boost (BSL-1.0) so como cabecalhos na compilacao.
 printf '\n> Nota: o modulo `app/obimcore` (codigo do projeto) leva compilados dentro dele o **nanobind 3.1.0 (BSD-3-Clause)** e o **tsl::robin_map (MIT)**, com os avisos de copyright em `nanobind-BSD-3-Clause.txt` e `tsl-robin-map-MIT.txt` (esta pasta); usou cabecalhos do Eigen (MPL-2.0) e do Boost (BSL-1.0) so na compilacao; e usa IfcOpenShell, OCCT e Qt por bibliotecas dinamicas (pasta `env/`, LGPL-COMO-TROCAR.md).\n' >> "$APPDIR/licenses/INVENTARIO.md"
+printf '\n> Nota: o modulo `app/obimvisib` (codigo do projeto) leva compilados dentro dele o **nanobind 3.1.0 (BSD-3-Clause)** e o **tsl::robin_map (MIT)**, com os avisos de copyright em `nanobind-BSD-3-Clause.txt` e `tsl-robin-map-MIT.txt` (esta pasta).\n' >> "$APPDIR/licenses/INVENTARIO.md"
 # arquivos de licenca que cada pacote conda traz (info/licenses do cache do conda)
 python3 "$REPO/scripts/collect_package_licenses.py" "$ENV_DIR" "$APPDIR/licenses/pacotes" | tee "$OUT/licencas-coletadas.txt"
 cp "$HERE/LGPL-COMO-TROCAR.md" "$APPDIR/"

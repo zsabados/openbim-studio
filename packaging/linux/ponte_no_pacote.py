@@ -16,9 +16,9 @@ import sys
 
 SISTEMA = ("/lib/", "/lib64/", "/usr/lib/", "/usr/lib64/")  # bibliotecas do sistema (glibc etc.)
 # Estas NUNCA podem vir do sistema: têm de ser as do pacote (um Qt ou OCCT do sistema passaria despercebido).
-NUCLEO = re.compile(r"Qt6|PySide6|shiboken|libTK|ifcopenshell|obimcore|libpython|libboost|libstdc\+\+|libgcc_s", re.I)
+NUCLEO = re.compile(r"Qt6|PySide6|shiboken|libTK|ifcopenshell|obimcore|obimvisib|libpython|libboost|libstdc\+\+|libgcc_s", re.I)
 EXIGIDAS = {"ifcopenshell": r"ifcopenshell", "Qt6Core": r"libQt6Core", "PySide6 QtCore": r"QtCore\.(cpython|abi3)", "obimcore": r"_obimcore",
-            "TKernel": r"libTKernel"}
+            "obimvisib": r"_obimvisib", "TKernel": r"libTKernel"}
 EXIGIDAS_FIM = {**EXIGIDAS, "OCCT da geometria": r"libTK(BRep|Geom|Prim|Mesh|BO)"}  # só mapeiam quando a geometria roda
 # Fora do pacote só podem estar o pytest (injetado só neste passo de teste), os módulos do teste e este arquivo.
 PERMITIDOS = {"pytest", "_pytest", "pluggy", "iniconfig", "pygments", "py", "test_s04_ponte", "s04_aux", "gerar_modelo_grande",
@@ -54,7 +54,7 @@ def auditar_maps(raiz, exigir=()):
 
 def modulos_do_pacote(raiz):
     erros = []
-    for nome in ("obimcore", "ifcopenshell", "PySide6"):
+    for nome in ("obimcore", "obimvisib", "ifcopenshell", "PySide6"):
         arq = getattr(sys.modules.get(nome), "__file__", None)
         if not arq or not dentro(arq, raiz):
             erros.append(f"o módulo {nome} não veio do pacote: {arq}")
@@ -114,13 +114,22 @@ def cmd_maps(raiz):
     import ifcopenshell.geom  # noqa: F401
     import PySide6.QtCore  # noqa: F401
     import obimcore  # noqa: F401
+    import obimvisib  # noqa: F401
     return modulos_do_pacote(raiz) + auditar_maps(raiz, EXIGIDAS)
 
 
 def dobro(x, fila):  # alvo do filho: importavel pelo filho (spawn reimporta este modulo; por isso o guarda `__main__` no fim)
     import ifcopenshell  # noqa: F401
     import obimcore
-    fila.put({"valor": 2 * x, "isolado": sys.flags.isolated, "exe": sys.executable, "modulo": obimcore.__file__})
+    import obimvisib
+    fila.put({
+        "valor": 2 * x,
+        "isolado": sys.flags.isolated,
+        "exe": sys.executable,
+        "modulo": obimcore.__file__,
+        "visib_modulo": obimvisib.__file__,
+        "visib_versao": obimvisib.versao(),
+    })
 
 
 def cmd_spawn(raiz):
@@ -140,7 +149,9 @@ def cmd_spawn(raiz):
     erros += ["o filho não está em modo isolado (-I)"] * (r["isolado"] != 1)
     erros += [f"o filho não é o Python do pacote: {r['exe']}"] * (not dentro(r["exe"], raiz))
     erros += [f"o filho importou o obimcore de fora do pacote: {r['modulo']}"] * (not dentro(r["modulo"], raiz))
-    print(f"filho spawn: valor={r['valor']} isolado={r['isolado']} exe={r['exe']} obimcore={r['modulo']}")
+    erros += [f"o filho importou o obimvisib de fora do pacote: {r['visib_modulo']}"] * (not dentro(r["visib_modulo"], raiz))
+    erros += [f"versao() inesperada de obimvisib no filho: {r['visib_versao']!r}"] * (not r["visib_versao"])
+    print(f"filho spawn: valor={r['valor']} isolado={r['isolado']} exe={r['exe']} obimcore={r['modulo']} obimvisib={r['visib_modulo']} v={r['visib_versao']}")
     return erros
 
 
@@ -169,6 +180,7 @@ def cmd_pytest(raiz, testes, site, pasta):
         ruins = [n for n, f in casos.items() if [f.get(k) for k in ("setup", "call", "teardown")] != ["passed"] * 3]
         erros += [f"{prefixo}*: só {len(casos)} caso(s) rodaram, esperava {minimo} ou mais (não rodou)"] * (len(casos) < minimo)
         erros += [f"não passou (pulado, reprovado ou com erro): {n} {c.res[n]}" for n in ruins]
+    import obimvisib  # noqa: F401  (test_s04_ponte nao importa obimvisib; carregar antes da auditoria final)
     return erros + modulos_do_pacote(raiz) + auditar_maps(raiz, EXIGIDAS_FIM)  # de novo no fim: agora a geometria ja rodou
 
 
