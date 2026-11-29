@@ -137,13 +137,84 @@ def _montar_svg(
         n_paths += 1
 
     proj_paths: list[str] = []
+    validos: list[np.ndarray] = []
     for poli in pols_proj:
-        d_proj = _poli_para_d(poli, xs, ys, ox=ox, oy=oy)
-        if d_proj:
-            proj_paths.append(f'<path d="{d_proj}"/>')
-            n_paths += 1
+        pts = np.asarray(poli, dtype=np.float64)
+        if pts.ndim == 2 and pts.shape[0] >= 2 and pts.shape[1] >= 2:
+            validos.append(pts[:, :2])
 
-    if xs and ys:
+    usou_lote = False
+    min_px = max_px = min_py = max_py = 0.0
+    if validos:
+        ox_f, oy_f = float(ox), float(oy)
+        grupos: dict[int, tuple[list[int], list[np.ndarray]]] = {}
+        for idx, pts in enumerate(validos):
+            k = pts.shape[0]
+            if k in grupos:
+                grupos[k][0].append(idx)
+                grupos[k][1].append(pts)
+            else:
+                grupos[k] = ([idx], [pts])
+
+        grupos_xy: list[tuple[int, list[int], np.ndarray]] = []
+        min_px = math.inf
+        max_px = -math.inf
+        min_py = math.inf
+        max_py = -math.inf
+        finito = True
+        with np.errstate(over="ignore", invalid="ignore"):
+            for k, (idxs, arrs) in grupos.items():
+                big = np.stack(arrs, axis=0)
+                xy = np.empty_like(big)
+                np.add(big[:, :, 0], ox_f, out=xy[:, :, 0])
+                np.add(big[:, :, 1], oy_f, out=xy[:, :, 1])
+                np.negative(xy[:, :, 1], out=xy[:, :, 1])
+                if not np.isfinite(xy).all():
+                    finito = False
+                    break
+                min_px = min(min_px, float(xy[:, :, 0].min()))
+                max_px = max(max_px, float(xy[:, :, 0].max()))
+                min_py = min(min_py, float(xy[:, :, 1].min()))
+                max_py = max(max_py, float(xy[:, :, 1].max()))
+                grupos_xy.append((k, idxs, xy))
+
+        if finito:
+            usou_lote = True
+            n_val = len(validos)
+            n_paths += n_val
+            um_grupo = len(grupos_xy) == 1
+            if not um_grupo:
+                proj_paths = [""] * n_val
+            for k, idxs, xy in grupos_xy:
+                pat_one = '<path d="M %.6f,%.6f' + ' L %.6f,%.6f' * (k - 1) + '"/>\n'
+                n_g = len(idxs)
+                for ini in range(0, n_g, 40_000):
+                    fim = min(n_g, ini + 40_000)
+                    bloco_s = (pat_one * (fim - ini)) % tuple(xy[ini:fim].reshape(-1).tolist())
+                    if "-0.000000" in bloco_s:
+                        bloco_s = bloco_s.replace("-0.000000", "0.000000")
+                    if um_grupo:
+                        proj_paths.append(bloco_s[:-1])
+                    else:
+                        for pos, line in zip(idxs[ini:fim], bloco_s[:-1].split("\n")):
+                            proj_paths[pos] = line
+        else:
+            for poli in pols_proj:
+                d_proj = _poli_para_d(poli, xs, ys, ox=ox, oy=oy)
+                if d_proj:
+                    proj_paths.append(f'<path d="{d_proj}"/>')
+                    n_paths += 1
+
+    if usou_lote:
+        if xs and ys:
+            min_x = min(min(xs), min_px)
+            max_x = max(max(xs), max_px)
+            min_y = min(min(ys), min_py)
+            max_y = max(max(ys), max_py)
+        else:
+            min_x, max_x, min_y, max_y = min_px, max_px, min_py, max_py
+        vb = f"{_fmt6(min_x)} {_fmt6(min_y)} {_fmt6(max_x - min_x)} {_fmt6(max_y - min_y)}"
+    elif xs and ys:
         min_x, max_x = min(xs), max(xs)
         min_y, max_y = min(ys), max(ys)
         vb = f"{_fmt6(min_x)} {_fmt6(min_y)} {_fmt6(max_x - min_x)} {_fmt6(max_y - min_y)}"
