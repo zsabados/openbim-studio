@@ -65,8 +65,10 @@ def test_drop_non_ifc_rejected(window):
     assert not enter.isAccepted()
 
 
-def test_selftest_mode(qapp, capsys):
+def test_selftest_mode(qapp, capsys, monkeypatch):
     from openbim_app.main import main
 
+    monkeypatch.setenv("OBIM_VISIB_NATIVO", "")
+    monkeypatch.delenv("OBIM_VISIB_NATIVO")
     assert main(["openbim", "--selftest"]) == 0
     assert "OK" in capsys.readouterr().out

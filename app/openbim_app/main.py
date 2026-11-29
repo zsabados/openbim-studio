@@ -1,11 +1,66 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Ponto de entrada do aplicativo."""
+import importlib
 import multiprocessing
+import os
 import sys
 
 from . import registro
 from .localidade import criar_aplicacao, numerico_ok
 from .main_window import MainWindow
+
+_ENV_VISIB_NATIVO = "OBIM_VISIB_NATIVO"
+
+
+def preparar_motor_visib() -> dict[str, object]:
+    """Define o motor de linhas padrao, valida o modulo nativo e aplica reserva explicita."""
+    valor_env = os.environ.setdefault(_ENV_VISIB_NATIVO, "1")
+    try:
+        pacote = importlib.import_module("obim_geometria.processo").__package__
+        visib_nativo = importlib.import_module(".visib_nativo", pacote)
+        info = dict(visib_nativo.info(com_motivo=True))
+    except ImportError as exc:
+        motivo_imp = str(exc).strip() or type(exc).__name__
+        info = {
+            "ligado": valor_env == "1",
+            "disponivel": False,
+            "versao": None,
+            "flags_fp": None,
+            "motivo": motivo_imp,
+        }
+
+    if valor_env != "1":
+        registro.log.info("motor de linhas: python (%s=%s)", _ENV_VISIB_NATIVO, valor_env)
+        return {**info, "motivo": None, "motor": "python", "reserva": False}
+
+    if info.get("disponivel"):
+        registro.log.info(
+            "motor de linhas: nativo, versao %s, flags %s",
+            info.get("versao"),
+            info.get("flags_fp"),
+        )
+        return {**info, "motivo": None, "motor": "nativo", "reserva": False}
+
+    motivo = str(info.get("motivo") or "modulo nativo indisponivel")
+    os.environ[_ENV_VISIB_NATIVO] = "0"
+    registro.log.warning(
+        "AVISO motor nativo indisponivel: %s; usando o motor Python (mais lento)",
+        motivo,
+    )
+    registro._avisar(
+        "Motor nativo indisponível",
+        "O desenho vai sair igual, só mais devagar. Reinstale o programa para recuperar a velocidade.",
+    )
+    return {**info, "motivo": motivo, "motor": "python", "reserva": True}
+
+
+def _linha_selftest_motor(estado: dict[str, object]) -> str:
+    if estado.get("motor") == "nativo":
+        return f"motor de linhas: nativo (versao {estado.get('versao')}, flags {estado.get('flags_fp')})"
+    if estado.get("reserva"):
+        motivo = str(estado.get("motivo") or "").replace("\r", " ").replace("\n", " ")
+        return f"motor de linhas: python (reserva: {motivo})"
+    return f"motor de linhas: python ({_ENV_VISIB_NATIVO}={os.environ.get(_ENV_VISIB_NATIVO, '')})"
 
 
 def main(argv=None) -> int:
@@ -17,6 +72,7 @@ def main(argv=None) -> int:
     registro.iniciar(dialogo=not selftest)
     app = criar_aplicacao(argv)
     registro.instalar_qt()
+    motor_visib = preparar_motor_visib()  # depois da QApplication: o aviso da reserva so abre dialogo com ela
     app.setApplicationName("OpenBIM Studio")
     if "--selftest-falha" in argv:  # só para o teste do instalador: prova que um erro na abertura fica no registro
         raise RuntimeError("falha provocada por --selftest-falha")
@@ -24,6 +80,7 @@ def main(argv=None) -> int:
     if selftest:
         ok = bool(window.windowTitle()) and numerico_ok()
         registro.log.info("selftest %s", "OK" if ok else "FALHA")
+        print(_linha_selftest_motor(motor_visib))
         print("OK" if ok else "FALHA")
         window.close()
         return 0 if ok else 1

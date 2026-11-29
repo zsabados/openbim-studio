@@ -11,6 +11,7 @@ import traceback
 
 import ifcopenshell
 from obim_geometria import caixas, desenho
+from obim_geometria.processo import anotar_telemetria_visib
 
 PROTOCOLO = 1
 SAIDA_MEMORIA = 86
@@ -288,6 +289,7 @@ def servir(tx, rx, *, construtor=None) -> None:
                             dados = desenho.processar(pedido, fase)
                         finally:
                             desenho._abrir_ifc = orig_abrir
+                        anotar_telemetria_visib(pedido, dados)
         except Exception as e:
             responder_erro(numero, type(e).__name__, str(e), traceback.format_exc())
             continue
