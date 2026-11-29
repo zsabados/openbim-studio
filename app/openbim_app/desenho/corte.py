@@ -13,6 +13,7 @@ import ifcopenshell.util.unit
 from openbim_app import vistas_ifc
 from openbim_app.desenho import auxiliar, selecao
 from openbim_app.desenho.cache import CacheCancelado, assinatura_arquivo, resolver_assinatura
+from openbim_app.desenho.planta import _guardar_no_cache, _registrar_telemetria
 from openbim_app.desenho.selecao import (
     Selecao,
     SelecaoInvalida,
@@ -174,7 +175,7 @@ def _gerar_corte_uma_vez(
             if caminho_ifc is None or (
                 sig_prep == list(assinatura_ifc) and assinatura_arquivo(caminho_ifc) == assinatura_ifc
             ):
-                cache.guardar(ch, r)
+                _guardar_no_cache(cache, ch, r)
     else:
         kw_prep = (
             {"caminho_ifc": caminho_ifc, "assinatura": assinatura_ifc}
@@ -184,6 +185,7 @@ def _gerar_corte_uma_vez(
         with auxiliar.preparar(ifc, ped_exec, **kw_prep) as p:
             r = auxiliar.executar(p, limite_s=limite_s, cancelar=cancelar, executor=executor, filho=filho)
 
+    _registrar_telemetria("corte", r)
     return Corte(
         svg=r["svg"],
         n_paths=r["n_paths"],

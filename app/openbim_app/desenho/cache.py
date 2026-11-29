@@ -18,6 +18,22 @@ import time
 from pathlib import Path
 
 VERSAO_MODULO = "1"
+VERSAO_VISIB_NATIVO = "1"
+
+
+def motor_visib_chave() -> str:
+    """Identificador do motor de visibilidade usado na chave do cache."""
+    if os.environ.get("OBIM_VISIB_NATIVO") == "1":
+        return f"nativo-{VERSAO_VISIB_NATIVO}"
+    return "python"
+
+
+def motor_visib_compativel(motor_resp: object) -> tuple[bool, str]:
+    """Confere se `visib_motor` da resposta e compativel com o motor da chave."""
+    motor_chave = "nativo" if motor_visib_chave().startswith("nativo") else "python"
+    if motor_resp is not None and motor_resp != motor_chave:
+        return False, motor_chave
+    return True, motor_chave
 
 _IDADE_PADRAO_S = 30 * 86400
 _INTERVALO_NOS = 1000
@@ -293,6 +309,7 @@ class CacheDesenho:
                     {
                         "modo": "arquivo",
                         "versao": VERSAO_MODULO,
+                        "visib_motor": motor_visib_chave(),
                         "arquivo": arq_chave,
                         "tamanho": tam,
                         "mtime_ns": mtime_ns,
@@ -306,6 +323,7 @@ class CacheDesenho:
         _atualizar(
             {
                 "versao": VERSAO_MODULO,
+                "visib_motor": motor_visib_chave(),
                 "pedido": limpo,
                 "contexto": _assinatura_contexto(ifc, pedido, ctrl),
             }

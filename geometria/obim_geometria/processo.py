@@ -8,6 +8,23 @@ import traceback
 PROTOCOLO = 1
 
 
+def anotar_telemetria_visib(pedido: dict, resp: dict) -> dict:
+    """Acrescenta `visib_motor` e `visib_threads` resolvidos no filho a respostas `ok=True`."""
+    if not isinstance(resp, dict) or resp.get("ok") is not True:
+        return resp
+    from obim_geometria import nucleos, visib_nativo, visibilidade
+
+    motor = "nativo" if visib_nativo.visib_nativo_ligado() else "python"
+    threads_ped = pedido.get("threads") if isinstance(pedido, dict) else None
+    if threads_ped is not None:
+        n_trab = int(nucleos.limitar_threads(threads_ped))
+    else:
+        n_trab = int(visibilidade._resolver_trabalhadores_auto(0, 0))
+    resp["visib_motor"] = motor
+    resp["visib_threads"] = max(1, n_trab)
+    return resp
+
+
 def entrada(tx, pedido_json):
     """Executado no processo filho (spawn)."""
     tx.send_bytes(json.dumps({"tipo": "pronto", "pid": os.getpid(), "protocolo": PROTOCOLO}).encode("utf-8"))
@@ -48,7 +65,13 @@ def entrada(tx, pedido_json):
             def fase(nome):
                 tx.send_bytes(json.dumps({"tipo": "fase", "fase": nome, "tempo": 0.0}).encode("utf-8"))
 
-            resp = (desenho.processar_lote if op == "desenho_lote" else desenho.processar)(pedido, fase)
+            if op == "desenho_lote":
+                resp = desenho.processar_lote(pedido, fase)
+                if isinstance(resp, dict) and resp.get("ok") is True:
+                    for ped_item, res_item in zip(pedido.get("pedidos") or (), resp.get("resultados") or ()):
+                        anotar_telemetria_visib(ped_item, res_item)
+            else:
+                resp = anotar_telemetria_visib(pedido, desenho.processar(pedido, fase))
         elif op == "peca_visivel":
             from obim_geometria import peca_visivel
 

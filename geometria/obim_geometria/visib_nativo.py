@@ -48,20 +48,30 @@ def visib_nativo_ligado() -> bool:
     return os.environ.get(ENV_LIGADO) == "1"
 
 
-def carregar() -> ModuleType | None:
-    """Importa `obimvisib` sob demanda, valida a versao ou retorna None."""
+def _carregar_com_motivo() -> tuple[ModuleType | None, str | None]:
+    """Importa `obimvisib`, valida a versao e retorna `(modulo, motivo_falha)`."""
     try:
         mod = importlib.import_module("obimvisib")
-    except (ImportError, OSError):
-        return None
+    except (ImportError, OSError) as exc:
+        msg = str(exc).strip()
+        return None, f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
     versao_fn = getattr(mod, "versao", None)
     if not callable(versao_fn):
-        return None
+        return None, "modulo obimvisib sem funcao versao()"
     try:
-        if versao_fn() != VERSAO_ESPERADA:
-            return None
-    except Exception:
-        return None
+        versao = versao_fn()
+    except Exception as exc:
+        msg = str(exc).strip()
+        det = f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+        return None, f"erro ao ler versao() de obimvisib: {det}"
+    if versao != VERSAO_ESPERADA:
+        return None, f"versao {versao!r} != esperada {VERSAO_ESPERADA!r}"
+    return mod, None
+
+
+def carregar() -> ModuleType | None:
+    """Importa `obimvisib` sob demanda, valida a versao ou retorna None."""
+    mod, _ = _carregar_com_motivo()
     return mod
 
 
@@ -76,15 +86,22 @@ def exigir(nome: str):
     return fn
 
 
-def info() -> dict[str, object]:
+def info(com_motivo: bool = False) -> dict[str, object]:
     """Retorna estado do seletor de ambiente e metadados do modulo nativo."""
     ligado = visib_nativo_ligado()
     mod = carregar()
     if mod is None:
-        return {"ligado": ligado, "disponivel": False, "versao": None, "flags_fp": None}
-    return {
+        res: dict[str, object] = {"ligado": ligado, "disponivel": False, "versao": None, "flags_fp": None}
+        if com_motivo:
+            _, motivo = _carregar_com_motivo()
+            res["motivo"] = motivo or "modulo obimvisib indisponivel"
+        return res
+    res = {
         "ligado": ligado,
         "disponivel": True,
         "versao": mod.versao(),
         "flags_fp": mod.flags_fp(),
     }
+    if com_motivo:
+        res["motivo"] = None
+    return res

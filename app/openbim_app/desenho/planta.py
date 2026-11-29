@@ -12,15 +12,42 @@ import ifcopenshell.util.element
 import ifcopenshell.util.placement
 import ifcopenshell.util.unit
 
-from openbim_app import vistas_ifc
+from openbim_app import registro, vistas_ifc
 from openbim_app.desenho import auxiliar, selecao
-from openbim_app.desenho.cache import CacheCancelado, assinatura_arquivo, resolver_assinatura
+from openbim_app.desenho.cache import (
+    CacheCancelado,
+    assinatura_arquivo,
+    motor_visib_compativel,
+    resolver_assinatura,
+)
 from openbim_app.desenho.selecao import Selecao, SelecaoInvalida
 
 if TYPE_CHECKING:
     from openbim_app.desenho.cache import CacheDesenho
 
 _SVG_VAZIO = '<svg xmlns="http://www.w3.org/2000/svg" version="1.1"></svg>'
+
+
+def _registrar_telemetria(tipo: str, r: dict) -> None:
+    """Registra localmente motor e threads resolvidos pelo filho na resposta."""
+    motor = r.get("visib_motor")
+    threads = r.get("visib_threads")
+    if motor is not None or threads is not None:
+        registro.log.info("%s: visib_motor=%s visib_threads=%s", tipo, motor, threads)
+
+
+def _guardar_no_cache(cache: "CacheDesenho", chave: str, r: dict) -> None:
+    """Grava no cache somente se `visib_motor` da resposta nao contrariar a chave."""
+    motor_resp = r.get("visib_motor")
+    ok_motor, motor_chave = motor_visib_compativel(motor_resp)
+    if not ok_motor:
+        registro.log.warning(
+            "não grava no cache: visib_motor=%r difere do motor da chave (%r)",
+            motor_resp,
+            motor_chave,
+        )
+        return
+    cache.guardar(chave, r)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -242,14 +269,15 @@ def gerar_planta(
                     ch_grafo = cache.chave(ifc, pedido, cancelar=cancelar)
                 except CacheCancelado as exc:
                     raise auxiliar.DesenhoCancelado("Operação cancelada no cálculo da chave do cache") from exc
-                cache.guardar(ch_grafo, r)
+                _guardar_no_cache(cache, ch_grafo, r)
             elif arq_cache is None or (
                 sig_prep == list(sig_chave) and assinatura_arquivo(arq_cache) == sig_chave
             ):
-                cache.guardar(ch, r)
+                _guardar_no_cache(cache, ch, r)
     else:
         r, _, divergente = _executar_com_retry()
 
+    _registrar_telemetria("planta", r)
     return Planta(
         svg=r["svg"],
         n_paths=r["n_paths"],
