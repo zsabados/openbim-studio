@@ -411,23 +411,31 @@ jobs:
             echo "::error title=obimvisib N1 falhou::$msg"
             exit 1
           fi
-      - name: Entregar o módulo obimcore e o pytest ao job instalador-windows (T17b; usa a ação de cache que já está fixada)
+      - name: Módulo obimvisib (F1-S01-N10b; compila para o pacote)
+        shell: bash -elo pipefail {0}
+        run: |
+          CLEAN=1 bash native/obim_visib/build.sh out/visib
+      - name: Entregar os módulos obimcore/obimvisib e o pytest ao job instalador-windows (T17b/N10b; usa a ação de cache que já está fixada)
         shell: bash -elo pipefail {0}
         run: |
           # O pytest é só Python puro: vai ao passo de teste do pacote, nunca para dentro dele. Cópia, para não depender do ambiente deste job.
           site="$(cygpath -u "$(python -c 'import _pytest, os; print(os.path.dirname(os.path.dirname(_pytest.__file__)))')")"
-          mkdir -p "$RUNNER_TEMP/pytest_site" "$RUNNER_TEMP/obimcore_pacote"
+          mkdir -p "$RUNNER_TEMP/pytest_site" "$RUNNER_TEMP/obimcore_pacote" "$RUNNER_TEMP/obimvisib_pacote"
           for n in pytest _pytest pluggy iniconfig pygments packaging colorama py.py; do [ -e "$site/$n" ] && cp -a "$site/$n" "$RUNNER_TEMP/pytest_site/"; done
-          # Só o __init__.py e o .pyd, como estão AGORA (o cache grava no fim do job, depois dos passos que vêm a seguir); exatamente um .pyd.
+          # Só o __init__.py e o .pyd de cada módulo, como estão AGORA (o cache grava no fim do job, depois dos passos que vêm a seguir); exatamente um .pyd cada.
           cp out/s04/obimcore/__init__.py out/s04/obimcore/_obimcore*.pyd "$RUNNER_TEMP/obimcore_pacote/"
           n=$(ls "$RUNNER_TEMP"/obimcore_pacote/_obimcore*.pyd | wc -l)
           [ "$n" = 1 ] || { echo "::error title=obimcore::esperava 1 _obimcore*.pyd e achei $n"; exit 1; }
-          ls -l "$RUNNER_TEMP/obimcore_pacote" "$RUNNER_TEMP/pytest_site"
-      - name: Guardar obimcore e pytest para o job instalador-windows (a gravação acontece no fim do job, se tudo passar)
+          cp out/visib/obimvisib/__init__.py out/visib/obimvisib/_obimvisib*.pyd "$RUNNER_TEMP/obimvisib_pacote/"
+          nv=$(ls "$RUNNER_TEMP"/obimvisib_pacote/_obimvisib*.pyd | wc -l)
+          [ "$nv" = 1 ] || { echo "::error title=obimvisib::esperava 1 _obimvisib*.pyd e achei $nv"; exit 1; }
+          ls -l "$RUNNER_TEMP/obimcore_pacote" "$RUNNER_TEMP/obimvisib_pacote" "$RUNNER_TEMP/pytest_site"
+      - name: Guardar obimcore, obimvisib e pytest para o job instalador-windows (a gravação acontece no fim do job, se tudo passar)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/obimcore_pacote
+            ${{ runner.temp }}/obimvisib_pacote
             ${{ runner.temp }}/pytest_site
           key: obimcore-win-${{ github.run_id }}
           lookup-only: true
@@ -704,17 +712,18 @@ jobs:
           r=true; motivo="evento $EVENTO"
           if [ "$EVENTO" = "pull_request" ]; then
             if git fetch --no-tags --depth=1 origin "$BASE" 2>/dev/null && lista=$(git diff --name-only FETCH_HEAD HEAD); then
-              if grep -qE '^(packaging/|geometria/|app/|native/obimcore/|tests/|environment[^/]*\.yml$|environment\.[^/]*\.lock$|pyproject[^/]*$|\.github/(workflows/ci\.yml|actions/)|scripts/(prune_packages|license_inventory|collect_package_licenses)\.py$|LICENSES/)' <<<"$lista"; then motivo="o PR mexe no empacotamento"; else r=false; motivo="o PR não mexe no empacotamento"; fi
+              if grep -qE '^(packaging/|geometria/|app/|native/obimcore/|native/obim_visib/|tests/|environment[^/]*\.yml$|environment\.[^/]*\.lock$|pyproject[^/]*$|\.github/(workflows/ci\.yml|actions/)|scripts/(prune_packages|license_inventory|collect_package_licenses)\.py$|LICENSES/)' <<<"$lista"; then motivo="o PR mexe no empacotamento"; else r=false; motivo="o PR não mexe no empacotamento"; fi
             else motivo="não consegui comparar com a base"; fi
           fi
           echo "instalador=$r" >> "$GITHUB_OUTPUT"
           echo "::notice title=instalador::instalador=$r ($motivo)"
-      - name: Módulo obimcore e pytest vindos do job windows-obimcore (T17b/T23b; falha se não vierem)
+      - name: Módulos obimcore/obimvisib e pytest vindos do job windows-obimcore (T17b/N10b/T23b; falha se não vierem)
         if: steps.detecta.outputs.instalador == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ runner.temp }}/obimcore_pacote
+            ${{ runner.temp }}/obimvisib_pacote
             ${{ runner.temp }}/pytest_site
           key: obimcore-win-${{ github.run_id }}
           fail-on-cache-miss: true
@@ -759,10 +768,10 @@ jobs:
           conda create -n nsis -c conda-forge --override-channels nsis=3.12=h4c425fd_1 -y -q
           export MAKENSIS="$(find "$(conda info --base)/envs/nsis" -name makensis.exe | head -n 1)"
           echo "makensis: $MAKENSIS"
-          OBIMCORE_DIR="$(cygpath -u "$RUNNER_TEMP")/obimcore_pacote" bash packaging/windows/build_installer.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/inst-out" 2>&1 | tail -n 45 | tee -a "$GITHUB_STEP_SUMMARY"
+          OBIMCORE_DIR="$(cygpath -u "$RUNNER_TEMP")/obimcore_pacote" OBIMVISIB_DIR="$(cygpath -u "$RUNNER_TEMP")/obimvisib_pacote" bash packaging/windows/build_installer.sh "$RUNNER_TEMP/rt" "$RUNNER_TEMP/inst-out" 2>&1 | tail -n 45 | tee -a "$GITHUB_STEP_SUMMARY"
           ls -l "$RUNNER_TEMP/inst-out/OpenBIM-Studio-Setup.exe" | tee -a "$GITHUB_STEP_SUMMARY"
           size=$(stat -c %s "$RUNNER_TEMP/inst-out/OpenBIM-Studio-Setup.exe")
-          echo "Instalador (T17b, com obimcore): $size bytes; o módulo soma $(cat "$RUNNER_TEMP"/obimcore_pacote/_obimcore*.pyd "$RUNNER_TEMP"/obimcore_pacote/__init__.py | wc -c) bytes sem compressão. Para comparar com o tamanho de antes (sem o módulo), ver o resumo da última execução no main." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Instalador (T17b/N10b, com obimcore e obimvisib): $size bytes; obimcore $(cat "$RUNNER_TEMP"/obimcore_pacote/* | wc -c) bytes, obimvisib $(cat "$RUNNER_TEMP"/obimvisib_pacote/* | wc -c) bytes, total $(cat "$RUNNER_TEMP"/obimcore_pacote/* "$RUNNER_TEMP"/obimvisib_pacote/* | wc -c) bytes sem compressão. Para comparar com o tamanho de antes (sem os módulos), ver o resumo da última execução no main." | tee -a "$GITHUB_STEP_SUMMARY"
           test "$size" -le 600000000 || { echo "::error::instalador acima de 600 MB (não cortar o tamanho em silêncio)"; exit 1; }
           cp "$RUNNER_TEMP/inst-out/OpenBIM-Studio-Setup.exe" "$RUNNER_TEMP/inst-out/licencas-coletadas.txt" out/
       - name: R1-j, o módulo dentro do instalador (T17b; instala em silêncio, roda o oráculo e desinstala; bloqueia o merge porque o job instalador-windows é obrigatório)
