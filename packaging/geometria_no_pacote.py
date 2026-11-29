@@ -53,6 +53,96 @@ def ifc_pequeno(pasta):
     return caminho, [[w.id(), w.GlobalId]]
 
 
+def ifc_planta(pasta):
+    import ifcopenshell
+    import ifcopenshell.guid
+    f = ifcopenshell.file(schema="IFC4")
+    pt = lambda *c: f.create_entity("IfcCartesianPoint", Coordinates=tuple(float(v) for v in c))  # noqa: E731
+    ax = f.create_entity("IfcAxis2Placement3D", Location=pt(0, 0, 0))
+    ctx = f.create_entity("IfcGeometricRepresentationContext", ContextType="Model", CoordinateSpaceDimension=3, Precision=1e-5, WorldCoordinateSystem=ax)
+    uni = f.create_entity("IfcSIUnit", UnitType="LENGTHUNIT", Name="METRE")
+    proj = f.create_entity("IfcProject", GlobalId=ifcopenshell.guid.new(), Name="P",
+                           UnitsInContext=f.create_entity("IfcUnitAssignment", Units=[uni]), RepresentationContexts=[ctx])
+    site, edif = f.create_entity("IfcSite", GlobalId=ifcopenshell.guid.new(), Name="S"), f.create_entity("IfcBuilding", GlobalId=ifcopenshell.guid.new(), Name="B")
+    pav = f.create_entity("IfcBuildingStorey", GlobalId=ifcopenshell.guid.new(), Name="Pav0", Elevation=0.0,
+                          ObjectPlacement=f.create_entity("IfcLocalPlacement", RelativePlacement=ax))
+    for pai, filhos in ((proj, [site]), (site, [edif]), (edif, [pav])):
+        f.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), RelatingObject=pai, RelatedObjects=filhos)
+
+    def _peca(nome, x, y, dx, dy, dz):
+        perfil = f.create_entity("IfcRectangleProfileDef", ProfileType="AREA", XDim=dx, YDim=dy, Position=f.create_entity(
+            "IfcAxis2Placement2D", Location=f.create_entity("IfcCartesianPoint", Coordinates=(dx / 2.0, dy / 2.0))))
+        sol = f.create_entity("IfcExtrudedAreaSolid", SweptArea=perfil, Position=ax, Depth=dz,
+                              ExtrudedDirection=f.create_entity("IfcDirection", DirectionRatios=(0.0, 0.0, 1.0)))
+        rep = f.create_entity("IfcShapeRepresentation", ContextOfItems=ctx, RepresentationIdentifier="Body", RepresentationType="SweptSolid", Items=[sol])
+        return f.create_entity("IfcBuildingElementProxy", GlobalId=ifcopenshell.guid.new(), Name=nome,
+                               Representation=f.create_entity("IfcProductDefinitionShape", Representations=[rep]),
+                               ObjectPlacement=f.create_entity("IfcLocalPlacement", RelativePlacement=f.create_entity("IfcAxis2Placement3D", Location=pt(x, y, 0))))
+
+    p1, p2 = _peca("B1", 0.0, 0.0, 2.0, 1.0, 0.8), _peca("B2", 0.5, 0.2, 1.0, 1.0, 0.5)
+    f.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), RelatingStructure=pav, RelatedElements=[p1, p2])
+    caminho = os.path.join(pasta, "planta.ifc")
+    f.write(caminho)
+    return caminho, [[p1.id(), p1.GlobalId], [p2.id(), p2.GlobalId]], pav.GlobalId
+
+
+def _rodar_filho(ctx, processo, pedido):
+    rx, tx = ctx.Pipe(duplex=False)
+    f = ctx.Process(target=processo.entrada, args=(tx, json.dumps(pedido)))
+    f.start()
+    tx.close()
+    resposta = None
+    while rx.poll(90):
+        try:
+            msg = json.loads(rx.recv_bytes().decode("utf-8"))
+        except (EOFError, OSError):  # pipe fechado ou quebrado (Windows)
+            break
+        if msg.get("tipo") == "resposta":
+            resposta = msg["dados"]
+            break
+    f.join(10)
+    if f.is_alive():
+        f.kill()
+    return resposta, f.exitcode
+
+
+def _provar_planta_motores(ctx, processo, pasta, erros, info):
+    arq, elems, pav_gid = ifc_planta(pasta)
+    pedido = {
+        "protocolo": 1, "op": "desenho", "arquivo": arq, "elementos": elems, "motor_visivel": True, "threads": 1,
+        "vista": {"tipo": "PLANTA", "altura_corte_m": 1.2, "origem_pav": [0.0, 0.0, 0.0], "escala": 1.0, "pavimento": pav_gid},
+    }
+    ant = os.environ.get("OBIM_VISIB_NATIVO")
+    respostas = {}
+    try:
+        for val, motor_esp in (("1", "nativo"), ("0", "python")):
+            os.environ["OBIM_VISIB_NATIVO"] = val
+            resp, code = _rodar_filho(ctx, processo, pedido)
+            if resp is None:
+                erros.append(f"o filho real (planta {motor_esp}) nao respondeu (codigo {code})")
+                return
+            if not resp.get("ok"):
+                erros.append(f"planta {motor_esp} devolveu erro: {resp.get('erro')}")
+                return
+            if resp.get("visib_motor") != motor_esp:
+                erros.append(f"visib_motor errado para {val}: {resp.get('visib_motor')!r}, esperado {motor_esp!r}")
+            if not resp.get("motor_pecas"):
+                erros.append(f"planta {motor_esp} nao usou motor_pecas (caiu para HLR?)")
+            respostas[motor_esp] = resp
+    finally:
+        if ant is None:
+            os.environ.pop("OBIM_VISIB_NATIVO", None)
+        else:
+            os.environ["OBIM_VISIB_NATIVO"] = ant
+    if "nativo" in respostas and "python" in respostas:
+        r_nat, r_py = respostas["nativo"], respostas["python"]
+        info["planta"] = {"nativo_n_paths": r_nat.get("n_paths"), "python_n_paths": r_py.get("n_paths")}
+        if r_nat.get("visib_motor") != "nativo" or r_py.get("visib_motor") != "python":
+            erros.append("motores da planta divergentes dos esperados")
+        if not r_nat.get("svg") or r_nat["svg"] != r_py["svg"]:
+            erros.append("SVG da planta nativo difere do python")
+
+
 def provar(raiz, pythonw):
     erros, info = [], {}
     geo = os.path.join(raiz, "app", "obim_geometria")
@@ -99,24 +189,9 @@ def provar(raiz, pythonw):
     from obim_geometria import processo
     with tempfile.TemporaryDirectory(prefix="obim-prova-") as pasta:
         arq, elems = ifc_pequeno(pasta)
-        rx, tx = ctx.Pipe(duplex=False)
-        f = ctx.Process(target=processo.entrada, args=(tx, json.dumps({"protocolo": 1, "op": "caixas", "arquivo": arq, "elementos": elems, "threads": 1})))
-        f.start()
-        tx.close()
-        resposta = None
-        while rx.poll(90):
-            try:
-                msg = json.loads(rx.recv_bytes().decode("utf-8"))
-            except (EOFError, OSError):  # pipe fechado ou quebrado (Windows)
-                break
-            if msg.get("tipo") == "resposta":
-                resposta = msg["dados"]
-                break
-        f.join(10)
-        if f.is_alive():
-            f.kill()
+        resposta, exitcode = _rodar_filho(ctx, processo, {"protocolo": 1, "op": "caixas", "arquivo": arq, "elementos": elems, "threads": 1})
         if resposta is None:
-            erros.append(f"o filho real nao respondeu (codigo de saida {f.exitcode})")
+            erros.append(f"o filho real nao respondeu (codigo de saida {exitcode})")
         elif not resposta.get("ok"):
             erros.append(f"o filho real devolveu erro: {resposta.get('erro')}")
         else:
@@ -127,6 +202,8 @@ def provar(raiz, pythonw):
                 erros.append(f"caixa errada: {cx}, esperada {esperado}")
             if resposta.get("falhas_geometria"):
                 erros.append(f"falhas_geometria nao vazia: {resposta['falhas_geometria']}")
+        if not erros and os.path.isdir(os.path.join(raiz, "app", "obimvisib")):
+            _provar_planta_motores(ctx, processo, pasta, erros, info)
     return erros, info
 
 

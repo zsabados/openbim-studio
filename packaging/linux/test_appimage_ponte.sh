@@ -31,16 +31,18 @@ fi
 R="$(readlink -f "$R")"
 PY="$R/env/bin/python"
 
-passo "modulo obimcore dentro do pacote (app/obimcore com __init__.py e o modulo compilado)"
+passo "modulos obimcore e obimvisib dentro do pacote (com __init__.py e o modulo compilado)"
 [ -f "$R/app/obimcore/__init__.py" ] || falha "faltou app/obimcore/__init__.py dentro do pacote"
 compgen -G "$R/app/obimcore/_obimcore*.so" >/dev/null || falha "faltou o modulo compilado app/obimcore/_obimcore*.so dentro do pacote"
+[ -f "$R/app/obimvisib/__init__.py" ] || falha "faltou app/obimvisib/__init__.py dentro do pacote"
+compgen -G "$R/app/obimvisib/_obimvisib*.so" >/dev/null || falha "faltou o modulo compilado app/obimvisib/_obimvisib*.so dentro do pacote"
 [ -x "$PY" ] || falha "faltou o Python do pacote ($PY)"
 ach="$(compgen -G "$R/env/lib/python3*/site-packages/_pytest"; compgen -G "$R/env/lib/python3*/site-packages/pytest")"
 [ -z "$ach" ] || falha "o pytest nao pode ir dentro do pacote (so entra neste passo de teste): $ach"
 
-passo "RPATH/RUNPATH do modulo: so relativo ao proprio arquivo (\$ORIGIN) e apontando para dentro do pacote"
+passo "RPATH/RUNPATH dos modulos: so relativo ao proprio arquivo (\$ORIGIN) e apontando para dentro do pacote"
 command -v readelf >/dev/null || falha "sem readelf (binutils) nesta maquina: nao da para conferir o RPATH do modulo"
-for so in "$R"/app/obimcore/*.so; do
+for so in "$R"/app/obimcore/*.so "$R"/app/obimvisib/*.so; do
   while IFS= read -r entrada; do
     [ -n "$entrada" ] || continue
     case "$entrada" in
