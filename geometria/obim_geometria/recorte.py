@@ -151,6 +151,103 @@ def _eh_lista_plana(aneis_list: list) -> bool:
 
 _BLOCO_SEG = 2048
 _MAX_ELEMS_BLOCO = 262_144
+_GRADE_GROSSA = 64
+
+
+def _sobrepoe_exato_indices(
+    sobrepoe_poli: np.ndarray,
+    indices: np.ndarray | None,
+    gmin_x: np.ndarray,
+    gmin_y: np.ndarray,
+    gmax_x: np.ndarray,
+    gmax_y: np.ndarray,
+    pmin_x: np.ndarray,
+    pmin_y: np.ndarray,
+    pmax_x: np.ndarray,
+    pmax_y: np.ndarray,
+) -> None:
+    """Executa o teste exato por broadcast em blocos sobre todo o array ou um subconjunto de indices."""
+    n_alvo = len(pmin_x) if indices is None else len(indices)
+    step_p = max(1, _MAX_ELEMS_BLOCO // max(1, len(gmin_x)))
+    for ini in range(0, n_alvo, step_p):
+        fim = min(n_alvo, ini + step_p)
+        sel = slice(ini, fim) if indices is None else indices[ini:fim]
+        sobrepoe_poli[sel] = np.any(
+            (gmin_x[None, :] <= pmax_x[sel, None])
+            & (gmax_x[None, :] >= pmin_x[sel, None])
+            & (gmin_y[None, :] <= pmax_y[sel, None])
+            & (gmax_y[None, :] >= pmin_y[sel, None]),
+            axis=1,
+        )
+
+
+def _calcular_sobrepoe_poli(
+    gmin_x: np.ndarray,
+    gmin_y: np.ndarray,
+    gmax_x: np.ndarray,
+    gmax_y: np.ndarray,
+    pmin_x: np.ndarray,
+    pmin_y: np.ndarray,
+    pmax_x: np.ndarray,
+    pmax_y: np.ndarray,
+) -> np.ndarray:
+    """Retorna mascara booleana exata de polilinhas que sobrepoem algum grupo usando grade 64x64."""
+    n_pols = len(pmin_x)
+    sobrepoe_poli = np.zeros(n_pols, dtype=bool)
+    ux0 = float(gmin_x.min())
+    uy0 = float(gmin_y.min())
+    ux1 = float(gmax_x.max())
+    uy1 = float(gmax_y.max())
+    uw = ux1 - ux0
+    uh = uy1 - uy0
+    inv_dx = _GRADE_GROSSA / uw if math.isfinite(uw) and uw > 0.0 else 0.0
+    inv_dy = _GRADE_GROSSA / uh if math.isfinite(uh) and uh > 0.0 else 0.0
+
+    if (
+        len(gmin_x) <= 8
+        or not (
+            math.isfinite(ux0) and math.isfinite(uy0)
+            and math.isfinite(ux1) and math.isfinite(uy1)
+            and math.isfinite(inv_dx) and math.isfinite(inv_dy)
+            and inv_dx > 0.0 and inv_dy > 0.0
+        )
+    ):
+        _sobrepoe_exato_indices(sobrepoe_poli, None, gmin_x, gmin_y, gmax_x, gmax_y, pmin_x, pmin_y, pmax_x, pmax_y)
+        return sobrepoe_poli
+
+    g_lim = _GRADE_GROSSA - 1
+    gx0 = np.clip(np.floor((gmin_x - ux0) * inv_dx).astype(np.intp) - 1, 0, g_lim)
+    gx1 = np.clip(np.floor((gmax_x - ux0) * inv_dx).astype(np.intp) + 1, 0, g_lim)
+    gy0 = np.clip(np.floor((gmin_y - uy0) * inv_dy).astype(np.intp) - 1, 0, g_lim)
+    gy1 = np.clip(np.floor((gmax_y - uy0) * inv_dy).astype(np.intp) + 1, 0, g_lim)
+
+    diff = np.zeros((_GRADE_GROSSA + 1, _GRADE_GROSSA + 1), dtype=np.int32)
+    np.add.at(diff, (gx0, gy0), 1)
+    np.add.at(diff, (gx1 + 1, gy0), -1)
+    np.add.at(diff, (gx0, gy1 + 1), -1)
+    np.add.at(diff, (gx1 + 1, gy1 + 1), 1)
+    counts = diff[:-1, :-1].cumsum(axis=0).cumsum(axis=1)
+
+    psum = np.zeros((_GRADE_GROSSA + 1, _GRADE_GROSSA + 1), dtype=np.int32)
+    psum[1:, 1:] = (counts > 0).astype(np.int32)
+    np.cumsum(psum, axis=0, out=psum)
+    np.cumsum(psum, axis=1, out=psum)
+
+    dentro_u = (pmax_x >= ux0) & (pmin_x <= ux1) & (pmax_y >= uy0) & (pmin_y <= uy1)
+    idx_u = np.flatnonzero(dentro_u)
+    if len(idx_u) == 0:
+        return sobrepoe_poli
+
+    px0 = np.clip(np.floor((np.clip(pmin_x[idx_u], ux0, ux1) - ux0) * inv_dx).astype(np.intp) - 1, 0, g_lim)
+    px1 = np.clip(np.floor((np.clip(pmax_x[idx_u], ux0, ux1) - ux0) * inv_dx).astype(np.intp) + 1, 0, g_lim)
+    py0 = np.clip(np.floor((np.clip(pmin_y[idx_u], uy0, uy1) - uy0) * inv_dy).astype(np.intp) - 1, 0, g_lim)
+    py1 = np.clip(np.floor((np.clip(pmax_y[idx_u], uy0, uy1) - uy0) * inv_dy).astype(np.intp) + 1, 0, g_lim)
+
+    soma = psum[px1 + 1, py1 + 1] - psum[px0, py1 + 1] - psum[px1 + 1, py0] + psum[px0, py0]
+    idx_cand = idx_u[soma > 0]
+    if len(idx_cand) > 0:
+        _sobrepoe_exato_indices(sobrepoe_poli, idx_cand, gmin_x, gmin_y, gmax_x, gmax_y, pmin_x, pmin_y, pmax_x, pmax_y)
+    return sobrepoe_poli
 
 
 def _cortes_bloco(
@@ -419,17 +516,7 @@ def recortar_fora_dos_aneis(polilinhas, aneis, encolher: float = 5e-4):
 
     g_bboxes = np.asarray([g.bbox for g in grupos], dtype=float)
     gmin_x, gmin_y, gmax_x, gmax_y = g_bboxes[:, 0], g_bboxes[:, 1], g_bboxes[:, 2], g_bboxes[:, 3]
-    sobrepoe_poli = np.zeros(n_pols, dtype=bool)
-    step_p = max(1, _MAX_ELEMS_BLOCO // max(1, len(grupos)))
-    for ini in range(0, n_pols, step_p):
-        fim = min(n_pols, ini + step_p)
-        sobrepoe_poli[ini:fim] = np.any(
-            (gmin_x[None, :] <= pmax_x[ini:fim, None])
-            & (gmax_x[None, :] >= pmin_x[ini:fim, None])
-            & (gmin_y[None, :] <= pmax_y[ini:fim, None])
-            & (gmax_y[None, :] >= pmin_y[ini:fim, None]),
-            axis=1,
-        )
+    sobrepoe_poli = _calcular_sobrepoe_poli(gmin_x, gmin_y, gmax_x, gmax_y, pmin_x, pmin_y, pmax_x, pmax_y)
 
     seg_mask = np.repeat(sobrepoe_poli, lens)[:-1]
     if n_pols > 1:
