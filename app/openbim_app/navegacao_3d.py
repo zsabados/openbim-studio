@@ -171,7 +171,7 @@ class ControladorNavegacao3D(QObject):
         self._arrastou = False
         self._clicavel = False
         if tipo == QEvent.MouseButtonDblClick:
-            self._duplo_clique(x, y)
+            self._duplo_clique(x, y, botao)
             return True
         if self._voo and botao == Qt.LeftButton:
             self._ignorar_soltar = True
@@ -186,13 +186,14 @@ class ControladorNavegacao3D(QObject):
         self._atualizar_cursor()
         return True
 
-    def _duplo_clique(self, x: float, y: float) -> None:
+    def _duplo_clique(self, x: float, y: float, botao) -> None:
         self._ignorar_soltar = True
         self._botao = None
-        if self._alvo.selecionar_em(x, y):
+        if botao == Qt.MiddleButton:
+            if not self._voo:
+                self._alvo.enquadrar_tudo()
+        elif self._alvo.selecionar_em(x, y):
             self._alvo.enquadrar_selecao()
-        else:
-            self._alvo.enquadrar_tudo()
         self._atualizar_cursor()
 
     def _mover(self, ev: QEvent, larg_px: float, alt_px: float) -> bool:
