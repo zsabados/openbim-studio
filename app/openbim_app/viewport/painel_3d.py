@@ -2,14 +2,19 @@
 """Painel da viewport 3D: motor `obimcore.Cena` com tela gráfica, ou reserva `CuboViewport` (Qt RHI)."""
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import sys
+import time
 
-from PySide6.QtCore import QObject, QTimer, Signal
+import numpy as np
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QVBoxLayout, QWidget
+from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
 from openbim_app import registro
+from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
+                                   interpolar_camera)
 
 from .viewport_qrhi.adaptador import AdaptadorCarga
 from .viewport_qrhi.cubo_rhi import CuboViewport
@@ -45,9 +50,16 @@ class PainelViewport3D(QWidget):
     carga_progresso = Signal(int, int)
     carga_terminou = Signal(object)
     carga_erro = Signal(str)
+    aviso_estado = Signal(str, int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.mostrar_dialogos = True
+        self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
+        self._guid_sel = None
+        self._dialogo = None
+        self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
+        self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
         self.setMinimumSize(32, 32)  # sem isso o QRhiWidget dá minimumSizeHint 0x0
         self._aberto = True
         self._resumo = ""
@@ -76,6 +88,9 @@ class PainelViewport3D(QWidget):
         if self._cena is None:
             self._cubo = CuboViewport(self, girar=False)
             layout.addWidget(self._cubo)
+        self._timer_cam = QTimer(self)
+        self._timer_cam.setInterval(16)
+        self._timer_cam.timeout.connect(self._passo_transicao)
         self._alvo = _Alvo(self)
         if self._cubo is not None:
             self._cubo.contexto_perdido.connect(self._contexto_perdido)
@@ -105,12 +120,123 @@ class PainelViewport3D(QWidget):
 
     def adicionar_lote(self, lote) -> None:
         self._motor().adicionar_lote(lote)
+        for o in lote.objetos:
+            self._caixas[bytes(o["guid"]).rstrip(b"\0").decode("ascii")] = (
+                np.array(o["caixa_min"], float), np.array(o["caixa_max"], float))
 
     def limpar(self) -> None:
         self._motor().limpar()
+        self._caixas.clear()
+        self._guid_sel = None
 
     def enquadrar(self) -> None:
-        self._motor().enquadrar()
+        self.enquadrar_tudo(duracao_ms=0)  # nunca Cena.enquadrar(): ignoraria os elementos distantes
+
+    # --- câmera (espaço local do lote) ---
+    def estado_camera(self) -> EstadoCamera:
+        return dataclasses.replace(self._cam, proporcao=self.width() / max(self.height(), 1))
+
+    def aplicar_camera(self, cam) -> None:
+        self._timer_cam.stop()
+        self._transicao = None
+        self._cam = cam = dataclasses.replace(cam, alvo=tuple(float(v) for v in cam.alvo))
+        if self._cena is not None:
+            self._cena.definir_camera(cam.alvo, cam.distancia, cam.azimute, cam.elevacao)
+        else:
+            c = self._cubo.camera
+            c.alvo, c.distancia, c.azimute, c.elevacao = np.array(cam.alvo), cam.distancia, cam.azimute, cam.elevacao
+            self._cubo.update()
+
+    def transicionar_camera(self, destino, duracao_ms: int = 150) -> None:
+        if duracao_ms <= 0:
+            return self.aplicar_camera(destino)
+        origem = self._cam
+        destino = dataclasses.replace(destino, fov=origem.fov, proporcao=origem.proporcao)
+        self.aplicar_camera(origem)  # cancela a transição em curso
+        self._transicao = (origem, destino, time.perf_counter(), duracao_ms / 1000.0)
+        self._timer_cam.start()
+
+    def _passo_transicao(self) -> None:
+        if self._transicao is None:
+            return self._timer_cam.stop()
+        origem, destino, t0, dur = self._transicao
+        t = (time.perf_counter() - t0) / dur
+        if t >= 1.0:
+            return self.aplicar_camera(destino)  # para o timer
+        self._cam = interpolar_camera(origem, destino, t)
+        if self._cena is not None:
+            self._cena.definir_camera(self._cam.alvo, self._cam.distancia, self._cam.azimute, self._cam.elevacao)
+        else:
+            c = self._cubo.camera
+            c.alvo, c.distancia, c.azimute, c.elevacao = (np.array(self._cam.alvo), self._cam.distancia,
+                                                         self._cam.azimute, self._cam.elevacao)
+            self._cubo.update()
+
+    # --- seleção e pivô ---
+    def selecionar_em(self, x: float, y: float):
+        if self._cena is not None:
+            try:
+                r = self._cena.selecionar(x, y)
+            except ValueError:  # fora da área ou antes do 1º quadro
+                r = None
+        else:
+            r = self._cubo.pick_objeto(x, y)  # pick por caixas com deslocamento zerado
+            r = None if r is None else r[1]
+        self._guid_sel = r
+        return r
+
+    def limpar_selecao(self) -> None:
+        self._guid_sel = None
+
+    def guid_selecionado(self):
+        return self._guid_sel
+
+    def _caixa_total(self):
+        if not self._caixas:
+            return None
+        v = list(self._caixas.values())
+        return np.min([a for a, _ in v], axis=0), np.max([b for _, b in v], axis=0)
+
+    def pivo_atual(self) -> np.ndarray:
+        c = self._caixas.get(self._guid_sel) or self._caixa_total()
+        return np.zeros(3) if c is None else (c[0] + c[1]) / 2.0
+
+    # --- enquadrar ---
+    def _enquadrar_caixa(self, caixa, duracao_ms: int) -> None:
+        self.transicionar_camera(enquadrar_caixa(self.estado_camera(), *caixa), duracao_ms)
+
+    def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150) -> None:
+        if not self._caixas:
+            return
+        v = list(self._caixas.values())
+        an = analisar_elementos_distantes(np.array([a for a, _ in v]), np.array([b for _, b in v]))
+        if not an.tem_distantes:
+            return self._enquadrar_caixa(an.caixa_total, duracao_ms)
+        if decidir_distantes is not None:
+            return self._enquadrar_caixa(an.caixa_nucleo if decidir_distantes() else an.caixa_total, duracao_ms)
+        if not (self.mostrar_dialogos and getattr(self.window(), "show_error_dialogs", True)):
+            self.aviso_estado.emit(self.tr("Elementos distantes ficaram fora do enquadramento."), 4000)
+            return self._enquadrar_caixa(an.caixa_nucleo, duracao_ms)
+        if self._dialogo is not None and self._dialogo.isVisible():
+            return
+        box = QMessageBox(self.window())
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("Há elementos distantes. Enquadrar sem eles?")
+        sim = box.addButton("Sim", QMessageBox.ButtonRole.YesRole)
+        nao = box.addButton("Não", QMessageBox.ButtonRole.NoRole)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        sim.clicked.connect(lambda: self._enquadrar_caixa(an.caixa_nucleo, duracao_ms))
+        nao.clicked.connect(lambda: self._enquadrar_caixa(an.caixa_total, duracao_ms))
+        self._dialogo = box
+        box.open()  # nunca exec(): bloquearia o laço de eventos
+
+    def enquadrar_selecao(self, *, duracao_ms: int = 150) -> bool:
+        c = self._caixas.get(self._guid_sel)
+        if c is None:
+            self.aviso_estado.emit(self.tr("Nenhum elemento selecionado."), 4000)
+            return False
+        self._enquadrar_caixa(c, duracao_ms)
+        return True
 
     def estatisticas(self) -> dict:
         s = dict(self._motor().estatisticas())
@@ -121,6 +247,7 @@ class PainelViewport3D(QWidget):
         if not self._aberto:
             return
         self._aberto = False
+        self._timer_cam.stop()
         app = QGuiApplication.instance()
         if app is not None:
             try:
