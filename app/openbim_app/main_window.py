@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QEvent, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
 from openbim_app import registro
+from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.gravacao_atomica import FalhaGravacao
@@ -63,6 +64,40 @@ class MainWindow(QMainWindow):
         v.velocidade_voo_mudou.connect(self._sincronizar_janela_cfg)
         self._janela_cfg = None
         v.cubo_vistas.vista_inicial_mudou.connect(self._salvar_vista)
+        self.despachante_atalhos = DespachanteAtalhos(p.atalhos, self)
+        self.despachante_atalhos.eco_mudou.connect(self.barra_estado.definir_eco)
+        self.despachante_atalhos.comando_acionado.connect(self._acionar_comando)
+        self._filtro_atalhos = QApplication.instance()
+        if self._filtro_atalhos is not None:
+            self._filtro_atalhos.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        # Filtro no QApplication: as teclas da superficie do viewport nao passam pela janela.
+        if ev.type() != QEvent.KeyPress or ev.isAutoRepeat():
+            return False
+        if not (obj in self.viewport_3d._superficies or (isinstance(obj, QWidget) and obj.window() is self)):
+            return False
+        foco = QApplication.focusWidget()
+        return self.despachante_atalhos.alimentar_tecla(
+            ev.key(), ev.text(), ev.modifiers(),
+            foco_editavel=isinstance(foco, (QLineEdit, QAbstractSpinBox)),
+            bloqueado=self.viewport_3d.navegacao.em_voo())
+
+    def _acionar_comando(self, comando):
+        if comando == "enquadrar_tudo":
+            self.viewport_3d.enquadrar_tudo()
+        elif comando == "enquadrar_selecao":
+            self.viewport_3d.enquadrar_selecao()
+        elif comando == "voar":
+            self.viewport_3d.navegacao.iniciar_voo_teclado()
+
+    def _cfg_destruida(self):
+        self._janela_cfg = None
+
+    def _atalhos_alterados(self, mapa):
+        self.preferencias.atalhos = dict(mapa)
+        self.despachante_atalhos.definir_mapa(mapa)
+        self._salvar()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -84,6 +119,8 @@ class MainWindow(QMainWindow):
             d = self._janela_cfg = JanelaConfiguracoes(self.preferencias, self)
             d.modo_mouse_escolhido.connect(self._modo_escolhido)
             d.velocidade_voo_escolhida.connect(self.viewport_3d.navegacao.definir_velocidade_voo)
+            d.atalhos_alterados.connect(self._atalhos_alterados)
+            d.destroyed.connect(self._cfg_destruida)
         d.sincronizar_preferencias(self.preferencias)
         d.selecionar_secao(secao)
         d.show()
@@ -234,6 +271,9 @@ class MainWindow(QMainWindow):
             self._error_box = box
 
     def closeEvent(self, event):
+        if self._filtro_atalhos is not None:
+            self._filtro_atalhos.removeEventFilter(self)
+            self._filtro_atalhos = None
         if self._dialogo_mouse is not None:
             self._dialogo_mouse.close()
         if self._janela_cfg is not None:
