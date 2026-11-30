@@ -8,7 +8,10 @@ from PySide6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 from openbim_app import registro
 from openbim_app.barra_estado import BarraEstadoStudio
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
+from openbim_app.gravacao_atomica import FalhaGravacao
+from openbim_app.caminhos import ErroCaminho
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
+from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_preferencias, salvar_preferencias
 from openbim_app.viewport.painel_3d import PainelViewport3D
 
 
@@ -47,6 +50,43 @@ class MainWindow(QMainWindow):
 
         self._build_menus()
         self.statusBar().showMessage(self.tr("Pronto"))
+
+        # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
+        self.preferencias = carregar_preferencias()
+        self._dialogo_mouse = None
+        p = self.preferencias
+        v.navegacao.definir_modo(p.modo_mouse or "A")
+        v.navegacao.definir_velocidade_voo(p.velocidade_voo)
+        v.cubo_vistas.definir_vista_inicial(*p.vista_inicial)
+        v.velocidade_voo_mudou.connect(self._salvar_velocidade)
+        v.cubo_vistas.vista_inicial_mudou.connect(self._salvar_vista)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._dialogo_mouse is None and self.preferencias.modo_mouse is None and self.show_error_dialogs:
+            d = self._dialogo_mouse = DialogoEscolhaMouseInicial(self)
+            d.modo_escolhido.connect(self._modo_escolhido)
+            d.open()
+
+    def _modo_escolhido(self, modo):
+        self.viewport_3d.navegacao.definir_modo(modo)
+        self.preferencias.modo_mouse = modo
+        self._salvar()
+
+    def _salvar_velocidade(self, v):
+        self.preferencias.velocidade_voo = float(v)
+        self._salvar()
+
+    def _salvar_vista(self, az, el):
+        self.preferencias.vista_inicial = (float(az), float(el))
+        self._salvar()
+
+    def _salvar(self):
+        try:
+            salvar_preferencias(self.preferencias)
+        except (FalhaGravacao, ErroCaminho) as e:
+            registro.log.warning("Nao foi possivel salvar as preferencias: %s", e)
+            self.viewport_3d.aviso_estado.emit(self.tr("Não foi possível salvar as preferências; valem só nesta sessão."), 4000)
 
     def _voo_mudou(self, ativo):
         nav = self.viewport_3d.navegacao
@@ -166,6 +206,8 @@ class MainWindow(QMainWindow):
             self._error_box = box
 
     def closeEvent(self, event):
+        if self._dialogo_mouse is not None:
+            self._dialogo_mouse.close()
         self._timer_fps.stop()
         self.viewport_3d.fechar()
         super().closeEvent(event)
