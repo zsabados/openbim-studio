@@ -2,6 +2,7 @@
 """Painel da viewport 3D: motor `obimcore.Cena` com tela gráfica, ou reserva `CuboViewport` (Qt RHI)."""
 from __future__ import annotations
 
+import collections
 import dataclasses
 import importlib
 import sys
@@ -128,6 +129,18 @@ class PainelViewport3D(QWidget):
         self._adaptador.terminou.connect(self.carga_terminou)
         self._adaptador.erro.connect(self.carga_erro)
         self._criar_cubo_vistas()
+        self._marcas = collections.deque(maxlen=256)  # quadros do qrhi (ms); o obimcore tem relogio proprio
+        if self._cubo is not None:
+            self._cubo.frameSubmitted.connect(self._marcar_quadro)
+
+    def _marcar_quadro(self) -> None:
+        self._marcas.append(time.perf_counter() * 1000.0)
+
+    def amostras_relogio_ms(self):
+        """(marcas dos quadros, agora) na mesma epoca: steady_clock do motor no obimcore, perf_counter no qrhi."""
+        if self._cena is not None:
+            return [t for t, _ in self._cena.relogio()], _carregar_obimcore().agora()
+        return list(self._marcas), time.perf_counter() * 1000.0
 
     # --- cubo de vistas sobreposto ---
     _MARGEM_CUBO = 8
