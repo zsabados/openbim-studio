@@ -1,41 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Foto do arquivo IFC: tamanho, data de modificação e soma de verificação. O carregador tira a foto antes da carga
-e entrega a cada processo filho; se o arquivo mudar no meio (OneDrive sincronizando, outro programa gravando), a carga para com
-uma mensagem clara em vez de misturar duas versões do mesmo arquivo. Python puro, sem Qt e sem ifcopenshell."""
-from __future__ import annotations
+"""Atalho de desenvolvimento para `openbim_app.viewport.viewport_qrhi.foto_arquivo`.
 
-import hashlib
-import os
+Troca `sys.modules[__name__]` pelo modulo real (o mesmo objeto) para nao duplicar o modulo.
+Poe `app/` e `geometria/` no caminho so quando faltam, uma vez cada."""
+import importlib
+import sys
+from pathlib import Path
 
+_RAIZ = Path(__file__).resolve().parents[2]
+for _p in (str(_RAIZ / "app"), str(_RAIZ / "geometria")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-def tirar(caminho, com_soma=True):
-    """{"tamanho", "data_ns", "soma"} do arquivo, ou None se não der para ler (quem abre depois dá o erro de verdade).
-    A soma (BLAKE2b de 16 bytes) lê o arquivo inteiro: só pedir quando vale o custo."""
-    try:
-        st = os.stat(caminho)
-        soma = None
-        if com_soma:
-            h = hashlib.blake2b(digest_size=16)
-            with open(caminho, "rb") as a:
-                for bloco in iter(lambda: a.read(1 << 20), b""):
-                    h.update(bloco)
-            soma = h.hexdigest()
-        return {"tamanho": st.st_size, "data_ns": st.st_mtime_ns, "soma": soma}
-    except OSError:
-        return None
-
-
-def mudou(caminho, foto, com_soma=False):
-    """Texto explicando o que mudou desde a foto, ou None se está igual (ou se não há foto). Sem soma é barato (só `stat`)."""
-    if not foto:
-        return None
-    agora = tirar(caminho, com_soma=com_soma and foto.get("soma") is not None)
-    if agora is None:
-        return "o arquivo não pôde ser lido de novo durante a carga (sumiu, foi movido ou ficou bloqueado)"
-    if agora["tamanho"] != foto["tamanho"]:
-        return f"o arquivo mudou durante a carga (tamanho {foto['tamanho']} -> {agora['tamanho']} bytes)"
-    if agora["data_ns"] != foto["data_ns"]:
-        return "o arquivo mudou durante a carga (a data de modificação mudou)"
-    if com_soma and foto.get("soma") is not None and agora["soma"] != foto["soma"]:
-        return "o arquivo mudou durante a carga (o conteúdo mudou)"
-    return None
+if __name__ == "__main__":
+    import runpy
+    runpy.run_module("openbim_app.viewport.viewport_qrhi.foto_arquivo", run_name="__main__", alter_sys=True)
+else:
+    sys.modules[__name__] = importlib.import_module("openbim_app.viewport.viewport_qrhi.foto_arquivo")

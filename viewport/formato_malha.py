@@ -1,34 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Formato da geometria que Python e C++ trocam. Fonte única: o lado C++ (`obimcore/nucleo/cena.h` e `cena.cpp`)
-repete estes números, e `tests/test_formato_malha.py` confere que os dois lados batem. Python puro, sem Qt e sem ifcopenshell.
+"""Atalho de desenvolvimento para `openbim_app.viewport.formato_malha`.
 
-Se mudar um número aqui, mude o C++ junto (o teste falha enquanto os dois divergirem)."""
-from __future__ import annotations
+Troca `sys.modules[__name__]` pelo modulo real para nao duplicar o formato (DTYPE_VERTICE, LoteMalha).
+Poe `app/` e `geometria/` no caminho so quando faltam, uma vez cada."""
+import importlib
+import sys
+from pathlib import Path
 
-from dataclasses import dataclass
+_RAIZ = Path(__file__).resolve().parents[1]
+for _p in (str(_RAIZ / "app"), str(_RAIZ / "geometria")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
-import numpy as np
-
-# Vértice: posição (3 x float32), normal (3 x float32), cor (4 x uint8) = 28 bytes, sem alinhamento extra.
-DTYPE_VERTICE = np.dtype([("pos", "<f4", (3,)), ("normal", "<f4", (3,)), ("cor", "u1", (4,))])
-# Linha da tabela de objetos: uma por peça do IFC.
-DTYPE_OBJETO = np.dtype([
-    ("id_step", "<i4"), ("guid", "S22"),
-    ("primeiro_indice", "<u4"), ("n_indices", "<u4"), ("primeiro_vertice", "<u4"), ("n_vertices", "<u4"),
-    ("caixa_min", "<f4", (3,)), ("caixa_max", "<f4", (3,)),
-])
-BYTES_VERTICE = DTYPE_VERTICE.itemsize  # 28
-BYTES_OBJETO = DTYPE_OBJETO.itemsize  # 66
-
-
-@dataclass(frozen=True)
-class LoteMalha:
-    """Um lote de malhas pronto para a tela: só numpy, sem Qt. `vertices` é DTYPE_VERTICE, `indices` uint32 (triângulos),
-    `objetos` é DTYPE_OBJETO, `deslocamento` são 3 doubles (coordenadas do arquivo menos o centro da cena)."""
-    indice_lote: int
-    vertices: np.ndarray
-    indices: np.ndarray
-    objetos: np.ndarray
-    deslocamento: np.ndarray
-    produtos_feitos: int
-    produtos_total: int
+if __name__ == "__main__":
+    import runpy
+    runpy.run_module("openbim_app.viewport.formato_malha", run_name="__main__", alter_sys=True)
+else:
+    sys.modules[__name__] = importlib.import_module("openbim_app.viewport.formato_malha")

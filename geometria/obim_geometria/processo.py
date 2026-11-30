@@ -8,6 +8,34 @@ import traceback
 PROTOCOLO = 1
 
 
+def entrada_malhas(tx, params):
+    """Ponto de entrada do filho de malhas (spawn): delega para `processo_malhas.entrada`.
+
+    O import e lazy para o processo pai nao carregar nada pesado antes do spawn."""
+    from . import processo_malhas
+    return processo_malhas.entrada(tx, params)
+
+
+def entrada_caixa(tx, params):
+    """Ponto de entrada do filho da caixa substituta: delega para `processo_malhas._entrada_caixa`."""
+    from . import processo_malhas
+    return processo_malhas._entrada_caixa(tx, params)
+
+
+def pico_memoria_mb(ident=None, atual=False):
+    """Reexporta `processo_malhas.pico_memoria_mb` sem carregar o modulo antes da hora."""
+    from . import processo_malhas
+    return processo_malhas.pico_memoria_mb(ident, atual)
+
+
+def __getattr__(nome):
+    """Só `LIMITE_CAIXA_S` vem de `processo_malhas` (lazy); o resto continua AttributeError."""
+    if nome == "LIMITE_CAIXA_S":
+        from . import processo_malhas
+        return processo_malhas.LIMITE_CAIXA_S
+    raise AttributeError(nome)
+
+
 def anotar_telemetria_visib(pedido: dict, resp: dict) -> dict:
     """Acrescenta `visib_motor` e `visib_threads` resolvidos no filho a respostas `ok=True`."""
     if not isinstance(resp, dict) or resp.get("ok") is not True:
