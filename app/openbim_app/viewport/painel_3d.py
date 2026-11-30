@@ -8,13 +8,15 @@ import sys
 import time
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication
+import shiboken6
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QGuiApplication, QWindow
 from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
 from openbim_app import registro
 from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
                                    interpolar_camera)
+from openbim_app.navegacao_3d import ControladorNavegacao3D
 
 from .viewport_qrhi.adaptador import AdaptadorCarga
 from .viewport_qrhi.cubo_rhi import CuboViewport
@@ -51,6 +53,14 @@ class PainelViewport3D(QWidget):
     carga_terminou = Signal(object)
     carga_erro = Signal(str)
     aviso_estado = Signal(str, int)
+    voo_mudou = Signal(bool)
+    velocidade_voo_mudou = Signal(float)
+    dica_mudou = Signal(str)
+
+    _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
+                          QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
+                          QEvent.FocusOut))
+    _TECLAS_VOO = frozenset((Qt.Key_W, Qt.Key_A, Qt.Key_S, Qt.Key_D, Qt.Key_Q, Qt.Key_E))
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,19 +75,25 @@ class PainelViewport3D(QWidget):
         self._resumo = ""
         self._cena = None
         self._cubo = None
+        self._superficies = []  # recebem o mouse/teclado; o painel filtra os eventos delas
+        janela = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         # Cena cria QOffscreenSurface no construtor: em offscreen/minimal nem olhar o obimcore.
         if _nome_plataforma() not in ("offscreen", "minimal"):
             conteiner = None
             try:
-                import shiboken6
                 mod = _carregar_obimcore()
+                antes = {shiboken6.getCppPointer(w)[0] for w in QGuiApplication.allWindows()}
                 cena = mod.Cena(gl=(sys.platform != "win32"))
                 conteiner = shiboken6.wrapInstance(cena.viewport_ptr(), QWidget)
                 layout.addWidget(conteiner)
+                # a Cena não expõe a QWindow interna (findChildren não a acha): é a janela nova com pai
+                janela = next((w for w in QGuiApplication.allWindows()
+                               if shiboken6.getCppPointer(w)[0] not in antes and w.parent() is not None), None)
                 cena.iniciar()
                 self._cena = cena
+                self._superficies = [conteiner] + ([janela] if janela is not None else [])
             except Exception as exc:  # sem módulo ou sem placa: reserva silenciosa, sem diálogo
                 self._cena = None
                 if conteiner is not None:
@@ -88,6 +104,18 @@ class PainelViewport3D(QWidget):
         if self._cena is None:
             self._cubo = CuboViewport(self, girar=False)
             layout.addWidget(self._cubo)
+            self._superficies = [self._cubo]
+        self.navegacao = ControladorNavegacao3D(self, parent=self)
+        self.navegacao.voo_mudou.connect(self.voo_mudou)
+        self.navegacao.velocidade_voo_mudou.connect(self.velocidade_voo_mudou)
+        self.navegacao.dica_mudou.connect(self.dica_mudou)
+        self.navegacao.cursor_mudou.connect(self._aplicar_cursor)
+        self._timer_voo = QTimer(self)
+        self._timer_voo.setInterval(16)
+        self._timer_voo.timeout.connect(self._passo_voo)
+        self._t_voo = 0.0
+        for s in self._superficies:
+            s.installEventFilter(self)
         self._timer_cam = QTimer(self)
         self._timer_cam.setInterval(16)
         self._timer_cam.timeout.connect(self._passo_transicao)
@@ -98,6 +126,35 @@ class PainelViewport3D(QWidget):
         self._adaptador.progresso.connect(self.carga_progresso)
         self._adaptador.terminou.connect(self.carga_terminou)
         self._adaptador.erro.connect(self.carga_erro)
+
+    def eventFilter(self, obj, ev):
+        tipo = ev.type()
+        if not self._aberto or tipo not in self._EVENTOS:
+            return False
+        if tipo in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in self._TECLAS_VOO and ev.isAutoRepeat():
+            return True  # repetição automática não pode soltar a tecla presa
+        r = self.navegacao.processar_evento(ev, self.width(), self.height())
+        self._sincronizar_timer_voo()
+        return bool(r)
+
+    def _sincronizar_timer_voo(self) -> None:
+        if self._aberto and self.navegacao.teclas_voo_ativas():
+            if not self._timer_voo.isActive():
+                self._t_voo = time.perf_counter()
+                self._timer_voo.start()
+        else:
+            self._timer_voo.stop()
+
+    def _passo_voo(self) -> None:
+        agora = time.perf_counter()
+        dt, self._t_voo = agora - self._t_voo, agora
+        self.navegacao.avancar_voo(dt)
+        self._sincronizar_timer_voo()
+
+    def _aplicar_cursor(self, forma) -> None:
+        c = QCursor(Qt.CursorShape.ArrowCursor if forma is None else forma)
+        for s in self._superficies:
+            s.setCursor(c)
 
     def _contexto_perdido(self):
         if self._aberto:
@@ -248,6 +305,10 @@ class PainelViewport3D(QWidget):
             return
         self._aberto = False
         self._timer_cam.stop()
+        self._timer_voo.stop()
+        for s in self._superficies:
+            if shiboken6.isValid(s):
+                s.removeEventFilter(self)
         app = QGuiApplication.instance()
         if app is not None:
             try:
