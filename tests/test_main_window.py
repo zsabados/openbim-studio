@@ -26,7 +26,7 @@ def _titles(menu):
 
 def test_menus(window):
     menus = {a.text().replace("&", ""): a.menu() for a in window.menuBar().actions()}
-    assert set(menus) == {"Arquivo", "Ajuda"}
+    assert set(menus) == {"Arquivo", "Vista", "Ajuda"}
     assert _titles(menus["Arquivo"]) == ["Abrir IFC…", "Sair"]
     assert _titles(menus["Ajuda"]) == ["Sobre", "Abrir pasta de registros"]  # RG-11: item novo
 

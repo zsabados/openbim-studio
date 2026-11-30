@@ -6,6 +6,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 
 from openbim_app import registro
+from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
 from openbim_app.viewport.painel_3d import PainelViewport3D
 
@@ -49,6 +50,19 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
 
+        view_menu = self.menuBar().addMenu(self.tr("&Vista"))
+        for nome in FACES_PT:
+            self._add_view_action(view_menu, nome, nome)
+        self._add_view_action(view_menu, "Isométrica", "iso")
+        self._add_view_action(view_menu, "Vista inicial", "inicial")
+        view_menu.addSeparator()
+        tudo = QAction("Enquadrar tudo", self)
+        tudo.triggered.connect(self._enquadrar_tudo)
+        view_menu.addAction(tudo)
+        sel = QAction("Enquadrar seleção", self)
+        sel.triggered.connect(self._enquadrar_selecao)
+        view_menu.addAction(sel)
+
         help_menu = self.menuBar().addMenu(self.tr("A&juda"))
         self.action_about = QAction(self.tr("Sobre"), self)
         self.action_about.triggered.connect(self._show_about)
@@ -56,6 +70,26 @@ class MainWindow(QMainWindow):
         self.action_logs = QAction(self.tr("Abrir pasta de registros"), self)
         self.action_logs.triggered.connect(self.open_log_folder)
         help_menu.addAction(self.action_logs)
+
+    def _add_view_action(self, menu, texto, chave):
+        acao = QAction(texto, self)
+        acao.setData(chave)
+        acao.triggered.connect(self._ir_para_vista)
+        menu.addAction(acao)
+
+    def _ir_para_vista(self):
+        chave = self.sender().data()
+        if chave == "inicial":
+            az, el = self.viewport_3d.cubo_vistas.vista_inicial()
+        else:
+            az, el = orientacao_preset("Frente+Direita+Topo" if chave == "iso" else chave)
+        self.viewport_3d.ir_para_orientacao(az, el)
+
+    def _enquadrar_tudo(self):  # sem argumentos: o bool de triggered não pode virar decidir_distantes
+        self.viewport_3d.enquadrar_tudo()
+
+    def _enquadrar_selecao(self):
+        self.viewport_3d.enquadrar_selecao()
 
     def open_log_folder(self):
         """Abre a pasta dos registros de erro no gerenciador de arquivos. Devolve a pasta."""
