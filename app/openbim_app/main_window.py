@@ -32,6 +32,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d = PainelViewport3D(self)
         self.setCentralWidget(self.viewport_3d)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
+        self.viewport_3d.aviso_estado.connect(self.statusBar().showMessage)
 
         self._build_menus()
         self.statusBar().showMessage(self.tr("Pronto"))
