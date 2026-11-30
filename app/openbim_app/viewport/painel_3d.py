@@ -9,13 +9,14 @@ import time
 
 import numpy as np
 import shiboken6
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QCursor, QGuiApplication, QWindow
-from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QGuiApplication, QMouseEvent, QWindow
+from PySide6.QtWidgets import QApplication, QMessageBox, QVBoxLayout, QWidget
 
 from openbim_app import registro
 from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
-                                   interpolar_camera)
+                                   interpolar_camera, orbitar_em_pivo)
+from openbim_app.cubo_vistas import CuboDeVistas
 from openbim_app.navegacao_3d import ControladorNavegacao3D
 
 from .viewport_qrhi.adaptador import AdaptadorCarga
@@ -126,9 +127,96 @@ class PainelViewport3D(QWidget):
         self._adaptador.progresso.connect(self.carga_progresso)
         self._adaptador.terminou.connect(self.carga_terminou)
         self._adaptador.erro.connect(self.carga_erro)
+        self._criar_cubo_vistas()
+
+    # --- cubo de vistas sobreposto ---
+    _MARGEM_CUBO = 8
+    cubo_vistas = None
+    _topo = None
+    _MOUSE_CUBO = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
+                             QEvent.MouseButtonRelease))
+    _EVENTOS_TOPO = frozenset((QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.Hide))
+
+    def _criar_cubo_vistas(self) -> None:
+        self._topo = None  # janela de topo observada (só no obimcore)
+        self._repasse = False  # o clique em curso atravessa o cubo
+        if self._cena is not None:  # a QWindow nativa cobre irmãos: o cubo vive numa subjanela própria
+            cv = CuboDeVistas(None)
+            cv.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+            cv.setAttribute(Qt.WA_ShowWithoutActivating)
+        else:
+            cv = CuboDeVistas(self)
+        cv.hide()
+        cv.installEventFilter(self)
+        cv.orientacao_escolhida.connect(self.ir_para_orientacao)
+        cv.orbita_arrastada.connect(self._orbitar_pelo_cubo)
+        self.cubo_vistas = cv
+        cv.sincronizar_camera(self._cam.azimute, self._cam.elevacao)
+
+    def _posicionar_cubo(self) -> None:
+        cv = self.cubo_vistas
+        if not self._aberto or not shiboken6.isValid(cv):
+            return
+        if self._cena is not None and self._topo is None and self.window() is not self:
+            self._topo = self.window()
+            self._topo.installEventFilter(self)
+        cabe = self.width() >= cv.width() and self.height() >= cv.height()
+        if not (cabe and self.isVisible() and self.window().isVisible()):
+            return cv.hide()
+        m = self._MARGEM_CUBO
+        x, y = max(0, self.width() - cv.width() - m), max(0, min(m, self.height() - cv.height()))
+        pos = QPoint(x, y)
+        cv.move(self.mapToGlobal(pos) if self._cena is not None else pos)
+        cv.show()
+        if self._cena is None:
+            cv.raise_()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._posicionar_cubo()
+
+    def moveEvent(self, ev):
+        super().moveEvent(ev)
+        self._posicionar_cubo()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._posicionar_cubo()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._posicionar_cubo()
+
+    def ir_para_orientacao(self, az: float, el: float) -> None:
+        self.transicionar_camera(dataclasses.replace(self._cam, azimute=az, elevacao=el))
+
+    def _orbitar_pelo_cubo(self, dx: float, dy: float) -> None:
+        self.aplicar_camera(orbitar_em_pivo(self._cam, dx, dy, self.pivo_atual()))
+
+    def _repassar_do_cubo(self, ev) -> bool:
+        """Clique onde o cubo é transparente vai à superfície 3D, em coordenadas dela."""
+        tipo = ev.type()
+        if tipo in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            p = ev.position()
+            self._repasse = self.cubo_vistas.regiao_em(p.x(), p.y()) is None
+        if not self._repasse:
+            return False
+        if tipo == QEvent.MouseButtonRelease:
+            self._repasse = False
+        s = self._superficies[0]
+        g = ev.globalPosition()
+        local = QPointF(s.mapFromGlobal(g.toPoint()))
+        QApplication.sendEvent(s, QMouseEvent(tipo, local, g, ev.button(), ev.buttons(), ev.modifiers()))
+        return True
 
     def eventFilter(self, obj, ev):
         tipo = ev.type()
+        if self.cubo_vistas is not None and obj is self.cubo_vistas:
+            return self._aberto and tipo in self._MOUSE_CUBO and self._repassar_do_cubo(ev)
+        if self._topo is not None and obj is self._topo:
+            if tipo in self._EVENTOS_TOPO:
+                self._posicionar_cubo()
+            return False
         if not self._aberto or tipo not in self._EVENTOS:
             return False
         if tipo in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in self._TECLAS_VOO and ev.isAutoRepeat():
@@ -197,12 +285,18 @@ class PainelViewport3D(QWidget):
         self._timer_cam.stop()
         self._transicao = None
         self._cam = cam = dataclasses.replace(cam, alvo=tuple(float(v) for v in cam.alvo))
+        self._sincronizar_cubo()
         if self._cena is not None:
             self._cena.definir_camera(cam.alvo, cam.distancia, cam.azimute, cam.elevacao)
         else:
             c = self._cubo.camera
             c.alvo, c.distancia, c.azimute, c.elevacao = np.array(cam.alvo), cam.distancia, cam.azimute, cam.elevacao
             self._cubo.update()
+
+    def _sincronizar_cubo(self) -> None:
+        cv = self.cubo_vistas
+        if shiboken6.isValid(cv):
+            cv.sincronizar_camera(self._cam.azimute, self._cam.elevacao)
 
     def transicionar_camera(self, destino, duracao_ms: int = 150) -> None:
         if duracao_ms <= 0:
@@ -221,6 +315,7 @@ class PainelViewport3D(QWidget):
         if t >= 1.0:
             return self.aplicar_camera(destino)  # para o timer
         self._cam = interpolar_camera(origem, destino, t)
+        self._sincronizar_cubo()
         if self._cena is not None:
             self._cena.definir_camera(self._cam.alvo, self._cam.distancia, self._cam.azimute, self._cam.elevacao)
         else:
@@ -306,6 +401,9 @@ class PainelViewport3D(QWidget):
         self._aberto = False
         self._timer_cam.stop()
         self._timer_voo.stop()
+        if shiboken6.isValid(self.cubo_vistas):
+            self.cubo_vistas.hide()
+            self.cubo_vistas.deleteLater()
         for s in self._superficies:
             if shiboken6.isValid(s):
                 s.removeEventFilter(self)
