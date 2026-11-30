@@ -10,6 +10,7 @@ from openbim_app.barra_estado import BarraEstadoStudio
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.caminhos import ErroCaminho
+from openbim_app.dialogo_preferencias import JanelaConfiguracoes
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
 from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_preferencias, salvar_preferencias
 from openbim_app.viewport.painel_3d import PainelViewport3D
@@ -59,6 +60,8 @@ class MainWindow(QMainWindow):
         v.navegacao.definir_velocidade_voo(p.velocidade_voo)
         v.cubo_vistas.definir_vista_inicial(*p.vista_inicial)
         v.velocidade_voo_mudou.connect(self._salvar_velocidade)
+        v.velocidade_voo_mudou.connect(self._sincronizar_janela_cfg)
+        self._janela_cfg = None
         v.cubo_vistas.vista_inicial_mudou.connect(self._salvar_vista)
 
     def showEvent(self, event):
@@ -72,6 +75,24 @@ class MainWindow(QMainWindow):
         self.viewport_3d.navegacao.definir_modo(modo)
         self.preferencias.modo_mouse = modo
         self._salvar()
+
+    def abrir_configuracoes(self, secao="Mouse e 3D"):
+        """Abre (ou reaproveita) a janela de Configurações, sem bloquear. Relê o disco antes."""
+        self.preferencias.__dict__.update(vars(carregar_preferencias()))
+        d = self._janela_cfg
+        if d is None or not d.isVisible():
+            d = self._janela_cfg = JanelaConfiguracoes(self.preferencias, self)
+            d.modo_mouse_escolhido.connect(self._modo_escolhido)
+            d.velocidade_voo_escolhida.connect(self.viewport_3d.navegacao.definir_velocidade_voo)
+        d.sincronizar_preferencias(self.preferencias)
+        d.selecionar_secao(secao)
+        d.show()
+        d.raise_()
+        return d
+
+    def _sincronizar_janela_cfg(self, _v=None):
+        if self._janela_cfg is not None:
+            self._janela_cfg.sincronizar_preferencias(self.preferencias)
 
     def _salvar_velocidade(self, v):
         self.preferencias.velocidade_voo = float(v)
@@ -87,6 +108,9 @@ class MainWindow(QMainWindow):
         except (FalhaGravacao, ErroCaminho) as e:
             registro.log.warning("Nao foi possivel salvar as preferencias: %s", e)
             self.viewport_3d.aviso_estado.emit(self.tr("Não foi possível salvar as preferências; valem só nesta sessão."), 4000)
+
+    def _abrir_configuracoes(self):  # sem argumentos: o bool de triggered não pode virar secao
+        self.abrir_configuracoes()
 
     def _voo_mudou(self, ativo):
         nav = self.viewport_3d.navegacao
@@ -107,7 +131,11 @@ class MainWindow(QMainWindow):
         self.action_quit = QAction(self.tr("Sair"), self)
         self.action_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.action_quit.triggered.connect(self.close)
+        self.action_preferences = QAction(self.tr("Preferências…"), self)
+        self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
+        self.action_preferences.triggered.connect(self._abrir_configuracoes)
         file_menu.addAction(self.action_open)
+        file_menu.addAction(self.action_preferences)
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
 
@@ -208,6 +236,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if self._dialogo_mouse is not None:
             self._dialogo_mouse.close()
+        if self._janela_cfg is not None:
+            self._janela_cfg.close()
         self._timer_fps.stop()
         self.viewport_3d.fechar()
         super().closeEvent(event)
