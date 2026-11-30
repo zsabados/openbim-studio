@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Janela principal: menus, barra de status, área central reservada e arrastar-e-soltar de .ifc."""
+"""Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import QFileDialog, QLabel, QMainWindow, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 
 from openbim_app import registro
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
+from openbim_app.viewport.painel_3d import PainelViewport3D
 
 
 def _ifc_paths(mime):
@@ -26,10 +27,11 @@ class MainWindow(QMainWindow):
         self.show_error_dialogs = True  # testes desligam para não abrir diálogo
         self.last_error = None
         self._error_box = None
+        self._resumo = ""
 
-        placeholder = QLabel(self.tr("A viewport 3D entra na fatia S03"))
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setCentralWidget(placeholder)
+        self.viewport_3d = PainelViewport3D(self)
+        self.setCentralWidget(self.viewport_3d)
+        self.viewport_3d.carga_erro.connect(self._carga_erro)
 
         self._build_menus()
         self.statusBar().showMessage(self.tr("Pronto"))
@@ -79,6 +81,8 @@ class MainWindow(QMainWindow):
                 box = QMessageBox(QMessageBox.Icon.Warning, self.tr("Erro ao abrir IFC"), error, parent=self)
                 box.open()
                 self._error_box = box
+        else:
+            self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
         return error
 
     def ifc_error_text(self, path):
@@ -88,7 +92,7 @@ class MainWindow(QMainWindow):
         except IfcSummaryError as exc:
             return str(exc)
         self.last_error = None
-        self.centralWidget().setText(format_summary(summary))
+        self._resumo = format_summary(summary)
         self.statusBar().showMessage(
             self.tr("%1: %2 elementos (%3)")
             .replace("%1", summary.file_name)
@@ -96,6 +100,18 @@ class MainWindow(QMainWindow):
             .replace("%3", summary.schema)
         )
         return None
+
+    def _carga_erro(self, texto):
+        self.last_error = texto
+        self.statusBar().showMessage(texto)
+        if self.show_error_dialogs:
+            box = QMessageBox(QMessageBox.Icon.Warning, self.tr("Erro ao abrir IFC"), texto, parent=self)
+            box.open()
+            self._error_box = box
+
+    def closeEvent(self, event):
+        self.viewport_3d.fechar()
+        super().closeEvent(event)
 
     def _show_about(self):
         QMessageBox.about(
