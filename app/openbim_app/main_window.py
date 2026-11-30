@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 
 from openbim_app import registro
+from openbim_app.barra_estado import BarraEstadoStudio
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
 from openbim_app.viewport.painel_3d import PainelViewport3D
@@ -33,10 +34,30 @@ class MainWindow(QMainWindow):
         self.viewport_3d = PainelViewport3D(self)
         self.setCentralWidget(self.viewport_3d)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
-        self.viewport_3d.aviso_estado.connect(self.statusBar().showMessage)
+        self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
+        v = self.viewport_3d
+        v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
+        v.dica_mudou.connect(self.barra_estado.definir_dica)
+        v.voo_mudou.connect(self._voo_mudou)
+        v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
+        self._timer_fps = QTimer(self)
+        self._timer_fps.setInterval(500)
+        self._timer_fps.timeout.connect(self._atualizar_fps)
+        self._timer_fps.start()
 
         self._build_menus()
         self.statusBar().showMessage(self.tr("Pronto"))
+
+    def _voo_mudou(self, ativo):
+        nav = self.viewport_3d.navegacao
+        self.barra_estado.definir_voo(ativo, nav.velocidade_voo() if ativo else None)
+
+    def _velocidade_voo_mudou(self, v):
+        if self.viewport_3d.navegacao.em_voo():
+            self.barra_estado.definir_voo(True, v)
+
+    def _atualizar_fps(self):  # so le o relogio: nunca pede quadro novo (update)
+        self.barra_estado.atualizar_fps(*self.viewport_3d.amostras_relogio_ms())
 
     def _build_menus(self):
         file_menu = self.menuBar().addMenu(self.tr("&Arquivo"))
@@ -145,6 +166,7 @@ class MainWindow(QMainWindow):
             self._error_box = box
 
     def closeEvent(self, event):
+        self._timer_fps.stop()
         self.viewport_3d.fechar()
         super().closeEvent(event)
 
