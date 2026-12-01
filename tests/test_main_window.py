@@ -3,7 +3,7 @@
 import pytest
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication
 
 from openbim_app.main_window import MainWindow
 
@@ -26,15 +26,16 @@ def _titles(menu):
 
 def test_menus(window):
     menus = {a.text().replace("&", ""): a.menu() for a in window.menuBar().actions()}
-    assert set(menus) == {"Arquivo", "Ajuda"}
-    assert _titles(menus["Arquivo"]) == ["Abrir IFC…", "Sair"]
+    assert set(menus) == {"Arquivo", "Vista", "Ajuda"}
+    assert _titles(menus["Arquivo"]) == ["Abrir IFC…", "Preferências…", "Sair"]
     assert _titles(menus["Ajuda"]) == ["Sobre", "Abrir pasta de registros"]  # RG-11: item novo
 
 
-def test_central_placeholder_and_status(window):
+def test_central_viewport_and_status(window):
+    from openbim_app.viewport.painel_3d import PainelViewport3D
     central = window.centralWidget()
-    assert isinstance(central, QLabel)
-    assert central.text() == "A viewport 3D entra na fatia S03"
+    assert isinstance(central, PainelViewport3D)
+    assert central is window.viewport_3d
     assert window.statusBar() is not None
 
 
