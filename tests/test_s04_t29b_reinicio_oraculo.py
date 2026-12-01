@@ -123,7 +123,7 @@ class Espia:
         def processo(target, args, name=None, daemon=None):
             if any(f.iniciado and f.is_alive() for f in espia.filhos):
                 espia.dois_vivos += 1  # nasce um filho com outro ainda vivo
-            f = _Filho(real.Process(target=target, args=args, name=name, daemon=daemon), target.__name__, args[1])
+            f = _Filho(real.Process(target=target, args=args, name=name, daemon=daemon), "entrada" if target.__name__ == "entrada_malhas" else target.__name__, args[1])  # F1-S02: ponto de entrada mudou de nome
             espia.filhos.append(f)
             if espia.ao_criar and f.alvo == "entrada":
                 espia.ao_criar(len(espia.conversao) - 1, f)
