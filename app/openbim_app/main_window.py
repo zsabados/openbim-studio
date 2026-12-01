@@ -55,6 +55,7 @@ class MainWindow(QMainWindow):
 
         # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
         self.preferencias = carregar_preferencias()
+        self._prefs_sujas = False
         self._dialogo_mouse = None
         p = self.preferencias
         v.navegacao.definir_modo(p.modo_mouse or "A")
@@ -114,7 +115,8 @@ class MainWindow(QMainWindow):
 
     def abrir_configuracoes(self, secao="Mouse e 3D"):
         """Abre (ou reaproveita) a janela de Configurações, sem bloquear. Relê o disco antes."""
-        self.preferencias.__dict__.update(vars(carregar_preferencias()))
+        if not self._prefs_sujas:
+            self.preferencias.__dict__.update(vars(carregar_preferencias()))
         d = self._janela_cfg
         if d is None or not d.isVisible():
             d = self._janela_cfg = JanelaConfiguracoes(self.preferencias, self)
@@ -143,7 +145,9 @@ class MainWindow(QMainWindow):
     def _salvar(self):
         try:
             salvar_preferencias(self.preferencias)
+            self._prefs_sujas = False
         except (FalhaGravacao, ErroCaminho) as e:
+            self._prefs_sujas = True
             registro.log.warning("Nao foi possivel salvar as preferencias: %s", e)
             self.viewport_3d.aviso_estado.emit(self.tr("Não foi possível salvar as preferências; valem só nesta sessão."), 4000)
 

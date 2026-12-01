@@ -135,6 +135,7 @@ class ControladorNavegacao3D(QObject):
             return
         self._voo = True
         self._voo_por_direito = False
+        self._ultimo = None
         self.voo_mudou.emit(True)
         self._atualizar_cursor()
 
@@ -163,7 +164,10 @@ class ControladorNavegacao3D(QObject):
             self._teclas.clear()
             if self._botao == Qt.RightButton:
                 self._botao = None
-            self._atualizar_cursor()
+            if self._voo_por_direito:
+                self.sair_voo()
+            else:
+                self._atualizar_cursor()
             return True
         return False
 
