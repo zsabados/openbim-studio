@@ -20,6 +20,7 @@ FATOR_RODA = 1.1
 VELOCIDADE_MINIMA = 0.01
 PX_POR_PASSO = 40.0
 LIMITE_ARRASTO = 4.0
+_MODS_NAVEGACAO = Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier
 _SENTINELA = object()
 
 
@@ -162,8 +163,10 @@ class ControladorNavegacao3D(QObject):
             return self._tecla(ev, tipo)
         if tipo == QEvent.FocusOut:
             self._teclas.clear()
-            if self._botao == Qt.RightButton:
-                self._botao = None
+            self._botao = None
+            self._inicio = None
+            self._ultimo = None
+            self._clicavel = self._arrastou = self._ignorar_soltar = False
             if self._voo_por_direito:
                 self.sair_voo()
             else:
@@ -179,7 +182,11 @@ class ControladorNavegacao3D(QObject):
         self._inicio = (x, y)
         self._arrastou = False
         self._clicavel = False
-        if tipo == QEvent.MouseButtonDblClick:
+        if (
+            tipo == QEvent.MouseButtonDblClick
+            and not (self._mods & _MODS_NAVEGACAO)
+            and botao in (Qt.LeftButton, Qt.MiddleButton)
+        ):
             self._duplo_clique(x, y, botao)
             return True
         if self._voo and botao == Qt.LeftButton:
@@ -188,9 +195,7 @@ class ControladorNavegacao3D(QObject):
             self.sair_voo()
             return True
         self._botao = botao
-        if botao == Qt.LeftButton and not (
-            self._mods & (Qt.ShiftModifier | Qt.ControlModifier)
-        ):
+        if botao == Qt.LeftButton and not (self._mods & _MODS_NAVEGACAO):
             self._clicavel = True
         self._atualizar_cursor()
         return True
@@ -198,11 +203,11 @@ class ControladorNavegacao3D(QObject):
     def _duplo_clique(self, x: float, y: float, botao) -> None:
         self._ignorar_soltar = True
         self._botao = None
-        if botao == Qt.MiddleButton:
-            if not self._voo:
+        if not self._voo:
+            if botao == Qt.MiddleButton:
                 self._alvo.enquadrar_tudo()
-        elif self._alvo.selecionar_em(x, y):
-            self._alvo.enquadrar_selecao()
+            elif botao == Qt.LeftButton and self._alvo.selecionar_em(x, y):
+                self._alvo.enquadrar_selecao()
         self._atualizar_cursor()
 
     def _mover(self, ev: QEvent, larg_px: float, alt_px: float) -> bool:
@@ -250,6 +255,8 @@ class ControladorNavegacao3D(QObject):
 
     def _roda(self, ev: QEvent, larg_px: float, alt_px: float) -> bool:
         passos = ev.angleDelta().y() / 120.0
+        if passos == 0.0:
+            return False
         if self._voo:
             novo = max(VELOCIDADE_MINIMA, self._velocidade * (FATOR_RODA ** passos))
             self._velocidade = novo

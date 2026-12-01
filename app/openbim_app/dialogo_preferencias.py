@@ -168,17 +168,25 @@ class JanelaConfiguracoes(QDialog):
             if self._categorias.item(i).text() == nome:
                 self._categorias.setCurrentRow(i)
 
+    def sincronizar_velocidade(self, valor):
+        """Atualiza o campo de velocidade sem reemitir nem atrapalhar a digitacao."""
+        v = float(valor)
+        if abs(self._velocidade.value() - v) > 1e-9:
+            self._velocidade.blockSignals(True)
+            self._velocidade.setValue(v)
+            self._velocidade.blockSignals(False)
+
     def sincronizar_preferencias(self, pref):
         """Reflete as preferências nos campos sem emitir sinais."""
         self._atalhos, self._conflito = dict(pref.atalhos), None
         self._preencher_gravadores()
         self._mostrar_aviso()
         for w, f in ((self._a, lambda: self._a.setChecked((pref.modo_mouse or "A") == "A")),
-                     (self._b, lambda: self._b.setChecked(pref.modo_mouse == "B")),
-                     (self._velocidade, lambda: self._velocidade.setValue(pref.velocidade_voo))):
+                     (self._b, lambda: self._b.setChecked(pref.modo_mouse == "B"))):
             w.blockSignals(True)
             f()
             w.blockSignals(False)
+        self.sincronizar_velocidade(pref.velocidade_voo)
 
     def _modo_alterado(self, marcado):
         if marcado:
