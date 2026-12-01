@@ -109,6 +109,9 @@ class ControladorNavegacao3D(QObject):
     def em_voo(self) -> bool:
         return self._voo
 
+    def botao_direito_pressionado(self) -> bool:
+        return self._botao == Qt.RightButton
+
     def teclas_voo_ativas(self) -> bool:
         return bool(self._teclas)
 
@@ -158,6 +161,8 @@ class ControladorNavegacao3D(QObject):
             return self._tecla(ev, tipo)
         if tipo == QEvent.FocusOut:
             self._teclas.clear()
+            if self._botao == Qt.RightButton:
+                self._botao = None
             self._atualizar_cursor()
             return True
         return False

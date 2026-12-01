@@ -81,7 +81,8 @@ class MainWindow(QMainWindow):
         return self.despachante_atalhos.alimentar_tecla(
             ev.key(), ev.text(), ev.modifiers(),
             foco_editavel=isinstance(foco, (QLineEdit, QAbstractSpinBox)),
-            bloqueado=self.viewport_3d.navegacao.em_voo())
+            bloqueado=self.viewport_3d.navegacao.em_voo()
+            or self.viewport_3d.navegacao.botao_direito_pressionado())
 
     def _acionar_comando(self, comando):
         if comando == "enquadrar_tudo":
