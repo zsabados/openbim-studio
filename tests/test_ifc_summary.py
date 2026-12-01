@@ -69,7 +69,7 @@ def window():
 
 def test_window_open_ok(window, tmp_path):
     assert window.open_ifc(_make(tmp_path / "ok.ifc", "IFC4", 4, 2)) is None
-    assert "IfcWall: 4" in window.centralWidget().text()
+    assert "IfcWall: 4" in window.viewport_3d.resumo_texto()
     assert "ok.ifc" in window.statusBar().currentMessage()
 
 

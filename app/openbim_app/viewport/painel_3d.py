@@ -1,0 +1,518 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Painel da viewport 3D: motor `obimcore.Cena` com tela gráfica, ou reserva `CuboViewport` (Qt RHI)."""
+from __future__ import annotations
+
+import collections
+import dataclasses
+import importlib
+import math
+import sys
+import time
+import weakref
+
+import numpy as np
+import shiboken6
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QTimer, Signal
+from PySide6.QtGui import QCursor, QGuiApplication, QMouseEvent, QWheelEvent, QWindow
+from PySide6.QtWidgets import QApplication, QMessageBox, QVBoxLayout, QWidget
+
+from openbim_app import registro
+from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
+                                   interpolar_camera, orbitar_em_pivo)
+from openbim_app.cubo_vistas import CuboDeVistas
+from openbim_app.navegacao_3d import ControladorNavegacao3D
+
+from .viewport_qrhi.adaptador import AdaptadorCarga
+from .viewport_qrhi.cubo_rhi import CuboViewport
+
+
+def _carregar_obimcore():
+    """Módulo nativo, ou None se não estiver instalado."""
+    try:
+        return importlib.import_module("obimcore")
+    except ImportError:
+        return None
+
+
+def _nome_plataforma() -> str:
+    return QGuiApplication.platformName()
+
+
+class _Alvo(QObject):
+    """Alvo do AdaptadorCarga: repassa ao painel (que sabe qual motor usar) e repete `contexto_perdido`."""
+
+    contexto_perdido = Signal()
+
+    def __init__(self, painel):
+        super().__init__(painel)
+        self._p = painel
+
+    def limpar(self): self._p.limpar()  # noqa: E704
+    def adicionar_lote(self, lote): self._p.adicionar_lote(lote)  # noqa: E704
+    def enquadrar(self): self._p.enquadrar()  # noqa: E704
+
+
+class PainelViewport3D(QWidget):
+    carga_progresso = Signal(int, int)
+    carga_terminou = Signal(object)
+    carga_erro = Signal(str)
+    aviso_estado = Signal(str, int)
+    voo_mudou = Signal(bool)
+    velocidade_voo_mudou = Signal(float)
+    dica_mudou = Signal(str)
+
+    _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
+                          QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
+                          QEvent.FocusOut))
+    _TECLAS_VOO = frozenset((Qt.Key_W, Qt.Key_A, Qt.Key_S, Qt.Key_D, Qt.Key_Q, Qt.Key_E))
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.mostrar_dialogos = True
+        self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
+        self._guid_sel = None
+        self._dialogo = None
+        self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
+        self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
+        self.setMinimumSize(32, 32)  # sem isso o QRhiWidget dá minimumSizeHint 0x0
+        self._aberto = True
+        self._resumo = ""
+        self._cena = None
+        self._cubo = None
+        self._superficies = []  # recebem o mouse/teclado; o painel filtra os eventos delas
+        janela = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        # Cena cria QOffscreenSurface no construtor: em offscreen/minimal nem olhar o obimcore.
+        if _nome_plataforma() not in ("offscreen", "minimal"):
+            conteiner = None
+            try:
+                mod = _carregar_obimcore()
+                antes = {shiboken6.getCppPointer(w)[0] for w in QGuiApplication.allWindows()}
+                cena = mod.Cena(gl=(sys.platform != "win32"))
+                conteiner = shiboken6.wrapInstance(cena.viewport_ptr(), QWidget)
+                layout.addWidget(conteiner)
+                conteiner.setFocusPolicy(Qt.ClickFocus)
+                # a Cena não expõe a QWindow interna (findChildren não a acha): é a janela nova com pai
+                janela = next((w for w in QGuiApplication.allWindows()
+                               if shiboken6.getCppPointer(w)[0] not in antes and w.parent() is not None), None)
+                cena.iniciar()
+                self._cena = cena
+                self._superficies = [conteiner] + ([janela] if janela is not None else [])
+            except Exception as exc:  # sem módulo ou sem placa: reserva silenciosa, sem diálogo
+                self._cena = None
+                if conteiner is not None:
+                    layout.removeWidget(conteiner)
+                    conteiner.hide()
+                    conteiner.deleteLater()
+                    registro.log.warning("obimcore indisponível, usando a reserva: %s", exc)
+        if self._cena is None:
+            self._cubo = CuboViewport(self, girar=False)
+            layout.addWidget(self._cubo)
+            self._cubo.setFocusPolicy(Qt.ClickFocus)
+            self._superficies = [self._cubo]
+        self.navegacao = ControladorNavegacao3D(self, parent=self)
+        self.navegacao.voo_mudou.connect(self.voo_mudou)
+        self.navegacao.voo_mudou.connect(self._focar_no_voo)
+        self.navegacao.velocidade_voo_mudou.connect(self.velocidade_voo_mudou)
+        self.navegacao.dica_mudou.connect(self.dica_mudou)
+        self.navegacao.cursor_mudou.connect(self._aplicar_cursor)
+        self._timer_voo = QTimer(self)
+        self._timer_voo.setInterval(16)
+        self._timer_voo.timeout.connect(self._passo_voo)
+        self._t_voo = 0.0
+        for s in self._superficies:
+            s.installEventFilter(self)
+        self._timer_cam = QTimer(self)
+        self._timer_cam.setInterval(16)
+        self._timer_cam.timeout.connect(self._passo_transicao)
+        self._alvo = _Alvo(self)
+        if self._cubo is not None:
+            self._cubo.contexto_perdido.connect(self._contexto_perdido)
+        self._adaptador = AdaptadorCarga(self._alvo, parent=self)
+        self._adaptador.progresso.connect(self.carga_progresso)
+        self._adaptador.terminou.connect(self.carga_terminou)
+        self._adaptador.erro.connect(self.carga_erro)
+        self._criar_cubo_vistas()
+        self._marcas = collections.deque(maxlen=256)  # quadros do qrhi (ms); o obimcore tem relogio proprio
+        if self._cubo is not None:
+            self._cubo.frameSubmitted.connect(self._marcar_quadro)
+
+    def _marcar_quadro(self) -> None:
+        self._marcas.append(time.perf_counter() * 1000.0)
+
+    def amostras_relogio_ms(self):
+        """(marcas dos quadros, agora) na mesma epoca: steady_clock do motor no obimcore, perf_counter no qrhi."""
+        if self._cena is not None:
+            return [t for t, _ in self._cena.relogio()], _carregar_obimcore().agora()
+        return list(self._marcas), time.perf_counter() * 1000.0
+
+    # --- cubo de vistas sobreposto ---
+    _MARGEM_CUBO = 8
+    cubo_vistas = None
+    _topo = None
+    _MOUSE_CUBO = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
+                             QEvent.MouseButtonRelease))
+    _EVENTOS_TOPO = frozenset((QEvent.Move, QEvent.Resize, QEvent.Show, QEvent.Hide, QEvent.WindowStateChange))
+
+    def _obter_topo(self):
+        return None if self._topo is None else self._topo()
+
+    def _criar_cubo_vistas(self) -> None:
+        self._topo = None  # janela de topo observada (só no obimcore)
+        self._repasse = False  # o clique em curso atravessa o cubo
+        cv = CuboDeVistas(self)
+        if self._cena is not None:  # a QWindow nativa cobre irmãos: o cubo vive numa subjanela própria
+            cv.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+            cv.setAttribute(Qt.WA_ShowWithoutActivating)
+        cv.hide()
+        cv.installEventFilter(self)
+        cv.orientacao_escolhida.connect(self.ir_para_orientacao)
+        cv.orbita_arrastada.connect(self._orbitar_pelo_cubo)
+        self.cubo_vistas = cv
+        cv.sincronizar_camera(self._cam.azimute, self._cam.elevacao)
+
+    def _posicionar_cubo(self) -> None:
+        cv = self.cubo_vistas
+        if not self._aberto or not shiboken6.isValid(cv):
+            return
+        topo = self.window()
+        if self._cena is not None and self._obter_topo() is not topo and topo is not self:
+            anterior = self._obter_topo()
+            if anterior is not None and shiboken6.isValid(anterior):
+                anterior.removeEventFilter(self)
+            topo.installEventFilter(self)
+            self._topo = weakref.ref(topo)
+        cabe = self.width() >= cv.width() and self.height() >= cv.height()
+        if not (cabe and self.isVisible() and topo.isVisible() and not topo.isMinimized()):
+            return cv.hide()
+        m = self._MARGEM_CUBO
+        x, y = max(0, self.width() - cv.width() - m), max(0, min(m, self.height() - cv.height()))
+        pos = QPoint(x, y)
+        cv.move(self.mapToGlobal(pos) if self._cena is not None else pos)
+        cv.show()
+        if self._cena is not None and cv.windowHandle() is not None and topo.windowHandle() is not None:
+            cv.windowHandle().setTransientParent(topo.windowHandle())
+        if self._cena is None:
+            cv.raise_()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._posicionar_cubo()
+
+    def moveEvent(self, ev):
+        super().moveEvent(ev)
+        self._posicionar_cubo()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._posicionar_cubo()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._posicionar_cubo()
+
+    def ir_para_orientacao(self, az: float, el: float) -> None:
+        self.transicionar_camera(dataclasses.replace(self._cam, azimute=az, elevacao=el))
+
+    def _orbitar_pelo_cubo(self, dx: float, dy: float) -> None:
+        self.aplicar_camera(orbitar_em_pivo(self._cam, dx, dy, self.pivo_atual()))
+
+    def _repassar_do_cubo(self, ev) -> bool:
+        """Clique e roda onde o cubo é transparente vão à superfície 3D; menu de contexto é consumido."""
+        tipo = ev.type()
+        if tipo == QEvent.ContextMenu:
+            p = ev.pos()
+            return self.cubo_vistas.regiao_em(p.x(), p.y()) is None
+        if tipo == QEvent.Wheel:
+            p = ev.position()
+            if self.cubo_vistas.regiao_em(p.x(), p.y()) is not None:
+                return False
+            s = self._superficies[0]
+            g = ev.globalPosition()
+            local = QPointF(s.mapFromGlobal(g.toPoint()))
+            QApplication.sendEvent(
+                s,
+                QWheelEvent(
+                    local, g, ev.pixelDelta(), ev.angleDelta(),
+                    ev.buttons(), ev.modifiers(), ev.phase(), ev.inverted(),
+                ),
+            )
+            return True
+        if tipo not in self._MOUSE_CUBO:
+            return False
+        if tipo in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            p = ev.position()
+            self._repasse = self.cubo_vistas.regiao_em(p.x(), p.y()) is None
+        if not self._repasse:
+            return False
+        if tipo == QEvent.MouseButtonRelease:
+            self._repasse = False
+        s = self._superficies[0]
+        g = ev.globalPosition()
+        local = QPointF(s.mapFromGlobal(g.toPoint()))
+        QApplication.sendEvent(s, QMouseEvent(tipo, local, g, ev.button(), ev.buttons(), ev.modifiers()))
+        return True
+
+    def eventFilter(self, obj, ev):
+        tipo = ev.type()
+        if self.cubo_vistas is not None and obj is self.cubo_vistas:
+            return self._aberto and self._repassar_do_cubo(ev)
+        topo = self._obter_topo()
+        if topo is not None and obj is topo:
+            if tipo in self._EVENTOS_TOPO:
+                self._posicionar_cubo()
+            return False
+        if not self._aberto or tipo not in self._EVENTOS:
+            return False
+        if tipo == QEvent.MouseButtonPress:
+            self._focar_superficie()
+        if tipo in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in self._TECLAS_VOO and ev.isAutoRepeat():
+            return True  # repetição automática não pode soltar a tecla presa
+        r = self.navegacao.processar_evento(ev, self.width(), self.height())
+        self._sincronizar_timer_voo()
+        return bool(r)
+
+    def _sincronizar_timer_voo(self) -> None:
+        if self._aberto and self.navegacao.teclas_voo_ativas():
+            if not self._timer_voo.isActive():
+                self._t_voo = time.perf_counter()
+                self._timer_voo.start()
+        else:
+            self._timer_voo.stop()
+
+    def _passo_voo(self) -> None:
+        if not self._aberto:
+            return self._timer_voo.stop()
+        agora = time.perf_counter()
+        dt, self._t_voo = min(max(agora - self._t_voo, 0.0), 0.1), agora
+        self.navegacao.avancar_voo(dt)
+        self._sincronizar_timer_voo()
+
+    def _aplicar_cursor(self, forma) -> None:
+        if not self._aberto:
+            return
+        c = QCursor(Qt.CursorShape.ArrowCursor if forma is None else forma)
+        for s in self._superficies:
+            if shiboken6.isValid(s):
+                s.setCursor(c)
+
+    def _contexto_perdido(self):
+        if self._aberto:
+            self._alvo.contexto_perdido.emit()
+
+    def motor_ativo(self) -> str:
+        return "obimcore" if self._cena is not None else "qrhi"
+
+    def abrir_ifc(self, caminho, resumo: str = "") -> None:
+        if not self._aberto:
+            return
+        self._resumo = resumo
+        self._adaptador.abrir(caminho)
+
+    def resumo_texto(self) -> str:
+        return self._resumo
+
+    def _focar_superficie(self) -> None:
+        if not self._aberto:
+            return
+        w = next((s for s in self._superficies if isinstance(s, QWidget) and shiboken6.isValid(s)), None)
+        if w is not None:
+            w.setFocus()
+
+    def _focar_no_voo(self, ativo):
+        # sem foco as teclas do voo vao para a janela e nunca chegam ao painel
+        for s in self._superficies:
+            if isinstance(s, QWidget) and shiboken6.isValid(s):
+                s.setMouseTracking(bool(ativo))
+                if ativo and self._aberto:
+                    s.setFocus()
+
+    def _motor(self):
+        return self._cena if self._cena is not None else self._cubo
+
+    def adicionar_lote(self, lote) -> None:
+        self._motor().adicionar_lote(lote)
+        for o in lote.objetos:
+            g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
+            mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
+            if g in self._caixas:  # peca em varios lotes: une as caixas
+                mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
+            self._caixas[g] = (mn, mx)
+
+    def limpar(self) -> None:
+        self._motor().limpar()
+        self._caixas.clear()
+        self._guid_sel = None
+
+    def enquadrar(self) -> None:
+        if self._adaptador._timer.isActive():
+            self.enquadrar_tudo(lambda: True, duracao_ms=0)
+        else:
+            self.enquadrar_tudo(duracao_ms=0)  # nunca Cena.enquadrar(): ignoraria os elementos distantes
+
+    # --- câmera (espaço local do lote) ---
+    def estado_camera(self) -> EstadoCamera:
+        return dataclasses.replace(self._cam, proporcao=self.width() / max(self.height(), 1))
+
+    def aplicar_camera(self, cam) -> None:
+        if not self._aberto:
+            return
+        self._timer_cam.stop()
+        self._transicao = None
+        self._cam = cam = dataclasses.replace(cam, alvo=tuple(float(v) for v in cam.alvo))
+        self._sincronizar_cubo()
+        if self._cena is not None:
+            self._cena.definir_camera(cam.alvo, cam.distancia, cam.azimute, cam.elevacao)
+        else:
+            c = self._cubo.camera
+            c.alvo, c.distancia, c.azimute, c.elevacao = np.array(cam.alvo), cam.distancia, cam.azimute, cam.elevacao
+            self._cubo.update()
+
+    def _sincronizar_cubo(self) -> None:
+        cv = self.cubo_vistas
+        if shiboken6.isValid(cv):
+            cv.sincronizar_camera(self._cam.azimute, self._cam.elevacao)
+
+    def transicionar_camera(self, destino, duracao_ms: int = 150) -> None:
+        if not self._aberto:
+            return
+        if duracao_ms <= 0:
+            return self.aplicar_camera(destino)
+        origem = self._cam
+        destino = dataclasses.replace(destino, fov=origem.fov, proporcao=origem.proporcao)
+        self.aplicar_camera(origem)  # cancela a transição em curso
+        self._transicao = (origem, destino, time.perf_counter(), duracao_ms / 1000.0)
+        self._timer_cam.start()
+
+    def _passo_transicao(self) -> None:
+        if not self._aberto or self._transicao is None:
+            return self._timer_cam.stop()
+        origem, destino, t0, dur = self._transicao
+        t = (time.perf_counter() - t0) / dur
+        if t >= 1.0:
+            return self.aplicar_camera(destino)  # para o timer
+        self._cam = interpolar_camera(origem, destino, t)
+        self._sincronizar_cubo()
+        if self._cena is not None:
+            self._cena.definir_camera(self._cam.alvo, self._cam.distancia, self._cam.azimute, self._cam.elevacao)
+        else:
+            c = self._cubo.camera
+            c.alvo, c.distancia, c.azimute, c.elevacao = (np.array(self._cam.alvo), self._cam.distancia,
+                                                         self._cam.azimute, self._cam.elevacao)
+            self._cubo.update()
+
+    # --- seleção e pivô ---
+    def selecionar_em(self, x: float, y: float):
+        s = self._superficies[0] if self._superficies and isinstance(self._superficies[0], QWidget) else self
+        w, h = s.width(), s.height()
+        if not (math.isfinite(x) and math.isfinite(y) and w > 0 and h > 0 and 0.0 <= x < w and 0.0 <= y < h):
+            r = None
+        elif self._cena is not None:
+            try:
+                r = self._cena.selecionar(x, y)
+            except ValueError:  # fora da área ou antes do 1º quadro
+                r = None
+        else:
+            r = self._cubo.pick_objeto(x, y)  # pick por caixas com deslocamento zerado
+            r = None if r is None else r[1]
+        self._guid_sel = r
+        return r
+
+    def limpar_selecao(self) -> None:
+        self._guid_sel = None
+
+    def guid_selecionado(self):
+        return self._guid_sel
+
+    def _caixa_total(self):
+        if not self._caixas:
+            return None
+        v = list(self._caixas.values())
+        return np.min([a for a, _ in v], axis=0), np.max([b for _, b in v], axis=0)
+
+    def pivo_atual(self) -> np.ndarray:
+        c = self._caixas.get(self._guid_sel) or self._caixa_total()
+        return np.zeros(3) if c is None else (c[0] + c[1]) / 2.0
+
+    # --- enquadrar ---
+    def _enquadrar_caixa(self, caixa, duracao_ms: int) -> None:
+        if not self._aberto:
+            return
+        self.transicionar_camera(enquadrar_caixa(self.estado_camera(), *caixa), duracao_ms)
+
+    def _ao_fechar_dialogo(self, box) -> None:
+        if self._dialogo is box:
+            self._dialogo = None
+
+    def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150) -> None:
+        if not self._aberto or not self._caixas:
+            return
+        v = list(self._caixas.values())
+        an = analisar_elementos_distantes(np.array([a for a, _ in v]), np.array([b for _, b in v]))
+        if not an.tem_distantes:
+            return self._enquadrar_caixa(an.caixa_total, duracao_ms)
+        if decidir_distantes is not None:
+            return self._enquadrar_caixa(an.caixa_nucleo if decidir_distantes() else an.caixa_total, duracao_ms)
+        if not (self.mostrar_dialogos and getattr(self.window(), "show_error_dialogs", True)):
+            self.aviso_estado.emit(self.tr("Elementos distantes ficaram fora do enquadramento."), 4000)
+            return self._enquadrar_caixa(an.caixa_nucleo, duracao_ms)
+        if self._dialogo is not None and shiboken6.isValid(self._dialogo) and self._dialogo.isVisible():
+            return
+        box = QMessageBox(self.window())
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText("Há elementos distantes. Enquadrar sem eles?")
+        sim = box.addButton("Sim", QMessageBox.ButtonRole.YesRole)
+        nao = box.addButton("Não", QMessageBox.ButtonRole.NoRole)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        sim.clicked.connect(lambda: self._enquadrar_caixa(an.caixa_nucleo, duracao_ms))
+        nao.clicked.connect(lambda: self._enquadrar_caixa(an.caixa_total, duracao_ms))
+        box.finished.connect(lambda _=None, b=box: self._ao_fechar_dialogo(b))
+        box.destroyed.connect(lambda _=None, b=box: self._ao_fechar_dialogo(b))
+        self._dialogo = box
+        box.open()  # nunca exec(): bloquearia o laço de eventos
+
+    def enquadrar_selecao(self, *, duracao_ms: int = 150) -> bool:
+        c = self._caixas.get(self._guid_sel)
+        if c is None:
+            self.aviso_estado.emit(self.tr("Nenhum elemento selecionado."), 4000)
+            return False
+        self._enquadrar_caixa(c, duracao_ms)
+        return True
+
+    def estatisticas(self) -> dict:
+        s = dict(self._motor().estatisticas())
+        s["bytes_memoria"] = int(s.get("bytes_copia" if self._cena is not None else "bytes_gpu", 0))
+        return s
+
+    def fechar(self) -> None:
+        if not self._aberto:
+            return
+        self._aberto = False
+        self._timer_cam.stop()
+        self._timer_voo.stop()
+        self.navegacao.sair_voo()
+        if self._dialogo is not None and shiboken6.isValid(self._dialogo):
+            self._dialogo.close()
+        self._dialogo = None
+        topo = self._obter_topo()
+        if topo is not None and shiboken6.isValid(topo):
+            topo.removeEventFilter(self)
+        self._topo = None
+        if shiboken6.isValid(self.cubo_vistas):
+            self.cubo_vistas.removeEventFilter(self)
+            self.cubo_vistas.hide()
+            self.cubo_vistas.deleteLater()
+        for s in self._superficies:
+            if shiboken6.isValid(s):
+                s.removeEventFilter(self)
+        app = QGuiApplication.instance()
+        if app is not None:
+            try:
+                app.aboutToQuit.disconnect(self._adaptador.cancelar)
+            except (RuntimeError, TypeError):
+                pass
+        self._adaptador._ultimo = None  # anula _reabrir já enfileirado
+        self._adaptador.cancelar()
+        if self._cena is not None:
+            self._cena.parar()

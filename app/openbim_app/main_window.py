@@ -1,12 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Janela principal: menus, barra de status, área central reservada e arrastar-e-soltar de .ifc."""
+"""Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
-from PySide6.QtCore import Qt, QUrl
+import shiboken6
+from PySide6.QtCore import QEvent, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import QFileDialog, QLabel, QMainWindow, QMessageBox
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
 from openbim_app import registro
+from openbim_app.atalhos import DespachanteAtalhos
+from openbim_app.barra_estado import BarraEstadoStudio
+from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
+from openbim_app.gravacao_atomica import FalhaGravacao
+from openbim_app.caminhos import ErroCaminho
+from openbim_app.dialogo_preferencias import JanelaConfiguracoes
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
+from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_preferencias, salvar_preferencias
+from openbim_app.viewport.painel_3d import PainelViewport3D
 
 
 def _ifc_paths(mime):
@@ -26,13 +35,141 @@ class MainWindow(QMainWindow):
         self.show_error_dialogs = True  # testes desligam para não abrir diálogo
         self.last_error = None
         self._error_box = None
+        self._resumo = ""
 
-        placeholder = QLabel(self.tr("A viewport 3D entra na fatia S03"))
-        placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setCentralWidget(placeholder)
+        self.viewport_3d = PainelViewport3D(self)
+        self.setCentralWidget(self.viewport_3d)
+        self.viewport_3d.carga_erro.connect(self._carga_erro)
+        self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
+        v = self.viewport_3d
+        v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
+        v.dica_mudou.connect(self.barra_estado.definir_dica)
+        v.voo_mudou.connect(self._voo_mudou)
+        v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
+        self._timer_fps = QTimer(self)
+        self._timer_fps.setInterval(500)
+        self._timer_fps.timeout.connect(self._atualizar_fps)
+        self._timer_fps.start()
 
         self._build_menus()
         self.statusBar().showMessage(self.tr("Pronto"))
+
+        # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
+        self.preferencias = carregar_preferencias()
+        self._prefs_sujas = False
+        self._dialogo_mouse = None
+        p = self.preferencias
+        v.navegacao.definir_modo(p.modo_mouse or "A")
+        v.navegacao.definir_velocidade_voo(p.velocidade_voo)
+        v.cubo_vistas.definir_vista_inicial(*p.vista_inicial)
+        v.velocidade_voo_mudou.connect(self._salvar_velocidade)
+        v.velocidade_voo_mudou.connect(self._sincronizar_janela_cfg)
+        self._janela_cfg = None
+        v.cubo_vistas.vista_inicial_mudou.connect(self._salvar_vista)
+        self.despachante_atalhos = DespachanteAtalhos(p.atalhos, self)
+        self.despachante_atalhos.eco_mudou.connect(self.barra_estado.definir_eco)
+        self.despachante_atalhos.comando_acionado.connect(self._acionar_comando)
+        self._filtro_atalhos = QApplication.instance()
+        if self._filtro_atalhos is not None:
+            self._filtro_atalhos.installEventFilter(self)
+
+    def eventFilter(self, obj, ev):
+        # Filtro no QApplication: as teclas da superficie do viewport nao passam pela janela.
+        if ev.type() != QEvent.KeyPress or ev.isAutoRepeat():
+            return False
+        if not (obj in self.viewport_3d._superficies or (isinstance(obj, QWidget) and obj.window() is self)):
+            return False
+        foco = QApplication.focusWidget()
+        return self.despachante_atalhos.alimentar_tecla(
+            ev.key(), ev.text(), ev.modifiers(),
+            foco_editavel=isinstance(foco, (QLineEdit, QAbstractSpinBox)),
+            bloqueado=self.viewport_3d.navegacao.em_voo()
+            or self.viewport_3d.navegacao.botao_direito_pressionado())
+
+    def _acionar_comando(self, comando):
+        if comando == "enquadrar_tudo":
+            self.viewport_3d.enquadrar_tudo()
+        elif comando == "enquadrar_selecao":
+            self.viewport_3d.enquadrar_selecao()
+        elif comando == "voar":
+            self.viewport_3d.navegacao.iniciar_voo_teclado()
+
+    def _cfg_destruida(self, obj=None):
+        if obj is None or obj is self._janela_cfg or not shiboken6.isValid(self._janela_cfg):
+            self._janela_cfg = None
+
+    def _atalhos_alterados(self, mapa):
+        self.preferencias.atalhos = dict(mapa)
+        self.despachante_atalhos.definir_mapa(mapa)
+        self._salvar()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._dialogo_mouse is None and self.preferencias.modo_mouse is None and self.show_error_dialogs:
+            d = self._dialogo_mouse = DialogoEscolhaMouseInicial(self)
+            d.modo_escolhido.connect(self._modo_escolhido)
+            d.open()
+
+    def _modo_escolhido(self, modo):
+        self.viewport_3d.navegacao.definir_modo(modo)
+        self.preferencias.modo_mouse = modo
+        self._salvar()
+
+    def abrir_configuracoes(self, secao="Mouse e 3D"):
+        """Abre (ou reaproveita) a janela de Configurações, sem bloquear. Relê o disco antes."""
+        if not self._prefs_sujas:
+            self.preferencias.__dict__.update(vars(carregar_preferencias()))
+        d = self._janela_cfg
+        if d is None or not shiboken6.isValid(d):
+            d = self._janela_cfg = JanelaConfiguracoes(self.preferencias, self)
+            d.modo_mouse_escolhido.connect(self._modo_escolhido)
+            d.velocidade_voo_escolhida.connect(self.viewport_3d.navegacao.definir_velocidade_voo)
+            d.atalhos_alterados.connect(self._atalhos_alterados)
+            d.destroyed.connect(lambda _=None, alvo=d: self._cfg_destruida(alvo))
+        d.sincronizar_preferencias(self.preferencias)
+        d.selecionar_secao(secao)
+        d.show()
+        d.raise_()
+        return d
+
+    def _sincronizar_janela_cfg(self, v=None):
+        if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
+            self._janela_cfg.sincronizar_velocidade(
+                self.preferencias.velocidade_voo if v is None else v
+            )
+
+    def _salvar_velocidade(self, v):
+        self.preferencias.velocidade_voo = float(v)
+        self._salvar()
+
+    def _salvar_vista(self, az, el):
+        self.preferencias.vista_inicial = (float(az), float(el))
+        self._salvar()
+
+    def _salvar(self):
+        try:
+            salvar_preferencias(self.preferencias)
+            self._prefs_sujas = False
+        except (FalhaGravacao, ErroCaminho) as e:
+            self._prefs_sujas = True
+            registro.log.warning("Nao foi possivel salvar as preferencias: %s", e)
+            self.viewport_3d.aviso_estado.emit(self.tr("Não foi possível salvar as preferências; valem só nesta sessão."), 4000)
+
+    def _abrir_configuracoes(self):  # sem argumentos: o bool de triggered não pode virar secao
+        self.abrir_configuracoes()
+
+    def _voo_mudou(self, ativo):
+        if ativo and hasattr(self, "despachante_atalhos"):
+            self.despachante_atalhos.limpar()
+        nav = self.viewport_3d.navegacao
+        self.barra_estado.definir_voo(ativo, nav.velocidade_voo() if ativo else None)
+
+    def _velocidade_voo_mudou(self, v):
+        if self.viewport_3d.navegacao.em_voo():
+            self.barra_estado.definir_voo(True, v)
+
+    def _atualizar_fps(self):  # so le o relogio: nunca pede quadro novo (update)
+        self.barra_estado.atualizar_fps(*self.viewport_3d.amostras_relogio_ms())
 
     def _build_menus(self):
         file_menu = self.menuBar().addMenu(self.tr("&Arquivo"))
@@ -42,9 +179,26 @@ class MainWindow(QMainWindow):
         self.action_quit = QAction(self.tr("Sair"), self)
         self.action_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.action_quit.triggered.connect(self.close)
+        self.action_preferences = QAction(self.tr("Preferências…"), self)
+        self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
+        self.action_preferences.triggered.connect(self._abrir_configuracoes)
         file_menu.addAction(self.action_open)
+        file_menu.addAction(self.action_preferences)
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
+
+        view_menu = self.menuBar().addMenu(self.tr("&Vista"))
+        for nome in FACES_PT:
+            self._add_view_action(view_menu, nome, nome)
+        self._add_view_action(view_menu, "Isométrica", "iso")
+        self._add_view_action(view_menu, "Vista inicial", "inicial")
+        view_menu.addSeparator()
+        tudo = QAction("Enquadrar tudo", self)
+        tudo.triggered.connect(self._enquadrar_tudo)
+        view_menu.addAction(tudo)
+        sel = QAction("Enquadrar seleção", self)
+        sel.triggered.connect(self._enquadrar_selecao)
+        view_menu.addAction(sel)
 
         help_menu = self.menuBar().addMenu(self.tr("A&juda"))
         self.action_about = QAction(self.tr("Sobre"), self)
@@ -53,6 +207,26 @@ class MainWindow(QMainWindow):
         self.action_logs = QAction(self.tr("Abrir pasta de registros"), self)
         self.action_logs.triggered.connect(self.open_log_folder)
         help_menu.addAction(self.action_logs)
+
+    def _add_view_action(self, menu, texto, chave):
+        acao = QAction(texto, self)
+        acao.setData(chave)
+        acao.triggered.connect(self._ir_para_vista)
+        menu.addAction(acao)
+
+    def _ir_para_vista(self):
+        chave = self.sender().data()
+        if chave == "inicial":
+            az, el = self.viewport_3d.cubo_vistas.vista_inicial()
+        else:
+            az, el = orientacao_preset("Frente+Direita+Topo" if chave == "iso" else chave)
+        self.viewport_3d.ir_para_orientacao(az, el)
+
+    def _enquadrar_tudo(self):  # sem argumentos: o bool de triggered não pode virar decidir_distantes
+        self.viewport_3d.enquadrar_tudo()
+
+    def _enquadrar_selecao(self):
+        self.viewport_3d.enquadrar_selecao()
 
     def open_log_folder(self):
         """Abre a pasta dos registros de erro no gerenciador de arquivos. Devolve a pasta."""
@@ -79,6 +253,8 @@ class MainWindow(QMainWindow):
                 box = QMessageBox(QMessageBox.Icon.Warning, self.tr("Erro ao abrir IFC"), error, parent=self)
                 box.open()
                 self._error_box = box
+        else:
+            self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
         return error
 
     def ifc_error_text(self, path):
@@ -88,7 +264,7 @@ class MainWindow(QMainWindow):
         except IfcSummaryError as exc:
             return str(exc)
         self.last_error = None
-        self.centralWidget().setText(format_summary(summary))
+        self._resumo = format_summary(summary)
         self.statusBar().showMessage(
             self.tr("%1: %2 elementos (%3)")
             .replace("%1", summary.file_name)
@@ -96,6 +272,26 @@ class MainWindow(QMainWindow):
             .replace("%3", summary.schema)
         )
         return None
+
+    def _carga_erro(self, texto):
+        self.last_error = texto
+        self.statusBar().showMessage(texto)
+        if self.show_error_dialogs:
+            box = QMessageBox(QMessageBox.Icon.Warning, self.tr("Erro ao abrir IFC"), texto, parent=self)
+            box.open()
+            self._error_box = box
+
+    def closeEvent(self, event):
+        if self._filtro_atalhos is not None:
+            self._filtro_atalhos.removeEventFilter(self)
+            self._filtro_atalhos = None
+        if self._dialogo_mouse is not None and shiboken6.isValid(self._dialogo_mouse):
+            self._dialogo_mouse.close()
+        if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
+            self._janela_cfg.close()
+        self._timer_fps.stop()
+        self.viewport_3d.fechar()
+        super().closeEvent(event)
 
     def _show_about(self):
         QMessageBox.about(

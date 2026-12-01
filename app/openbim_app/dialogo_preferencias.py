@@ -1,0 +1,193 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Janela de Configurações (não modal): tudo vale na hora, sem OK nem Aplicar."""
+
+from PySide6.QtCore import Signal
+from PySide6.QtWidgets import (
+    QButtonGroup, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
+    QRadioButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
+)
+
+from openbim_app.atalhos import atribuir_atalho
+from openbim_app.preferencias import ATALHOS_FABRICA
+
+SECAO_MOUSE = "Mouse e 3D"
+SECAO_ATALHOS = "Atalhos"
+_ESTILO = """
+JanelaConfiguracoes, #lateral { background: #f7f7f5; color: #222; }
+QListWidget { background: #efeeea; border: none; color: #222; }
+QListWidget::item { padding: 8px 12px; }
+QListWidget::item:selected { background: #dcdad2; color: #111; }
+#selo { background: #e3efe3; color: #245c2a; border-radius: 9px; padding: 2px 10px; }
+QLabel, QRadioButton { color: #222; }
+"""
+
+
+class JanelaConfiguracoes(QDialog):
+    modo_mouse_escolhido = Signal(str)
+    velocidade_voo_escolhida = Signal(float)
+    atalhos_alterados = Signal(dict)
+
+    def __init__(self, preferencias, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(self.tr("Configurações"))
+        self.setStyleSheet(_ESTILO)
+        self.resize(720, 420)
+
+        raiz = QVBoxLayout(self)
+        topo = QHBoxLayout()
+        titulo = QLabel(self.tr("Configurações"))
+        titulo.setStyleSheet("font-size: 18px; font-weight: 600;")
+        selo = QLabel(self.tr("Vale na hora"))
+        selo.setObjectName("selo")
+        topo.addWidget(titulo)
+        topo.addStretch(1)
+        topo.addWidget(selo)
+        raiz.addLayout(topo)
+
+        corpo = QHBoxLayout()
+        raiz.addLayout(corpo, 1)
+        self._categorias = QListWidget()
+        self._categorias.addItem(SECAO_MOUSE)
+        self._categorias.addItem(SECAO_ATALHOS)
+        self._categorias.setCurrentRow(0)
+        lateral = QWidget()
+        lateral.setObjectName("lateral")
+        lateral.setFixedWidth(228)
+        QVBoxLayout(lateral).addWidget(self._categorias)
+        corpo.addWidget(lateral)
+
+        mouse = QWidget()
+        lay = QVBoxLayout(mouse)
+        lay.addWidget(QLabel(SECAO_MOUSE))
+        self._a, self._b = QRadioButton(self.tr("Modo A")), QRadioButton(self.tr("Modo B"))
+        grupo = QButtonGroup(self)
+        for b in (self._a, self._b):
+            grupo.addButton(b)
+            lay.addWidget(b)
+            b.toggled.connect(self._modo_alterado)
+        lay.addWidget(QLabel(self.tr("Velocidade de voo")))
+        self._velocidade = QDoubleSpinBox()
+        self._velocidade.setDecimals(1)
+        self._velocidade.setRange(0.1, 50.0)
+        self._velocidade.setSingleStep(0.5)
+        self._velocidade.valueChanged.connect(self.velocidade_voo_escolhida)
+        lay.addWidget(self._velocidade)
+        lay.addStretch(1)
+        pilha = QStackedWidget()
+        pilha.addWidget(mouse)
+        pilha.addWidget(self._pagina_atalhos())
+        self._categorias.currentRowChanged.connect(pilha.setCurrentIndex)
+        pilha.setCurrentIndex(self._categorias.currentRow())
+        corpo.addWidget(pilha, 1)
+
+        self.sincronizar_preferencias(preferencias)
+
+    def _pagina_atalhos(self):
+        pagina = QWidget()
+        lay = QVBoxLayout(pagina)
+        lay.addWidget(QLabel(self.tr("Atalhos de duas letras (digite o código e tecle Enter)")))
+        self._atalhos, self._conflito, self._gravadores = dict(ATALHOS_FABRICA), None, {}
+        form = QFormLayout()
+        for comando in ATALHOS_FABRICA:
+            ed = QLineEdit()
+            ed.setObjectName(f"gravador_{comando}")
+            ed.returnPressed.connect(self._confirmar_gravador)
+            self._gravadores[comando] = ed
+            form.addRow(comando.replace("_", " ").capitalize(), ed)
+        miolo = QWidget()
+        miolo.setLayout(form)
+        rolagem = QScrollArea()
+        rolagem.setWidgetResizable(True)
+        rolagem.setWidget(miolo)
+        lay.addWidget(rolagem, 1)
+        self._aviso = QLabel()
+        self._aviso.setObjectName("aviso_conflito")
+        self._aviso.setVisible(False)
+        lay.addWidget(self._aviso)
+        linha = QHBoxLayout()
+        self._trocar = QPushButton(self.tr("Trocar os dois"))
+        self._trocar.clicked.connect(self._trocar_os_dois)
+        restaurar = QPushButton(self.tr("Restaurar padrão"))
+        restaurar.clicked.connect(self._restaurar_padrao)
+        for b in (self._trocar, restaurar):
+            b.setAutoDefault(False)  # senao Return no gravador aciona o botao
+            linha.addWidget(b)
+        linha.addStretch(1)
+        lay.addLayout(linha)
+        return pagina
+
+    def _mostrar_aviso(self, texto=""):
+        self._aviso.setText(texto)
+        self._aviso.setVisible(bool(texto))
+        self._trocar.setEnabled(self._conflito is not None)
+
+    def _preencher_gravadores(self):
+        for c, ed in self._gravadores.items():
+            ed.setText(self._atalhos.get(c, ""))
+
+    def _confirmar_gravador(self):
+        ed = self.sender()
+        comando = ed.objectName().removeprefix("gravador_")
+        codigo = ed.text().upper()
+        try:
+            novo, conflito = atribuir_atalho(self._atalhos, comando, codigo)
+        except ValueError:
+            ed.setText(self._atalhos[comando])
+            self._conflito = None
+            self._mostrar_aviso(self.tr("Use exatamente duas letras, de A a Z."))
+            return
+        self._conflito = (comando, codigo) if conflito else None
+        if conflito:
+            self._mostrar_aviso(self.tr("%1 já é usado por: %2").replace("%1", codigo).replace(
+                "%2", conflito.comando_existente.replace("_", " ")))
+            return
+        self._mostrar_aviso()
+        if novo != self._atalhos:
+            self._aplicar_atalhos(novo)
+
+    def _trocar_os_dois(self):
+        if self._conflito is None:
+            return
+        comando, codigo = self._conflito
+        self._conflito = None
+        self._mostrar_aviso()
+        self._aplicar_atalhos(atribuir_atalho(self._atalhos, comando, codigo, trocar_em_conflito=True)[0])
+
+    def _restaurar_padrao(self):
+        self._conflito = None
+        self._mostrar_aviso()
+        self._aplicar_atalhos(dict(ATALHOS_FABRICA))
+
+    def _aplicar_atalhos(self, novo):
+        self._atalhos = novo
+        self._preencher_gravadores()
+        self.atalhos_alterados.emit(dict(novo))
+
+    def selecionar_secao(self, nome):
+        for i in range(self._categorias.count()):
+            if self._categorias.item(i).text() == nome:
+                self._categorias.setCurrentRow(i)
+
+    def sincronizar_velocidade(self, valor):
+        """Atualiza o campo de velocidade sem reemitir nem atrapalhar a digitacao."""
+        v = float(valor)
+        if abs(self._velocidade.value() - v) > 1e-9:
+            self._velocidade.blockSignals(True)
+            self._velocidade.setValue(v)
+            self._velocidade.blockSignals(False)
+
+    def sincronizar_preferencias(self, pref):
+        """Reflete as preferências nos campos sem emitir sinais."""
+        self._atalhos, self._conflito = dict(pref.atalhos), None
+        self._preencher_gravadores()
+        self._mostrar_aviso()
+        for w, f in ((self._a, lambda: self._a.setChecked((pref.modo_mouse or "A") == "A")),
+                     (self._b, lambda: self._b.setChecked(pref.modo_mouse == "B"))):
+            w.blockSignals(True)
+            f()
+            w.blockSignals(False)
+        self.sincronizar_velocidade(pref.velocidade_voo)
+
+    def _modo_alterado(self, marcado):
+        if marcado:
+            self.modo_mouse_escolhido.emit("A" if self.sender() is self._a else "B")
