@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
+import shiboken6
 from PySide6.QtCore import QEvent, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
@@ -93,8 +94,9 @@ class MainWindow(QMainWindow):
         elif comando == "voar":
             self.viewport_3d.navegacao.iniciar_voo_teclado()
 
-    def _cfg_destruida(self):
-        self._janela_cfg = None
+    def _cfg_destruida(self, obj=None):
+        if obj is None or obj is self._janela_cfg or not shiboken6.isValid(self._janela_cfg):
+            self._janela_cfg = None
 
     def _atalhos_alterados(self, mapa):
         self.preferencias.atalhos = dict(mapa)
@@ -118,21 +120,23 @@ class MainWindow(QMainWindow):
         if not self._prefs_sujas:
             self.preferencias.__dict__.update(vars(carregar_preferencias()))
         d = self._janela_cfg
-        if d is None or not d.isVisible():
+        if d is None or not shiboken6.isValid(d):
             d = self._janela_cfg = JanelaConfiguracoes(self.preferencias, self)
             d.modo_mouse_escolhido.connect(self._modo_escolhido)
             d.velocidade_voo_escolhida.connect(self.viewport_3d.navegacao.definir_velocidade_voo)
             d.atalhos_alterados.connect(self._atalhos_alterados)
-            d.destroyed.connect(self._cfg_destruida)
+            d.destroyed.connect(lambda _=None, alvo=d: self._cfg_destruida(alvo))
         d.sincronizar_preferencias(self.preferencias)
         d.selecionar_secao(secao)
         d.show()
         d.raise_()
         return d
 
-    def _sincronizar_janela_cfg(self, _v=None):
-        if self._janela_cfg is not None:
-            self._janela_cfg.sincronizar_preferencias(self.preferencias)
+    def _sincronizar_janela_cfg(self, v=None):
+        if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
+            self._janela_cfg.sincronizar_velocidade(
+                self.preferencias.velocidade_voo if v is None else v
+            )
 
     def _salvar_velocidade(self, v):
         self.preferencias.velocidade_voo = float(v)
@@ -155,6 +159,8 @@ class MainWindow(QMainWindow):
         self.abrir_configuracoes()
 
     def _voo_mudou(self, ativo):
+        if ativo and hasattr(self, "despachante_atalhos"):
+            self.despachante_atalhos.limpar()
         nav = self.viewport_3d.navegacao
         self.barra_estado.definir_voo(ativo, nav.velocidade_voo() if ativo else None)
 
@@ -279,9 +285,9 @@ class MainWindow(QMainWindow):
         if self._filtro_atalhos is not None:
             self._filtro_atalhos.removeEventFilter(self)
             self._filtro_atalhos = None
-        if self._dialogo_mouse is not None:
+        if self._dialogo_mouse is not None and shiboken6.isValid(self._dialogo_mouse):
             self._dialogo_mouse.close()
-        if self._janela_cfg is not None:
+        if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
             self._janela_cfg.close()
         self._timer_fps.stop()
         self.viewport_3d.fechar()

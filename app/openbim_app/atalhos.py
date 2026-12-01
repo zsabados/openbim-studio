@@ -62,6 +62,10 @@ class DespachanteAtalhos(QObject):
         self.definir_mapa(ATALHOS_FABRICA)
         return self.mapa()
 
+    def limpar(self):
+        """Limpa eventual primeira letra pendente e apaga o eco no rodape."""
+        self._limpar()
+
     def _limpar(self):
         if self._pendente:
             self._pendente = ""
@@ -69,11 +73,18 @@ class DespachanteAtalhos(QObject):
 
     def alimentar_tecla(self, tecla, texto, mods, *, foco_editavel, bloqueado=False):
         """True so se a tecla foi consumida."""
-        if foco_editavel or bloqueado or mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier):
+        if (
+            foco_editavel
+            or bloqueado
+            or mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)
+        ):
+            self._limpar()
             return False
         if tecla == Qt.Key_Escape:
             self._limpar()
             return False  # Esc continua valendo para quem sai do voo
+        if tecla in (Qt.Key_Shift, Qt.Key_CapsLock):
+            return False
         letra = chr(tecla) if ord("A") <= tecla <= ord("Z") else ""
         if not self._pendente:
             if letra and any(v[0] == letra for v in self._mapa.values()):
