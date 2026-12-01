@@ -173,6 +173,13 @@ def pick_caixas_raio(caixas: CaixasObjetos, origem, direcao):
     d = np.asarray(direcao, dtype=np.float64)
     d = d / np.linalg.norm(d)
     entrada = _caixas(caixas, o, d)
+    hit = np.flatnonzero(np.isfinite(entrada))
+    if len(hit) > 1:  # caixa que envolve outra atingida (parede, laje) nao vence a de dentro
+        mn, mx = caixas.caixa_min[hit], caixas.caixa_max[hit]
+        c = ((mn[:, None] <= mn[None]) & (mx[:, None] >= mx[None])).all(axis=2)  # [i, j]: i contem j
+        np.fill_diagonal(c, False)
+        c &= ~c.T  # identicas se contem: nao anula as duas
+        entrada[hit[c.any(axis=1)]] = np.inf
     i = int(np.argmin(entrada))
     if not np.isfinite(entrada[i]):
         return None, None, np.inf

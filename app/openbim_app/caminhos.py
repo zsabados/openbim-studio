@@ -23,8 +23,18 @@ class ErroCaminho(OSError):
     """Falha ao ler configuracao de caminhos ou ao garantir uma pasta no disco."""
 
 
+def _home() -> Path:
+    try:
+        return Path.home()
+    except RuntimeError as err:
+        raise ErroCaminho(f"Nao foi possivel determinar a pasta do usuario: {err}") from err
+
+
 def _normalizar(valor: str) -> Path:
-    return Path(valor).expanduser().absolute()
+    try:
+        return Path(valor).expanduser().absolute()
+    except RuntimeError as err:
+        raise ErroCaminho(f"Nao foi possivel resolver o caminho {valor}: {err}") from err
 
 
 def _ler_config() -> tuple[dict, Path]:
@@ -66,18 +76,18 @@ def pasta_configuracao() -> Path:
         return _normalizar(forcada)
     if sys.platform == "win32":
         base = os.environ.get("APPDATA")
-        raiz = _normalizar(base) if base else Path.home() / "AppData" / "Roaming"
+        raiz = _normalizar(base) if base else _home() / "AppData" / "Roaming"
         return raiz / "OpenBIM Studio"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "OpenBIM Studio"
+        return _home() / "Library" / "Application Support" / "OpenBIM Studio"
     xdg = os.environ.get("XDG_CONFIG_HOME")
-    raiz = _normalizar(xdg) if xdg else Path.home() / ".config"
+    raiz = _normalizar(xdg) if xdg else _home() / ".config"
     return raiz / "openbim-studio"
 
 
 def pasta_projetos() -> Path:
     """Devolve a pasta padrao de projetos sem cria-la."""
-    return _resolver("OBIM_PASTA_PROJETOS", "pasta_projetos", lambda: Path.home() / "OpenBIM Studio")
+    return _resolver("OBIM_PASTA_PROJETOS", "pasta_projetos", lambda: _home() / "OpenBIM Studio")
 
 
 def pasta_recuperacao() -> Path:
