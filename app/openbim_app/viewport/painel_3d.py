@@ -90,6 +90,7 @@ class PainelViewport3D(QWidget):
                 cena = mod.Cena(gl=(sys.platform != "win32"))
                 conteiner = shiboken6.wrapInstance(cena.viewport_ptr(), QWidget)
                 layout.addWidget(conteiner)
+                conteiner.setFocusPolicy(Qt.ClickFocus)
                 # a Cena não expõe a QWindow interna (findChildren não a acha): é a janela nova com pai
                 janela = next((w for w in QGuiApplication.allWindows()
                                if shiboken6.getCppPointer(w)[0] not in antes and w.parent() is not None), None)
@@ -106,9 +107,11 @@ class PainelViewport3D(QWidget):
         if self._cena is None:
             self._cubo = CuboViewport(self, girar=False)
             layout.addWidget(self._cubo)
+            self._cubo.setFocusPolicy(Qt.ClickFocus)
             self._superficies = [self._cubo]
         self.navegacao = ControladorNavegacao3D(self, parent=self)
         self.navegacao.voo_mudou.connect(self.voo_mudou)
+        self.navegacao.voo_mudou.connect(self._focar_no_voo)
         self.navegacao.velocidade_voo_mudou.connect(self.velocidade_voo_mudou)
         self.navegacao.dica_mudou.connect(self.dica_mudou)
         self.navegacao.cursor_mudou.connect(self._aplicar_cursor)
@@ -273,14 +276,23 @@ class PainelViewport3D(QWidget):
     def resumo_texto(self) -> str:
         return self._resumo
 
+    def _focar_no_voo(self, ativo):
+        # sem foco as teclas do voo vao para a janela e nunca chegam ao painel
+        w = next((s for s in self._superficies if isinstance(s, QWidget)), None)
+        if ativo and w is not None:
+            w.setFocus()
+
     def _motor(self):
         return self._cena if self._cena is not None else self._cubo
 
     def adicionar_lote(self, lote) -> None:
         self._motor().adicionar_lote(lote)
         for o in lote.objetos:
-            self._caixas[bytes(o["guid"]).rstrip(b"\0").decode("ascii")] = (
-                np.array(o["caixa_min"], float), np.array(o["caixa_max"], float))
+            g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
+            mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
+            if g in self._caixas:  # peca em varios lotes: une as caixas
+                mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
+            self._caixas[g] = (mn, mx)
 
     def limpar(self) -> None:
         self._motor().limpar()
