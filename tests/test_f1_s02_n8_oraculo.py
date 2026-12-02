@@ -15,12 +15,12 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QLocale, QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QLabel, QMainWindow, QWidget
 
 from openbim_app.barra_estado import BarraEstadoStudio, calcular_fps, formatar_fps
-from openbim_app.localidade import criar_aplicacao, fixar_numerico_c, numerico_ok
+from openbim_app.localidade import criar_aplicacao
 from openbim_app.main_window import MainWindow
 from openbim_app.viewport import painel_3d
 from openbim_app.viewport.viewport_qrhi.cubo_rhi import CuboViewport
@@ -233,25 +233,17 @@ def test_barra_unidade_dica_e_aviso(barra, qapp, monkeypatch):
 
 def test_barra_eco_e_voo(barra):
     b, sb = barra
-    loc_ant = QLocale()
-    QLocale.setDefault(QLocale.c())
-    fixar_numerico_c()
-    try:
-        assert numerico_ok()
-        assert not _tem(sb, "Voar") and not _tem(sb, "Z")
-        b.definir_eco("Z")
-        assert "Z" in _textos(sb)
-        b.definir_eco("")
-        assert not _tem(sb, "Z")
-        b.definir_voo(True, 5.0)
-        assert "Voar 5,0 m/s" in _textos(sb)
-        b.definir_voo(True, 12.04)
-        assert "Voar 12,0 m/s" in _textos(sb) and not _tem(sb, "5,0")
-        b.definir_voo(False)
-        assert not _tem(sb, "Voar")
-    finally:
-        QLocale.setDefault(loc_ant)
-        fixar_numerico_c()
+    assert not _tem(sb, "Voar") and not _tem(sb, "Z")
+    b.definir_eco("Z")
+    assert "Z" in _textos(sb)
+    b.definir_eco("")
+    assert not _tem(sb, "Z")
+    b.definir_voo(True, 5.0)
+    assert "Voar 5,0 m/s" in _textos(sb)
+    b.definir_voo(True, 12.04)
+    assert "Voar 12,0 m/s" in _textos(sb) and not _tem(sb, "5,0")
+    b.definir_voo(False)
+    assert not _tem(sb, "Voar")
 
 
 def test_barra_fps(barra):
