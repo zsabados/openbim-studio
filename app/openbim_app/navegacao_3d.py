@@ -29,7 +29,7 @@ class AlvoNavegacao3D(Protocol):
     def estado_camera(self) -> EstadoCamera: ...
     def aplicar_camera(self, cam: EstadoCamera, *args, **kwargs) -> None: ...
     def pivo_atual(self): ...
-    def selecionar_em(self, x: float, y: float) -> bool: ...
+    def selecionar_em(self, x: float, y: float, *, somar: bool = False) -> bool: ...
     def limpar_selecao(self) -> None: ...
     def enquadrar_tudo(self) -> None: ...
     def enquadrar_selecao(self) -> None: ...
@@ -195,7 +195,7 @@ class ControladorNavegacao3D(QObject):
             self.sair_voo()
             return True
         self._botao = botao
-        if botao == Qt.LeftButton and not (self._mods & _MODS_NAVEGACAO):
+        if botao == Qt.LeftButton and not (self._mods & _MODS_NAVEGACAO & ~Qt.ControlModifier):
             self._clicavel = True
         self._atualizar_cursor()
         return True
@@ -246,7 +246,9 @@ class ControladorNavegacao3D(QObject):
             self.sair_voo()
         elif (botao == Qt.LeftButton and era == Qt.LeftButton
               and self._clicavel and not self._arrastou):
-            if not self._alvo.selecionar_em(x, y):
+            if self._mods & Qt.ControlModifier:
+                self._alvo.selecionar_em(x, y, somar=True)  # Ctrl+clique soma/tira; fundo nao limpa
+            elif not self._alvo.selecionar_em(x, y):
                 self._alvo.limpar_selecao()
         self._inicio = None
         self._clicavel = self._arrastou = False
