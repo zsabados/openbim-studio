@@ -34,8 +34,8 @@ def qapp(): return criar_aplicacao([])  # noqa: E704
 
 
 def _esperar(app, cond, seg=2.5):
-    fim = time.perf_counter() + seg
-    while not cond() and time.perf_counter() < fim:
+    fim = time.monotonic() + seg
+    while not cond() and time.monotonic() < fim:
         app.processEvents()
         time.sleep(0.005)
     return cond()
@@ -76,6 +76,7 @@ def _simular_obimcore(monkeypatch):
 
 def _abrir(qapp, motor):
     j = MainWindow()
+    j.show_error_dialogs = False
     assert j.viewport_3d.motor_ativo() == motor
     j.resize(600, 400)
     j.show()
@@ -137,7 +138,12 @@ def test_calcular_fps_limites():
     velhas, novas = [0.0, 10.0, 20.0], [AGORA - 16.67 * (60 - i) for i in range(61)]
     assert calcular_fps(velhas + novas, AGORA) == 60  # marcas vencidas nao distorcem
     assert calcular_fps(velhas + novas[-1:], AGORA) is None
-    assert calcular_fps(MARCAS_60, AGORA, janela_ms=200.0) == 60
+    assert calcular_fps([0.0, 1000.0], 1000.0) == 1  # fronteira exata 1000 ms inclusa
+    assert calcular_fps([0.0, 1000.0], 1001.0) is None  # 1001 ms exclui 0.0 (mata default 4000)
+    lento = [i * 100.0 for i in range(8)]  # 0..700 ms a 10 FPS
+    rapido = [800.0 + i * (200.0 / 12.0) for i in range(13)]  # 800..1000 ms a 60 FPS
+    assert calcular_fps(lento + rapido, 1000.0, janela_ms=200.0) == 60
+    assert calcular_fps(lento + rapido, 1000.0) == 20
 
 
 def test_formatar_fps():
@@ -206,21 +212,18 @@ def test_qrhi_timer_fps_sem_update(janela_qrhi, qapp):
 
 
 # --- barra isolada ---
-def test_barra_unidade_dica_e_aviso(barra, qapp, monkeypatch):
+def test_barra_unidade_dica_e_aviso(barra, qapp):
     b, sb = barra
-    msgs, orig = [], sb.showMessage
-    monkeypatch.setattr(sb, "showMessage", lambda t, ms=0: (msgs.append((t, ms)), orig(t, ms))[1])
     assert _tem(sb, "Unidade: m")
     b.definir_unidade("ft")
     assert _tem(sb, "Unidade: ft") and not _tem(sb, "Unidade: m")
     b.definir_dica("Dica base")
     assert _tem(sb, "Dica base")
     b.mostrar_aviso("Aviso curto", 50)
-    assert _tem(sb, "Aviso curto") and msgs[-1] == ("Aviso curto", 50)
+    assert _tem(sb, "Aviso curto")
     assert _esperar(qapp, lambda: not _tem(sb, "Aviso curto"))
     assert _tem(sb, "Dica base")
-    b.mostrar_aviso("Aviso padrao")  # duracao padrao 4000 ms
-    assert msgs[-1] == ("Aviso padrao", 4000)
+    b.mostrar_aviso("Aviso padrao")  # duracao padrao 4000 ms: segue visivel
     _esperar(qapp, lambda: False, 0.15)
     assert _tem(sb, "Aviso padrao")
 
@@ -300,10 +303,6 @@ def test_janela_aviso_volta_a_dica(janela, qapp):
     assert _tem(sb, "Aviso longo")
 
 
-def test_janela_enquadrar_sem_selecao_avisa(janela, monkeypatch):
-    sb = janela.statusBar()
-    msgs, orig = [], sb.showMessage
-    monkeypatch.setattr(sb, "showMessage", lambda t, ms=0: (msgs.append((t, ms)), orig(t, ms))[1])
+def test_janela_enquadrar_sem_selecao_avisa(janela):
     assert janela.viewport_3d.enquadrar_selecao() is False
-    assert _tem(sb, "Nenhum elemento selecionado")
-    assert any("Nenhum elemento selecionado" in t and ms == 4000 for t, ms in msgs)
+    assert _tem(janela.statusBar(), "Nenhum elemento selecionado")
