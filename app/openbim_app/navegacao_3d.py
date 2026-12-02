@@ -195,7 +195,7 @@ class ControladorNavegacao3D(QObject):
             self.sair_voo()
             return True
         self._botao = botao
-        if botao == Qt.LeftButton and not (self._mods & _MODS_NAVEGACAO & ~Qt.ControlModifier):
+        if botao == Qt.LeftButton and tipo != QEvent.MouseButtonDblClick and not (self._mods & _MODS_NAVEGACAO & ~Qt.ControlModifier):
             self._clicavel = True
         self._atualizar_cursor()
         return True
