@@ -74,13 +74,14 @@ def _centro(g): return (np.array(CAIXAS[g][0], float) + np.array(CAIXAS[g][1], f
 
 
 class _CenaFalsa:
-    """Imita obimcore.Cena (motor.h: Viewport cria createWindowContainer(new Janela)): eventos chegam a QWindow."""
+    """Imita obimcore.Cena com QWidget + QWindow filha visivel (sem createWindowContainer para evitar segfault em offscreen)."""
     criadas = []
 
     def __init__(self, gl):
-        janela = QWindow()
-        _JANELAS.append(janela)
-        self.w = QWidget.createWindowContainer(janela, None)
+        self.w, self._host = QWidget(), QWindow()
+        self._host.resize(200, 200), self._host.show()
+        _JANELAS.append(j := QWindow(self._host))
+        j.resize(200, 200), j.show()
         self.cam = {"alvo": (0.0, 0.0, 0.0), "distancia": 3.2, "azimute": -45.0, "elevacao": 30.0}
         self.chamadas, self.lotes, self.sel = [], [], []
         self.resposta = None
@@ -104,10 +105,20 @@ class _CenaFalsa:
         return lambda *a, **k: self.chamadas.append(nome)
 
 
+@pytest.fixture(autouse=True)
+def _limpar_teardown(qapp):
+    _CenaFalsa.criadas.clear(), _JANELAS.clear()
+    yield
+    for c in _CenaFalsa.criadas:
+        if shiboken6.isValid(c._host):
+            shiboken6.delete(c._host)
+    _CenaFalsa.criadas.clear(), _JANELAS.clear()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete), qapp.processEvents()
+
+
 @pytest.fixture(params=["qrhi", "obimcore"])
 def motor(request, monkeypatch):
     m = _mod()
-    _CenaFalsa.criadas, _JANELAS[:] = [], []
     if request.param == "obimcore":
         monkeypatch.setattr(m, "_nome_plataforma", lambda: "xcb")
         monkeypatch.setattr(m, "_carregar_obimcore", lambda: SimpleNamespace(Cena=_CenaFalsa))
@@ -129,10 +140,13 @@ def novo(qapp, motor):
         p.aplicar_camera(CAM0)
         return p
     yield fazer
-    for p in criados:
+    for p in reversed(criados):
         if shiboken6.isValid(p):
             p.fechar()
-            p.deleteLater()
+            topo = p.window()
+            topo.close()
+            if shiboken6.isValid(topo):
+                shiboken6.delete(topo)
     _rodar(qapp, 0.03)
 
 

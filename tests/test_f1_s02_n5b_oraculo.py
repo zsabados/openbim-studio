@@ -34,7 +34,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import shiboken6
-from PySide6.QtCore import QPoint, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QWindow
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
@@ -85,13 +85,14 @@ def _caixa(*guids):
 
 
 class _CenaFalsa:
-    """Imita obimcore.Cena (motor.h): viewport_ptr() e um createWindowContainer de uma QWindow que a Cena nao expoe."""
+    """Imita obimcore.Cena com QWidget + QWindow filha visivel (sem createWindowContainer para evitar segfault em offscreen)."""
     criadas = []
 
     def __init__(self, gl):
-        janela = QWindow()
-        _JANELAS.append(janela)
-        self.w = QWidget.createWindowContainer(janela, None)
+        self.w, self._host = QWidget(), QWindow()
+        self._host.resize(200, 200), self._host.show()
+        _JANELAS.append(j := QWindow(self._host))
+        j.resize(200, 200), j.show()
         self.resposta = None
         _CenaFalsa.criadas.append(self)
 
@@ -107,10 +108,20 @@ class _CenaFalsa:
         raise AttributeError(nome)
 
 
+@pytest.fixture(autouse=True)
+def _limpar_teardown(qapp):
+    _CenaFalsa.criadas.clear(), _JANELAS.clear()
+    yield
+    for c in _CenaFalsa.criadas:
+        if shiboken6.isValid(c._host):
+            shiboken6.delete(c._host)
+    _CenaFalsa.criadas.clear(), _JANELAS.clear()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete), qapp.processEvents()
+
+
 @pytest.fixture(params=["qrhi", "obimcore"])
 def motor(request, monkeypatch):
     m = _mod()
-    _CenaFalsa.criadas, _JANELAS[:] = [], []
     if request.param == "obimcore":
         monkeypatch.setattr(m, "_nome_plataforma", lambda: "xcb")
         monkeypatch.setattr(m, "_carregar_obimcore", lambda: SimpleNamespace(Cena=_CenaFalsa))
@@ -132,11 +143,16 @@ def novo(qapp, motor):
         p.aplicar_camera(cam)
         return p
     yield fazer
-    for p in criados:
+    for p in reversed(criados):
         if shiboken6.isValid(p):
-            p.fechar(), p.close(), p.deleteLater()
+            p.fechar(), p.close()
     _rodar(qapp, 0.03)
     assert _visiveis() <= antes, "sobrou top-level visivel depois de fechar()"
+    for p in reversed(criados):
+        if shiboken6.isValid(p):
+            topo = p.window()
+            if shiboken6.isValid(topo):
+                shiboken6.delete(topo)
 
 
 def _rect_global(w): return QRect(w.mapToGlobal(QPoint(0, 0)), w.size())  # noqa: E704
@@ -379,7 +395,8 @@ def janela(qapp, motor):
     yield w
     w.close(), _rodar(qapp, 0.03)
     assert _visiveis() <= antes, "MainWindow.close() deixou top-level visivel (subjanela do cubo?)"
-    w.deleteLater()
+    if shiboken6.isValid(w):
+        shiboken6.delete(w)
 
 
 def _acoes_vista(w):
