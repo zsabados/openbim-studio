@@ -47,8 +47,8 @@ def qapp(): return criar_aplicacao([])  # noqa: E704
 
 
 def _esperar(app, cond, seg=2.0):
-    fim = time.perf_counter() + seg
-    while not cond() and time.perf_counter() < fim:
+    fim = time.monotonic() + seg
+    while not cond() and time.monotonic() < fim:
         app.processEvents()
         time.sleep(0.002)
     return cond()
@@ -257,7 +257,9 @@ def test_clique_seleciona_limpa_e_arrasto_nao(qapp, novo):
 
 
 @pytest.mark.parametrize("parada", ["soltar_w", "soltar_direito", "focusout", "fechar"])
-def test_voo_timer_continuo_e_paradas(qapp, novo, parada):
+def test_voo_timer_continuo_e_paradas(qapp, novo, parada, monkeypatch):
+    relogio = [100.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: relogio[0])
     p = novo()
     sup, cx, cy = _sup(p)[0], p.width() / 2, p.height() / 2
     voo, vel, dicas = [], [], []
@@ -268,20 +270,20 @@ def test_voo_timer_continuo_e_paradas(qapp, novo, parada):
     assert not _timers16(p), "nenhum timer de 16 ms antes do voo"
     frente = p.estado_camera().eixos()[2]
     v = p.navegacao.velocidade_voo()
-    p0, t0 = _pos(p), time.perf_counter()
+    p0 = _pos(p)
     _m(sup, QEvent.MouseButtonPress, cx, cy, R, R)
     _tecla(sup, Qt.Key_W)
     assert voo == [True] and p.navegacao.em_voo(), "direito + W deve entrar em voo e o painel repassar voo_mudou"
     assert dicas and all(isinstance(d, str) for d in dicas), "o painel deve repassar dica_mudou"
     assert _timers16(p), "o voo deve rodar num QTimer de 16 ms filho do painel"
-    _rodar(qapp, 0.10)
+    relogio[0] = 100.06
+    assert _esperar(qapp, lambda: np.linalg.norm(_pos(p) - p0) > 0.1)
     p1 = _pos(p)
-    _rodar(qapp, 0.15)
-    p2, t2 = _pos(p), time.perf_counter()
-    d1, d2 = np.linalg.norm(p1 - p0), np.linalg.norm(p2 - p0)
-    assert d1 > 1e-3 and d2 > d1 + 1e-3, f"o voo deve andar com o tempo sem eventos de mouse ({d1}, {d2})"
-    assert float(np.dot(p2 - p0, frente)) > 0, "W deve avancar para a frente da camera"
-    assert d2 <= 2.0 * v * (t2 - t0) + 0.5, f"andou {d2} m em {t2 - t0:.3f} s a {v} m/s (dt em ms?)"
+    assert np.allclose(p1 - p0, 0.06 * v * frente, atol=1e-4)
+    relogio[0] = 100.14
+    assert _esperar(qapp, lambda: np.linalg.norm(_pos(p) - p1) > 0.1)
+    p2 = _pos(p)
+    assert np.allclose(p2 - p0, 0.14 * v * frente, atol=1e-4)
     _roda(sup, cx, cy)
     assert vel and vel[-1] > v, "roda em voo deve mudar a velocidade e o painel repassar velocidade_voo_mudou"
     if parada == "soltar_w":
@@ -299,11 +301,14 @@ def test_voo_timer_continuo_e_paradas(qapp, novo, parada):
     assert np.allclose(_pos(p), q0, atol=1e-9), f"{parada}: a camera continuou andando"
     assert not _timers16(p), f"{parada}: o timer de voo deve parar"
     if parada == "soltar_w":  # direito ainda preso: outra tecla religa o timer
+        direita = p.estado_camera().eixos()[0]
+        v_nova = p.navegacao.velocidade_voo()
         _tecla(sup, Qt.Key_D)
         assert _timers16(p), "D com o direito preso deve religar o timer de voo"
         q0 = _pos(p)
-        _rodar(qapp, 0.10)
-        assert np.linalg.norm(_pos(p) - q0) > 1e-3, "o voo deve voltar a andar"
+        relogio[0] = 100.20
+        assert _esperar(qapp, lambda: np.linalg.norm(_pos(p) - q0) > 0.1)
+        assert np.allclose(_pos(p) - q0, 0.06 * v_nova * direita, atol=1e-4), "D deve deslocar para a direita"
         _tecla(sup, Qt.Key_D, solto=True)
         _m(sup, QEvent.MouseButtonRelease, cx, cy, R, NB)
     if parada == "fechar":

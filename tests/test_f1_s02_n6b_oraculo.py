@@ -9,57 +9,16 @@ Persistencia lida via carregar_preferencias (schema do JSON nao importa). Ponte:
 Mutantes: exigir OK/Aplicar; Ctrl+, nao registrado; nao salvar; nao ressincronizar velocidade (e loop de
 re-emissao); selo ausente; abrir duas vezes duplica janelas.
 """
-import json
-import sys
-import types
-from dataclasses import dataclass, field
-
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QKeySequence
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
-    QAbstractButton, QAbstractSpinBox, QDialogButtonBox, QLabel, QListWidget, QPushButton, QWidget,
+    QAbstractButton, QAbstractSpinBox, QDialog, QDialogButtonBox, QLabel, QListWidget, QPushButton, QWidget,
 )
 
+import openbim_app.preferencias as mod_prefs
 from openbim_app.localidade import criar_aplicacao
-
-
-def _stub_preferencias():
-    m = types.ModuleType("openbim_app.preferencias")
-
-    @dataclass
-    class Preferencias:
-        modo_mouse: str | None = None
-        atalhos: dict = field(default_factory=dict)
-        velocidade_voo: float = 5.0
-        vista_inicial: tuple = (-45.0, 30.0)
-
-    def arquivo_preferencias():
-        from openbim_app import caminhos
-        return caminhos.pasta_configuracao() / "preferencias.json"
-
-    def carregar_preferencias():
-        try:
-            d = json.loads(arquivo_preferencias().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return Preferencias()
-        p = Preferencias()
-        for k in ("modo_mouse", "velocidade_voo"):
-            if k in d:
-                setattr(p, k, d[k])
-        return p
-
-    def salvar_preferencias(pref):
-        a = arquivo_preferencias()
-        a.parent.mkdir(parents=True, exist_ok=True)
-        a.write_text(json.dumps({"modo_mouse": pref.modo_mouse, "velocidade_voo": pref.velocidade_voo}),
-                     encoding="utf-8")
-        return a
-
-    m.Preferencias, m.arquivo_preferencias = Preferencias, arquivo_preferencias
-    m.carregar_preferencias, m.salvar_preferencias = carregar_preferencias, salvar_preferencias
-    return m
 
 
 @pytest.fixture
@@ -69,18 +28,17 @@ def qapp():
 
 @pytest.fixture
 def prefs(tmp_path, monkeypatch):
-    """Pasta de config isolada; usa o modulo real de N6a se existir, senao um stub."""
+    """Pasta de config isolada; exige o modulo real openbim_app.preferencias."""
     monkeypatch.setenv("OBIM_PASTA_CONFIG", str(tmp_path / "cfg"))
-    try:
-        import openbim_app.preferencias as mod
-    except ImportError:
-        mod = _stub_preferencias()
-        monkeypatch.setitem(sys.modules, "openbim_app.preferencias", mod)
-    return mod
+    return mod_prefs
 
 
 @pytest.fixture
-def janela(qapp, prefs):
+def janela(qapp, prefs, monkeypatch):
+    def _exec_proibido(self, *a, **k):
+        raise AssertionError("QDialog.exec() proibido: Configuracoes deve ser nao modal (show)")
+
+    monkeypatch.setattr(QDialog, "exec", _exec_proibido)
     from openbim_app.main_window import MainWindow
     w = MainWindow()
     w.show_error_dialogs = False
@@ -111,9 +69,10 @@ def _spin(d):
 
 
 def _textos(d):
-    t = [q.text() for q in d.findChildren(QLabel)]
+    t = [q.text() for q in d.findChildren(QLabel) if q.isVisibleTo(d)]
     for lw in d.findChildren(QListWidget):
-        t += [lw.item(i).text() for i in range(lw.count())]
+        if lw.isVisibleTo(d):
+            t += [lw.item(i).text() for i in range(lw.count())]
     return t
 
 
@@ -160,12 +119,27 @@ def test_abrir_nao_bloqueia_e_devolve_janela(janela):
     from openbim_app.dialogo_preferencias import JanelaConfiguracoes
     d = janela.abrir_configuracoes("Mouse e 3D")  # exec() travaria aqui
     assert isinstance(d, JanelaConfiguracoes) and d.isVisible()
+    assert not d.isModal() and d.windowModality() == Qt.NonModal
 
 
-def test_abrir_duas_vezes_nao_duplica(janela):
-    janela.abrir_configuracoes()
-    janela.abrir_configuracoes()
-    assert len(_cfg(janela)) == 1
+def test_abrir_duas_vezes_nao_duplica(janela, qapp):
+    d1 = janela.abrir_configuracoes()
+    d2 = janela.abrir_configuracoes()
+    assert d1 is d2 and len(_cfg(janela)) == 1
+    d1.close()
+    d1.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.DeferredDelete)
+    qapp.processEvents()
+    d3 = janela.abrir_configuracoes()
+    assert d3 is not d1 and d3.isVisible() and len(_cfg(janela)) == 1
+
+
+def test_trigger_vindo_de_atalhos_volta_para_mouse_e_3d(janela):
+    d = janela.abrir_configuracoes("Atalhos")
+    lista = d.findChild(QListWidget)
+    assert lista.currentItem().text() == "Atalhos"
+    janela.action_preferences.trigger()
+    assert lista.currentItem().text() == "Mouse e 3D"
 
 
 def test_modo_b_vale_na_hora_e_salva_mesmo_vindo_de_none(janela, prefs):
@@ -212,7 +186,7 @@ def test_roda_ressincroniza_campo_sem_reemitir(janela, prefs):
     assert janela.viewport_3d.navegacao.velocidade_voo() == pytest.approx(9.0)
 
 
-def test_sincronizar_preferencias_direto(janela, prefs):
+def test_sincronizar_preferencias_direto(janela, prefs, qapp):
     d = janela.abrir_configuracoes()
     p = prefs.Preferencias()
     p.modo_mouse, p.velocidade_voo = "B", 3.0
@@ -223,4 +197,37 @@ def test_sincronizar_preferencias_direto(janela, prefs):
     assert _botao(d, "Modo B").isChecked()
     assert _spin(d).value() == pytest.approx(3.0)
     assert vistos == []
+
+    lista = d.findChild(QListWidget)
+    grav = d.findChild(QWidget, "gravador_voar")
+    spin = _spin(d)
+    d.selecionar_secao("Atalhos")
+    assert lista.currentItem().text() == "Atalhos" and grav.isVisibleTo(d) and not spin.isVisibleTo(d)
     d.selecionar_secao("Mouse e 3D")
+    assert lista.currentItem().text() == "Mouse e 3D" and spin.isVisibleTo(d) and not grav.isVisibleTo(d)
+
+
+def test_limites_spinbox_esc_sem_reverter_e_close_fecha_cfg(janela, prefs, qapp):
+    d = janela.abrir_configuracoes()
+    spin = _spin(d)
+    assert spin.minimum() == pytest.approx(0.1) and spin.maximum() == pytest.approx(50.0)
+    spin.setValue(0.01)
+    assert spin.value() == pytest.approx(0.1)
+    spin.setValue(99.0)
+    assert spin.value() == pytest.approx(50.0)
+
+    _botao(d, "Modo B").click()
+    spin.setValue(12.5)
+    QTest.keyClick(d, Qt.Key_Escape)
+    qapp.processEvents()
+    assert not d.isVisible()
+    assert janela.viewport_3d.navegacao.modo() == "B"
+    assert janela.viewport_3d.navegacao.velocidade_voo() == pytest.approx(12.5)
+    salvo = prefs.carregar_preferencias()
+    assert salvo.modo_mouse == "B" and salvo.velocidade_voo == pytest.approx(12.5)
+
+    d2 = janela.abrir_configuracoes()
+    assert d2.isVisible()
+    janela.close()
+    qapp.processEvents()
+    assert not d2.isVisible()

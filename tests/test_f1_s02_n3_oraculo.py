@@ -26,7 +26,7 @@ import shiboken6
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
-from openbim_app.camera_3d import EstadoCamera, analisar_elementos_distantes, enquadrar_caixa
+from openbim_app.camera_3d import EstadoCamera, analisar_elementos_distantes, enquadrar_caixa, interpolar_camera
 from openbim_app.localidade import criar_aplicacao
 from openbim_app.viewport.formato_malha import DTYPE_OBJETO, DTYPE_VERTICE, LoteMalha
 from openbim_app.viewport.viewport_qrhi import adaptador as mod_adaptador
@@ -48,8 +48,8 @@ def qapp(): return criar_aplicacao([])  # noqa: E704
 
 
 def _esperar(app, cond, seg=2.0):
-    fim = time.perf_counter() + seg
-    while not cond() and time.perf_counter() < fim:
+    fim = time.monotonic() + seg
+    while not cond() and time.monotonic() < fim:
         app.processEvents()
         time.sleep(0.002)
     return cond()
@@ -132,7 +132,7 @@ def novo(qapp, motor):
         p = _mod().PainelViewport3D(parent)
         criados.append(p)
         assert p.motor_ativo() == motor
-        p.resize(400, 300)
+        p.resize(600, 300)
         (parent or p).show()
         for g in lotes:
             p.adicionar_lote(_lote(g))
@@ -166,9 +166,11 @@ def _igual(cam, alvo, distancia=None, az=None, el=None, tol=1e-6):
 
 
 def _enquadrado(p, antes, mn, mx):
-    """Camera final igual a enquadrar_caixa(antes, caixa), com proporcao/fov do estado final."""
+    """Camera final igual a enquadrar_caixa(antes, caixa), com proporcao calculada do widget."""
     cam = p.estado_camera()
-    esp = enquadrar_caixa(dataclasses.replace(antes, proporcao=cam.proporcao, fov=cam.fov), mn, mx)
+    prop = p.width() / max(p.height(), 1)
+    assert cam.proporcao == pytest.approx(prop), f"proporcao esperada {prop}, obtida {cam.proporcao}"
+    esp = enquadrar_caixa(dataclasses.replace(antes, proporcao=prop, fov=antes.fov), mn, mx)
     return _igual(cam, esp.alvo, esp.distancia, antes.azimute, antes.elevacao)
 
 
@@ -282,29 +284,36 @@ def test_sem_dialogos_enquadra_nucleo_com_aviso(qapp, novo, monkeypatch, via):
     assert len(avisos) == 1 and avisos[0][0] and avisos[0][1] == 4000
 
 
-def test_transicao_150ms_intermediarios_e_destino(qapp, novo):
+def test_transicao_150ms_intermediarios_e_destino(qapp, novo, monkeypatch):
+    relogio = [100.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: relogio[0])
     p = novo()
-    amostras, t0 = [], time.perf_counter()
+    prop = p.width() / max(p.height(), 1)
     p.transicionar_camera(DEST, duracao_ms=150)
     assert not _igual(p.estado_camera(), DEST.alvo, DEST.distancia), "destino aplicado na hora (sem animar)"
     assert _timers16(p), "a transicao deve rodar num QTimer de 16 ms filho do painel"
-    chegou = None
-    while time.perf_counter() - t0 < 2.0 and chegou is None:
-        qapp.processEvents()
-        c = p.estado_camera()
-        amostras.append(c)
-        if _igual(c, DEST.alvo, DEST.distancia, DEST.azimute, DEST.elevacao, 1e-9):
-            chegou = time.perf_counter() - t0
-        time.sleep(0.002)
-    assert chegou is not None, f"nao chegou ao destino: {p.estado_camera()}"
-    assert chegou >= 0.150, f"chegou em {chegou * 1000:.0f} ms (< 150 ms)"
-    meio = [c for c in amostras if CAM0.distancia - 1 > c.distancia > DEST.distancia + 1]
-    assert len(meio) >= 2, "a transicao deve passar por estados intermediarios"
-    assert _motor_igual(p, DEST), "o motor nao recebeu o destino"
+
+    relogio[0] = 100.045  # t = 0.3
+    assert _esperar(qapp, lambda: p.estado_camera().distancia != CAM0.distancia), "transicao nao avancou em 45 ms"
+    c1, esp1 = p.estado_camera(), interpolar_camera(CAM0, DEST, 0.3)
+    assert _mesma(c1, esp1) and c1.fov == pytest.approx(esp1.fov) and c1.proporcao == pytest.approx(prop)
+    assert _motor_igual(p, esp1), "estado intermediario (t=0.3) nao foi ao motor"
+
+    relogio[0] = 100.105  # t = 0.7
+    assert _esperar(qapp, lambda: abs(p.estado_camera().distancia - c1.distancia) > 1e-6), "transicao parou em t=0.7"
+    c2, esp2 = p.estado_camera(), interpolar_camera(CAM0, DEST, 0.7)
+    assert _mesma(c2, esp2) and c2.fov == pytest.approx(esp2.fov) and c2.proporcao == pytest.approx(prop)
+    assert _motor_igual(p, esp2), "estado intermediario (t=0.7) nao foi ao motor"
+
+    relogio[0] = 100.1485  # t = 0.99 (< 150 ms): ainda em curso
+    _rodar(qapp, 0.04)
+    assert _timers16(p) and not _igual(p.estado_camera(), DEST.alvo, DEST.distancia), "chegou antes de 150 ms"
+
+    relogio[0] = 100.150  # t = 1.0
+    assert _esperar(qapp, lambda: not _timers16(p)), "o timer deve parar ao chegar"
+    assert _mesma(p.estado_camera(), DEST) and _motor_igual(p, DEST), "o motor nao recebeu o destino"
     if p.motor_ativo() == "obimcore":
         assert len(_CenaFalsa.criadas[0].historico) >= 4, "estados intermediarios devem ir a Cena"
-    _rodar(qapp, 0.05)
-    assert not _timers16(p), "o timer deve parar ao chegar"
 
 
 def test_aplicar_no_meio_interrompe(qapp, novo):

@@ -142,6 +142,14 @@ def test_campos_desconhecidos_ignorados(cfg):
     assert (p.modo_mouse, p.velocidade_voo, p.vista_inicial) == ("A", 3.0, (-45.0, 30.0))
 
 
+def test_modo_mouse_null_em_disco_carrega_sem_warnings(cfg, caplog):
+    cfg.mkdir()
+    arquivo_preferencias().write_text(json.dumps({"modo_mouse": None, "velocidade_voo": 5.0}), "utf-8")
+    with caplog.at_level(logging.WARNING, logger="openbim"):
+        p = carregar_preferencias()
+    assert p.modo_mouse is None and p.velocidade_voo == 5.0 and caplog.records == []
+
+
 @pytest.mark.parametrize("bruto", ["{nao e json", "[1, 2]", "\xff\xfe", ""])
 def test_json_corrompido_cai_no_padrao_com_aviso(cfg, caplog, bruto):
     cfg.mkdir()
@@ -223,20 +231,21 @@ def test_dialogo_sem_padrao_textos_e_sinal(qapp):
 
 # ---------- casos 2 e 3: 1a abertura na MainWindow ----------
 
-def test_escolher_modo_b_grava_aplica_e_nao_reabre(janelas, cfg):
+@pytest.mark.parametrize("modo", ["A", "B"])
+def test_escolher_modo_grava_aplica_e_nao_reabre(janelas, cfg, modo):
     w = janelas()
     (d,) = _dialogos(w)
     assert d.windowModality() == Qt.WindowModal, "aberto com open() (nao show/exec)"
     assert not [b for b in d.findChildren(QPushButton) if b.isDefault() or b.autoDefault()]
-    _botao(d, "Usar Modo B").click()
-    assert w.viewport_3d.navegacao.modo() == "B"
-    assert carregar_preferencias().modo_mouse == "B" and arquivo_preferencias().exists()
+    _botao(d, f"Usar Modo {modo}").click()
+    assert w.viewport_3d.navegacao.modo() == modo
+    assert carregar_preferencias().modo_mouse == modo and arquivo_preferencias().exists()
     assert _dialogos(w) == []
     w.viewport_3d.navegacao.definir_velocidade_voo(6.5)
     assert (cfg / "preferencias.json.bak").exists(), "2a gravacao deve criar .bak"
     w2 = janelas()
     assert _dialogos(w2) == [], "nao reabre depois da escolha"
-    assert w2.viewport_3d.navegacao.modo() == "B"
+    assert w2.viewport_3d.navegacao.modo() == modo
 
 
 @pytest.mark.parametrize("como", ["reject", "close", "esc"])
@@ -284,14 +293,21 @@ def test_vista_e_velocidade_persistem_e_restauram(janelas):
     assert w2.viewport_3d.navegacao.velocidade_voo() == 12.5
 
 
-def test_restaura_preferencias_gravadas_sem_dialogo(janelas):
-    salvar_preferencias(Preferencias(modo_mouse="B", velocidade_voo=3.5, vista_inicial=(30.0, 45.0)))
-    antes = arquivo_preferencias().read_bytes()
+def test_restaura_preferencias_gravadas_sem_dialogo(janelas, cfg):
+    atalhos = dict(TABELA, enquadrar_tudo="ZT", voar="VA")
+    salvar_preferencias(Preferencias(modo_mouse="B", atalhos=atalhos, velocidade_voo=3.5, vista_inicial=(30.0, 45.0)))
+    arq = arquivo_preferencias()
+    bak = cfg / "preferencias.json.bak"
+    assert not bak.exists()
+    antes = arq.read_bytes()
+    inode_antes = arq.stat().st_ino
     w = janelas()
     assert _dialogos(w) == []
     v = w.viewport_3d
     assert (v.navegacao.modo(), v.navegacao.velocidade_voo(), v.cubo_vistas.vista_inicial()) == ("B", 3.5, (30.0, 45.0))
-    assert json.loads(arquivo_preferencias().read_bytes()) == json.loads(antes)
+    assert w.despachante_atalhos.mapa() == atalhos
+    assert not bak.exists()
+    assert arq.stat().st_ino == inode_antes and arq.read_bytes() == antes
 
 
 # ---------- caso 5: falha ao salvar na UI ----------

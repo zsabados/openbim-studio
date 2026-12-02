@@ -41,6 +41,8 @@ import re
 import shutil
 import subprocess
 import sys
+import pytest
+
 from pathlib import Path
 
 import numpy as np
@@ -83,7 +85,7 @@ def test_fonte_unica_no_pacote_do_app():
     # MATA: m4, m4b, m13, m14, m15; codigo copiado no atalho em vez de alias.
     assert (NOVO / "__init__.py").is_file() and (NOVO / "formato_malha.py").is_file(), "falta app/openbim_app/viewport/"
     assert (QRHI_NOVO / "__init__.py").is_file(), "falta app/openbim_app/viewport/viewport_qrhi/"
-    for n in APP_MODS:
+    for n in APP_MODS + ("__main__",):
         assert (QRHI_NOVO / f"{n}.py").is_file(), f"falta {n}.py no pacote novo"
     for n in ("processo_malhas",) + SONDAS:
         assert not (QRHI_NOVO / f"{n}.py").exists(), f"{n}.py nao entra em app/ (geometria ou sonda de dev)"
@@ -92,7 +94,7 @@ def test_fonte_unica_no_pacote_do_app():
     assert {p.name for p in (QRHI_NOVO / "shaders").glob("*.qsb")} >= {"malha.vert.qsb", "malha.frag.qsb",
                                                                       "cubo.vert.qsb", "cubo.frag.qsb"}
     assert sorted(VIEWPORT.rglob("*.qsb")) == [], "os .qsb devem sair de viewport/ (fonte unica)"
-    atalhos = [VIEWPORT / "formato_malha.py"] + [VIEWPORT / "viewport_qrhi" / f"{n}.py" for n in ALIAS + ("processo_malhas",)]
+    atalhos = [VIEWPORT / "formato_malha.py"] + [VIEWPORT / "viewport_qrhi" / f"{n}.py" for n in ALIAS + ("processo_malhas", "__main__")]
     for a in atalhos:
         t = a.read_text(encoding="utf-8")
         assert "sys.modules[__name__]" in t, f"{a.name}: atalho deve trocar sys.modules[__name__] pelo modulo real"
@@ -103,7 +105,8 @@ def test_fonte_unica_no_pacote_do_app():
 
 def test_cmake_aponta_para_os_shaders_novos():
     # MATA: m4 (CMake com o caminho antigo, mesmo se os .qsb fossem copiados).
-    texto = (RAIZ / "native" / "obimcore" / "CMakeLists.txt").read_text(encoding="utf-8")
+    bruto = (RAIZ / "native" / "obimcore" / "CMakeLists.txt").read_text(encoding="utf-8")
+    texto = "\n".join(linha.split("#", 1)[0] for linha in bruto.splitlines())
     m = re.search(r'set\(OBIM_SHADERS\s+"([^"]+)"', texto)
     assert m, "CMakeLists.txt: set(OBIM_SHADERS ...) sumiu"
     pasta = Path(m.group(1).replace("${CMAKE_CURRENT_SOURCE_DIR}", str(RAIZ / "native" / "obimcore"))).resolve()
@@ -128,6 +131,15 @@ def test_sem_ifcopenshell_geom_em_app():
                for i, x in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
                if "ifcopenshell.geom" in x or "from ifcopenshell import geom" in x]
     assert achados == [], f"texto ifcopenshell.geom em app/: {achados}"
+
+
+@pytest.fixture(autouse=True)
+def _limpar_atalhos_sys_modules():
+    antes = set(sys.modules)
+    yield
+    for k in list(sys.modules):
+        if k not in antes and (k in ("formato_malha", "medir", "viewport_qrhi") or k.startswith("viewport_qrhi.")):
+            sys.modules.pop(k, None)
 
 
 def test_geometria_fora_do_app(monkeypatch):
@@ -185,30 +197,36 @@ print(json.dumps({{
     assert r["ident"] and r["do_pacote"]
 
 
-def test_isolado_atalhos_so_com_viewport_poem_app_no_caminho(tmp_path):
-    # MATA: m2, m2b, m5, m5b, m6, m7, m8, m8b.
+_SHIMS_ISOLADOS = (
+    [("formato_malha", "openbim_app.viewport.formato_malha", VIEWPORT, True)]
+    + [("medir", REAL + "medir", VIEWPORT / "viewport_qrhi", True)]
+    + [("viewport_qrhi." + n, REAL + n, VIEWPORT, n in SEM_QT) for n in ALIAS + ("__main__",)]
+    + [("viewport_qrhi.processo_malhas", "obim_geometria.processo_malhas", VIEWPORT, True)]
+    + [("viewport_qrhi.selecao", REAL + "selecao", VIEWPORT, True)]
+)
+
+
+@pytest.mark.parametrize("atalho,real,pasta,sem_qt", _SHIMS_ISOLADOS, ids=[s[0] for s in _SHIMS_ISOLADOS])
+def test_isolado_atalhos_so_com_viewport_poem_app_no_caminho(tmp_path, atalho, real, pasta, sem_qt):
+    # MATA: m2, m2b, m5, m5b, m6, m7, m8, m8b; cada shim e o PRIMEIRO import no subprocesso -I.
+    if atalho == "viewport_qrhi.selecao":
+        comp = ("mod.malha_de_ifc.__module__.startswith('obim_geometria.') "
+                f"and mod.CaixasObjetos is importlib.import_module({real!r}).CaixasObjetos")
+    else:
+        comp = f"mod is importlib.import_module({real!r})"
     codigo = f"""
 import importlib, json, sys
-sys.path.insert(0, {str(VIEWPORT)!r})
-sys.path.insert(0, {str(VIEWPORT / "viewport_qrhi")!r})
-import formato_malha, medir
-import viewport_qrhi.carregador, viewport_qrhi.processo_malhas, viewport_qrhi.selecao
-iguais = {{
-    "formato_malha": formato_malha is importlib.import_module("openbim_app.viewport.formato_malha"),
-    "medir_solto": medir is importlib.import_module({REAL!r} + "medir"),
-    "medir_pacote": importlib.import_module("viewport_qrhi.medir") is medir,
-    "carregador": viewport_qrhi.carregador is importlib.import_module({REAL!r} + "carregador"),
-    "processo": viewport_qrhi.processo_malhas is importlib.import_module("obim_geometria.processo_malhas"),
-    "malha_de_ifc": viewport_qrhi.selecao.malha_de_ifc.__module__.startswith("obim_geometria."),
-}}
+sys.path.insert(0, {str(pasta)!r})
+mod = importlib.import_module({atalho!r})
 caminho = [str(p) for p in sys.path]
-print(json.dumps({{"qt": "PySide6" in sys.modules, "iguais": iguais,
+print(json.dumps({{"qt": "PySide6" in sys.modules, "igual": {comp},
                   "vezes": [caminho.count({str(APP)!r}), caminho.count({str(GEOMETRIA)!r})]}}))
 """
     r = _py_isolado(codigo, tmp_path)
-    assert all(r["iguais"].values()), r["iguais"]
-    assert r["qt"] is False, "importar os atalhos sem Qt (medir, formato_malha, carregador, processo) carregou PySide6"
-    assert r["vezes"] == [1, 1], "o atalho deve por app/ e geometria/ em sys.path uma vez cada (e so quando faltam)"
+    assert r["igual"], f"{atalho}: nao aponta para {real}"
+    if sem_qt:
+        assert r["qt"] is False, f"{atalho} carregou PySide6"
+    assert r["vezes"] == [1, 1], f"{atalho} deve por app/ e geometria/ em sys.path uma vez cada"
 
 
 # ---------- caso 1 parte B: python -I no layout do pacote + spawn ate o ResumoCarga ----------
@@ -305,10 +323,11 @@ def test_formato_unico_entre_os_modulos_carregados(monkeypatch):
 
 
 # ---------- caso 4: pick por caixas no espaco local (IFC georreferenciado) ----------
-def _lote_geo(fm, desl):
+def _lote_geo(fm, desl, id_step=42, guid=b"Z" * 22, centro=(0.0, 0.0, 0.0), semi=1.0):
     ob = np.zeros(1, fm.DTYPE_OBJETO)
-    ob[0]["id_step"], ob[0]["guid"] = 42, b"Z" * 22
-    ob[0]["caixa_min"], ob[0]["caixa_max"] = (-1.0, -1.0, -1.0), (1.0, 1.0, 1.0)  # espaco local do lote
+    c = np.asarray(centro, np.float64)
+    ob[0]["id_step"], ob[0]["guid"] = id_step, guid
+    ob[0]["caixa_min"], ob[0]["caixa_max"] = c - semi, c + semi  # espaco local do lote
     return fm.LoteMalha(0, np.zeros(0, fm.DTYPE_VERTICE), np.zeros(0, np.uint32), ob, np.asarray(desl, np.float64), 1, 1)
 
 
@@ -339,19 +358,36 @@ def test_pick_objeto_no_espaco_local_com_deslocamento_utm():
     assert np.allclose(c.caixa_min[0], np.asarray(desl) - 1.0) and np.allclose(c.caixa_max[0], np.asarray(desl) + 1.0)
 
 
+def _px_tela(cam, ponto, larg, alt):
+    h = cam.matriz_projecao() @ cam.matriz_vista() @ np.append(np.asarray(ponto, np.float64), 1.0)
+    ndc = h[:2] / h[3]
+    return float((ndc[0] + 1.0) * 0.5 * larg), float((1.0 - ndc[1]) * 0.5 * alt)
+
+
 def test_pick_objeto_zera_o_deslocamento_de_todos_os_lotes():
-    # MATA: m16 (so o lote 0 zerado): a caixa 42 (lote 1) fugiria e o raio acertaria a 41, atras dela.
+    # MATA: m16 (so o lote 0 ou so o ultimo zerado) e falha ao invalidar _caixas_sel em adicionar_lote()/limpar().
     from PySide6.QtWidgets import QApplication
     fm, cubo_rhi, _app = importlib.import_module("openbim_app.viewport.formato_malha"), importlib.import_module(
         REAL + "cubo_rhi"), QApplication.instance() or QApplication([])
-    desl, w = (500000.0, 7500000.0, 800.0), cubo_rhi.CuboViewport(girar=False)
+    w = cubo_rhi.CuboViewport(girar=False)
     try:
         w.resize(400, 300)
-        atras = -(w.camera.posicao - w.camera.alvo) / np.linalg.norm(w.camera.posicao - w.camera.alvo) * 20.0
-        l0, l1 = _lote_geo(fm, desl), _lote_geo(fm, desl)
-        l0.objetos[0]["id_step"], l0.objetos[0]["caixa_min"], l0.objetos[0]["caixa_max"] = 41, atras - 1.0, atras + 1.0
-        w.limpar(), w.adicionar_lote(l0), w.adicionar_lote(l1)
-        assert w.pick_objeto(200, 150) == (42, "Z" * 22)
+        w.camera.proporcao = 400.0 / 300.0
+        w.camera.alvo, w.camera.distancia = np.zeros(3), 10.0
+        direita, _, _ = w.camera.eixos()
+        c0, c1 = -2.0 * direita, 2.0 * direita
+        pt0, pt1 = _px_tela(w.camera, c0, 400, 300), _px_tela(w.camera, c1, 400, 300)
+        l0 = _lote_geo(fm, (500000.0, 7500000.0, 800.0), id_step=41, guid=b"A" * 22, centro=c0, semi=0.5)
+        l1 = _lote_geo(fm, (600000.0, 7400000.0, 900.0), id_step=42, guid=b"B" * 22, centro=c1, semi=0.5)
+        w.limpar()
+        w.adicionar_lote(l0)
+        assert w.pick_objeto(*pt0) == (41, "A" * 22)
+        assert w.pick_objeto(*pt1) is None
+        w.adicionar_lote(l1)
+        assert w.pick_objeto(*pt0) == (41, "A" * 22)
+        assert w.pick_objeto(*pt1) == (42, "B" * 22)
+        w.limpar()
+        assert w.pick_objeto(*pt0) is None and w.pick_objeto(*pt1) is None
     finally:
         w.deleteLater()
 

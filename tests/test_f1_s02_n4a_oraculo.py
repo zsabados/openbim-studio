@@ -146,6 +146,8 @@ def test_modo_a_roda_aproxima_no_ponteiro(cena):
     assert igual(alvo.cam, aproximar_no_ponteiro(CAM0, 1.0, 250.0, 180.0, LARG, ALT))
     roda(ctl, 250.0, 180.0, -120)
     assert alvo.cam.distancia > aproximar_no_ponteiro(CAM0, 1.0, 250.0, 180.0, LARG, ALT).distancia
+    n = len(alvo.aplicadas)
+    assert roda(ctl, 250.0, 180.0, 0) is False and len(alvo.aplicadas) == n
     assert s.vel == []  # fora do voo a roda nao mexe na velocidade
 
 def test_modo_a_meio_desloca_e_shift_meio_orbita(cena):
@@ -171,6 +173,15 @@ def test_modo_a_direito_sozinho_inerte(cena):
     assert cena[0].aplicadas == [] and not cena[1].em_voo() and cena[2].voo == []
     assert not cena[1].teclas_voo_ativas()
 
+def test_modo_a_shift_ctrl_esquerdo_inertes(cena):
+    alvo, ctl, s = cena
+    for mods in (SH, CT):
+        press(ctl, 100, 100, E, mods)
+        mover(ctl, 140, 130, E, mods)
+        soltar(ctl, 140, 130, E, mods)
+    assert alvo.aplicadas == [] and alvo.sel == [] and alvo.limpou == 0
+    assert all(c is None for c in s.cursor) and not ctl.em_voo()
+
 def test_modo_b_shift_esquerdo_orbita_no_pivo(cena):
     alvo, ctl, _ = cena
     ctl.definir_modo("B")
@@ -187,11 +198,10 @@ def test_modo_b_ctrl_esquerdo_e_roda_aproximam(cena):
     ctl.definir_modo("B")
     press(ctl, 100, 100, E, CT)
     mover(ctl, 100, 60, E, CT)
-    assert alvo.cam.distancia < CAM0.distancia
-    assert (alvo.cam.azimute, alvo.cam.elevacao) == (CAM0.azimute, CAM0.elevacao)
-    d_cima = alvo.cam.distancia
+    assert igual(alvo.cam, aproximar_no_ponteiro(CAM0, 1.0, 100.0, 60.0, LARG, ALT))
+    c1 = alvo.cam
     mover(ctl, 100, 160, E, CT)
-    assert alvo.cam.distancia > d_cima
+    assert igual(alvo.cam, aproximar_no_ponteiro(c1, -2.5, 100.0, 160.0, LARG, ALT))
     soltar(ctl, 100, 160, E, CT)
     alvo.cam = CAM0
     roda(ctl, 400, 300, 120)
@@ -244,6 +254,11 @@ def test_teclas_movem_camera(cena):
     cena[0].cam = CAM0
     press(ctl, 100, 100, D_)
     tecla(ctl, Qt.Key_W)
+    n = len(cena[0].aplicadas)
+    assert ctl.avancar_voo(0.0) is False and len(cena[0].aplicadas) == n
+    tecla(ctl, Qt.Key_S)
+    assert ctl.avancar_voo(0.1) is False and len(cena[0].aplicadas) == n  # W + S se anulam
+    tecla(ctl, Qt.Key_S, True)
     tecla(ctl, Qt.Key_D)
     ctl.avancar_voo(0.2)
     assert igual(cena[0].cam, passo_voar(CAM0, 1, 1, 0, ctl.velocidade_voo(), 0.2))
@@ -282,12 +297,15 @@ def test_roda_em_voo_muda_velocidade(cena, via_vo):
     v0, n = ctl.velocidade_voo(), len(alvo.aplicadas)
     roda(ctl, 400, 300, 120, D_ if not via_vo else NB)
     v1 = ctl.velocidade_voo()
-    assert v1 > v0 and s.vel == [v1]
+    assert v1 == pytest.approx(v0 * 1.1) and s.vel == [v1]
     roda(ctl, 400, 300, -120)
-    assert ctl.velocidade_voo() < v1 and len(s.vel) == 2
+    assert ctl.velocidade_voo() == pytest.approx(v0) and len(s.vel) == 2
+    assert roda(ctl, 400, 300, 0) is False and len(s.vel) == 2 and ctl.velocidade_voo() == pytest.approx(v0)
     assert alvo.cam.distancia == CAM0.distancia and len(alvo.aplicadas) == n  # M3, M12
-    roda(ctl, 400, 300, -120 * 60)
-    assert 0 < ctl.velocidade_voo() < v0
+    roda(ctl, 400, 300, -120 * 200)
+    assert ctl.velocidade_voo() == pytest.approx(0.01)
+    roda(ctl, 400, 300, -120)
+    assert ctl.velocidade_voo() == pytest.approx(0.01)
 
 def test_vo_olhar_livre_e_teclas(cena):
     alvo, ctl, s = cena
@@ -300,6 +318,9 @@ def test_vo_olhar_livre_e_teclas(cena):
     assert np.allclose(alvo.cam.posicao, CAM0.posicao)
     tecla(ctl, Qt.Key_W)
     assert ctl.teclas_voo_ativas() and ctl.avancar_voo(0.1) is True
+    press(ctl, 100, 100, D_)
+    soltar(ctl, 100, 100, D_)
+    assert ctl.em_voo() and s.voo == [True]  # soltar direito no VO nao sai do voo
     ctl.iniciar_voo_teclado()
     assert s.voo == [True]
 
@@ -341,16 +362,30 @@ def test_clique_simples(cena):
     press(ctl, 70, 80, E)
     soltar(ctl, 70, 80, E)
     assert alvo.sel[-1] == (70.0, 80.0) and alvo.limpou == 1
-    press(ctl, 10, 10, E)
-    mover(ctl, 60, 40, E)
-    soltar(ctl, 60, 40, E)
-    assert len(alvo.sel) == 2 and alvo.limpou == 1
+    press(ctl, 50, 60, E)
+    mover(ctl, 54, 60, E)  # exatamente LIMITE_ARRASTO = 4.0: ainda e clique
+    soltar(ctl, 54, 60, E)
+    assert alvo.sel[-1] == (54.0, 60.0) and len(alvo.sel) == 3
+    press(ctl, 50, 60, E)
+    mover(ctl, 54.1, 60, E)  # > 4.0: vira arrasto e nao seleciona
+    soltar(ctl, 54.1, 60, E)
+    assert len(alvo.sel) == 3 and alvo.limpou == 1
+    for mods in (SH, CT, Qt.AltModifier):
+        press(ctl, 50, 60, E, mods)
+        soltar(ctl, 50, 60, E, mods)
+    assert len(alvo.sel) == 3 and alvo.limpou == 1
 
 @pytest.mark.parametrize("modo", ["A", "B"])
 def test_duplo_clique(cena, modo):
     alvo, ctl, _ = cena
     ctl.definir_modo(modo)
     alvo.acerta = True
+    for mods in (SH, CT, Qt.AltModifier):
+        _m(ctl, QEvent.MouseButtonDblClick, 200, 150, E, E, mods)
+        soltar(ctl, 200, 150, E, mods)
+        _m(ctl, QEvent.MouseButtonDblClick, 200, 150, M_, M_, mods)
+        soltar(ctl, 200, 150, M_, mods)
+    assert (alvo.selecao, alvo.tudo) == (0, 0) and alvo.sel == []
     _m(ctl, QEvent.MouseButtonDblClick, 200, 150, E, E)
     soltar(ctl, 200, 150, E)
     assert (alvo.selecao, alvo.tudo) == (1, 0) and alvo.sel[0] == (200.0, 150.0)

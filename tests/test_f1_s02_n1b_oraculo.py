@@ -38,15 +38,18 @@ import shiboken6
 from PySide6.QtCore import SIGNAL, QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+from openbim_app import registro
+from openbim_app.viewport.formato_malha import DTYPE_OBJETO, DTYPE_VERTICE, LoteMalha
+from openbim_app.viewport.viewport_qrhi import adaptador as mod_adaptador
+from openbim_app.viewport.viewport_qrhi.adaptador import AdaptadorCarga
+from openbim_app.viewport.viewport_qrhi.carregador import ResumoCarga
+from openbim_app.viewport.viewport_qrhi.cubo_rhi import CuboViewport
 
-from gerar_modelo_grande import gerar  # noqa: E402
-from openbim_app import registro  # noqa: E402
-from openbim_app.viewport.formato_malha import DTYPE_OBJETO, DTYPE_VERTICE, LoteMalha  # noqa: E402
-from openbim_app.viewport.viewport_qrhi import adaptador as mod_adaptador  # noqa: E402
-from openbim_app.viewport.viewport_qrhi.adaptador import AdaptadorCarga  # noqa: E402
-from openbim_app.viewport.viewport_qrhi.carregador import ResumoCarga  # noqa: E402
-from openbim_app.viewport.viewport_qrhi.cubo_rhi import CuboViewport  # noqa: E402
+
+@pytest.fixture
+def gerar_ifc(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent.parent / "scripts"))
+    return importlib.import_module("gerar_modelo_grande").gerar
 
 
 def _painel_mod():
@@ -168,7 +171,7 @@ def _espia(monkeypatch, cls, nome):
 
 @pytest.mark.parametrize("plataforma", ["offscreen", "minimal"])
 def test_offscreen_nao_cria_cena_e_nao_abre_dialogo(qapp, novo, monkeypatch, plataforma):
-    m = _com_obimcore(monkeypatch, plataforma=None if plataforma == "offscreen" else plataforma)
+    m = _com_obimcore(monkeypatch, plataforma=plataforma)
     dialogos = []
     monkeypatch.setattr(registro, "_avisar", lambda *a: dialogos.append(a))
     for nome in ("critical", "warning", "information", "exec", "open"):
@@ -237,10 +240,8 @@ def test_estatisticas_e_repasse_obimcore(qapp, novo, monkeypatch):
     assert s["bytes_memoria"] == 1234 and (s["lotes"], s["triangulos"], s["vertices"]) == (1, 1, 3)
     assert s["geracao"] == 9, "chaves extras do motor devem ser mantidas"
     p.enquadrar()
-    assert "enquadrar" in cena.chamadas or cena.cameras, "enquadrar() nao chegou a Cena"
-    for alvo in cena.cameras:  # decisao 3: camera no espaco local do lote, sem somar o deslocamento
-        if alvo is not None:
-            assert float(np.max(np.abs(np.asarray(alvo, float)))) < 1.0e3, f"alvo fora do espaco local: {alvo}"
+    assert cena.cameras and "enquadrar" not in cena.chamadas, "enquadrar() nao deve chamar Cena.enquadrar()"
+    assert all(a is not None and np.allclose(a, (1.0, 1.0, 0.0)) for a in cena.cameras), f"alvo fora do espaco local: {cena.cameras}"
     p.limpar()
     assert "limpar" in cena.chamadas
 
@@ -248,11 +249,18 @@ def test_estatisticas_e_repasse_obimcore(qapp, novo, monkeypatch):
 @pytest.mark.parametrize("motor", ["qrhi", "obimcore"])
 def test_carga_passa_pelo_proxy_do_painel(qapp, novo, carregador_falso, monkeypatch, motor):
     m = _com_obimcore(monkeypatch) if motor == "obimcore" else _painel_mod()
+    limpos = _espia(monkeypatch, m.PainelViewport3D, "limpar")
+    adics = _espia(monkeypatch, m.PainelViewport3D, "adicionar_lote")
     contagem = _espia(monkeypatch, m.PainelViewport3D, "enquadrar")
     p = novo(m)
     assert p.motor_ativo() == motor and len(ads := p.findChildren(AdaptadorCarga)) == 1, "adaptador filho do painel"
     motor_obj = _CenaFalsa.criadas[0] if motor == "obimcore" else p.findChildren(CuboViewport)[0]
-    assert ads[0].viewport is not motor_obj and ads[0].viewport is not p, "o alvo deve ser o proxy interno"
+    proxy = ads[0].viewport
+    assert proxy is not motor_obj and proxy is not p, "o alvo deve ser o proxy interno"
+    proxy_chamadas = {}
+    for nome in ("limpar", "adicionar_lote", "enquadrar"):
+        orig, reg = getattr(proxy, nome), proxy_chamadas.setdefault(nome, [])
+        monkeypatch.setattr(proxy, nome, lambda *a, _o=orig, _r=reg, **k: (_r.append(a), _o(*a, **k))[1])
     prog, fim, erros = [], [], []
     p.carga_progresso.connect(lambda a, b: prog.append((a, b)))
     p.carga_terminou.connect(fim.append)
@@ -260,10 +268,13 @@ def test_carga_passa_pelo_proxy_do_painel(qapp, novo, carregador_falso, monkeypa
     p.abrir_ifc("modelo.ifc")
     assert _esperar(qapp, lambda: fim, 10.0), "carga_terminou nao repetido"
     assert fim[0].estado == "concluido" and prog == [(1, 1)]
-    assert len(contagem) >= 2, "os enquadrar() automaticos do adaptador devem passar pelo painel"
+    assert len(proxy_chamadas["limpar"]) >= 1 and len(limpos) >= 1, "limpar() deve passar pelo proxy e painel"
+    assert len(proxy_chamadas["adicionar_lote"]) == 1 and len(adics) == 1, "adicionar_lote() deve passar pelo proxy e painel"
+    assert len(proxy_chamadas["enquadrar"]) >= 2 and len(contagem) >= 2, "os enquadrar() automaticos do adaptador devem passar pelo proxy e painel"
     assert p.estatisticas()["lotes"] == 1
     if motor == "obimcore":
-        assert _CenaFalsa.criadas[0].chamadas.count("enquadrar") <= len(contagem)
+        cena = _CenaFalsa.criadas[0]
+        assert "enquadrar" not in cena.chamadas and cena.cameras, "obimcore nao pode usar Cena.enquadrar()"
     ads[0].erro.emit("falhou")
     assert erros == ["falhou"]
 
@@ -283,10 +294,10 @@ def test_contexto_perdido_reabre_so_com_painel_aberto(qapp, novo, carregador_fal
     p.fechar()
     _rodar(qapp, 0.2)
     assert len(carregador_falso.instancias) == 2, "_reabrir tardio reabriu depois de fechar()"
-    if shiboken6.isValid(cubo):
-        cubo.contexto_perdido.emit()
-        _rodar(qapp, 0.2)
-        assert len(repasses) == 2, "o proxy repetiu contexto_perdido depois de fechar()"
+    assert shiboken6.isValid(cubo)
+    cubo.contexto_perdido.emit()
+    _rodar(qapp, 0.2)
+    assert len(repasses) == 2, "o proxy repetiu contexto_perdido depois de fechar()"
     assert len(carregador_falso.instancias) == 2, "contexto_perdido depois de fechar() reabriu"
     p.abrir_ifc("outro.ifc")
     _rodar(qapp, 0.1)
@@ -305,7 +316,7 @@ def test_fechar_desconecta_about_to_quit_e_idempotente(qapp, novo, carregador_fa
     p.fechar()
     if motor == "obimcore":
         o = _CenaFalsa.ordem
-        assert "parar" in o and "cancelar" in o and o.index("cancelar") < o.index("parar"), f"ordem errada: {o}"
+        assert o.count("parar") == 1 and "cancelar" in o and o.index("cancelar") < o.index("parar"), f"ordem errada: {o}"
     assert _sem_orfaos()
 
 
@@ -326,17 +337,22 @@ def test_close_event_chama_fechar(qapp, monkeypatch):
     chamadas = _espia(monkeypatch, m.PainelViewport3D, "fechar")
     n0 = _receptores_quit(qapp)
     w = MainWindow()
-    assert w.centralWidget() is w.viewport_3d and isinstance(w.viewport_3d, m.PainelViewport3D)
-    w.show()
-    _rodar(qapp, 0.05)
-    assert w.close() is True and w.close() is True
-    assert chamadas, "closeEvent deve chamar viewport_3d.fechar()"
-    assert qapp.receivers(SIGNAL("aboutToQuit()")) == n0
-    w.deleteLater()
+    w.show_error_dialogs = False
+    try:
+        assert w.centralWidget() is w.viewport_3d and isinstance(w.viewport_3d, m.PainelViewport3D)
+        w.show()
+        _rodar(qapp, 0.05)
+        assert w.close() is True and w.close() is True
+        assert chamadas, "closeEvent deve chamar viewport_3d.fechar()"
+        assert qapp.receivers(SIGNAL("aboutToQuit()")) == n0
+    finally:
+        w.close()
+        w.deleteLater()
+        _rodar(qapp, 0.05)
 
 
-def test_open_ifc_valido_carrega_de_verdade(qapp, tmp_path, janela):
-    gerar(caminho := tmp_path / "m5.ifc", paredes=5, por_andar=5)
+def test_open_ifc_valido_carrega_de_verdade(qapp, tmp_path, janela, gerar_ifc):
+    gerar_ifc(caminho := tmp_path / "m5.ifc", paredes=5, por_andar=5)
     w, fim = janela, []
     w.viewport_3d.carga_terminou.connect(fim.append)
     assert w.open_ifc(caminho) is None and w.last_error is None
@@ -367,9 +383,12 @@ def test_open_ifc_invalido_sem_filho(qapp, tmp_path, carregador_falso, monkeypat
     assert abertos == [], "com show_error_dialogs = False nao abre dialogo"
 
 
-def test_fechar_durante_carga_real_sem_orfao(qapp, novo, tmp_path):
+def test_fechar_durante_carga_real_sem_orfao(qapp, novo, tmp_path, monkeypatch, gerar_ifc):
+    import ifcopenshell
     p = novo()
-    gerar(caminho := tmp_path / "m600.ifc", paredes=600, por_andar=200)
+    gerar_ifc(caminho := tmp_path / "m5.ifc", paredes=5, por_andar=5)
+    guid = ifcopenshell.open(str(caminho)).by_type("IfcWall")[0].GlobalId
+    monkeypatch.setenv("OBIM_TESTE_PECA_LENTA", f"{guid}=30")
     p.abrir_ifc(caminho)
     assert _esperar(qapp, lambda: multiprocessing.active_children() != [], 20.0), "o filho de carga nao nasceu"
     t0 = time.perf_counter()

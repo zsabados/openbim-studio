@@ -12,9 +12,10 @@ Widget fixo 120x120, cubo centrado, casinha e a regiao "casinha". Limiar de arra
 """
 import itertools
 import math
+import time
 
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, QSize, Qt, QTimer
 from PySide6.QtGui import QContextMenuEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMenu
 
@@ -61,8 +62,10 @@ def test_faces_seguem_a_convencao_da_camera():
     for nome, az in AZ_FACE.items():
         a, e = orientacao_preset(nome)
         assert _az_ok(a, az) and e == pytest.approx(0.0, abs=1e-9), nome
-    assert orientacao_preset("Topo")[1] == pytest.approx(89.0) and orientacao_preset("Base")[1] == pytest.approx(-89.0)
-    assert orientacao_preset("Topo")[1] < 90.0  # mutante Topo=90
+    topo, base = orientacao_preset("Topo"), orientacao_preset("Base")
+    assert _az_ok(topo[0], -90.0) and topo[1] == pytest.approx(89.0)
+    assert _az_ok(base[0], -90.0) and base[1] == pytest.approx(-89.0)
+    assert topo[1] < 90.0  # mutante Topo=90
 
 
 def test_quinas_e_cantos_derivam_das_faces():
@@ -88,7 +91,10 @@ def test_quinas_e_cantos_derivam_das_faces():
         assert abs(el - (45.0 if p[2] == "Topo" else -45.0)) <= 1.0, k
 
 
-@pytest.mark.parametrize("ruim", ["", "Foo", "frente", "Frente+Trás", "Topo+Base", "Topo+Frente", "Frente+Direita+Trás"])
+@pytest.mark.parametrize(
+    "ruim",
+    ["", "Foo", "frente", "Frente+Frente", "Frente+Trás", "Esquerda+Direita", "Topo+Base", "Topo+Frente", "Frente+Direita+Trás"],
+)
 def test_chave_invalida_levanta_value_error(ruim):
     with pytest.raises(ValueError):
         orientacao_preset(ruim)
@@ -104,10 +110,12 @@ def app():
 @pytest.fixture
 def w(app):
     x = CuboDeVistas()
-    x.setFixedSize(TAM, TAM)
+    assert x.sizeHint() == QSize(TAM, TAM)
+    assert x.minimumSize() == QSize(TAM, TAM) and x.maximumSize() == QSize(TAM, TAM)
     x.show()
     x.sincronizar_camera(-50.0, 30.0)
     app.processEvents()
+    assert (x.width(), x.height()) == (TAM, TAM)
     yield x
     x.close()
 
@@ -156,6 +164,11 @@ def test_clicar_em_face_quina_e_canto_emite_o_preset(w):
     g = _grade(w)
     por_n = {n: [k for k in g if k and k != "casinha" and len(k.split("+")) == n] for n in (1, 2, 3)}
     assert all(por_n[n] for n in (1, 2, 3)), por_n  # camera de referencia mostra face, quina e canto
+    # Orientacao 2D em (-50, 30): Frente a esquerda da Direita, Topo acima de ambas
+    assert _ponto(g["Frente"])[0] < _ponto(g["Direita"])[0]
+    assert _ponto(g["Topo"])[1] < _ponto(g["Frente"])[1] and _ponto(g["Topo"])[1] < _ponto(g["Direita"])[1]
+    assert _ponto(g["Frente+Topo"])[0] < _ponto(g["Direita+Topo"])[0]
+    assert _ponto(g["Frente+Direita+Topo"])[1] < _ponto(g["Frente+Direita"])[1]
     for n in (1, 2, 3):
         for k in por_n[n]:
             assert k in TODAS
@@ -167,6 +180,9 @@ def test_clicar_em_face_quina_e_canto_emite_o_preset(w):
 def test_frente_e_tras_nao_trocadas(w):
     esp = Espia(w.orientacao_escolhida)
     w.sincronizar_camera(-90.0, 0.0)  # camera na frente: o centro do cubo e a face Frente
+    g_frente = _grade(w)
+    assert _ponto(g_frente["Frente+Esquerda"])[0] < _ponto(g_frente["Frente+Direita"])[0]
+    assert _ponto(g_frente["Frente+Topo"])[1] < _ponto(g_frente["Frente+Base"])[1]
     _clicar(w, (60, 60))
     w.sincronizar_camera(90.0, 0.0)
     _clicar(w, (60, 60))
@@ -181,12 +197,47 @@ def test_arrasto_emite_orbita_e_nao_clica_face(w):
     assert esc.v == []
     assert orb.v and sum(v[0] for v in orb.v) == pytest.approx(15.0) and sum(v[1] for v in orb.v) == pytest.approx(5.0)
 
+    orb.v.clear(), esc.v.clear()
+    _arrastar(w, (60, 60), [(0, LIMIAR_PX)])  # arrasto vertical exato no limiar (0, 4)
+    assert esc.v == [] and orb.v == [(0.0, float(LIMIAR_PX))]
+
+    orb.v.clear(), esc.v.clear()
+    _arrastar(w, (60, 60), [(LIMIAR_PX, 0)])  # arrasto horizontal exato no limiar (4, 0)
+    assert esc.v == [] and orb.v == [(float(LIMIAR_PX), 0.0)]
+
 
 def test_arrasto_curto_abaixo_do_limiar_conta_como_clique(w):
     w.sincronizar_camera(-90.0, 0.0)
     orb, esc = Espia(w.orbita_arrastada), Espia(w.orientacao_escolhida)
     _arrastar(w, (60, 60), [(LIMIAR_PX // 2, 0)])  # 2 px
     assert orb.v == [] and len(esc.v) == 1 and _az_ok(esc.v[0][0], -90.0)
+    for dx, dy in ((LIMIAR_PX - 1, 0), (0, LIMIAR_PX - 1)):  # limiar exato 3 px vs 4 px
+        orb.v.clear(), esc.v.clear()
+        _arrastar(w, (60, 60), [(dx, dy)])
+        assert orb.v == [] and len(esc.v) == 1 and _az_ok(esc.v[0][0], -90.0)
+
+
+def test_clique_borda_outra_regiao_e_outros_botoes_nao_emitem(w):
+    w.sincronizar_camera(-90.0, 0.0)
+    orb, esc = Espia(w.orbita_arrastada), Espia(w.orientacao_escolhida)
+    assert w.regiao_em(119, 119) is None
+    _clicar(w, (119, 119))
+    assert esc.v == [] and orb.v == []
+
+    # Pressionar em uma regiao e soltar em outra (< 4 px) nao aciona clique
+    p1 = next((x, y) for x in range(15, 105) for y in range(15, 105)
+              if w.regiao_em(x, y) not in (None, "casinha")
+              and w.regiao_em(x + 2, y) != w.regiao_em(x, y))
+    _arrastar(w, p1, [(2, 0)])
+    assert esc.v == [] and orb.v == []
+
+    # Botao direito e botao do meio nao disparam clique nem orbita
+    for botao in (Qt.RightButton, Qt.MiddleButton):
+        _clicar(w, (60, 60), botao=botao)
+        _mouse(w, QEvent.MouseButtonPress, (60, 60), botao, botao)
+        _mouse(w, QEvent.MouseMove, (75, 70), Qt.NoButton, botao)
+        _mouse(w, QEvent.MouseButtonRelease, (75, 70), botao, Qt.NoButton)
+    assert esc.v == [] and orb.v == []
 
 
 # ---------- 3. casinha, vista inicial, menu ----------
@@ -212,28 +263,30 @@ def test_definir_silencioso_e_redefinir_emite(w):
 
 def _menu_redefinir(w, app, pos=(60, 60)):
     feito = []
+    t = QTimer(w)
+    t.setInterval(10)
 
-    def acionar(tent=0):
+    def acionar():
         pop = QApplication.activePopupWidget()
         if isinstance(pop, QMenu):
+            t.stop()
             acao = next((a for a in pop.actions() if a.text().replace("&", "") == "Redefinir vista inicial"), None)
             feito.append(acao is not None)
             if acao:
                 acao.trigger()
             pop.close()
-        elif tent < 40:
-            QTimer.singleShot(50, lambda: acionar(tent + 1))
-        else:
-            feito.append(False)
 
-    QTimer.singleShot(50, acionar)
-    p = QPoint(*pos)
-    QApplication.sendEvent(w, QContextMenuEvent(QContextMenuEvent.Mouse, p, w.mapToGlobal(p)))
-    for _ in range(100):  # cobre menu bloqueante (exec) e nao bloqueante (popup)
-        if feito:
-            break
-        app.processEvents()
-        QTimer.singleShot(0, lambda: None)
+    t.timeout.connect(acionar)
+    t.start()
+    try:
+        p = QPoint(*pos)
+        QApplication.sendEvent(w, QContextMenuEvent(QContextMenuEvent.Mouse, p, w.mapToGlobal(p)))
+        fim = time.monotonic() + 2.0
+        while not feito and time.monotonic() < fim:
+            app.processEvents()
+            time.sleep(0.005)
+    finally:
+        t.stop()
     return feito
 
 

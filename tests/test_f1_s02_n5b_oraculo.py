@@ -183,28 +183,65 @@ def _ponto_de_face(cv):
     raise AssertionError("nenhuma face pura no cubo")
 
 
+def _ponto_de_canto_ou_quina(cv):
+    pts = {}
+    for y in range(10, cv.height() - 10):
+        for x in range(10, cv.width() - 10):
+            r = cv.regiao_em(x, y)
+            if r and "+" in r:
+                pts.setdefault(r, []).append((x, y))
+    r, grupo = max(pts.items(), key=lambda kv: (kv[0].count("+"), len(kv[1])))
+    cx = sum(x for x, _ in grupo) / len(grupo)
+    cy = sum(y for _, y in grupo) / len(grupo)
+    x, y = min(grupo, key=lambda p: (p[0] - cx) ** 2 + (p[1] - cy) ** 2)
+    return x, y, r
+
+
 def _transita(qapp, p, acionar, alvo, dist, az, el, fixos=True):
-    """Aciona e acompanha: comeca a animar (timer de 16 ms), chega em >= 150 ms ao destino, alvo/dist fixos se pedido."""
+    """Aciona e acompanha com relogio deterministico: anima no QTimer de 16 ms, passa por quadro intermediario, >=150 ms."""
     antes = p.estado_camera()
-    t0 = time.perf_counter()
-    acionar()
-    ini = p.estado_camera()
-    assert _timers16(p), "a troca de vista deve animar num QTimer de 16 ms (transicao de 150 ms)"
-    assert not (_dang(ini.azimute, az) < 1e-6 and abs(ini.elevacao - el) < 1e-6
-                and np.allclose(ini.alvo, alvo) and abs(ini.distancia - dist) < 1e-6), "destino aplicado na hora"
-    chegou = None
-    while chegou is None and time.perf_counter() - t0 < 2.0:
-        qapp.processEvents()
-        c = p.estado_camera()
-        if fixos:
-            assert np.allclose(c.alvo, antes.alvo, atol=1e-9) and abs(c.distancia - antes.distancia) < 1e-9, (
-                f"a transicao de orientacao mudou alvo/distancia: {c}")
-        if (not _timers16(p) and _dang(c.azimute, az) < 1e-9 and abs(c.elevacao - el) < 1e-9
-                and np.allclose(c.alvo, alvo, atol=1e-6) and abs(c.distancia - dist) < 1e-6 * max(1.0, dist)):
-            chegou = time.perf_counter() - t0
-        time.sleep(0.002)
-    assert chegou is not None, f"nao chegou a az={az} el={el} alvo={alvo} d={dist}: {p.estado_camera()}"
-    assert 0.150 <= chegou <= 1.5, f"chegou em {chegou * 1000:.0f} ms (esperado ~150 ms)"
+    relogio = [1000.0]
+    orig_perf = time.perf_counter
+    time.perf_counter = lambda: relogio[0]
+    try:
+        acionar()
+        ini = p.estado_camera()
+        assert _timers16(p), "a troca de vista deve animar num QTimer de 16 ms (transicao de 150 ms)"
+        assert not (_dang(ini.azimute, az) < 1e-6 and abs(ini.elevacao - el) < 1e-6
+                    and np.allclose(ini.alvo, alvo) and abs(ini.distancia - dist) < 1e-6), "destino aplicado na hora"
+
+        def _chegou(c):
+            return (_dang(c.azimute, az) < 1e-9 and abs(c.elevacao - el) < 1e-9
+                    and np.allclose(c.alvo, alvo, atol=1e-6) and abs(c.distancia - dist) < 1e-6 * max(1.0, dist))
+
+        def _esperar_passo(cond, seg=0.5):
+            fim = time.monotonic() + seg
+            while not cond() and time.monotonic() < fim:
+                qapp.processEvents()
+                if fixos:
+                    c = p.estado_camera()
+                    assert np.allclose(c.alvo, antes.alvo, atol=1e-9) and abs(c.distancia - antes.distancia) < 1e-9, (
+                        f"a transicao de orientacao mudou alvo/distancia: {c}")
+                time.sleep(0.002)
+            return cond()
+
+        # Quadro intermediario (75 ms): ja saiu da origem, nao chegou ao destino e timer segue ativo
+        relogio[0] = 1000.075
+        assert _esperar_passo(lambda: p.estado_camera() != antes), "transicao nao produziu quadro intermediario"
+        c_meio = p.estado_camera()
+        assert _timers16(p) and not _chegou(c_meio), f"chegou cedo demais em 75 ms: {c_meio}"
+
+        # Pouco antes de 150 ms (140 ms): ainda nao concluiu
+        relogio[0] = 1000.140
+        _esperar_passo(lambda: False, seg=0.025)
+        assert _timers16(p) and not _chegou(p.estado_camera()), "transicao concluiu antes de 150 ms"
+
+        # Apos 150 ms (155 ms): conclui no destino exato e para o timer
+        relogio[0] = 1000.155
+        assert _esperar_passo(lambda: not _timers16(p) and _chegou(p.estado_camera())), (
+            f"nao chegou a az={az} el={el} alvo={alvo} d={dist}: {p.estado_camera()}")
+    finally:
+        time.perf_counter = orig_perf
 
 
 def test_ancorado_motor_e_minimo(qapp, novo):
@@ -227,6 +264,8 @@ def test_ancorado_motor_e_minimo(qapp, novo):
         p.resize(w, h), _rodar(qapp, 0.02)
         assert p.size().width() == w and p.size().height() == h, f"painel nao aceitou {w}x{h}: {p.size()}"
         _regra_cubo(p, f"{w}x{h}")
+    p.move(p.pos() + QPoint(45, 35)), _rodar(qapp, 0.02)
+    _ancorado(p, "painel avulso movido")
     p.hide(), _rodar(qapp, 0.02)
     assert not cv.isVisible(), "painel escondido e o cubo segue visivel"
     p.show(), _rodar(qapp, 0.02)
@@ -256,8 +295,10 @@ def test_clique_na_face_e_na_casinha_transiciona(qapp, novo):
     _transita(qapp, p, lambda: _clicar(cv, 13, 13), CAMX.alvo, CAMX.distancia, *INICIAL)
     assert sel == []
     p.aplicar_camera(CAMX)
-    q = orientacao_preset("Frente+Direita+Topo")
-    _transita(qapp, p, lambda: cv.orientacao_escolhida.emit(*q), CAMX.alvo, CAMX.distancia, *q)
+    cx, cy, reg = _ponto_de_canto_ou_quina(cv)
+    q = orientacao_preset(reg)
+    _transita(qapp, p, lambda: _clicar(cv, cx, cy), CAMX.alvo, CAMX.distancia, *q)
+    assert sel == []
 
 
 def test_borda_transparente_seleciona_atras(qapp, novo, motor):
@@ -295,7 +336,17 @@ def test_arrasto_no_cubo_orbita_no_pivo(qapp, novo, motor):
     pivo = np.asarray(p.pivo_atual(), float)
     assert not np.allclose(pivo, CAMX.alvo)
     antes = p.estado_camera()
-    p.cubo_vistas.orbita_arrastada.emit(30.0, -10.0)
+    cv = p.cubo_vistas
+    fx, fy, _ = _ponto_de_face(cv)
+    topo = cv.window()
+    p0 = cv.mapTo(topo, QPoint(fx, fy))
+    p1 = cv.mapTo(topo, QPoint(fx + 30, fy - 10))
+    QTest.mousePress(topo.windowHandle(), Qt.LeftButton, Qt.NoModifier, p0)
+    try:
+        QTest.mouseMove(topo.windowHandle(), p1), qapp.processEvents()
+    finally:
+        QTest.mouseRelease(topo.windowHandle(), Qt.LeftButton, Qt.NoModifier, p1)
+    qapp.processEvents()
     esp = orbitar_em_pivo(antes, 30.0, -10.0, pivo)
     c = p.estado_camera()
     assert np.allclose(c.alvo, esp.alvo, atol=1e-6) and abs(c.distancia - esp.distancia) < 1e-6, (

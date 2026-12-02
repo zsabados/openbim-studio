@@ -232,6 +232,7 @@ def test_n3_1b_carga_multilote_distantes_pergunta_so_no_fim(qapp, motor, ambient
     assert esperar(qapp, lambda: len(progresso) >= 1)
     rodar(qapp, 0.04)
     assert boxes() == [], "enquadramento parcial do 1o lote nao pode abrir dialogo interativo de distantes"
+    assert enquadrado(p, CAM0, *AN3.caixa_nucleo), "1o lote deve enquadrar o nucleo parcial sem dialogo"
     liberar[0] = True
     assert esperar(qapp, lambda: bool(fim)) and excecoes == [] and len(boxes()) == 1
     antes = p.estado_camera()
@@ -285,12 +286,17 @@ def test_n3_3_selecionar_em_limites_zero_nan_e_limpar(qapp, motor, ambiente):
     for x, y in ((-1.0, cy), (cx, -1.0), (float(p.width()), cy), (cx, float(p.height())), (float("nan"), cy), (cx, float("inf"))):
         sel_gp()
         assert p.selecionar_em(x, y) is None and p.guid_selecionado() is None
-    sel_gp(), p.limpar()  # M-N3-9
+    sel_gp()
+    if motor == "obimcore":
+        CenaFalsa.criadas[-1].pronto = False
+        assert p.selecionar_em(cx, cy) is None and p.guid_selecionado() is None
+        CenaFalsa.criadas[-1].pronto = True
+        sel_gp()
+    p.limpar()  # M-N3-9
     assert p.guid_selecionado() is None
-    if motor == "qrhi":
-        p.adicionar_lote(lote((GP,))), sel_gp()
-        p.setMinimumSize(0, 0), p.resize(0, 0), p._superficies[0].resize(0, 0)
-        assert p.selecionar_em(0.0, 0.0) is None and p.guid_selecionado() is None  # N3.3
+    p.adicionar_lote(lote((GP,))), sel_gp()
+    p.setMinimumSize(0, 0), p.resize(0, 0), p._superficies[0].resize(0, 0)
+    assert p.selecionar_em(0.0, 0.0) is None and p.guid_selecionado() is None  # N3.3 (qrhi e obimcore)
 
 
 # ---------- N4b e N4c.1: mouse tracking em VO, cursor/voo, teto de dt e foco no clique direito ----------
@@ -304,7 +310,7 @@ def test_n4b_1_vo_olhar_livre_pelo_caminho_real_do_qt_sem_salto(qapp, ambiente):
     cam0 = v.estado_camera()
     pt1, pt2 = sup.mapTo(w, QPoint(200, 150)), sup.mapTo(w, QPoint(240, 130))
     QTest.keyClick(wh, K("V")), QTest.keyClick(wh, K("O"))
-    assert nav.em_voo()
+    assert nav.em_voo() and sup.hasMouseTracking()
     QTest.mouseMove(wh, pt1), qapp.processEvents()
     c1 = v.estado_camera()
     assert abs(((c1.azimute - cam0.azimute + 180) % 360) - 180) < 1e-6 and abs(c1.elevacao - cam0.elevacao) < 1e-6
@@ -313,14 +319,20 @@ def test_n4b_1_vo_olhar_livre_pelo_caminho_real_do_qt_sem_salto(qapp, ambiente):
     assert abs(((c2.azimute - esp.azimute + 180) % 360) - 180) < 1e-5 and abs(c2.elevacao - esp.elevacao) < 1e-5
     assert np.allclose(c2.posicao, cam0.posicao, atol=1e-5)
     QTest.keyClick(wh, Qt.Key_Escape), QTest.mouseMove(wh, sup.mapTo(w, QPoint(280, 110))), qapp.processEvents()
-    assert not nav.em_voo() and v.estado_camera() == c2
+    assert not nav.em_voo() and not sup.hasMouseTracking() and v.estado_camera() == c2
 
 
 def test_n4b_2_fechar_sai_do_voo_e_cursor_tolera_superficie_destruida(qapp, motor, ambiente, excecoes):
     p = novo_painel(qapp, ambiente)
     p.navegacao.iniciar_voo_teclado(), p.fechar()
     assert not p.navegacao.em_voo()
-    p.navegacao.cursor_mudou.emit(Qt.CursorShape.CrossCursor)
+    antes = [s.cursor().shape() for s in p._superficies if shiboken6.isValid(s)]
+    p.navegacao.cursor_mudou.emit(Qt.CursorShape.OpenHandCursor)
+    assert [s.cursor().shape() for s in p._superficies if shiboken6.isValid(s)] == antes
+    p3 = novo_painel(qapp, ambiente)
+    p3.fechar()
+    p3.navegacao.cursor_mudou.emit(Qt.CursorShape.CrossCursor)
+    assert all(s.cursor().shape() != Qt.CursorShape.CrossCursor for s in p3._superficies if shiboken6.isValid(s))
     p2 = novo_painel(qapp, ambiente)
     for s in list(p2._superficies):
         if isinstance(s, QWidget) and shiboken6.isValid(s):
@@ -336,6 +348,7 @@ def test_n4b_3_passo_voo_proporcional_teto_100ms_e_ignora_autorepeat(qapp, ambie
     p.navegacao.definir_velocidade_voo(10.0)
     monkeypatch.setattr(time, "perf_counter", lambda: relogio[0])
     pos0 = np.asarray(p.estado_camera().posicao, float)
+    frente = p.estado_camera().eixos()[2]
     QApplication.sendEvent(sup, QMouseEvent(QEvent.MouseButtonPress, QPointF(50, 50), QPointF(50, 50), R, R, SEM))
     QApplication.sendEvent(sup, QKeyEvent(QEvent.KeyPress, Qt.Key_W, SEM, "w", False))
     QApplication.sendEvent(sup, QKeyEvent(QEvent.KeyRelease, Qt.Key_W, SEM, "w", True))  # M-N4b-1
@@ -344,10 +357,22 @@ def test_n4b_3_passo_voo_proporcional_teto_100ms_e_ignora_autorepeat(qapp, ambie
     relogio[0] = 100.05  # M-N4b-6: 0.05 s -> 0.50 m
     assert esperar(qapp, lambda: np.linalg.norm(p.estado_camera().posicao - pos0) > 0.2)
     pos1 = np.asarray(p.estado_camera().posicao, float)
-    assert np.linalg.norm(pos1 - pos0) == pytest.approx(0.50, abs=1e-4)
+    assert np.allclose(pos1 - pos0, 0.50 * frente, atol=1e-4)
     relogio[0] = 102.05  # N4b.3: teto 0.1 s -> 1.00 m
     assert esperar(qapp, lambda: np.linalg.norm(p.estado_camera().posicao - pos1) > 0.2)
-    assert np.linalg.norm(np.asarray(p.estado_camera().posicao, float) - pos1) == pytest.approx(1.00, abs=1e-4)
+    pos2 = np.asarray(p.estado_camera().posicao, float)
+    assert np.allclose(pos2 - pos1, 1.00 * frente, atol=1e-4)
+    relogio[0] = 101.0  # dt < 0 limitado a 0.0
+    rodar(qapp, 0.04)
+    assert np.allclose(p.estado_camera().posicao, pos2, atol=1e-9)
+    QApplication.sendEvent(sup, QKeyEvent(QEvent.KeyRelease, Qt.Key_W, SEM, "w", False))
+    assert not p.navegacao.teclas_voo_ativas() and not timers16(p)
+    QApplication.sendEvent(sup, QKeyEvent(QEvent.KeyPress, Qt.Key_W, SEM, "w", True))
+    assert not p.navegacao.teclas_voo_ativas() and not timers16(p)
+    relogio[0] = 102.5
+    rodar(qapp, 0.04)
+    assert np.allclose(p.estado_camera().posicao, pos2, atol=1e-9)
+    QApplication.sendEvent(sup, QMouseEvent(QEvent.MouseButtonRelease, QPointF(50, 50), QPointF(50, 50), R, NB, SEM))
 
 
 @pytest.mark.parametrize("onde", ["superficie", "borda_cubo"])

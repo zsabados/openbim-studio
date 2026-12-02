@@ -12,14 +12,12 @@ Premissas de interface (alem do cartao), que o implementador deve seguir:
   texto traz o codigo); botoes QPushButton com texto "Trocar os dois" e "Restaurar padrão".
 - Return no gravador nao pode acionar botao de dialogo (autoDefault desligado nos botoes da aba).
 - Persistencia lida por `carregar_preferencias().atalhos`.
-Casos de integracao com preferencias/dialogo pulam SO se o modulo (N6a/N6b) nao existe (find_spec).
 """
-import importlib.util
-
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDoubleSpinBox, QLabel, QLineEdit, QPushButton, QWidget
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QLabel, QLineEdit, QPushButton, QWidget
 
 from openbim_app.atalhos import (ConflitoAtalho, DespachanteAtalhos, atribuir_atalho,
                                  validar_codigo_duas_letras)
@@ -28,10 +26,6 @@ from openbim_app.localidade import criar_aplicacao
 TABELA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
           "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
           "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD"}
-HA_PREFS = importlib.util.find_spec("openbim_app.preferencias") is not None
-HA_DIALOGO = importlib.util.find_spec("openbim_app.dialogo_preferencias") is not None
-pula_prefs = pytest.mark.skipif(not HA_PREFS, reason="N6a ausente: openbim_app.preferencias")
-pula_aba = pytest.mark.skipif(not (HA_PREFS and HA_DIALOGO), reason="N6a/N6b ausentes")
 SEM = Qt.KeyboardModifier.NoModifier
 
 
@@ -75,7 +69,6 @@ def test_tabela_fabrica_14_sem_duplicata():
     assert all(validar_codigo_duas_letras(v) == v for v in TABELA.values())
 
 
-@pula_prefs
 def test_fabrica_real_igual_a_tabela():
     from openbim_app.preferencias import ATALHOS_FABRICA
     assert dict(ATALHOS_FABRICA) == TABELA
@@ -147,21 +140,21 @@ def test_despachante_tecla_sem_codigo_nao_consome(qapp):
 
 def test_despachante_segunda_letra_errada_cancela(qapp):
     d = _desp()
-    _digita(d, "ZK")
+    assert _digita(d, "ZK") == [True, True]
     assert d.pendente() == "" and d.cmds == [] and d.ecos[-1] == ""
-    _digita(d, "ZE")  # recomeca limpo
+    assert _digita(d, "ZE") == [True, True]  # recomeca limpo
     assert d.cmds == ["enquadrar_tudo"]
-    _digita(d, "Z")
-    d.alimentar_tecla(Qt.Key_1, "1", SEM, foco_editavel=False)  # nao-letra tambem cancela
+    assert _digita(d, "Z") == [True]
+    assert d.alimentar_tecla(Qt.Key_1, "1", SEM, foco_editavel=False) is False  # nao-letra tambem cancela
     assert d.pendente() == "" and d.cmds == ["enquadrar_tudo"]
 
 
 def test_despachante_esc_limpa(qapp):
     d = _desp()
-    _digita(d, "Z")
-    d.alimentar_tecla(Qt.Key_Escape, "", SEM, foco_editavel=False)
+    assert _digita(d, "Z") == [True]
+    assert d.alimentar_tecla(Qt.Key_Escape, "", SEM, foco_editavel=False) is False
     assert d.pendente() == "" and d.ecos[-1] == "" and d.cmds == []
-    _digita(d, "E")  # E sozinho nao dispara nada
+    assert _digita(d, "E") == [False]  # E sozinho nao dispara nada
     assert d.cmds == []
 
 
@@ -202,7 +195,6 @@ def test_despachante_mapa_e_copia_e_definir(qapp):
     assert d.cmds == ["enquadrar_tudo"]
 
 
-@pula_prefs
 def test_despachante_padrao_e_restaurar_fabrica(qapp):
     d = DespachanteAtalhos()
     assert d.mapa() == TABELA
@@ -241,8 +233,9 @@ def nova(qapp, espioes):
 
 
 def _alvo(w):
-    s = getattr(w.viewport_3d, "_superficies", None)
-    return s[0] if s else w.viewport_3d
+    s = w.viewport_3d._superficies
+    assert s
+    return s[0]
 
 
 def _teclas(w, texto, mods=SEM, alvo=None):
@@ -251,7 +244,6 @@ def _teclas(w, texto, mods=SEM, alvo=None):
     QTest.qWait(1)
 
 
-@pula_prefs
 def test_mw_ze_zs_vo_ponta_a_ponta(nova, espioes):
     w = nova()
     d = w.despachante_atalhos
@@ -269,7 +261,6 @@ def test_mw_ze_zs_vo_ponta_a_ponta(nova, espioes):
     assert espioes == {"tudo": 1, "sel": 1}
 
 
-@pula_prefs
 def test_mw_esc_limpa_pendente(nova, espioes):
     w = nova()
     _teclas(w, "Z")
@@ -280,7 +271,6 @@ def test_mw_esc_limpa_pendente(nova, espioes):
     assert espioes["tudo"] == 0
 
 
-@pula_prefs
 def test_mw_voo_bloqueia_atalhos_e_wasd_chegam_a_navegacao(nova, espioes):
     w = nova()
     nav = w.viewport_3d.navegacao
@@ -302,7 +292,6 @@ def test_mw_voo_bloqueia_atalhos_e_wasd_chegam_a_navegacao(nova, espioes):
     assert espioes["tudo"] == 1
 
 
-@pula_prefs
 @pytest.mark.parametrize("mod", [Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.AltModifier])
 def test_mw_ctrl_alt_ignorados(nova, espioes, mod):
     w = nova()
@@ -313,7 +302,18 @@ def test_mw_ctrl_alt_ignorados(nova, espioes, mod):
     assert espioes == {"tudo": 0, "sel": 0} and w.cmds == []
 
 
-@pula_prefs
+def test_mw_ignora_key_press_autorepeat(nova, espioes):
+    w = nova()
+    alvo = _alvo(w)
+    for ch in ("Z", "E"):
+        QApplication.sendEvent(alvo, QKeyEvent(QEvent.Type.KeyPress, K(ch), SEM, ch.lower(), True))
+    assert w.despachante_atalhos.pendente() == "" and w.cmds == [] and espioes == {"tudo": 0, "sel": 0}
+    _teclas(w, "Z")
+    assert w.despachante_atalhos.pendente() == "Z"
+    QApplication.sendEvent(alvo, QKeyEvent(QEvent.Type.KeyPress, K("E"), SEM, "e", True))
+    assert w.despachante_atalhos.pendente() == "Z" and w.cmds == [] and espioes == {"tudo": 0, "sel": 0}
+
+
 @pytest.mark.parametrize("campo", [QLineEdit, QDoubleSpinBox])
 def test_mw_foco_em_campo_editavel_ignora(nova, espioes, campo):
     w = nova()
@@ -321,15 +321,15 @@ def test_mw_foco_em_campo_editavel_ignora(nova, espioes, campo):
     ed.move(0, 0)
     w.show()
     w.activateWindow()
-    QTest.qWaitForWindowActive(w)
+    assert QTest.qWaitForWindowActive(w)
     ed.show()
     ed.setFocus()
-    from PySide6.QtWidgets import QApplication
     assert QApplication.focusWidget() is ed
-    _teclas(w, "ZE", alvo=ed)
-    _teclas(w, "VO", alvo=ed)
+    QTest.keyClicks(ed, "ZEVO")
     assert w.despachante_atalhos.pendente() == "" and w.cmds == []
     assert espioes == {"tudo": 0, "sel": 0} and not w.viewport_3d.navegacao.em_voo()
+    if campo is QLineEdit:
+        assert ed.text() == "ZEVO"
 
 
 # ---------- aba Atalhos ----------
@@ -371,14 +371,23 @@ def _abrir(w):
     return j, spy
 
 
-@pula_aba
 def test_aba_codigo_livre_vale_na_hora(nova, espioes):
     w = nova()
     j, spy = _abrir(w)
-    _gravar(j, "enquadrar_tudo", "ZT")
+    trocar, restaurar = _botao(j, "Trocar os dois"), _botao(j, "Restaurar padrão")
+    assert not trocar.isEnabled()
+    assert not trocar.autoDefault() and not restaurar.autoDefault()
+
+    # Confirmar codigo inalterado nao reemite sinal nem regrava
+    _gravar(j, "enquadrar_tudo", "ZE")
+    assert spy == []
+
+    # Entrada em minusculas normaliza para maiusculas (.upper())
+    _gravar(j, "enquadrar_tudo", "zt")
     assert spy == [dict(TABELA, enquadrar_tudo="ZT")]
     assert w.despachante_atalhos.mapa() == spy[0] and _pref() == spy[0]
-    assert _aviso(j) is None or _aviso(j).isHidden()
+    assert j.findChild(QLineEdit, "gravador_enquadrar_tudo").text() == "ZT"
+    assert (_aviso(j) is None or _aviso(j).isHidden()) and not trocar.isEnabled()
     _fechar(j)
     _teclas(w, "ZE")
     assert espioes["tudo"] == 0
@@ -386,7 +395,6 @@ def test_aba_codigo_livre_vale_na_hora(nova, espioes):
     assert espioes["tudo"] == 1
 
 
-@pula_aba
 def test_aba_conflito_inline_sem_sobrescrever(nova, espioes):
     w = nova()
     j, spy = _abrir(w)
@@ -396,19 +404,27 @@ def test_aba_conflito_inline_sem_sobrescrever(nova, espioes):
     b = _botao(j, "Trocar os dois")
     assert b.isEnabled() and not b.isHidden()
     assert spy == [] and w.despachante_atalhos.mapa() == TABELA and _pref() == TABELA
+    # Return no gravador com autoDefault=False nao aciona "Trocar os dois"
+    ed = j.findChild(QLineEdit, "gravador_enquadrar_tudo")
+    ed.setFocus()
+    QTest.keyClick(ed, Qt.Key_Return)
+    assert spy == [] and b.isEnabled()
     _fechar(j)
     _teclas(w, "ZS")
     assert espioes == {"tudo": 0, "sel": 1}  # ZS continua sendo enquadrar_selecao
 
 
-@pula_aba
 def test_aba_trocar_os_dois(nova, espioes):
     w = nova()
     j, spy = _abrir(w)
     _gravar(j, "enquadrar_tudo", "ZS")
-    _botao(j, "Trocar os dois").click()
+    b = _botao(j, "Trocar os dois")
+    b.click()
     esperado = dict(TABELA, enquadrar_tudo="ZS", enquadrar_selecao="ZE")
     assert spy == [esperado] and w.despachante_atalhos.mapa() == esperado and _pref() == esperado
+    assert j.findChild(QLineEdit, "gravador_enquadrar_tudo").text() == "ZS"
+    assert j.findChild(QLineEdit, "gravador_enquadrar_selecao").text() == "ZE"
+    assert not b.isEnabled()
     av = _aviso(j)
     assert av is None or av.isHidden() or not av.text()
     _fechar(j)
@@ -417,26 +433,33 @@ def test_aba_trocar_os_dois(nova, espioes):
     assert espioes == {"tudo": 1, "sel": 1}
 
 
-@pula_aba
 @pytest.mark.parametrize("ruim", ["Z", "1A", "Z1", "9"])
 def test_aba_recusa_uma_letra_ou_digito(nova, espioes, ruim):
     w = nova()
     j, spy = _abrir(w)
+    _gravar(j, "enquadrar_tudo", "ZS")
+    assert _botao(j, "Trocar os dois").isEnabled()
     _gravar(j, "enquadrar_tudo", ruim)
+    assert j.findChild(QLineEdit, "gravador_enquadrar_tudo").text() == "ZE"
+    av = _aviso(j)
+    assert av is not None and not av.isHidden() and bool(av.text())
+    assert not _botao(j, "Trocar os dois").isEnabled()
     assert spy == [] and w.despachante_atalhos.mapa() == TABELA and _pref() == TABELA
     _fechar(j)
     _teclas(w, "ZE")
     assert espioes["tudo"] == 1
 
 
-@pula_aba
 def test_aba_restaurar_padrao_aplica_e_grava(nova, espioes):
     w = nova()
     j, spy = _abrir(w)
     _gravar(j, "enquadrar_tudo", "ZT")
+    assert j.findChild(QLineEdit, "gravador_enquadrar_tudo").text() == "ZT"
     assert _pref()["enquadrar_tudo"] == "ZT"
     _botao(j, "Restaurar padrão").click()
     assert spy[-1] == TABELA and w.despachante_atalhos.mapa() == TABELA
+    assert j.findChild(QLineEdit, "gravador_enquadrar_tudo").text() == "ZE"
+    assert not _botao(j, "Trocar os dois").isEnabled()
     assert _pref() == TABELA  # persistiu
     _fechar(j)
     _teclas(w, "ZE")
@@ -445,7 +468,6 @@ def test_aba_restaurar_padrao_aplica_e_grava(nova, espioes):
 
 # ---------- recarga ----------
 
-@pula_aba
 def test_recarga_zt_em_segunda_janela(nova, espioes):
     w1 = nova()
     j, _ = _abrir(w1)
@@ -460,7 +482,6 @@ def test_recarga_zt_em_segunda_janela(nova, espioes):
     assert espioes["tudo"] == 1
 
 
-@pula_aba
 def test_recarga_depois_de_restaurar_padrao(nova, espioes):
     w1 = nova()
     j, _ = _abrir(w1)

@@ -52,7 +52,7 @@ def _igual(a, b, tol=1e-9):
 CAMS = [
     E((0.0, 0.0, 0.0), 10.0, -45.0, 30.0),
     E((5.0, -3.0, 2.0), 50.0, 120.0, 10.0),
-    E((100.0, 200.0, 5.0), 300.0, 350.0, 60.0, proporcao=16 / 9),
+    E((100.0, 200.0, 5.0), 300.0, 350.0, 60.0, fov=60.0, proporcao=16 / 9),
 ]
 
 
@@ -76,6 +76,15 @@ def test_posicao_eixos_e_matrizes():
     assert np.allclose(E((1.0, 2.0, 3.0), 10.0, 90.0, 0.0).posicao, (1.0, 12.0, 3.0))
     d, c, f = cam.eixos()  # olhando de +X para a origem: direita +Y, cima +Z
     assert np.allclose(d, (0, 1, 0)) and np.allclose(c, (0, 0, 1)) and np.allclose(f, (-1, 0, 0))
+    for sinal in (1.0, -1.0):
+        el = 30.0 * sinal
+        ke = E((1.0, 2.0, 3.0), 10.0, 0.0, el)
+        c30, s30 = math.cos(math.radians(30.0)), math.sin(math.radians(el))
+        assert np.allclose(ke.posicao, (1.0 + 10.0 * c30, 2.0, 3.0 + 10.0 * s30))
+        de, ce, fe = ke.eixos()
+        assert np.allclose(de, (0.0, 1.0, 0.0))
+        assert np.allclose(fe, (-c30, 0.0, -s30))
+        assert np.allclose(ce, (-s30, 0.0, c30))
     for k in CAMS:
         d, c, f = k.eixos()
         assert np.allclose([d @ d, c @ c, f @ f, d @ c, d @ f, c @ f], [1, 1, 1, 0, 0, 0], atol=1e-12)
@@ -86,6 +95,12 @@ def test_posicao_eixos_e_matrizes():
     t = 1.0 / math.tan(math.radians(22.5))
     assert p.shape == (4, 4) and p[3, 2] == -1.0
     assert p[1, 1] == pytest.approx(t) and p[0, 0] == pytest.approx(t / cam.proporcao)
+    for z, z_ndc in ((-0.05, -1.0), (-20000.0, 1.0)):
+        h = p @ np.array([0.0, 0.0, z, 1.0])
+        assert (h[2] / h[3]) == pytest.approx(z_ndc, abs=1e-9)
+    p60 = E((0.0, 0.0, 0.0), 10.0, 0.0, 0.0, fov=60.0, proporcao=2.0).matriz_projecao(0.05, 20000.0)
+    t60 = 1.0 / math.tan(math.radians(30.0))
+    assert p60[1, 1] == pytest.approx(t60) and p60[0, 0] == pytest.approx(t60 / 2.0)
 
 
 # ---------- caso 1: órbita em pivô ----------
@@ -135,7 +150,10 @@ def _focal(cam, x, y, larg, alt):
     return np.asarray(cam.alvo) + cam.distancia * (nx * tv * cam.proporcao * d + ny * tv * c), (nx, ny)
 
 
-@pytest.mark.parametrize("cam", [E((5.0, -3.0, 2.0), 50.0, 120.0, 10.0), E((0.0, 0.0, 0.0), 8.0, -45.0, 30.0, proporcao=2.0)])
+@pytest.mark.parametrize("cam", [
+    E((5.0, -3.0, 2.0), 50.0, 120.0, 10.0),
+    E((0.0, 0.0, 0.0), 8.0, -45.0, 30.0, fov=60.0, proporcao=2.0),
+])
 @pytest.mark.parametrize("passos", [1.0, 3.0, -2.0, 0.5])
 @pytest.mark.parametrize("pt", [(100.0, 80.0), (700.0, 500.0), (400.0, 300.0)])
 def test_zoom_no_ponteiro_mantem_ponto_focal(cam, passos, pt):  # mata M4
@@ -223,22 +241,27 @@ def _cam(az, **kw):
 
 def test_interpolacao_extremos_e_limites():
     a = E((0.0, 0.0, 0.0), 10.0, 350.0, 10.0, fov=45.0, proporcao=1.5)
-    b = E((10.0, -4.0, 6.0), 40.0, 10.0, 50.0, fov=45.0, proporcao=1.5)
+    b = E((10.0, -4.0, 6.0), 50.0, 10.0, 50.0, fov=65.0, proporcao=2.0)
     _igual(c3.interpolar_camera(a, b, 0.0), a)
     _igual(c3.interpolar_camera(a, b, 1.0), b)
     _igual(c3.interpolar_camera(a, b, -3.0), a)  # t limitado a [0, 1]
     _igual(c3.interpolar_camera(a, b, 9.0), b)
     r = c3.interpolar_camera(a, b, 0.5)
-    assert min(a.distancia, b.distancia) <= r.distancia <= max(a.distancia, b.distancia)
+    assert min(a.distancia, b.distancia) < r.distancia < max(a.distancia, b.distancia)
+    assert min(a.fov, b.fov) < r.fov < max(a.fov, b.fov)
+    assert min(a.proporcao, b.proporcao) < r.proporcao < max(a.proporcao, b.proporcao)
 
 
 def test_interpolacao_ease_out_cubico():  # mata M6
-    a, b = _cam(0.0, elevacao=0.0), E((10.0, -4.0, 6.0), 10.0, 0.0, 40.0)
-    r = c3.interpolar_camera(a, b, 0.5)  # 1 - (1 - 0,5)^3 = 0,875
-    assert np.allclose(r.alvo, 0.875 * np.asarray(b.alvo), atol=1e-12)
-    assert r.elevacao == pytest.approx(0.875 * 40.0)
-    r = c3.interpolar_camera(a, b, 0.2)  # 1 - 0,8^3 = 0,488
-    assert np.allclose(r.alvo, 0.488 * np.asarray(b.alvo), atol=1e-12)
+    a = E((0.0, 0.0, 0.0), 10.0, 0.0, 0.0, fov=40.0, proporcao=1.2)
+    b = E((10.0, -4.0, 6.0), 50.0, 0.0, 40.0, fov=70.0, proporcao=2.0)
+    for t, e in ((0.5, 0.875), (0.2, 0.488)):  # 1 - (1 - t)^3
+        r = c3.interpolar_camera(a, b, t)
+        assert np.allclose(r.alvo, e * np.asarray(b.alvo), atol=1e-12)
+        assert r.distancia == pytest.approx(10.0 + e * 40.0)
+        assert r.elevacao == pytest.approx(e * 40.0)
+        assert r.fov == pytest.approx(40.0 + e * 30.0)
+        assert r.proporcao == pytest.approx(1.2 + e * 0.8)
 
 
 @pytest.mark.parametrize("az0,az1,meio", [(350.0, 10.0, 7.5), (10.0, 350.0, 352.5), (170.0, -170.0, 187.5), (-170.0, 170.0, -187.5)])
@@ -257,8 +280,9 @@ def test_interpolacao_nao_gera_nan():
     for t in np.linspace(-1.0, 2.0, 13):
         r = c3.interpolar_camera(a, b, float(t))
         assert np.all(np.isfinite([*r.alvo, r.distancia, r.azimute, r.elevacao]))
-    with pytest.raises(ValueError):
-        c3.interpolar_camera(a, b, float("nan"))
+    for ruim in (float("nan"), float("inf"), -float("inf")):
+        with pytest.raises(ValueError):
+            c3.interpolar_camera(a, b, ruim)
 
 
 # ---------- caso 4: extremos e NaN ----------
@@ -293,14 +317,20 @@ def test_nan_e_inf_na_entrada_levantam_valueerror(ruim):
         lambda: c3.orbitar_em_pivo(cam, ruim, 0.0, piv),
         lambda: c3.orbitar_em_pivo(cam, 0.0, ruim, piv),
         lambda: c3.orbitar_em_pivo(cam, 1.0, 1.0, (ruim, 0.0, 0.0)),
+        lambda: c3.orbitar_em_pivo(cam, 1.0, 1.0, piv, graus_por_px=ruim),
         lambda: c3.deslocar(cam, ruim, 0.0, 480.0),
+        lambda: c3.deslocar(cam, 0.0, ruim, 480.0),
         lambda: c3.deslocar(cam, 0.0, 0.0, ruim),
         lambda: c3.aproximar_no_ponteiro(cam, ruim, 1.0, 1.0, 800.0, 600.0),
         lambda: c3.aproximar_no_ponteiro(cam, 1.0, ruim, 1.0, 800.0, 600.0),
+        lambda: c3.aproximar_no_ponteiro(cam, 1.0, 1.0, ruim, 800.0, 600.0),
         lambda: c3.aproximar_no_ponteiro(cam, 1.0, 1.0, 1.0, ruim, 600.0),
+        lambda: c3.aproximar_no_ponteiro(cam, 1.0, 1.0, 1.0, 800.0, ruim),
+        lambda: c3.interpolar_camera(cam, cam, ruim),
         lambda: c3.enquadrar_caixa(cam, (ruim, 0.0, 0.0), (1.0, 1.0, 1.0)),
         lambda: c3.enquadrar_caixa(cam, (0.0, 0.0, 0.0), (1.0, ruim, 1.0)),
         lambda: c3.analisar_elementos_distantes(np.array([[ruim, 0.0, 0.0], [0.0, 0.0, 0.0]]), np.ones((2, 3))),
+        lambda: c3.analisar_elementos_distantes(np.zeros((2, 3)), np.array([[ruim, 1.0, 1.0], [1.0, 1.0, 1.0]])),
     ]
     for f in chamadas:
         with pytest.raises(ValueError):
@@ -371,3 +401,40 @@ def test_distantes_conta_altura():  # mata M15 (distância só no plano XY)
     mn, mx = _cubos(np.vstack([_aglomerado(10, 2.0), [[0.0, 0.0, 3000.0]]]), 2.0)
     r = c3.analisar_elementos_distantes(mn, mx)
     assert r.tem_distantes is True and tuple(r.indices_distantes) == (10,)
+
+
+def test_distantes_multiplos_fronteira_raios_e_forma():
+    # 2+ distantes em distancias diferentes (mata argmax)
+    centros = np.vstack([_aglomerado(10, 2.0), [[3000.0, 0.0, 0.0], [0.0, 5000.0, 0.0]]])
+    mn, mx = _cubos(centros, 2.0)
+    r = c3.analisar_elementos_distantes(mn, mx)
+    assert r.tem_distantes is True and tuple(r.indices_distantes) == (10, 11)
+    assert np.allclose(r.caixa_nucleo[0], mn[:10].min(axis=0)) and np.allclose(r.caixa_nucleo[1], mx[:10].max(axis=0))
+    assert np.allclose(r.caixa_total[0], mn.min(axis=0)) and np.allclose(r.caixa_total[1], mx.max(axis=0))
+
+    # Fronteira exata do piso de 500 m (mata 450/600 e > vs >=)
+    nucleo_zero = np.zeros((4, 3))
+    for x, esperado in ((499.0, False), (500.0, False), (501.0, True)):
+        mn_f, mx_f = _cubos(np.vstack([nucleo_zero, [[x, 0.0, 0.0]]]), 0.2)
+        rf = c3.analisar_elementos_distantes(mn_f, mx_f)
+        assert rf.tem_distantes is esperado and tuple(rf.indices_distantes) == ((4,) if esperado else ())
+
+    # Raios heterogeneos: 11 de raio 100 m + 2 gigantes de raio 1000 m -> mediana 100 m, limite 1000 m
+    # Mata mean/max no lugar de median e fator 5/20 no lugar de 10.
+    cs = np.array([[-1, 0, 0], [-1, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0],
+                   [0, 0, 0], [0, 0, 0], [1, 0, 0], [1, 0, 0], [700, 0, 0], [1500, 0, 0]], float)
+    raios = np.array([100, 100, 100, 100, 100, 100, 100, 1000, 1000, 100, 100, 100, 100], float)[:, None]
+    mn_h = cs - np.hstack([raios, np.zeros((13, 2))])
+    mx_h = cs + np.hstack([raios, np.zeros((13, 2))])
+    rh = c3.analisar_elementos_distantes(mn_h, mx_h)
+    assert rh.tem_distantes is True and tuple(rh.indices_distantes) == (12,)
+
+    # Forma invalida e vazio (0, 3)
+    for bad_mn, bad_mx in (
+        (np.zeros((2, 3)), np.zeros((3, 3))),
+        (np.zeros(3), np.ones(3)),
+        (np.zeros((1, 2, 3)), np.ones((1, 2, 3))),
+        (np.zeros((0, 3)), np.zeros((0, 3))),
+    ):
+        with pytest.raises(ValueError):
+            c3.analisar_elementos_distantes(bad_mn, bad_mx)

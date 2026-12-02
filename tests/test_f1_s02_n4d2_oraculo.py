@@ -84,17 +84,48 @@ def test_n4c_2_focus_out_encerra_voo_por_direito_e_desbloqueia_atalhos(qapp, mot
     w.despachante_atalhos.comando_acionado.connect(cmds.append)
     b = QPushButton("outro", w)
     b.show()
-    QTest.mousePress(alvo_wh, R, SEM, pt)
-    if voou:
+    pressionado_r = pressionado_w = False
+    try:
+        QTest.mousePress(alvo_wh, R, SEM, pt)
+        pressionado_r = True
+        if voou:
+            QTest.keyPress(w.windowHandle(), Qt.Key_W), qapp.processEvents()
+            pressionado_w = True
+            assert nav.em_voo()
+        b.setFocus(), qapp.processEvents()
+        assert not nav.em_voo() and not nav.teclas_voo_ativas() and not nav.botao_direito_pressionado()  # M-N4c-3
+        cam = v.estado_camera()
+        QApplication.sendEvent(sup_w, QMouseEvent(QEvent.MouseMove, QPointF(90, 80), QPointF(90, 80), NB, NB, SEM))
+        assert v.estado_camera() == cam
+        QTest.keyClick(w.windowHandle(), K("W")), QTest.keyClick(w.windowHandle(), K("A"))
+        assert cmds == ["parede"]
+    finally:
+        if pressionado_w:
+            QTest.keyRelease(w.windowHandle(), Qt.Key_W)
+        if pressionado_r:
+            QTest.mouseRelease(alvo_wh, R, SEM, pt)
+        qapp.processEvents()
+    assert not (QApplication.mouseButtons() & R)
+
+
+def test_n4c_2_focus_out_em_voo_teclado_limpa_teclas_mas_mantem_voo(qapp, motor, ambiente):
+    w = nova_mw(qapp, ambiente)
+    nav = w.viewport_3d.navegacao
+    b = QPushButton("outro", w)
+    b.show()
+    nav.iniciar_voo_teclado()
+    assert nav.em_voo() and not nav.botao_direito_pressionado()
+    pressionado_w = False
+    try:
         QTest.keyPress(w.windowHandle(), Qt.Key_W), qapp.processEvents()
-        assert nav.em_voo()
-    b.setFocus(), qapp.processEvents()
-    assert not nav.em_voo() and not nav.teclas_voo_ativas() and not nav.botao_direito_pressionado()  # M-N4c-3
-    cam = v.estado_camera()
-    QApplication.sendEvent(sup_w, QMouseEvent(QEvent.MouseMove, QPointF(90, 80), QPointF(90, 80), NB, NB, SEM))
-    assert v.estado_camera() == cam
-    QTest.keyClick(w.windowHandle(), K("W")), QTest.keyClick(w.windowHandle(), K("A"))
-    assert cmds == ["parede"]
+        pressionado_w = True
+        assert nav.teclas_voo_ativas()
+        b.setFocus(), qapp.processEvents()
+        assert nav.em_voo() and not nav.teclas_voo_ativas()  # navegacao_3d.py:165,170
+    finally:
+        if pressionado_w:
+            QTest.keyRelease(w.windowHandle(), Qt.Key_W)
+        nav.sair_voo(), qapp.processEvents()
 
 
 def test_n4c_3_sair_voo_ou_painel_fechado_nao_rouba_foco(qapp, ambiente):

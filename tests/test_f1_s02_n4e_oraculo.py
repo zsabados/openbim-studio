@@ -192,6 +192,12 @@ def test_n4a_1_direito_e_botao_extra_nao_selecionam_nem_enquadram_e_seguem_gesto
     assert ctl.em_voo() and alvo.sel == [] and (alvo.selecao, alvo.tudo) == (0, 0) and _igual(alvo.cam, girar_olhar_voar(antes_voo, 20, -10))  # M5
     _ev(ctl, QEvent.MouseButtonDblClick, 100, 100, E, E), _ev(ctl, QEvent.MouseButtonRelease, 100, 100, E, NB)
     assert alvo.sel == [] and (alvo.selecao, alvo.tudo) == (0, 0)  # M5
+    _ev(ctl, QEvent.MouseButtonDblClick, 100, 100, M_, M_), _ev(ctl, QEvent.MouseButtonRelease, 100, 100, M_, NB)
+    assert ctl.em_voo() and alvo.sel == [] and (alvo.selecao, alvo.tudo, alvo.limpou) == (0, 0, 0)  # M5 MiddleButton
+    ctl.sair_voo()
+    alvo.acerta = False
+    _ev(ctl, QEvent.MouseButtonDblClick, 25, 35, E, E), _ev(ctl, QEvent.MouseButtonRelease, 25, 35, E, NB)
+    assert alvo.sel == [(25.0, 35.0)] and (alvo.selecao, alvo.tudo) == (0, 0)  # LeftButton fundo vazio
 
 
 def test_n4a_1_modificadores_seguem_gesto_normal_sem_selecionar_ou_enquadrar(cena):
@@ -246,6 +252,10 @@ def test_n4a_1_painel_viewport_duplo_clique_preserva_selecao_e_mantem_meio_e_esq
         assert p.guid_selecionado() == GA and _igual(p.estado_camera(), deslocar(cam_base, 30, -20, p.height()), atol=1e-4)
 
         p.aplicar_camera(cam_topo)
+        _dclick_widget(qapp, sup, E, pt_fundo)
+        assert _igual(p.estado_camera(), cam_topo) and p.guid_selecionado() is None  # LeftButton fundo vazio
+
+        p.aplicar_camera(cam_topo)
         esp_gb = enquadrar_caixa(p.estado_camera(), *CAIXAS[GB])
         _dclick_widget(qapp, sup, E, pt_gb)
         assert p.guid_selecionado() == GB and _esperar(qapp, lambda: _igual(p.estado_camera(), esp_gb, atol=1e-3))  # M6
@@ -275,6 +285,21 @@ def test_n4a_2_ctl_focus_out_solta_botoes_arrasto_e_cursor(cena, modo, botao, mo
     ctl.processar_evento(QFocusEvent(QEvent.FocusOut), LARG, ALT)
     _ev(ctl, QEvent.MouseButtonRelease, 50, 50, E, NB, SEM)
     assert alvo.sel == [] and alvo.limpou == 0  # M8
+
+    # FocusOut zera _ultimo (proximo MouseMove em VO nao salta camera) e _ignorar_soltar (proximo clique esquerdo seleciona)
+    ctl.iniciar_voo_teclado()
+    _ev(ctl, QEvent.MouseMove, 100, 100, NB, NB, SEM)
+    cam_voo = alvo.cam
+    ctl.processar_evento(QFocusEvent(QEvent.FocusOut), LARG, ALT)
+    _ev(ctl, QEvent.MouseMove, 220, 170, NB, NB, SEM)
+    assert _igual(alvo.cam, cam_voo)
+    _ev(ctl, QEvent.MouseButtonPress, 50, 50, E, E, SEM)  # sai do voo e marca _ignorar_soltar=True
+    assert not ctl.em_voo()
+    ctl.processar_evento(QFocusEvent(QEvent.FocusOut), LARG, ALT)
+    alvo.acerta = True
+    _ev(ctl, QEvent.MouseButtonPress, 80, 80, E, E, SEM)
+    _ev(ctl, QEvent.MouseButtonRelease, 80, 80, E, NB, SEM)
+    assert alvo.sel == [(80.0, 80.0)]
 
 
 @pytest.mark.parametrize(("modo", "botao", "mods"), [("A", M_, SEM), ("B", E, SH)])
@@ -384,6 +409,27 @@ def test_n7_1_pendente_limpa_em_voo_modificador_ou_campo_editavel(janelas, qapp,
     finally:
         QTest.keyClick(wh, Qt.Key_F24, SEM)
     assert w.despachante_atalhos.pendente() == "" and "Z" not in visiveis()
+
+    from PySide6.QtWidgets import QDoubleSpinBox
+    if w._janela_cfg is not None and shiboken6.isValid(w._janela_cfg):
+        w._janela_cfg.close()
+        qapp.processEvents()
+    w.activateWindow(), QTest.qWaitForWindowActive(w), sup.setFocus(), qapp.processEvents()
+    for campo in (QLineEdit(w), QDoubleSpinBox(w)):
+        campo.show()
+        QTest.keyClick(sup, K("Z")), qapp.processEvents()
+        assert w.despachante_atalhos.pendente() == "Z" and "Z" in visiveis()
+        campo.setFocus(), qapp.processEvents()
+        assert isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox))
+        QTest.keyClick(campo, K("E")), qapp.processEvents()
+        assert w.despachante_atalhos.pendente() == "" and "Z" not in visiveis() and tudo == []
+        sup.setFocus(), qapp.processEvents()
+
+    QTest.keyClick(sup, K("Z")), qapp.processEvents()
+    assert w.despachante_atalhos.pendente() == "Z" and "Z" in visiveis()
+    nav.iniciar_voo_teclado(), qapp.processEvents()
+    assert nav.em_voo() and w.despachante_atalhos.pendente() == "" and "Z" not in visiveis()
+    nav.sair_voo(), qapp.processEvents()
 
 
 def test_n7_2_shift_e_capslock_preservam_letra_pendente(janelas, qapp, monkeypatch):
