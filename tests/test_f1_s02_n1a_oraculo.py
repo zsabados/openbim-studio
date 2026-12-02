@@ -136,7 +136,7 @@ def test_geometria_fora_do_app(monkeypatch):
     assert not hasattr(selecao, "malha_de_ifc"), "selecao.py do app nao pode ter malha_de_ifc"
     monkeypatch.syspath_prepend(str(VIEWPORT))
     pm = importlib.import_module("viewport_qrhi.processo_malhas")
-    assert pm.__name__.startswith("obim_geometria.") and callable(pm.entrada) and callable(pm.pico_memoria_mb)
+    assert pm is importlib.import_module("obim_geometria.processo_malhas") and callable(pm.entrada) and callable(pm.pico_memoria_mb)
     sel = importlib.import_module("viewport_qrhi.selecao")
     assert sel.malha_de_ifc.__module__.startswith("obim_geometria.")
     for nome in ("CaixasObjetos", "Malha", "pick", "pick_caixas", "pick_caixas_raio", "pick_raio", "raio_da_tela"):
@@ -198,7 +198,7 @@ iguais = {{
     "medir_solto": medir is importlib.import_module({REAL!r} + "medir"),
     "medir_pacote": importlib.import_module("viewport_qrhi.medir") is medir,
     "carregador": viewport_qrhi.carregador is importlib.import_module({REAL!r} + "carregador"),
-    "processo": viewport_qrhi.processo_malhas.__name__.startswith("obim_geometria."),
+    "processo": viewport_qrhi.processo_malhas is importlib.import_module("obim_geometria.processo_malhas"),
     "malha_de_ifc": viewport_qrhi.selecao.malha_de_ifc.__module__.startswith("obim_geometria."),
 }}
 caminho = [str(p) for p in sys.path]
@@ -269,8 +269,8 @@ def _modulos_por_atalho(monkeypatch):
     pares = [(importlib.import_module("formato_malha"), importlib.import_module("openbim_app.viewport.formato_malha"))]
     for n in ALIAS:
         pares.append((importlib.import_module("viewport_qrhi." + n), importlib.import_module(REAL + n)))
-    pm = importlib.import_module("viewport_qrhi.processo_malhas")
-    pares.append((pm, importlib.import_module(pm.__name__)))
+    pares.append((importlib.import_module("viewport_qrhi.processo_malhas"),
+                  importlib.import_module("obim_geometria.processo_malhas")))
     return pares
 
 

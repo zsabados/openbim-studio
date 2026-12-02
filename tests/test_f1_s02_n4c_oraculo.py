@@ -16,7 +16,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QPushButton
 
-from openbim_app.camera_3d import EstadoCamera
+from openbim_app.camera_3d import EstadoCamera, enquadrar_caixa
 from openbim_app.localidade import criar_aplicacao
 from openbim_app.viewport.formato_malha import DTYPE_OBJETO, DTYPE_VERTICE, LoteMalha
 from openbim_app.viewport.viewport_qrhi.camera import Camera
@@ -187,13 +187,39 @@ def _raio(c, o, d):
 def test_pick_cadeira_dentro_da_parede(desl):
     c = CaixasObjetos([lote(CENA, desl)])
     d = np.array(desl)
-    for o in ((4.25, 4.25, 20.0), (4.25, 4.25, 0.5)):  # de fora e com a origem DENTRO das duas caixas
+    for o, t_esp in (((4.25, 4.25, 20.0), 19.0), ((4.25, 4.25, 0.5), 0.0)):  # de fora e com a origem DENTRO das duas caixas
         r = _raio(c, np.array(o) + d, (0, 0, -1))
-        assert r[1] == C_ and r[0] == 11, o
+        assert r[1] == C_ and r[0] == 11 and r[2] == pytest.approx(t_esp), o
     # raio so na parede (erra a cadeira) continua devolvendo a parede
-    assert _raio(c, np.array((1.0, 1.0, 20.0)) + d, (0, 0, -1))[1] == W_
+    rw = _raio(c, np.array((1.0, 1.0, 20.0)) + d, (0, 0, -1))
+    assert rw[1] == W_ and rw[2] == pytest.approx(17.0)
     # raio que erra tudo
     assert _raio(c, np.array((50.0, 50.0, 20.0)) + d, (0, 0, -1)) == (None, None, np.inf)
+
+
+def test_pick_caixas_vazio():
+    for c in (CaixasObjetos([]), CaixasObjetos([lote([])])):
+        assert len(c) == 0
+        assert _raio(c, (0, 0, 10), (0, 0, -1)) == (None, None, np.inf)
+        assert pick_caixas(c, Camera(alvo=(0, 0, 0), distancia=10.0), 400, 300, 800, 600) is None
+
+
+def test_pick_grande_na_frente_de_pequena_fora_dela_vence():
+    grande = ((0, 0, 5), (4, 4, 9))   # vol = 64, nao contem a pequena
+    pequena = ((1, 1, 0), (3, 3, 2))  # vol = 8, separada em Z
+    c = CaixasObjetos([lote([("G" * 22, grande), ("S" * 22, pequena)])])
+    rg = _raio(c, (2, 2, 20), (0, 0, -1))
+    assert rg[1] == "G" * 22 and rg[2] == pytest.approx(11.0)
+    rs = _raio(c, (2, 2, -20), (0, 0, 1))
+    assert rs[1] == "S" * 22 and rs[2] == pytest.approx(20.0)
+
+
+def test_pick_interna_rente_a_face_maxima_mx_vence():
+    env = ((0, 0, 0), (10, 10, 3))
+    interna = ((4, 4, 2), (10, 10, 3))  # mx igual ao da envolvente nos 3 eixos
+    c = CaixasObjetos([lote([(W_, env), ("I" * 22, interna)])])
+    ri = _raio(c, (7, 7, 20), (0, 0, -1))
+    assert ri[1] == "I" * 22 and ri[2] == pytest.approx(17.0)
 
 
 def test_pick_ordem_dos_lotes_nao_importa():
@@ -264,8 +290,13 @@ def test_painel_clique_na_cadeira_seleciona_cadeira_e_enquadra_ela(painel, desl,
     p.aplicar_camera(_cam(CEN_C, dist))
     assert p.selecionar_em(*_centro(p)) == C_ and p.guid_selecionado() == C_
     assert np.allclose(p.pivo_atual(), CEN_C, atol=1e-6)
+    p.aplicar_camera(_cam((0.0, 0.0, 0.0), dist))  # afasta o alvo antes de enquadrar
+    esp = enquadrar_caixa(p.estado_camera(), *CADEIRA)
     assert p.enquadrar_selecao(duracao_ms=0)
-    assert np.allclose(p.estado_camera().alvo, CEN_C, atol=1e-6)
+    cam_pos = p.estado_camera()
+    assert np.allclose(cam_pos.alvo, CEN_C, atol=1e-6)
+    assert cam_pos.distancia == pytest.approx(esp.distancia, rel=1e-6)
+    assert abs(cam_pos.distancia - dist) > 0.5
 
 
 def test_painel_clique_na_parede_longe_da_cadeira_seleciona_parede(painel):
@@ -288,20 +319,37 @@ def test_painel_sobrepostas_sem_conter_a_mais_proxima_ganha(painel):
 
 def test_painel_peca_dividida_em_2_lotes_une_as_caixas_no_enquadrar_e_no_pivo(painel):
     p = painel
-    p.adicionar_lote(lote([(P_, ((0, 0, 0), (1, 1, 1)))], ids=[10]))
-    p.adicionar_lote(lote([(P_, ((1, 0, 0), (2, 1, 1)))], ids=[10]))
-    uniao = np.array([1.0, 0.5, 0.5])
-    p.aplicar_camera(_cam((1.5, 0.5, 0.5), 8.0))
+    p.adicionar_lote(lote([(P_, ((2, 0, 3), (5, 4, 6)))], ids=[10]))
+    p.adicionar_lote(lote([(P_, ((0, 2, 1), (4, 6, 8)))], ids=[10]))  # extremos intercalados nos 3 eixos
+    mn_esp, mx_esp = (0.0, 0.0, 1.0), (5.0, 6.0, 8.0)
+    uniao = np.array([2.5, 3.0, 4.5])
+    p.aplicar_camera(_cam(uniao, 15.0))
     assert p.selecionar_em(*_centro(p)) == P_
-    assert np.allclose(p._caixas[P_][0], (0, 0, 0)) and np.allclose(p._caixas[P_][1], (2, 1, 1))
     assert np.allclose(p.pivo_atual(), uniao, atol=1e-6)
+    p.aplicar_camera(_cam((-10.0, -10.0, -10.0), 30.0))
+    esp = enquadrar_caixa(p.estado_camera(), mn_esp, mx_esp)
     assert p.enquadrar_selecao(duracao_ms=0)
-    assert np.allclose(p.estado_camera().alvo, uniao, atol=1e-6)
+    cam_pos = p.estado_camera()
+    assert np.allclose(cam_pos.alvo, uniao, atol=1e-6)
+    assert cam_pos.distancia == pytest.approx(esp.distancia, rel=1e-6)
 
 
 def test_painel_limpar_esquece_a_uniao(painel):
     p = painel
     p.adicionar_lote(lote([(P_, ((0, 0, 0), (1, 1, 1)))], ids=[10]))
+    p.aplicar_camera(_cam((0.5, 0.5, 0.5), 5.0))
+    assert p.selecionar_em(*_centro(p)) == P_
     p.limpar()
+    assert p.guid_selecionado() is None
+    assert p.enquadrar_selecao(duracao_ms=0) is False
+    assert np.allclose(p.pivo_atual(), (0.0, 0.0, 0.0), atol=1e-6)
+    assert p.selecionar_em(*_centro(p)) is None
     p.adicionar_lote(lote([(P_, ((5, 5, 5), (6, 6, 6)))], ids=[10]))
-    assert np.allclose(p._caixas[P_][0], (5, 5, 5)) and np.allclose(p._caixas[P_][1], (6, 6, 6))
+    assert np.allclose(p.pivo_atual(), (5.5, 5.5, 5.5), atol=1e-6)
+    p.aplicar_camera(_cam((5.5, 5.5, 5.5), 10.0))
+    assert p.selecionar_em(*_centro(p)) == P_
+    esp = enquadrar_caixa(p.estado_camera(), (5, 5, 5), (6, 6, 6))
+    assert p.enquadrar_selecao(duracao_ms=0)
+    cam_pos = p.estado_camera()
+    assert np.allclose(cam_pos.alvo, (5.5, 5.5, 5.5), atol=1e-6)
+    assert cam_pos.distancia == pytest.approx(esp.distancia, rel=1e-6)

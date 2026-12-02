@@ -38,8 +38,8 @@ from openbim_app.navegacao_3d import ControladorNavegacao3D
 from openbim_app.preferencias import (ATALHOS_FABRICA, DialogoEscolhaMouseInicial, Preferencias,
                                       arquivo_preferencias, carregar_preferencias, salvar_preferencias)
 from test_f1_s02_n4d_oraculo import (AN3, CAM0, GA, GB, GC, JANELAS, K, L, NB, R, SEM, ambiente, canto_transparente,
-                                     excecoes, limpar_fila, limpar_raizes, lote, motor, nova_mw, novo_painel, qapp,
-                                     rodar, timers16, vigiar_menus)
+                                     esperar, excecoes, limpar_fila, limpar_raizes, lote, motor, nova_mw, novo_painel,
+                                     qapp, rodar, timers16, vigiar_menus)
 
 __all__ = ["ambiente", "excecoes", "motor", "qapp"]
 
@@ -100,9 +100,14 @@ def test_n4c_2_focus_out_encerra_voo_por_direito_e_desbloqueia_atalhos(qapp, mot
 def test_n4c_3_sair_voo_ou_painel_fechado_nao_rouba_foco(qapp, ambiente):
     w = nova_mw(qapp, ambiente)
     v, nav = w.viewport_3d, w.viewport_3d.navegacao
+    sup_w = next(s for s in v._superficies if isinstance(s, QWidget))
     b = QPushButton("editor", w)
     b.show()
-    nav.iniciar_voo_teclado(), b.setFocus(), nav.sair_voo()  # M-N4c-8
+    b.setFocus()
+    assert QApplication.focusWidget() is b
+    nav.iniciar_voo_teclado()
+    assert QApplication.focusWidget() is sup_w  # caso positivo de _focar_no_voo
+    b.setFocus(), nav.sair_voo()  # M-N4c-8
     assert QApplication.focusWidget() is b
     v.fechar(), nav.iniciar_voo_teclado()  # N4c.3
     assert QApplication.focusWidget() is b
@@ -135,7 +140,7 @@ def test_n5b_1_owner_minimizar_orfa_no_obimcore_e_raise_no_qrhi(qapp, motor, amb
     assert not shiboken6.isValid(cv2)
 
 
-def test_n5b_2_borda_cubo_sem_context_menu_com_wheel_repasse_e_sinc_transicao(qapp, motor, ambiente):
+def test_n5b_2_borda_cubo_sem_context_menu_com_wheel_repasse_e_sinc_transicao(qapp, motor, ambiente, monkeypatch):
     p = novo_painel(qapp, ambiente)
     cv = p.cubo_vistas
     menus, vigia = vigiar_menus(p)
@@ -152,6 +157,11 @@ def test_n5b_2_borda_cubo_sem_context_menu_com_wheel_repasse_e_sinc_transicao(qa
     finally:
         vigia.stop()
 
+    cam_face = p.estado_camera()
+    QApplication.sendEvent(cv, QWheelEvent(QPointF(fx, fy), QPointF(cv.mapToGlobal(QPoint(fx, fy))),
+                                           QPoint(0, 0), QPoint(0, 120), NB, SEM, Qt.NoScrollPhase, False))
+    assert p.estado_camera() == cam_face  # roda sobre face opaca nao repassa ao viewport
+
     cam0, alvo = p.estado_camera(), p.mapFromGlobal(g)
     QApplication.sendEvent(cv, QWheelEvent(QPointF(x, y), QPointF(g), QPoint(0, 0), QPoint(0, 120),
                                            NB, SEM, Qt.NoScrollPhase, False))
@@ -167,28 +177,33 @@ def test_n5b_2_borda_cubo_sem_context_menu_com_wheel_repasse_e_sinc_transicao(qa
     assert p.estado_camera() == cam_voo
     p.navegacao.sair_voo()
 
-    p.aplicar_camera(dataclasses.replace(CAM0, azimute=-90.0, elevacao=0.0))  # M-N5b-4
-    centro_cv = (cv.width() / 2.0, cv.height() / 2.0)
-    assert cv.regiao_em(*centro_cv) == "Frente"
-    p.transicionar_camera(dataclasses.replace(CAM0, azimute=90.0, elevacao=0.0), duracao_ms=260)
-    intermediarias, t0 = set(), time.monotonic()
-    while timers16(p) and time.monotonic() - t0 < 2.0:
-        qapp.processEvents()
-        r = cv.regiao_em(*centro_cv)
-        if r not in ("Frente", "Trás", None):
-            intermediarias.add(r)
-        time.sleep(0.004)
-    assert intermediarias
+    relogio = [1000.0]
+    with monkeypatch.context() as m:
+        m.setattr(time, "perf_counter", lambda: relogio[0])
+        p.aplicar_camera(dataclasses.replace(CAM0, azimute=-90.0, elevacao=0.0))  # M-N5b-4
+        centro_cv = (cv.width() / 2.0, cv.height() / 2.0)
+        assert cv.regiao_em(*centro_cv) == "Frente"
+        p.transicionar_camera(dataclasses.replace(CAM0, azimute=90.0, elevacao=0.0), duracao_ms=260)
+        assert timers16(p)
+        relogio[0] = 1000.052  # t = 0.2 -> face intermediaria (Direita)
+        assert esperar(qapp, lambda: cv.regiao_em(*centro_cv) not in ("Frente", "Trás", None), seg=1.0)
+        relogio[0] = 1000.300  # t > 1.0 -> conclui
+        assert esperar(qapp, lambda: not timers16(p), seg=1.0)
+        assert cv.regiao_em(*centro_cv) == "Trás"
 
 
-def test_n5b_3_fechar_remove_filtro_de_topo_e_destroi_cubo(qapp, motor, ambiente):
+def test_n5b_3_fechar_remove_filtro_de_topo_e_destroi_cubo(qapp, motor, ambiente, monkeypatch):
     w = nova_mw(qapp, ambiente)
     v, cv = w.viewport_3d, w.viewport_3d.cubo_vistas
     assert cv.isVisible()
     orig, vistos = v.eventFilter, []
-    v.eventFilter = lambda obj, ev: (vistos.append((obj, ev.type())), orig(obj, ev))[1]
+    monkeypatch.setattr(v, "eventFilter", lambda obj, ev: (vistos.append((obj, ev.type())), orig(obj, ev))[1])
+    w.resize(810, 605), QApplication.sendEvent(cv, QEvent(QEvent.Type.User)), rodar(qapp, 0.02)
+    assert any(o is cv and t == QEvent.Type.User for o, t in vistos)
+    if motor == "obimcore":
+        assert any(o is w for o, _ in vistos)
     v.fechar(), limpar_fila(qapp)
-    assert not shiboken6.isValid(cv) and w not in vars(v).values()  # M-N5b-5 e N5b.3
+    assert not shiboken6.isValid(cv) and v._obter_topo() is None  # M-N5b-5 e N5b.3
     vistos.clear()
     w.resize(830, 620), w.move(w.pos() + QPoint(15, 15)), w.hide(), w.show()
     rodar(qapp, 0.02)
@@ -283,10 +298,24 @@ def test_n6a_1_dialogo_mouse_inicial_bate_com_gestos_reais(qapp):
 ])
 def test_n6a_2_carregar_rejeita_valores_invalidos_com_warning(cfg, caplog, json_bruto, campo):
     cfg.mkdir(parents=True, exist_ok=True)
-    arquivo_preferencias().write_text(json_bruto, "utf-8")
+    extras = []
+    if campo != "modo_mouse":
+        extras.append('"modo_mouse": "B"')
+    if campo != "velocidade_voo":
+        extras.append('"velocidade_voo": 12.5')
+    if campo != "vista_inicial":
+        extras.append('"vista_inicial": [120.0, 15.0]')
+    json_completo = "{" + ", ".join(extras) + ", " + json_bruto.lstrip()[1:]
+    arquivo_preferencias().write_text(json_completo, "utf-8")
     with caplog.at_level(logging.WARNING, logger="openbim"):
         p = carregar_preferencias()
     assert getattr(p, campo) == getattr(Preferencias(), campo)
+    if campo != "modo_mouse":
+        assert p.modo_mouse == "B"
+    if campo != "velocidade_voo":
+        assert p.velocidade_voo == 12.5
+    if campo != "vista_inicial":
+        assert p.vista_inicial == (120.0, 15.0)
     assert math.isfinite(p.velocidade_voo) and p.velocidade_voo > 0
     assert all(math.isfinite(v) for v in p.vista_inicial) and -89.0 <= p.vista_inicial[1] <= 89.0
     assert len(set(p.atalhos.values())) == len(ATALHOS_FABRICA) == 14

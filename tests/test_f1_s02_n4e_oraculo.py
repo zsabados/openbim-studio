@@ -292,12 +292,13 @@ def test_n4a_2_mw_perda_de_foco_no_arrasto_para_camera_e_restaura_cursor(janelas
         assert QApplication.focusWidget() is sup and sup.cursor().shape() != Qt.CursorShape.ArrowCursor
         outro.setFocus(), qapp.processEvents()
         assert sup.cursor().shape() == Qt.CursorShape.ArrowCursor  # M7
+        cam_antes = v.estado_camera()
+        for mx, my in ((190, 150), (210, 170)):
+            QTest.mouseMove(wh, sup.mapTo(w, QPoint(mx, my)))
+        qapp.processEvents()
+        assert _igual(v.estado_camera(), cam_antes)  # M7
     finally:
         QTest.mouseRelease(wh, botao, SEM, pt2)
-    cam_antes = v.estado_camera()
-    QApplication.sendEvent(sup, QMouseEvent(QEvent.MouseMove, QPointF(190, 150), QPointF(190, 150), NB, NB, SEM))
-    qapp.processEvents()
-    assert _igual(v.estado_camera(), cam_antes)  # M7
 
 
 def test_n6b_1_digitar_velocidade_decimal_com_virgula_na_main_window(janelas, qapp):
