@@ -63,6 +63,18 @@ def _linha_selftest_motor(estado: dict[str, object]) -> str:
     return f"motor de linhas: python ({_ENV_VISIB_NATIVO}={os.environ.get(_ENV_VISIB_NATIVO, '')})"
 
 
+def preferir_x11_no_wayland(env=None, plataforma=None) -> bool:
+    """Linux em Wayland com XWayland: o motor nativo e o cubo de vistas só funcionam certo em X11 (PO, 03/12)."""
+    env = os.environ if env is None else env
+    plataforma = sys.platform if plataforma is None else plataforma
+    if plataforma != "linux" or env.get("QT_QPA_PLATFORM") or not env.get("DISPLAY"):
+        return False
+    if env.get("XDG_SESSION_TYPE") != "wayland" and not env.get("WAYLAND_DISPLAY"):
+        return False
+    env["QT_QPA_PLATFORM"] = "xcb"
+    return True
+
+
 def main(argv=None) -> int:
     # Protege a abertura em pacote congelado (Windows). No Linux e no Python comum não faz nada.
     # Quem evita a segunda janela no filho spawn é a regra do multiprocessing de não reexecutar módulos `*.__main__`.
@@ -70,6 +82,7 @@ def main(argv=None) -> int:
     argv = sys.argv if argv is None else argv
     selftest = "--selftest" in argv
     registro.iniciar(dialogo=not selftest)
+    preferir_x11_no_wayland()
     app = criar_aplicacao(argv)
     registro.instalar_qt()
     motor_visib = preparar_motor_visib()  # depois da QApplication: o aviso da reserva so abre dialogo com ela
