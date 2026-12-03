@@ -106,3 +106,24 @@ def test_gravar_pastas_apagar_ordem_estavel():
         saidas.append(json.loads(proc.stdout))
     assert saidas[0] == saidas[1], f"ordem de apagar variou com PYTHONHASHSEED: {saidas[0]} vs {saidas[1]}"
     assert [op[1] for op in saidas[0]] == [f"p{k}" for k in range(8)]
+
+
+def test_nome_espaco_unicode_rejeitado_e_colisao(novo):  # noqa: F811
+    from openbim_app.lateral import Lateral
+    m, p = pp(), novo()
+    _, fav = p.tx(lambda lado, t: m.criar_pasta(lado, "Favoritos"))
+    _, outra = p.tx(lambda lado, t: m.criar_pasta(lado, "Outra"))
+    for ruim in ("\u00a0", "\u3000", "\u2028"):
+        _recusar_sem_efeito(p, m.PastaInvalida, lambda lado, n=ruim: m.criar_pasta(lado, n))
+        _recusar_sem_efeito(p, m.PastaInvalida, lambda lado, n=ruim: m.renomear_pasta(lado, outra, n))
+        with pytest.raises(m.PastaInvalida):
+            m.carregar_pastas(Lateral({"pastas": {"p1": {"nome": ruim, "ordem": 0, "ifc_guids": []}}}))
+    colidente = "\u00a0Favoritos\u00a0"
+    _recusar_sem_efeito(p, m.NomeRepetido, lambda lado: m.criar_pasta(lado, colidente))
+    _recusar_sem_efeito(p, m.NomeRepetido, lambda lado: m.renomear_pasta(lado, outra, colidente))
+    with pytest.raises(m.NomeRepetido):
+        m.carregar_pastas(Lateral({"pastas": {
+            "p1": {"nome": "Favoritos", "ordem": 0, "ifc_guids": []},
+            "p2": {"nome": colidente, "ordem": 1, "ifc_guids": []},
+        }}))
+    assert p.lat.obter("pastas", fav)["nome"] == "Favoritos"
