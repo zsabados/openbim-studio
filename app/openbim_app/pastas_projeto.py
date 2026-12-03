@@ -45,11 +45,11 @@ def _chave_nome(nome: str) -> str:
 def _validar_nome(nome) -> str:
     if not isinstance(nome, str):
         raise PastaInvalida("nome da pasta deve ser texto")
-    limpo = nome.strip()
+    if any(unicodedata.category(c).startswith("C") for c in nome):
+        raise PastaInvalida("nome da pasta não pode conter caractere de controle")
+    limpo = nome.strip(" ")
     if not limpo or len(limpo) > NOME_MAX:
         raise PastaInvalida(f"nome da pasta deve ter entre 1 e {NOME_MAX} caracteres")
-    if any(unicodedata.category(c).startswith("C") for c in limpo):
-        raise PastaInvalida("nome da pasta não pode conter caractere de controle")
     return limpo
 
 
@@ -65,10 +65,14 @@ def _validar_ordem(ordem) -> int:
     return ordem
 
 
-def _validar_guids(guids) -> tuple[str, ...]:
+def _validar_seq_guids(guids) -> list[str]:
     if not isinstance(guids, (list, tuple)):
-        raise PastaInvalida("ifc_guids deve ser lista ou tupla")
-    resultado = tuple(_validar_guid(g) for g in guids)
+        raise PastaInvalida("guids deve ser lista ou tupla")
+    return [_validar_guid(g) for g in guids]
+
+
+def _validar_guids(guids) -> tuple[str, ...]:
+    resultado = tuple(_validar_seq_guids(guids))
     if len(set(resultado)) != len(resultado):
         raise PastaInvalida("ifc_guids não pode conter repetição")
     return resultado
@@ -97,10 +101,18 @@ def carregar_pastas(lateral_ou_lado) -> list[Pasta]:
             )
         except PastaInvalida as e:
             raise PastaInvalida(f"pasta {ident!r} inválida: {e}") from e
+    nomes_vistos: dict[str, str] = {}
+    for p in pastas:
+        chave = _chave_nome(p.nome)
+        if chave in nomes_vistos:
+            raise NomeRepetido(f"nome de pasta repetido entre {nomes_vistos[chave]!r} e {p.id!r}: {p.nome!r}")
+        nomes_vistos[chave] = p.id
     return sorted(pastas, key=lambda p: (p.ordem, p.id))
 
 
 def gravar_pastas(lado, pastas: list[Pasta]) -> None:
+    if not isinstance(pastas, (list, tuple)):
+        raise PastaInvalida("pastas deve ser lista ou tupla")
     novos_por_id = {}
     nomes_vistos = set()
     for p in pastas:
@@ -122,8 +134,9 @@ def gravar_pastas(lado, pastas: list[Pasta]) -> None:
         }
 
     lat = _lateral(lado)
-    atuais_ids = set(lat.ids(COLECAO))
-    for ident in atuais_ids:
+    atuais_ordem = list(lat.ids(COLECAO))
+    atuais_ids = set(atuais_ordem)
+    for ident in atuais_ordem:
         if ident not in novos_por_id:
             lado.apagar(COLECAO, ident)
     for ident, novo in novos_por_id.items():
@@ -169,7 +182,7 @@ def apagar_pasta(lado, id) -> None:
 def adicionar_itens(lado, id, guids) -> None:
     pastas = carregar_pastas(lado)
     alvo = _exigir_pasta(pastas, id)
-    entrada = [_validar_guid(g) for g in guids]
+    entrada = _validar_seq_guids(guids)
     vistos = set(alvo.ifc_guids)
     extras = []
     for g in entrada:
@@ -186,7 +199,7 @@ def adicionar_itens(lado, id, guids) -> None:
 def remover_itens(lado, id, guids) -> None:
     pastas = carregar_pastas(lado)
     _exigir_pasta(pastas, id)
-    remover = {_validar_guid(g) for g in guids}
+    remover = set(_validar_seq_guids(guids))
     novas = [
         Pasta(p.id, p.nome, p.ordem, tuple(g for g in p.ifc_guids if g not in remover))
         if p.id == id
@@ -197,6 +210,8 @@ def remover_itens(lado, id, guids) -> None:
 
 
 def reordenar_pastas(lado, ids) -> None:
+    if not isinstance(ids, (list, tuple)) or not all(isinstance(i, str) for i in ids):
+        raise PastaInvalida("ids deve ser lista ou tupla de textos")
     pastas = carregar_pastas(lado)
     ids_list = list(ids)
     por_id = {p.id: p for p in pastas}
