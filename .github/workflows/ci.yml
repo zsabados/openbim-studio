@@ -149,7 +149,7 @@ jobs:
           command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0
           OBIM_TELA_OBRIGATORIA=1 OBIM_EXIGIR_DESENHO=1 OBIM_PNG_SAIDA=out/desenho LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
             QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x1024x24" \
-            pytest -q -rs tests/test_viewport_qrhi.py tests/test_viewport_camera.py tests/test_viewport_malha.py tests/test_viewport_adaptador.py tests/test_viewport_responsivo.py tests/test_viewport_selecao.py tests/test_f1_s02_n9b_oraculo.py tests/test_f1_s02_n9b_espessura_oraculo.py
+            pytest -q -rs tests/test_viewport_qrhi.py tests/test_viewport_camera.py tests/test_viewport_malha.py tests/test_viewport_adaptador.py tests/test_viewport_responsivo.py tests/test_viewport_selecao.py tests/test_f1_s02_n9b_oraculo.py tests/test_f1_s02_n9b_espessura_oraculo.py tests/test_f1_s02_n10_oraculo.py tests/test_f1_s02_n10b_fallback.py
           test -f out/desenho/cubo.png
       - name: Autoteste do oráculo do instalador Windows (T17b; só bash e Python, sem Windows; bloqueia o merge) (só na parte 1)
         if: matrix.parte == 1
@@ -183,6 +183,7 @@ jobs:
         run: |
           export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
           OBIM_CI=1 pytest -q -rsP tests/test_s04_viewport_b.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_s04_profundidade.py tests/test_s04_fluxo_a.py tests/test_s04_fluxo_a_camera_selecao.py
+          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n10_oraculo.py -k obimcore  # caso 12: nativo igual à imagem (tela virtual em subprocesso)
       - name: Viewport C++, parte 7 (S04-T06/T07; bloqueia o merge)
         if: matrix.parte == 7
         shell: bash -elo pipefail {0}

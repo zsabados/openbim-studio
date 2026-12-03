@@ -5,6 +5,7 @@ Se a API do Qt mudar entre versões, só este arquivo precisa de ajuste.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from .destaque import COR_CONTORNO, COR_DESTAQUE, ESPESSURA_CONTORNO_PX
 from .selecao import CaixasObjetos, Malha, pick as _pick, pick_caixas as _pick_caixas
 from .viewport import Viewport
 
+log = logging.getLogger("openbim")
 SHADERS = Path(__file__).resolve().parent / "shaders"
 FLOATS_POR_VERTICE = 6  # x, y, z, r, g, b
 BYTES_VERTICE_MALHA = BYTES_VERTICE  # pos 3xf32, normal 3xf32, cor 4xu8 (formato_malha.py)
@@ -88,6 +90,9 @@ class CuboViewport(QRhiWidget, Viewport):
         self.lotes_perdidos = 0
         self._buffers_criados = 0
         self._caixa = None  # (min, max) de tudo o que foi adicionado, no espaço do lote
+        self._id_trabalho = None  # durante o pick por pixel: candidatos a desenhar no passe de ID
+        self._avisou_id = False
+        self._cap_id, self._n_lotes_id, self._pip_id, self._ubuf_id, self._sbuf_id, self._srb_id = 0, 0, None, None, None, None
         self._destaque: frozenset = frozenset()  # guids das peças selecionadas (pintadas por cima, só se não vazio)
         self.camera = Camera()
         self._ultimo: QPointF | None = None
@@ -165,12 +170,77 @@ class CuboViewport(QRhiWidget, Viewport):
         self._selecao = malha
 
     def pick_objeto(self, x: float, y: float):
-        """Modo de lotes: (id_step, guid) do objeto cuja caixa o raio atinge primeiro, ou None. Sem triângulos."""
+        """Modo de lotes: (id_step, guid) da peça desenhada no pixel (x, y lógicos), ou None.
+
+        Com placa: caixas só acham candidatos; passe de ID (cor = índice do candidato) dos candidatos, leitura
+        síncrona de 5x5 px; o centro vence, senão o pixel mais perto (até 2 px). Sem placa (ou com lote ainda
+        não enviado à placa): só caixas.
+        """
         if self._caixas_sel is None:
             self._caixas_sel = CaixasObjetos(
                 replace(e["lote"], deslocamento=np.zeros(3, dtype=np.float64)) for e in self._lotes)
         inv = np.linalg.inv(self._matriz_modelo())
-        return _pick_caixas(self._caixas_sel, self.camera, x, y, self.width(), self.height(), inv)
+        if self.rhi() is None or self._pip_id is None or any(e["vbuf"] is None for e in self._lotes):  # sem placa, ou lote ainda não enviado: caixas
+            return _pick_caixas(self._caixas_sel, self.camera, x, y, self.width(), self.height(), inv)
+        cx, tam = self._caixas_sel, self.renderTarget().pixelSize()
+        iw, ih = max(tam.width(), 1), max(tam.height(), 1)
+        px, py = min(int(x * iw / max(self.width(), 1)), iw - 1), min(int(y * ih / max(self.height(), 1)), ih - 1)
+        self.camera.proporcao = iw / ih  # a mesma proporção física do render
+        cand = np.zeros(len(cx), bool)
+        if len(cx):  # candidato = caixa cuja projeção toca a janela 5x5 (a ripa a 2 px não tem raio no centro) ou que cruza o plano da câmera
+            M = (self.camera.matriz_projecao() @ self.camera.matriz_vista() @ self._matriz_modelo())[[0, 1, 3]].astype(np.float32)
+            if getattr(cx, "_cm", None) is None:  # cache junto da CaixasObjetos (float32: a janela ganha folga abaixo)
+                cx._cm = ((cx.caixa_min + cx.caixa_max) / 2).astype(np.float32), ((cx.caixa_max - cx.caixa_min) / 2).astype(np.float32)
+            c, meia = cx._cm
+            A = np.abs(M[:, :3])
+            (hx, hy, hw), (ex, ey, ew) = [c @ M[r, :3] + M[r, 3] for r in range(3)], [meia @ A[r] for r in range(3)]
+            w_mn, w_mx = hw - ew, hw + ew  # recorte (x, y, w) do centro e meia-extensão: exato, o mapa é linear
+            frente = w_mn > 1e-6
+            wm = np.where(frente, w_mn, 1.0)  # só vale onde frente; o resto já é candidato
+            f = 2e-4  # folga do float32, em NDC
+            jx = (2.0 * (px - 2) / iw - 1.0 - f, 2.0 * (px + 3) / iw - 1.0 + f)
+            jy = (1.0 - 2.0 * (py + 3) / ih - f, 1.0 - 2.0 * (py - 2) / ih + f)
+
+            def toca(h, e, j):  # [h-e, h+e] cruza [j0*w, j1*w] para algum w em [w_mn, w_mx] (conservador)
+                return (h + e >= j[0] * (wm if j[0] >= 0 else w_mx)) & (h - e <= j[1] * (w_mx if j[1] >= 0 else wm))
+            cand = ~frente | (toca(hx, ex, jx) & toca(hy, ey, jy))
+        cand = np.flatnonzero(cand)
+        if not len(cand):
+            return None
+        if getattr(cx, "_lc", None) is None:  # por lote, em ordem de triângulo: início, nº de triângulos, posição em cx.ids
+            cx._lc = []
+            for e in self._lotes:
+                ob = e["lote"].objetos
+                ob = ob[np.argsort(ob["primeiro_indice"])]
+                cx._lc.append((e, (ob["primeiro_indice"] // 3).astype(np.uint32), (ob["n_indices"] // 3).astype(np.uint32),
+                               np.searchsorted(cx.ids, ob["id_step"])))
+        marca = np.zeros(len(cx) + 1, np.uint32)  # posição -> candidato + 1 (0 = não é candidato)
+        marca[cand] = np.arange(1, len(cand) + 1, dtype=np.uint32)
+        ids, trabalho = cx.ids[cand], []
+        for e, ini, n, pos in cx._lc:
+            k = marca[pos]
+            sel = np.flatnonzero(k)
+            trabalho.append((e, np.stack([ini[sel], n[sel], k[sel], np.zeros(len(sel), np.uint32)], 1)))
+        self._id_trabalho = (len(ids), trabalho)
+        try:
+            img = self.grabFramebuffer()
+        finally:
+            self._id_trabalho = None
+            self.update()  # o alvo ficou com o passe de ID: redesenha a cena
+        if img.isNull() or self._pip_id is None:  # leitura vazia ou o passe falhou no quadro: caixas
+            return _pick_caixas(cx, self.camera, x, y, self.width(), self.height(), inv)
+        x0, y0 = max(px - 2, 0), max(py - 2, 0)
+        j = img.copy(x0, y0, min(px + 3, img.width()) - x0, min(py + 3, img.height()) - y0)
+        j = j.convertToFormat(QImage.Format.Format_RGB888)
+        a = np.frombuffer(j.constBits(), np.uint8, count=j.height() * j.bytesPerLine()).reshape(j.height(), -1)
+        a = a[:, :j.width() * 3].reshape(j.height(), j.width(), 3).astype(np.int64)
+        v = (a[..., 0] << 16) | (a[..., 1] << 8) | a[..., 2]
+        yy, xx = np.mgrid[0:j.height(), 0:j.width()]
+        dist = np.where((v >= 1) & (v <= len(ids)), (yy - (py - y0)) ** 2 + (xx - (px - x0)) ** 2, np.iinfo(np.int64).max)
+        k = int(np.argmin(dist))  # centro = distância 0 vence; senão o pixel de peça mais perto
+        if dist.flat[k] == np.iinfo(np.int64).max:
+            return None
+        return int(ids[v.flat[k] - 1]), cx.guids[cand[v.flat[k] - 1]].decode("ascii")
 
     def pick(self, x: float, y: float):
         """Id do objeto sob o ponto (x, y) em pixels lógicos do widget, ou None.
@@ -294,12 +364,12 @@ class CuboViewport(QRhiWidget, Viewport):
             avisar = True
         else:
             avisar = False
-        for n in ("_vbuf", "_ibuf", "_ubuf", "_srb", "_pipeline", "_ubuf_m", "_srb_m", "_pipeline_m", "_ubuf_d", "_srb_d", "_pip_fill", "_pip_mask", "_pip_ring"):
+        for n in ("_vbuf", "_ibuf", "_ubuf", "_srb", "_pipeline", "_ubuf_m", "_srb_m", "_pipeline_m", "_ubuf_d", "_srb_d", "_pip_fill", "_pip_mask", "_pip_ring", "_pip_id", "_ubuf_id", "_sbuf_id", "_srb_id"):
             o = getattr(self, n, None)
             if o is not None:
                 o.deleteLater()
             setattr(self, n, None)
-        self._rhi_antigo, self._pronto, self._malha_nova = None, False, True
+        self._rhi_antigo, self._pronto, self._malha_nova, self._cap_id = None, False, True, 0
         if avisar:
             self.contexto_perdido.emit()
 
@@ -373,6 +443,28 @@ class CuboViewport(QRhiWidget, Viewport):
                 pipe.setTargetBlends([sem_cor])
             pipe.create()
             setattr(self, nome, pipe)
+        self._criar_pipeline_id(rhi, camada)
+
+    def _criar_pipeline_id(self, rhi, camada) -> None:
+        """Passe de ID (1 desenho por lote, id do candidato por gl_PrimitiveID). Se a placa não o aceita
+        (sem buffer de armazenamento ou gl_PrimitiveID), `_pip_id` fica None e o pick volta às caixas."""
+        try:
+            self._cap_id = 0
+            self._recursos_id(rhi, 1, 1)
+            pipe = rhi.newGraphicsPipeline()
+            pipe.setShaderStages([QRhiShaderStage(QRhiShaderStage.Vertex, self._carregar("id.vert.qsb")),
+                                  QRhiShaderStage(QRhiShaderStage.Fragment, self._carregar("id.frag.qsb"))])
+            pipe.setVertexInputLayout(camada)
+            pipe.setShaderResourceBindings(self._srb_id)
+            pipe.setRenderPassDescriptor(self.renderTarget().renderPassDescriptor())
+            pipe.setSampleCount(self.sampleCount())
+            pipe.setDepthTest(True)
+            pipe.setDepthWrite(True)
+            if not pipe.create():
+                raise RuntimeError("create() falhou")
+            self._pip_id = pipe
+        except Exception as exc:
+            self._falhou_id(exc)
 
     def _desenhar_destaque(self, cb, tam) -> None:
         """Só com destaque: preenchimento nas partes visíveis, máscara da silhueta e contorno por cima de tudo."""
@@ -478,6 +570,8 @@ class CuboViewport(QRhiWidget, Viewport):
             for k, d in enumerate(((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)), 1):
                 blocos[k, 20:24], blocos[k, 24:26] = (*COR_CONTORNO, 1.0), esp * d
             rub.updateDynamicBuffer(self._ubuf_d, 0, blocos.nbytes, blocos.tobytes())
+        if self._id_trabalho is not None and self._passe_id(cb, rub, rhi, tam, np.array(mvp.data(), dtype=np.float32)) is not False:
+            return
         cb.beginPass(self.renderTarget(), QColor(30, 30, 40), QRhiDepthStencilClearValue(1.0, 0), rub)
         cb.setGraphicsPipeline(self._pipeline_m)
         cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
@@ -488,4 +582,59 @@ class CuboViewport(QRhiWidget, Viewport):
                 cb.drawIndexed(e["n_idx"])
         if self._destaque:
             self._desenhar_destaque(cb, tam)
+        cb.endPass()
+
+    @staticmethod
+    def _erro_id(o: str):
+        raise RuntimeError(f"create() falhou: {o}")
+
+    def _falhou_id(self, exc) -> None:
+        """A placa não aceita o passe de ID: o pick volta às caixas e avisa uma vez só por widget."""
+        self._pip_id = None
+        if not self._avisou_id:
+            self._avisou_id = True
+            log.warning("pick por pixel indisponível nesta placa, usando as caixas: %s", exc)
+
+    def _recursos_id(self, rhi, n_faixas: int, n_lotes: int) -> None:
+        """Buffers do passe de ID (1 bloco de uniforme por lote, 1 faixa de 16 B por candidato) e seus bindings."""
+        for o in (self._ubuf_id, self._sbuf_id, self._srb_id):
+            if o is not None:
+                o.deleteLater()
+        self._cap_id = n_faixas
+        self._ubuf_id = rhi.newBuffer(QRhiBuffer.Dynamic, QRhiBuffer.UniformBuffer, n_lotes * self._passo_d)
+        self._ubuf_id.create() or self._erro_id("buffer de uniforme")
+        self._sbuf_id = rhi.newBuffer(QRhiBuffer.Dynamic, QRhiBuffer.StorageBuffer, n_faixas * 16)  # Dynamic: reescrito a cada clique
+        self._sbuf_id.create() or self._erro_id("buffer de armazenamento")
+        self._srb_id = rhi.newShaderResourceBindings()
+        S = QRhiShaderResourceBinding
+        self._srb_id.setBindings([
+            S.uniformBufferWithDynamicOffset(0, S.StageFlag.VertexStage | S.StageFlag.FragmentStage, self._ubuf_id, 80),
+            S.bufferLoad(1, S.StageFlag.FragmentStage, self._sbuf_id)])
+        self._srb_id.create() or self._erro_id("bindings")
+        self._n_lotes_id = n_lotes
+
+    def _passe_id(self, cb, rub, rhi, tam, mvp) -> None:
+        """Só no pick: cada lote num desenho só; o fragmento acha o candidato do triângulo (busca nas faixas)."""
+        trabalho = [(e, f) for e, f in self._id_trabalho[1] if len(f)]
+        faixas = np.concatenate([f for _, f in trabalho]) if trabalho else np.zeros((1, 4), np.uint32)
+        if self._cap_id < len(faixas) or self._n_lotes_id < len(trabalho):
+            try:
+                self._recursos_id(rhi, max(len(faixas), 2 * self._cap_id), max(len(trabalho), 2 * self._n_lotes_id))
+            except Exception as exc:  # o quadro sai normal; pick_objeto vê _pip_id None e usa as caixas
+                self._falhou_id(exc)
+                return False
+        blocos = np.zeros((len(trabalho), self._passo_d // 4), dtype=np.uint32)
+        blocos[:, :16] = mvp.view(np.uint32)
+        ini = 0
+        for b, (_, f) in zip(blocos, trabalho):
+            b[16], b[17], ini = ini, ini + len(f), ini + len(f)
+        rub.updateDynamicBuffer(self._ubuf_id, 0, blocos.nbytes, blocos.tobytes())
+        rub.updateDynamicBuffer(self._sbuf_id, 0, faixas.nbytes, faixas.tobytes())
+        cb.beginPass(self.renderTarget(), QColor(0, 0, 0), QRhiDepthStencilClearValue(1.0, 0), rub)
+        cb.setGraphicsPipeline(self._pip_id)
+        cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
+        for i, (e, _) in enumerate(trabalho):
+            cb.setShaderResources(self._srb_id, 1, (0, i * self._passo_d))
+            cb.setVertexInput(0, [(e["vbuf"], 0)], e["ibuf"], 0, QRhiCommandBuffer.IndexUInt32)
+            cb.drawIndexed(e["n_idx"])
         cb.endPass()
