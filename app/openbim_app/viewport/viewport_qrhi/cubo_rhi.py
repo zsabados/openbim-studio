@@ -25,6 +25,7 @@ from PySide6.QtGui import (
     QRhiVertexInputAttribute,
     QRhiVertexInputBinding,
     QRhiVertexInputLayout,
+    QRhiScissor,
     QRhiViewport,
     QShader,
 )
@@ -179,9 +180,8 @@ class CuboViewport(QRhiWidget, Viewport):
         if self._caixas_sel is None:
             self._caixas_sel = CaixasObjetos(
                 replace(e["lote"], deslocamento=np.zeros(3, dtype=np.float64)) for e in self._lotes)
-        inv = np.linalg.inv(self._matriz_modelo())
         if self.rhi() is None or self._pip_id is None or any(e["vbuf"] is None for e in self._lotes):  # sem placa, ou lote ainda não enviado: caixas
-            return _pick_caixas(self._caixas_sel, self.camera, x, y, self.width(), self.height(), inv)
+            return _pick_caixas(self._caixas_sel, self.camera, x, y, self.width(), self.height(), np.linalg.inv(self._matriz_modelo()))
         cx, tam = self._caixas_sel, self.renderTarget().pixelSize()
         iw, ih = max(tam.width(), 1), max(tam.height(), 1)
         px, py = min(int(x * iw / max(self.width(), 1)), iw - 1), min(int(y * ih / max(self.height(), 1)), ih - 1)
@@ -189,11 +189,13 @@ class CuboViewport(QRhiWidget, Viewport):
         cand = np.zeros(len(cx), bool)
         if len(cx):  # candidato = caixa cuja projeção toca a janela 5x5 (a ripa a 2 px não tem raio no centro) ou que cruza o plano da câmera
             M = (self.camera.matriz_projecao() @ self.camera.matriz_vista() @ self._matriz_modelo())[[0, 1, 3]].astype(np.float32)
-            if getattr(cx, "_cm", None) is None:  # cache junto da CaixasObjetos (float32: a janela ganha folga abaixo)
-                cx._cm = ((cx.caixa_min + cx.caixa_max) / 2).astype(np.float32), ((cx.caixa_max - cx.caixa_min) / 2).astype(np.float32)
+            if getattr(cx, "_cm", None) is None:  # cache junto da CaixasObjetos: colunas contíguas em float32 (a janela ganha folga abaixo)
+                cx._cm = [np.ascontiguousarray(a.T, dtype=np.float32) for a in ((cx.caixa_min + cx.caixa_max) / 2, (cx.caixa_max - cx.caixa_min) / 2)]
             c, meia = cx._cm
             A = np.abs(M[:, :3])
-            (hx, hy, hw), (ex, ey, ew) = [c @ M[r, :3] + M[r, 3] for r in range(3)], [meia @ A[r] for r in range(3)]
+            # sem matmul (BLAS com várias threads briga com o rasterizador por software em máquina de 2 CPUs)
+            (hx, hy, hw), (ex, ey, ew) = [c[0] * M[r, 0] + c[1] * M[r, 1] + c[2] * M[r, 2] + M[r, 3] for r in range(3)], \
+                [meia[0] * A[r, 0] + meia[1] * A[r, 1] + meia[2] * A[r, 2] for r in range(3)]
             w_mn, w_mx = hw - ew, hw + ew  # recorte (x, y, w) do centro e meia-extensão: exato, o mapa é linear
             frente = w_mn > 1e-6
             wm = np.where(frente, w_mn, 1.0)  # só vale onde frente; o resto já é candidato
@@ -221,14 +223,14 @@ class CuboViewport(QRhiWidget, Viewport):
             k = marca[pos]
             sel = np.flatnonzero(k)
             trabalho.append((e, np.stack([ini[sel], n[sel], k[sel], np.zeros(len(sel), np.uint32)], 1)))
-        self._id_trabalho = (len(ids), trabalho)
+        self._id_trabalho = (len(ids), trabalho, (px, py))
         try:
             img = self.grabFramebuffer()
         finally:
             self._id_trabalho = None
             self.update()  # o alvo ficou com o passe de ID: redesenha a cena
         if img.isNull() or self._pip_id is None:  # leitura vazia ou o passe falhou no quadro: caixas
-            return _pick_caixas(cx, self.camera, x, y, self.width(), self.height(), inv)
+            return _pick_caixas(cx, self.camera, x, y, self.width(), self.height(), np.linalg.inv(self._matriz_modelo()))
         x0, y0 = max(px - 2, 0), max(py - 2, 0)
         j = img.copy(x0, y0, min(px + 3, img.width()) - x0, min(py + 3, img.height()) - y0)
         j = j.convertToFormat(QImage.Format.Format_RGB888)
@@ -460,6 +462,7 @@ class CuboViewport(QRhiWidget, Viewport):
             pipe.setSampleCount(self.sampleCount())
             pipe.setDepthTest(True)
             pipe.setDepthWrite(True)
+            pipe.setFlags(QRhiGraphicsPipeline.UsesScissor)
             if not pipe.create():
                 raise RuntimeError("create() falhou")
             self._pip_id = pipe
@@ -615,7 +618,7 @@ class CuboViewport(QRhiWidget, Viewport):
 
     def _passe_id(self, cb, rub, rhi, tam, mvp) -> None:
         """Só no pick: cada lote num desenho só; o fragmento acha o candidato do triângulo (busca nas faixas)."""
-        trabalho = [(e, f) for e, f in self._id_trabalho[1] if len(f)]
+        trabalho, (px, py) = [(e, f) for e, f in self._id_trabalho[1] if len(f)], self._id_trabalho[2]
         faixas = np.concatenate([f for _, f in trabalho]) if trabalho else np.zeros((1, 4), np.uint32)
         if self._cap_id < len(faixas) or self._n_lotes_id < len(trabalho):
             try:
@@ -633,6 +636,9 @@ class CuboViewport(QRhiWidget, Viewport):
         cb.beginPass(self.renderTarget(), QColor(0, 0, 0), QRhiDepthStencilClearValue(1.0, 0), rub)
         cb.setGraphicsPipeline(self._pip_id)
         cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
+        x0, y0 = max(px - 3, 0), max(py - 3, 0)  # só a janela 5x5 com 1 px de folga gera fragmentos (origem embaixo)
+        w_, h_ = min(px + 4, tam.width()) - x0, min(py + 4, tam.height()) - y0
+        cb.setScissor(QRhiScissor(x0, tam.height() - y0 - h_, w_, h_))
         for i, (e, _) in enumerate(trabalho):
             cb.setShaderResources(self._srb_id, 1, (0, i * self._passo_d))
             cb.setVertexInput(0, [(e["vbuf"], 0)], e["ibuf"], 0, QRhiCommandBuffer.IndexUInt32)

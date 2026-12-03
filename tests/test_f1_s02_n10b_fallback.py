@@ -99,7 +99,7 @@ def test_falha_no_crescimento_do_buffer_cai_nas_caixas(caplog):
     w = _novo(lotes)
     try:
         w._pip_id = object()  # como se o pipeline tivesse sido criado
-        w._id_trabalho = (2, [({}, np.ones((2, 4), np.uint32))])
+        w._id_trabalho = (2, [({}, np.ones((2, 4), np.uint32))], (5, 5))
         with caplog.at_level(logging.WARNING, logger="openbim"):
             assert w._passe_id(None, None, _RhiCreateFalso(), None, np.zeros(16, np.float32)) is False
         assert w._pip_id is None and sum("pick por pixel" in r.getMessage() for r in caplog.records) == 1
