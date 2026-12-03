@@ -126,12 +126,21 @@ void registrar_viewport(nb::module_& m) {
         std::optional<std::string> r; { nb::gil_scoped_release lib; r = v.selecionar(x, y); }
         return r ? nb::object(nb::str(r->c_str())) : nb::none();
       }, nb::arg("x"), nb::arg("y"))
+      .def("definir_selecao", [](Viewport& v, nb::object guids) {  // troca o conjunto destacado; [] limpa; GUID fora da cena = ValueError e nada muda
+        if (!nb::isinstance<nb::list>(guids) && !nb::isinstance<nb::tuple>(guids)) throw nb::type_error("guids: esperada uma lista de textos");
+        std::vector<std::string> g;
+        for (nb::handle h : guids) { if (!nb::isinstance<nb::str>(h)) throw nb::type_error("guids: esperados textos"); g.push_back(nb::cast<std::string>(h)); }
+        nb::gil_scoped_release lib; v.definir_selecao(g);
+      }, nb::arg("guids"))
+      .def("definir_estilo_destaque", [](Viewport& v, std::vector<double> cor_destaque, std::vector<double> cor_contorno, int espessura_px) {
+        nb::gil_scoped_release lib; v.definir_estilo(cor_destaque, cor_contorno, espessura_px);
+      }, nb::arg("cor_destaque"), nb::arg("cor_contorno"), nb::arg("espessura_px"))
       .def("definir_escala_teste", &Viewport::definir_escala_teste, nb::arg("r"))
       .def("estatisticas", [](Viewport& v) {
         const Estatisticas s = v.estatisticas(); nb::dict r;
         r["bytes_copia"] = s.bytes_copia; r["lotes"] = s.lotes; r["triangulos"] = s.triangulos; r["vertices"] = s.vertices; r["fatias_enviadas"] = s.fatias_enviadas;
         r["triangulos_na_placa"] = s.triangulos_na_placa; r["contextos"] = s.contextos;
-        r["superficies_soltas"] = s.superficies_soltas; r["solturas_atrasadas"] = s.solturas_atrasadas; r["paradas_atrasadas"] = s.paradas_atrasadas; r["nao_partidos"] = s.nao_partidos; r["pecas_maiores_que_c"] = s.pecas_maiores_que_c; r["geracao"] = s.geracao;
+        r["quadros_destaque"] = s.quadros_destaque; r["superficies_soltas"] = s.superficies_soltas; r["solturas_atrasadas"] = s.solturas_atrasadas; r["paradas_atrasadas"] = s.paradas_atrasadas; r["nao_partidos"] = s.nao_partidos; r["pecas_maiores_que_c"] = s.pecas_maiores_que_c; r["geracao"] = s.geracao;
         return r;
       })
       .def("travar_desenho_teste", &Viewport::travar_desenho_teste, nb::arg("ms"))

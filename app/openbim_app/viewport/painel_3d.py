@@ -24,6 +24,7 @@ from openbim_app.navegacao_3d import ControladorNavegacao3D
 
 from .viewport_qrhi.adaptador import AdaptadorCarga
 from .viewport_qrhi.cubo_rhi import CuboViewport
+from .viewport_qrhi import destaque
 
 
 def _carregar_obimcore():
@@ -96,6 +97,8 @@ class PainelViewport3D(QWidget):
                 # a Cena não expõe a QWindow interna (findChildren não a acha): é a janela nova com pai
                 janela = next((w for w in QGuiApplication.allWindows()
                                if shiboken6.getCppPointer(w)[0] not in antes and w.parent() is not None), None)
+                if hasattr(cena, "definir_estilo_destaque"):  # módulo sem destaque (antigo) ou dublê de teste: segue sem
+                    cena.definir_estilo_destaque(destaque.COR_DESTAQUE, destaque.COR_CONTORNO, destaque.ESPESSURA_CONTORNO_PX)  # o C++ não guarda cópia das constantes
                 cena.iniciar()
                 self._cena = cena
                 self._superficies = [conteiner] + ([janela] if janela is not None else [])
@@ -132,6 +135,8 @@ class PainelViewport3D(QWidget):
         if self._cubo is not None:
             self._cubo.contexto_perdido.connect(self._contexto_perdido)
             self.selecao_mudou.connect(self._cubo.definir_destaque)
+        else:
+            self.selecao_mudou.connect(self._destacar_nativo)
         self._adaptador = AdaptadorCarga(self._alvo, parent=self)
         self._adaptador.progresso.connect(self.carga_progresso)
         self._adaptador.terminou.connect(self.carga_terminou)
@@ -434,6 +439,14 @@ class PainelViewport3D(QWidget):
         if novos != self._guids_sel:
             self._guids_sel = novos
             self.selecao_mudou.emit(novos)
+
+    def _destacar_nativo(self, guids: tuple) -> None:
+        if not hasattr(self._cena, "definir_selecao"):
+            return
+        try:
+            self._cena.definir_selecao(list(guids))
+        except ValueError as exc:  # peça que saiu da cena: sem destaque, sem derrubar o clique
+            registro.log.warning("destaque nativo recusado: %s", exc)
 
     def limpar_selecao(self) -> None:
         self._definir_sel(())
