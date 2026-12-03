@@ -74,7 +74,7 @@ class AlvoFalso:
         self.cam = cam
         self.aplicadas.append(cam)
 
-    def selecionar_em(self, x, y):
+    def selecionar_em(self, x, y, *, somar=False):
         self.sel.append((x, y))
         return self.acerta
 
@@ -370,7 +370,8 @@ def test_clique_simples(cena):
     mover(ctl, 54.1, 60, E)  # > 4.0: vira arrasto e nao seleciona
     soltar(ctl, 54.1, 60, E)
     assert len(alvo.sel) == 3 and alvo.limpou == 1
-    for mods in (SH, CT, Qt.AltModifier):
+    # N9a (PO, 02/12): Ctrl+clique soma/tira peca (coberto em n9a); Shift e Alt continuam sem selecionar
+    for mods in (SH, Qt.AltModifier):
         press(ctl, 50, 60, E, mods)
         soltar(ctl, 50, 60, E, mods)
     assert len(alvo.sel) == 3 and alvo.limpou == 1

@@ -265,9 +265,9 @@ def test_clique_seleciona_limpa_e_arrasto_nao(qapp, novo):
     _clique(sup, cx, cy, ate=(cx + 60, cy + 20))
     assert p.guid_selecionado() == GA, "arrasto com o esquerdo nao troca a selecao ao soltar"
     assert np.allclose(_motor_cam(p), motor0), "arrasto esquerdo no Modo A nao mexe a camera do motor"
-    for mods in (Qt.ShiftModifier, Qt.ControlModifier):
-        _clique(sup, cx, cy, mods=mods)
-        assert p.guid_selecionado() == GA, f"clique com {mods} nao troca a selecao"
+    # N9a (PO, 02/12): Ctrl+clique agora soma/tira peca; so Shift continua sem trocar a selecao
+    _clique(sup, cx, cy, mods=Qt.ShiftModifier)
+    assert p.guid_selecionado() == GA, "clique com Shift nao troca a selecao"
 
 
 @pytest.mark.parametrize("parada", ["soltar_w", "soltar_direito", "focusout", "fechar"])
