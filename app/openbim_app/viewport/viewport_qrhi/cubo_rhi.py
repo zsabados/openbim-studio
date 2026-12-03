@@ -185,7 +185,7 @@ class CuboViewport(QRhiWidget, Viewport):
         cx, tam = self._caixas_sel, self.renderTarget().pixelSize()
         iw, ih = max(tam.width(), 1), max(tam.height(), 1)
         px, py = min(int(x * iw / max(self.width(), 1)), iw - 1), min(int(y * ih / max(self.height(), 1)), ih - 1)
-        self.camera.proporcao = max(self.width(), 1) / max(self.height(), 1)
+        self.camera.proporcao = iw / ih  # a mesma proporção física do render
         cand = np.zeros(len(cx), bool)
         if len(cx):  # candidato = caixa cuja projeção toca a janela 5x5 (a ripa a 2 px não tem raio no centro) ou que cruza o plano da câmera
             M = (self.camera.matriz_projecao() @ self.camera.matriz_vista() @ self._matriz_modelo())[[0, 1, 3]].astype(np.float32)
@@ -227,8 +227,8 @@ class CuboViewport(QRhiWidget, Viewport):
         finally:
             self._id_trabalho = None
             self.update()  # o alvo ficou com o passe de ID: redesenha a cena
-        if img.isNull():
-            return None
+        if img.isNull() or self._pip_id is None:  # leitura vazia ou o passe falhou no quadro: caixas
+            return _pick_caixas(cx, self.camera, x, y, self.width(), self.height(), inv)
         x0, y0 = max(px - 2, 0), max(py - 2, 0)
         j = img.copy(x0, y0, min(px + 3, img.width()) - x0, min(py + 3, img.height()) - y0)
         j = j.convertToFormat(QImage.Format.Format_RGB888)
@@ -464,10 +464,7 @@ class CuboViewport(QRhiWidget, Viewport):
                 raise RuntimeError("create() falhou")
             self._pip_id = pipe
         except Exception as exc:
-            self._pip_id = None
-            if not self._avisou_id:  # um aviso só por widget
-                self._avisou_id = True
-                log.warning("pick por pixel indisponível nesta placa, usando as caixas: %s", exc)
+            self._falhou_id(exc)
 
     def _desenhar_destaque(self, cb, tam) -> None:
         """Só com destaque: preenchimento nas partes visíveis, máscara da silhueta e contorno por cima de tudo."""
@@ -573,8 +570,8 @@ class CuboViewport(QRhiWidget, Viewport):
             for k, d in enumerate(((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)), 1):
                 blocos[k, 20:24], blocos[k, 24:26] = (*COR_CONTORNO, 1.0), esp * d
             rub.updateDynamicBuffer(self._ubuf_d, 0, blocos.nbytes, blocos.tobytes())
-        if self._id_trabalho is not None:
-            return self._passe_id(cb, rub, rhi, tam, np.array(mvp.data(), dtype=np.float32))
+        if self._id_trabalho is not None and self._passe_id(cb, rub, rhi, tam, np.array(mvp.data(), dtype=np.float32)) is not False:
+            return
         cb.beginPass(self.renderTarget(), QColor(30, 30, 40), QRhiDepthStencilClearValue(1.0, 0), rub)
         cb.setGraphicsPipeline(self._pipeline_m)
         cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
@@ -587,6 +584,17 @@ class CuboViewport(QRhiWidget, Viewport):
             self._desenhar_destaque(cb, tam)
         cb.endPass()
 
+    @staticmethod
+    def _erro_id(o: str):
+        raise RuntimeError(f"create() falhou: {o}")
+
+    def _falhou_id(self, exc) -> None:
+        """A placa não aceita o passe de ID: o pick volta às caixas e avisa uma vez só por widget."""
+        self._pip_id = None
+        if not self._avisou_id:
+            self._avisou_id = True
+            log.warning("pick por pixel indisponível nesta placa, usando as caixas: %s", exc)
+
     def _recursos_id(self, rhi, n_faixas: int, n_lotes: int) -> None:
         """Buffers do passe de ID (1 bloco de uniforme por lote, 1 faixa de 16 B por candidato) e seus bindings."""
         for o in (self._ubuf_id, self._sbuf_id, self._srb_id):
@@ -594,15 +602,15 @@ class CuboViewport(QRhiWidget, Viewport):
                 o.deleteLater()
         self._cap_id = n_faixas
         self._ubuf_id = rhi.newBuffer(QRhiBuffer.Dynamic, QRhiBuffer.UniformBuffer, n_lotes * self._passo_d)
-        self._ubuf_id.create()
-        self._sbuf_id = rhi.newBuffer(QRhiBuffer.Dynamic, QRhiBuffer.StorageBuffer, n_faixas * 16)
-        self._sbuf_id.create()
+        self._ubuf_id.create() or self._erro_id("buffer de uniforme")
+        self._sbuf_id = rhi.newBuffer(QRhiBuffer.Dynamic, QRhiBuffer.StorageBuffer, n_faixas * 16)  # Dynamic: reescrito a cada clique
+        self._sbuf_id.create() or self._erro_id("buffer de armazenamento")
         self._srb_id = rhi.newShaderResourceBindings()
         S = QRhiShaderResourceBinding
         self._srb_id.setBindings([
             S.uniformBufferWithDynamicOffset(0, S.StageFlag.VertexStage | S.StageFlag.FragmentStage, self._ubuf_id, 80),
             S.bufferLoad(1, S.StageFlag.FragmentStage, self._sbuf_id)])
-        self._srb_id.create()
+        self._srb_id.create() or self._erro_id("bindings")
         self._n_lotes_id = n_lotes
 
     def _passe_id(self, cb, rub, rhi, tam, mvp) -> None:
@@ -610,7 +618,11 @@ class CuboViewport(QRhiWidget, Viewport):
         trabalho = [(e, f) for e, f in self._id_trabalho[1] if len(f)]
         faixas = np.concatenate([f for _, f in trabalho]) if trabalho else np.zeros((1, 4), np.uint32)
         if self._cap_id < len(faixas) or self._n_lotes_id < len(trabalho):
-            self._recursos_id(rhi, max(len(faixas), 2 * self._cap_id), max(len(trabalho), 2 * self._n_lotes_id))
+            try:
+                self._recursos_id(rhi, max(len(faixas), 2 * self._cap_id), max(len(trabalho), 2 * self._n_lotes_id))
+            except Exception as exc:  # o quadro sai normal; pick_objeto vê _pip_id None e usa as caixas
+                self._falhou_id(exc)
+                return False
         blocos = np.zeros((len(trabalho), self._passo_d // 4), dtype=np.uint32)
         blocos[:, :16] = mvp.view(np.uint32)
         ini = 0
