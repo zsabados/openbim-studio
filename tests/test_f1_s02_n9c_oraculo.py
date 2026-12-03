@@ -13,7 +13,9 @@ API exigida (nomes fixados aqui; T3, ponte C++/Python):
 - `Cena.limpar()` esvazia a selecao (sem vazar entre cenas). `estatisticas()["quadros_destaque"]`: quadros
   apresentados que rodaram o desenho do destaque; NAO cresce sem selecao (custo extra zero, por contagem).
 - `PainelViewport3D` com motor obimcore liga `selecao_mudou` a `definir_selecao`: clique, Ctrl+clique,
-  `limpar_selecao()` e `limpar()` refletem no destaque.
+  `limpar_selecao()` e `limpar()` refletem no destaque. Ao criar a cena o painel chama `definir_estilo_destaque`
+  com `destaque.COR_DESTAQUE` etc. lidos do MODULO na hora (nao `from destaque import X` no topo): o teste troca.
+- GUID em varios lotes (peca partida) = uma peca: todas as partes destacadas. GUID repetido na lista: aceito.
 Desenho: a MESMA regua do N9b (`_falhas` de test_f1_s02_n9b_oraculo): preenchimento com a cor de destaque nas partes
 visiveis, contorno chapado na silhueta inteira (por cima da vizinha da frente; o preenchimento nao atravessa), nada
 muda fora da faixa; largura do contorno = espessura em pixel FISICO (regua do test_f1_s02_n9b_espessura_oraculo),
@@ -24,7 +26,8 @@ CI: incluir este arquivo nos passos com obimcore (Linux parte 4 do ci.yml e a li
 Mutantes: so validacao, sem desenho -> todos os de pixel; constantes copiadas no C++ -> test_outro_estilo;
 contorno com profundidade / preenchimento atravessando -> test_vizinha; passe sempre ligado ou imagem base mudada ->
 test_api_*; limpar sem esvaziar -> test_api_* (limpar); painel solto -> test_painel; espessura fixa ou * dpr ->
-test_largura[2]. Local sem xvfb-run: kwin_wayland --virtual --xwayland com um xvfb-run de mentira que so poe DISPLAY.
+test_largura[2]; painel sem estilo -> test_painel; so a 1a ocorrencia do GUID -> test_api.
+Local sem xvfb-run: kwin_wayland --virtual --xwayland com um xvfb-run de mentira que so poe DISPLAY.
 """
 from __future__ import annotations
 
@@ -184,6 +187,8 @@ def c_api(res):
         m = _dilatar(ms[g], 2)
         assert np.array_equal(img[m], base[m]), f"peca {g[0]} mudou sem estar selecionada"
     assert _qd(c) > 0, "quadros_destaque nao conta os quadros com destaque"
+    c.definir_selecao([GA, GA])  # GUID repetido: aceito, sem efeito a mais
+    assert np.array_equal((yield from _imagem(c, CAM_SEP)), img), "[GA, GA] desenha diferente de [GA]"
     f2 = _falhas(base2, (yield from _imagem(c, CAM_SEP2)), [("A", so[GA][1], ms2[GA], cores[GA])], cd, cc, esp)
     assert f2 == [], f"destaque nao acompanha a camera: {f2}"
     c.definir_selecao([GA, GB])  # A no lote 0, B no lote 1
@@ -205,8 +210,17 @@ def c_api(res):
     assert np.array_equal((yield from _imagem(c, CAM_SEP)), base), "selecao vazou pelo limpar() (mesma cena de novo)"
     yield from _cena(c, lotes[1:])
     _recusa(lambda: c.definir_selecao([GA]), "GUID de cena anterior (sumiu com limpar)")
-    _recusa(lambda: _estilo(c, esp=0), "espessura 0")
-    _recusa(lambda: _estilo(c, cd=(1.5, 0, 0)), "cor fora de [0, 1]")
+    for k, v in (("esp", 0), ("esp", 9), ("cd", (1.5, 0, 0)), ("cc", (0, -0.1, 0))):
+        _recusa(lambda: _estilo(c, **{k: v}), f"estilo {k}={v}")
+    a1, a2 = ((0, 0, 0), (1, 2, 2)), ((1, 0, 0), (2, 2, 2))  # A partida em 2 lotes (processo_malhas._dividir)
+    yield from _cena(c, [_lote({GA: a1}, cores, 0), _lote({GA: a2, GB: SEPARADAS[GB], GC: SEPARADAS[GC]}, cores, 1)])
+    c.definir_selecao([])
+    _estilo(c)
+    base_p = yield from _imagem(c, CAM_SEP)
+    c.definir_selecao([GA])
+    f = _falhas(base_p, (yield from _imagem(c, CAM_SEP)), [("A", so[GA][0], _mascaras(base_p, cores)[GA], cores[GA])],
+                cd, cc, esp)
+    assert f == [], f"peca em 2 lotes: as duas partes tem de ser destacadas: {f}"
     res["ok"] = True
     c.parar()
 
@@ -249,17 +263,21 @@ def c_largura(res):
     c.parar()
 
 
-def c_estilo(res):
-    from test_s04_viewport import novo
-    c, w, _ = novo(0)
-    cores, so, [(base, ms)] = yield from _preparar(c, SEPARADAS, [tuple(SEPARADAS)], [CAM_SEP])
+def _outro(cores):
+    """Outro estilo (cores e espessura diferentes de destaque.py), longe das cores da cena."""
     d_cd, d_cc, d_esp = _destaque()
     alt_cc = (1.0, 1.0, 0.0) if _angulo(d_cc, (1, 1, 0)) > 10 else (0.0, 1.0, 1.0)
     cand = [x for x in ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1), (0.5, 0, 1))
             if _angulo(x, alt_cc) > 30 and _angulo(x, d_cd) > 30]
     alt_cd = max(cand, key=lambda x: min(_angulo(x, k) for k in cores.values()))
-    alt_esp = d_esp + 2 if d_esp <= 6 else d_esp - 2
-    cd, cc, esp = _estilo(c, alt_cd, alt_cc, alt_esp)
+    return alt_cd, alt_cc, d_esp + 2 if d_esp <= 6 else d_esp - 2
+
+
+def c_estilo(res):
+    from test_s04_viewport import novo
+    c, w, _ = novo(0)
+    cores, so, [(base, ms)] = yield from _preparar(c, SEPARADAS, [tuple(SEPARADAS)], [CAM_SEP])
+    cd, cc, esp = _estilo(c, *_outro(cores))
     c.definir_selecao([GA])
     img = yield from _imagem(c, CAM_SEP)
     assert (f := _falhas(base, img, [("A", so[GA][0], ms[GA], cores[GA])], cd, cc, esp)) == [], f"outro estilo: {f}"
@@ -274,13 +292,17 @@ def c_painel(res):
 
     from openbim_app.camera_3d import EstadoCamera
     from openbim_app.viewport.painel_3d import PainelViewport3D
+    from openbim_app.viewport.viewport_qrhi import destaque
     os.environ["OBIM_PASTA_CONFIG"] = tempfile.mkdtemp(prefix="n9c-cfg-")  # nunca a configuracao do PO
+    cores = dict(zip(SEPARADAS, _paleta()))
+    cd, cc, esp = _outro(cores)  # o painel le destaque.X ao criar a cena: sem copia dos numeros no C++
+    destaque.COR_DESTAQUE, destaque.COR_CONTORNO, destaque.ESPESSURA_CONTORNO_PX = cd, cc, esp
+    cd, cc = np.array(cd, float), np.array(cc, float)
     p = PainelViewport3D()
     p.mostrar_dialogos = False
     p.resize(480, 400)
     p.show()
     assert p.motor_ativo() == "obimcore", f"regua: painel sem o motor nativo ({p.motor_ativo()})"
-    cores = dict(zip(SEPARADAS, _paleta()))
     lote = _lote(SEPARADAS, cores)
     p.adicionar_lote(lote)
     al, dist, az, el = CAM_SEP
@@ -295,10 +317,10 @@ def c_painel(res):
     ms = _mascaras(base, cores)
     dpr = p._superficies[0].devicePixelRatioF()
     centro = {g: ((np.nonzero(ms[g])[1].mean() + 0.5) / dpr, (np.nonzero(ms[g])[0].mean() + 0.5) / dpr) for g in cores}
-    cd, cc, esp = _destaque()
     sel = {g: (g[0], ms[g], ms[g], cores[g]) for g in cores}  # pecas separadas: silhueta = parte visivel
     passos = (("clique em A", lambda: p.selecionar_em(*centro[GA]), (GA,)),
               ("Ctrl+clique em B", lambda: p.selecionar_em(*centro[GB], somar=True), (GA, GB)),
+              ("Ctrl+clique tira A", lambda: p.selecionar_em(*centro[GA], somar=True), (GB,)),
               ("limpar_selecao", p.limpar_selecao, ()),
               ("clique em C", lambda: p.selecionar_em(*centro[GC]), (GC,)))
     for nome, acao, esperado in passos:
