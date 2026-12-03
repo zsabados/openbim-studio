@@ -130,6 +130,7 @@ class PainelViewport3D(QWidget):
         self._alvo = _Alvo(self)
         if self._cubo is not None:
             self._cubo.contexto_perdido.connect(self._contexto_perdido)
+            self.selecao_mudou.connect(self._cubo.definir_destaque)
         self._adaptador = AdaptadorCarga(self._alvo, parent=self)
         self._adaptador.progresso.connect(self.carga_progresso)
         self._adaptador.terminou.connect(self.carga_terminou)

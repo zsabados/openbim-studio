@@ -30,6 +30,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QRhiWidget
 
 from .camera import Camera
+from .destaque import COR_CONTORNO, COR_DESTAQUE, ESPESSURA_CONTORNO_PX
 from .selecao import CaixasObjetos, Malha, pick as _pick, pick_caixas as _pick_caixas
 from .viewport import Viewport
 
@@ -87,6 +88,7 @@ class CuboViewport(QRhiWidget, Viewport):
         self.lotes_perdidos = 0
         self._buffers_criados = 0
         self._caixa = None  # (min, max) de tudo o que foi adicionado, no espaço do lote
+        self._destaque: frozenset = frozenset()  # guids das peças selecionadas (pintadas por cima, só se não vazio)
         self.camera = Camera()
         self._ultimo: QPointF | None = None
         if girar:
@@ -129,6 +131,14 @@ class CuboViewport(QRhiWidget, Viewport):
                 lo, hi = np.minimum(lo, self._caixa[0]), np.maximum(hi, self._caixa[1])
             self._caixa = (lo.astype(np.float64), hi.astype(np.float64))
         self.update()
+
+    def definir_destaque(self, guids) -> None:
+        """Guarda uma cópia dos guids a destacar (vazio limpa) e pede um quadro."""
+        self._destaque = frozenset(guids)
+        self.update()
+
+    def guids_destaque(self) -> frozenset:
+        return self._destaque
 
     def enquadrar(self) -> None:
         if self._caixa is None:
@@ -284,7 +294,7 @@ class CuboViewport(QRhiWidget, Viewport):
             avisar = True
         else:
             avisar = False
-        for n in ("_vbuf", "_ibuf", "_ubuf", "_srb", "_pipeline", "_ubuf_m", "_srb_m", "_pipeline_m"):
+        for n in ("_vbuf", "_ibuf", "_ubuf", "_srb", "_pipeline", "_ubuf_m", "_srb_m", "_pipeline_m", "_ubuf_d", "_srb_d", "_pip_fill", "_pip_mask", "_pip_ring"):
             o = getattr(self, n, None)
             if o is not None:
                 o.deleteLater()
@@ -324,6 +334,60 @@ class CuboViewport(QRhiWidget, Viewport):
         pipe.setDepthWrite(True)  # sem descarte de faces de trás (cullMode padrão = nenhum)
         pipe.create()
         self._pipeline_m = pipe
+        self._criar_pipelines_destaque(rhi, camada)
+
+    def _criar_pipelines_destaque(self, rhi, camada) -> None:
+        """Preenchimento (testa a profundidade), máscara de estêncil e contorno (sem profundidade, fora da máscara)."""
+        self._passo_d = -(-112 // rhi.ubufAlignment()) * rhi.ubufAlignment()  # 1 bloco por desenho (offset dinâmico)
+        self._ubuf_d = rhi.newBuffer(QRhiBuffer.Dynamic, QRhiBuffer.UniformBuffer, 9 * self._passo_d)
+        self._ubuf_d.create()
+        self._srb_d = rhi.newShaderResourceBindings()
+        self._srb_d.setBindings([QRhiShaderResourceBinding.uniformBufferWithDynamicOffset(
+            0, QRhiShaderResourceBinding.VertexStage, self._ubuf_d, 112)])
+        self._srb_d.create()
+        P = QRhiGraphicsPipeline
+        for nome, profundidade, estencil, cor in (("_pip_fill", True, None, True), ("_pip_mask", False, P.Always, False),
+                                                  ("_pip_ring", False, P.NotEqual, True)):
+            pipe = rhi.newGraphicsPipeline()
+            pipe.setShaderStages([
+                QRhiShaderStage(QRhiShaderStage.Vertex, self._carregar("destaque.vert.qsb")),
+                QRhiShaderStage(QRhiShaderStage.Fragment, self._carregar("destaque.frag.qsb")),
+            ])
+            pipe.setVertexInputLayout(camada)
+            pipe.setShaderResourceBindings(self._srb_d)
+            pipe.setRenderPassDescriptor(self.renderTarget().renderPassDescriptor())
+            pipe.setSampleCount(self.sampleCount())
+            pipe.setDepthTest(profundidade)
+            pipe.setDepthOp(P.LessOrEqual)  # o preenchimento cai sobre os mesmos pixels do desenho normal
+            pipe.setDepthWrite(False)
+            if estencil is not None:
+                op = P.StencilOpState()
+                op.compareOp, op.passOp = estencil, (P.Replace if estencil == P.Always else P.Keep)
+                pipe.setStencilTest(True)
+                pipe.setStencilFront(op), pipe.setStencilBack(op)
+                pipe.setStencilReadMask(0xFF), pipe.setStencilWriteMask(0xFF)
+                pipe.setFlags(P.UsesStencilRef)
+            if not cor:
+                sem_cor = P.TargetBlend()
+                sem_cor.colorWrite = P.ColorMask(0)
+                pipe.setTargetBlends([sem_cor])
+            pipe.create()
+            setattr(self, nome, pipe)
+
+    def _desenhar_destaque(self, cb, tam) -> None:
+        """Só com destaque: preenchimento nas partes visíveis, máscara da silhueta e contorno por cima de tudo."""
+        alvo = np.array([g.encode("ascii") for g in self._destaque], dtype="S22")
+        sel = [(e, o) for e in self._lotes if e["vbuf"] is not None
+               for o in e["lote"].objetos[np.isin(e["lote"].objetos["guid"], alvo)]]
+        cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
+        for pipe, ref, blocos in ((self._pip_fill, 0, (0,)), (self._pip_mask, 1, (0,)), (self._pip_ring, 1, range(1, 9))):
+            cb.setGraphicsPipeline(pipe)
+            for b in blocos:  # contorno = 8 cópias da peça deslocadas; só aparecem fora da máscara
+                cb.setShaderResources(self._srb_d, 1, (0, b * self._passo_d))
+                cb.setStencilRef(ref)
+                for e, o in sel:
+                    cb.setVertexInput(0, [(e["vbuf"], 0)], e["ibuf"], 0, QRhiCommandBuffer.IndexUInt32)
+                    cb.drawIndexed(int(o["n_indices"]), 1, int(o["primeiro_indice"]), 0, 0)
 
     def _enviar_um_lote(self, rub) -> bool:
         """Cria os 2 buffers do primeiro lote ainda não enviado. Devolve True se enviou."""
@@ -406,6 +470,14 @@ class CuboViewport(QRhiWidget, Viewport):
         luz = np.append(cam.eixos()[2], 0.0).astype(np.float32)  # direção em que a câmera olha
         rub.updateDynamicBuffer(self._ubuf_m, 0, 64, np.array(mvp.data(), dtype=np.float32).tobytes())
         rub.updateDynamicBuffer(self._ubuf_m, 64, 16, luz.tobytes())
+        if self._destaque:  # bloco 0 = preenchimento; 1..8 = contorno nas 8 direções, ESPESSURA px de afastamento
+            blocos = np.zeros((9, self._passo_d // 4), dtype=np.float32)
+            blocos[:, :16], blocos[:, 16:20] = np.array(mvp.data(), dtype=np.float32), luz
+            blocos[0, 20:23] = COR_DESTAQUE
+            esp = np.array((2 * ESPESSURA_CONTORNO_PX / max(tam.width(), 1), 2 * ESPESSURA_CONTORNO_PX / max(tam.height(), 1)))
+            for k, d in enumerate(((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)), 1):
+                blocos[k, 20:24], blocos[k, 24:26] = (*COR_CONTORNO, 1.0), esp * d
+            rub.updateDynamicBuffer(self._ubuf_d, 0, blocos.nbytes, blocos.tobytes())
         cb.beginPass(self.renderTarget(), QColor(30, 30, 40), QRhiDepthStencilClearValue(1.0, 0), rub)
         cb.setGraphicsPipeline(self._pipeline_m)
         cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
@@ -414,4 +486,6 @@ class CuboViewport(QRhiWidget, Viewport):
             if e["vbuf"] is not None:
                 cb.setVertexInput(0, [(e["vbuf"], 0)], e["ibuf"], 0, QRhiCommandBuffer.IndexUInt32)
                 cb.drawIndexed(e["n_idx"])
+        if self._destaque:
+            self._desenhar_destaque(cb, tam)
         cb.endPass()
