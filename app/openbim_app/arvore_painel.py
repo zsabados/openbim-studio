@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import threading
+import unicodedata
+from dataclasses import replace
 
 import ifcopenshell
 from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDockWidget, QLabel,
-    QStackedWidget, QStyle, QTreeView, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDockWidget, QHBoxLayout, QLabel, QLineEdit,
+    QMenu, QPushButton, QStackedWidget, QStyle, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
 
 from openbim_app import registro
-from openbim_app.arvore_modelo import No, construir_arvore
+from openbim_app.arvore_modelo import No, construir_arvore, filtrar_classes
 
+CLASSE_CONEXAO = "IfcDistributionPort"
 NOMES_CLASSES_PT: dict[str, str] = {
     "IfcWall": "Paredes", "IfcWallStandardCase": "Paredes", "IfcDoor": "Portas",
     "IfcWindow": "Janelas", "IfcSlab": "Lajes", "IfcColumn": "Pilares",
@@ -27,6 +30,30 @@ NOMES_CLASSES_PT: dict[str, str] = {
 
 def nome_classe_pt(classe: str | None) -> str:
     return NOMES_CLASSES_PT.get(classe, classe) if classe else ""
+
+
+def _normalizar(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c)).casefold()
+
+
+def _contar_classes(raiz: No) -> dict[str, int]:
+    cont: dict[str, int] = {}
+
+    def anda(n: No) -> None:
+        if n.tipo == "elemento" and n.classe:
+            cont[n.classe] = cont.get(n.classe, 0) + 1
+        for f in n.filhos:
+            anda(f)
+
+    anda(raiz)
+    return cont
+
+
+def _filtrar_busca(no: No, termo_norm: str) -> No | None:
+    if no.tipo == "elemento":
+        return no if termo_norm in _normalizar(no.nome) else None
+    filhos = tuple(x for x in (_filtrar_busca(f, termo_norm) for f in no.filhos) if x is not None)
+    return replace(no, filhos=filhos, contagem=sum(x.contagem for x in filhos)) if filhos else None
 
 
 def _criar_icones(style: QStyle) -> dict[str, QIcon]:
@@ -46,21 +73,30 @@ class ModeloArvore(QAbstractItemModel):
         super().__init__(parent)
         self._raiz: No | None = None
         self._pais: dict[int, tuple[No, int]] = {}
+        self._caminhos: dict[int, str] = {}
+        self._busca_ativa = False
         self._icones = _criar_icones(QApplication.style())
 
-    def definir_raiz(self, raiz: No | None) -> None:
+    def definir_raiz(self, raiz: No | None, busca_ativa: bool = False) -> None:
         self.beginResetModel()
-        self._raiz = raiz
+        self._raiz, self._busca_ativa = raiz, busca_ativa
         self._pais.clear()
+        self._caminhos.clear()
         if raiz is not None:
-            self._indexar(raiz)
+            self._indexar(raiz, "", "")
         self.endResetModel()
 
-    def _indexar(self, no: No) -> None:
+    def _indexar(self, no: No, pav: str, cat: str) -> None:
+        if no.tipo in ("pavimento", "sem_pavimento"):
+            pav = no.nome
+        elif no.tipo == "categoria":
+            cat = nome_classe_pt(no.classe)
         for idx, filho in enumerate(no.filhos):
             self._pais[id(filho)] = (no, idx)
-            if filho.filhos:
-                self._indexar(filho)
+            if filho.tipo == "elemento":
+                self._caminhos[id(filho)] = f"{pav} > {cat}" if pav else cat
+            else:
+                self._indexar(filho, pav, cat)
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         if parent.column() > 0:
@@ -95,18 +131,20 @@ class ModeloArvore(QAbstractItemModel):
         no: No = index.internalPointer()
         if role == Qt.ItemDataRole.DisplayRole:
             if no.tipo == "elemento":
-                return no.nome
+                cam = self._caminhos.get(id(no), "") if self._busca_ativa else ""
+                return f"{no.nome} ({cam})" if cam else no.nome
             nome = nome_classe_pt(no.classe) if no.tipo == "categoria" else no.nome
             return f"{nome} ({no.contagem})"
         if role == Qt.ItemDataRole.DecorationRole:
             return self._icones.get(no.tipo)
         if role == Qt.ItemDataRole.ToolTipRole and no.tipo == "elemento":
-            return f"{nome_classe_pt(no.classe)}: {no.nome}"
+            cam = self._caminhos.get(id(no), "")
+            return f"{nome_classe_pt(no.classe)}: {no.nome}" + (f" — {cam}" if cam else "")
         return no if role == Qt.ItemDataRole.UserRole else None
 
 
 class PainelModelo(QDockWidget):
-    """Painel lateral esquerdo 'Modelo' com arvore virtual."""
+    """Painel lateral esquerdo 'Modelo' com filtro por classe, busca e arvore virtual."""
 
     arvore_pronta = Signal()
     _carga_concluida = Signal(int, object)
@@ -114,13 +152,43 @@ class PainelModelo(QDockWidget):
     def __init__(self, parent=None):
         super().__init__(self.tr("Modelo"), parent)
         self.setObjectName("PainelModelo")
-        self._raiz: No | None = None
+        self._raiz_original: No | None = None
+        self._contagem_classes: dict[str, int] = {}
+        self._classes_ativas: set[str] = set()
+        self._acoes_classe: dict[str, QAction] = {}
         self._geracao = 0
 
         conteudo = QWidget(self)
         layout = QVBoxLayout(conteudo)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
+
+        barra = QHBoxLayout()
+        self.campo_busca = QLineEdit(conteudo)
+        self.campo_busca.setPlaceholderText(self.tr("Buscar elemento..."))
+        self.campo_busca.setClearButtonEnabled(True)
+        self.campo_busca.textChanged.connect(self._atualizar_visao)
+        barra.addWidget(self.campo_busca, 1)
+
+        self.btn_filtro = QToolButton(conteudo)
+        self.btn_filtro.setText(self.tr("Classes"))
+        self.btn_filtro.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.menu_filtro = QMenu(self.btn_filtro)
+        self.btn_filtro.setMenu(self.menu_filtro)
+        self.btn_filtro.setEnabled(False)
+        barra.addWidget(self.btn_filtro)
+        layout.addLayout(barra)
+
+        self.aviso_conexoes = QWidget(conteudo)
+        av_lay = QHBoxLayout(self.aviso_conexoes)
+        av_lay.setContentsMargins(4, 2, 4, 2)
+        self.lbl_conexoes = QLabel(self.aviso_conexoes)
+        self.btn_mostrar_conexoes = QPushButton(self.tr("Mostrar"), self.aviso_conexoes)
+        self.btn_mostrar_conexoes.clicked.connect(self._mostrar_conexoes)
+        av_lay.addWidget(self.lbl_conexoes, 1)
+        av_lay.addWidget(self.btn_mostrar_conexoes)
+        self.aviso_conexoes.hide()
+        layout.addWidget(self.aviso_conexoes)
 
         self._pilha = QStackedWidget(conteudo)
         self.lbl_vazio = QLabel(self.tr("Nenhum projeto aberto."), self._pilha)
@@ -139,18 +207,34 @@ class PainelModelo(QDockWidget):
         layout.addWidget(self._pilha, 1)
         self.setWidget(conteudo)
 
+        self._atalho_busca = QShortcut(QKeySequence.StandardKey.Find, self)
+        self._atalho_busca.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._atalho_busca.activated.connect(lambda: (self.campo_busca.setFocus(), self.campo_busca.selectAll()))
+        self._atalho_esc = QShortcut(QKeySequence(Qt.Key.Key_Escape), self.campo_busca)
+        self._atalho_esc.setContext(Qt.ShortcutContext.WidgetShortcut)
+        self._atalho_esc.activated.connect(self.campo_busca.clear)
         self._carga_concluida.connect(self._ao_carregar_arvore)
 
     def esta_vazio(self) -> bool:
-        return self._raiz is None
+        return self._raiz_original is None
 
     def modelo_arvore(self) -> ModeloArvore:
         return self._modelo
 
     def limpar(self) -> None:
         self._geracao += 1
-        self._raiz = None
+        self._raiz_original = None
+        self._contagem_classes.clear()
+        self._classes_ativas.clear()
+        self._acoes_classe.clear()
+        self.menu_filtro.clear()
+        self.btn_filtro.setEnabled(False)
+        self.aviso_conexoes.hide()
+        self.campo_busca.blockSignals(True)
+        self.campo_busca.clear()
+        self.campo_busca.blockSignals(False)
         self._modelo.definir_raiz(None)
+        self.lbl_vazio.setText(self.tr("Nenhum projeto aberto."))
         self._pilha.setCurrentWidget(self.lbl_vazio)
 
     def carregar_arquivo(self, caminho: str) -> None:
@@ -174,9 +258,77 @@ class PainelModelo(QDockWidget):
             self.arvore_pronta.emit()
 
     def definir_arvore(self, raiz: No) -> None:
-        self._raiz = raiz
-        self._modelo.definir_raiz(raiz)
+        self._raiz_original = raiz
+        self._contagem_classes = _contar_classes(raiz)
+        self._classes_ativas = set(self._contagem_classes) - {CLASSE_CONEXAO}
+        self._reconstruir_menu_filtro()
+        self._atualizar_visao()
+
+    def _reconstruir_menu_filtro(self) -> None:
+        self.menu_filtro.clear()
+        self._acoes_classe.clear()
+        for rotulo, fn in ((self.tr("Todas"), self._marcar_todas), (self.tr("Nenhuma"), self._desmarcar_todas)):
+            ac = QAction(rotulo, self.menu_filtro)
+            ac.triggered.connect(fn)
+            self.menu_filtro.addAction(ac)
+        self.menu_filtro.addSeparator()
+        for cls in sorted(self._contagem_classes, key=lambda c: (nome_classe_pt(c).casefold(), c)):
+            ac = QAction(f"{nome_classe_pt(cls)} ({self._contagem_classes[cls]})", self.menu_filtro)
+            ac.setCheckable(True)
+            ac.setChecked(cls in self._classes_ativas)
+            ac.toggled.connect(lambda marcado, c=cls: self._alternar_classe(c, marcado))
+            self.menu_filtro.addAction(ac)
+            self._acoes_classe[cls] = ac
+        self.btn_filtro.setEnabled(bool(self._contagem_classes))
+
+    def _alternar_classe(self, classe: str, marcado: bool) -> None:
+        self._classes_ativas.add(classe) if marcado else self._classes_ativas.discard(classe)
+        self._atualizar_visao()
+
+    def _definir_todas(self, marcado: bool) -> None:
+        self._classes_ativas = set(self._contagem_classes) if marcado else set()
+        for ac in self._acoes_classe.values():
+            ac.blockSignals(True)
+            ac.setChecked(marcado)
+            ac.blockSignals(False)
+        self._atualizar_visao()
+
+    def _marcar_todas(self) -> None:
+        self._definir_todas(True)
+
+    def _desmarcar_todas(self) -> None:
+        self._definir_todas(False)
+
+    def _mostrar_conexoes(self) -> None:
+        if CLASSE_CONEXAO in self._acoes_classe:
+            self._acoes_classe[CLASSE_CONEXAO].setChecked(True)
+
+    def _atualizar_visao(self) -> None:
+        if self._raiz_original is None:
+            return
+        n_esc = self._contagem_classes.get(CLASSE_CONEXAO, 0)
+        if n_esc > 0 and CLASSE_CONEXAO not in self._classes_ativas:
+            self.lbl_conexoes.setText(self.tr("%n conexões escondidas", "", n_esc))
+            self.aviso_conexoes.show()
+        else:
+            self.aviso_conexoes.hide()
+
+        filtrado = filtrar_classes(self._raiz_original, self._classes_ativas)
+        termo = _normalizar(self.campo_busca.text().strip())
+        busca_ativa = bool(termo)
+        if busca_ativa:
+            filtrado = _filtrar_busca(filtrado, termo) or replace(filtrado, filhos=(), contagem=0)
+            if filtrado.contagem == 0:
+                self._modelo.definir_raiz(None)
+                self.lbl_vazio.setText(self.tr("Nada com essa busca."))
+                self._pilha.setCurrentWidget(self.lbl_vazio)
+                return
+
+        self._modelo.definir_raiz(filtrado, busca_ativa=busca_ativa)
         self._pilha.setCurrentWidget(self.arvore_view)
+        if busca_ativa:
+            self.arvore_view.expandAll()
+            return
         self.arvore_view.collapseAll()
 
         def expande(parent_idx: QModelIndex) -> None:
