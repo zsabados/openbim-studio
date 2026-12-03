@@ -47,7 +47,7 @@ def _validar_nome(nome) -> str:
         raise PastaInvalida("nome da pasta deve ser texto")
     if any(unicodedata.category(c).startswith("C") for c in nome):
         raise PastaInvalida("nome da pasta não pode conter caractere de controle")
-    limpo = nome.strip(" ")
+    limpo = nome.strip()
     if not limpo or len(limpo) > NOME_MAX:
         raise PastaInvalida(f"nome da pasta deve ter entre 1 e {NOME_MAX} caracteres")
     return limpo
