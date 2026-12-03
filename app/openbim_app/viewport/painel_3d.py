@@ -60,6 +60,7 @@ class PainelViewport3D(QWidget):
     voo_mudou = Signal(bool)
     velocidade_voo_mudou = Signal(float)
     dica_mudou = Signal(str)
+    selecao_mudou = Signal(tuple)
 
     _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                           QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
@@ -70,7 +71,7 @@ class PainelViewport3D(QWidget):
         super().__init__(parent)
         self.mostrar_dialogos = True
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
-        self._guid_sel = None
+        self._guids_sel = ()
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -343,7 +344,7 @@ class PainelViewport3D(QWidget):
     def limpar(self) -> None:
         self._motor().limpar()
         self._caixas.clear()
-        self._guid_sel = None
+        self._definir_sel(())
 
     def enquadrar(self) -> None:
         if self._adaptador._timer.isActive():
@@ -403,7 +404,7 @@ class PainelViewport3D(QWidget):
             self._cubo.update()
 
     # --- seleção e pivô ---
-    def selecionar_em(self, x: float, y: float):
+    def selecionar_em(self, x: float, y: float, *, somar: bool = False):
         s = self._superficies[0] if self._superficies and isinstance(self._superficies[0], QWidget) else self
         w, h = s.width(), s.height()
         if not (math.isfinite(x) and math.isfinite(y) and w > 0 and h > 0 and 0.0 <= x < w and 0.0 <= y < h):
@@ -416,14 +417,34 @@ class PainelViewport3D(QWidget):
         else:
             r = self._cubo.pick_objeto(x, y)  # pick por caixas com deslocamento zerado
             r = None if r is None else r[1]
-        self._guid_sel = r
+        if r is None:
+            if not somar:
+                self._definir_sel(())
+        elif not somar:
+            self._definir_sel((r,))
+        elif r in self._guids_sel:
+            self._definir_sel(tuple(g for g in self._guids_sel if g != r))
+        else:
+            self._definir_sel(self._guids_sel + (r,))
         return r
 
+    def _definir_sel(self, novos: tuple) -> None:
+        if novos != self._guids_sel:
+            self._guids_sel = novos
+            self.selecao_mudou.emit(novos)
+
     def limpar_selecao(self) -> None:
-        self._guid_sel = None
+        self._definir_sel(())
+
+    def guids_selecionados(self) -> tuple:
+        return self._guids_sel
 
     def guid_selecionado(self):
-        return self._guid_sel
+        return self._guids_sel[-1] if self._guids_sel else None
+
+    def _caixa_sel(self):
+        v = [self._caixas[g] for g in self._guids_sel if g in self._caixas]
+        return (np.min([a for a, _ in v], axis=0), np.max([b for _, b in v], axis=0)) if v else None
 
     def _caixa_total(self):
         if not self._caixas:
@@ -432,7 +453,7 @@ class PainelViewport3D(QWidget):
         return np.min([a for a, _ in v], axis=0), np.max([b for _, b in v], axis=0)
 
     def pivo_atual(self) -> np.ndarray:
-        c = self._caixas.get(self._guid_sel) or self._caixa_total()
+        c = self._caixa_sel() or self._caixa_total()
         return np.zeros(3) if c is None else (c[0] + c[1]) / 2.0
 
     # --- enquadrar ---
@@ -473,7 +494,7 @@ class PainelViewport3D(QWidget):
         box.open()  # nunca exec(): bloquearia o laço de eventos
 
     def enquadrar_selecao(self, *, duracao_ms: int = 150) -> bool:
-        c = self._caixas.get(self._guid_sel)
+        c = self._caixa_sel()
         if c is None:
             self.aviso_estado.emit(self.tr("Nenhum elemento selecionado."), 4000)
             return False
