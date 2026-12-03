@@ -31,7 +31,7 @@ from PySide6.QtWidgets import QRhiWidget
 
 from .camera import Camera
 from .destaque import COR_CONTORNO, COR_DESTAQUE, ESPESSURA_CONTORNO_PX
-from .selecao import CaixasObjetos, Malha, pick as _pick, pick_caixas as _pick_caixas
+from .selecao import CaixasObjetos, Malha, _caixas, pick as _pick, pick_caixas as _pick_caixas, raio_da_tela
 from .viewport import Viewport
 
 SHADERS = Path(__file__).resolve().parent / "shaders"
@@ -88,6 +88,8 @@ class CuboViewport(QRhiWidget, Viewport):
         self.lotes_perdidos = 0
         self._buffers_criados = 0
         self._caixa = None  # (min, max) de tudo o que foi adicionado, no espaço do lote
+        self._id_trabalho = None  # durante o pick por pixel: candidatos a desenhar no passe de ID
+        self._cap_id, self._pip_id, self._ubuf_id, self._srb_id = 0, None, None, None
         self._destaque: frozenset = frozenset()  # guids das peças selecionadas (pintadas por cima, só se não vazio)
         self.camera = Camera()
         self._ultimo: QPointF | None = None
@@ -165,12 +167,64 @@ class CuboViewport(QRhiWidget, Viewport):
         self._selecao = malha
 
     def pick_objeto(self, x: float, y: float):
-        """Modo de lotes: (id_step, guid) do objeto cuja caixa o raio atinge primeiro, ou None. Sem triângulos."""
+        """Modo de lotes: (id_step, guid) da peça desenhada no pixel (x, y lógicos), ou None.
+
+        Com placa: caixas só acham candidatos; passe de ID (cor = índice do candidato) dos candidatos, leitura
+        síncrona de 5x5 px; o centro vence, senão o pixel mais perto (até 2 px). Sem placa (ou com lote ainda
+        não enviado à placa): só caixas.
+        """
         if self._caixas_sel is None:
             self._caixas_sel = CaixasObjetos(
                 replace(e["lote"], deslocamento=np.zeros(3, dtype=np.float64)) for e in self._lotes)
         inv = np.linalg.inv(self._matriz_modelo())
-        return _pick_caixas(self._caixas_sel, self.camera, x, y, self.width(), self.height(), inv)
+        if self.rhi() is None or self._pip_id is None or any(e["vbuf"] is None for e in self._lotes):  # sem placa, ou lote ainda não enviado: caixas
+            return _pick_caixas(self._caixas_sel, self.camera, x, y, self.width(), self.height(), inv)
+        cx, tam = self._caixas_sel, self.renderTarget().pixelSize()
+        iw, ih = max(tam.width(), 1), max(tam.height(), 1)
+        px, py = min(int(x * iw / max(self.width(), 1)), iw - 1), min(int(y * ih / max(self.height(), 1)), ih - 1)
+        o, d = raio_da_tela(self.camera, x, y, self.width(), self.height(), inv)
+        cand = np.isfinite(_caixas(cx, o, d / np.linalg.norm(d)))  # o raio do centro sempre entra
+        if len(cx) and not cand.all():  # e toda caixa cuja projeção toca a janela 5x5 (a ripa a 2 px não tem raio no centro)
+            m = self.camera.matriz_projecao() @ self.camera.matriz_vista() @ self._matriz_modelo()  # modelo -> recorte
+            lo, hi = cx.caixa_min, cx.caixa_max
+            quinas = np.stack([np.where(np.array(b, bool), hi, lo) for b in np.ndindex(2, 2, 2)], 1)
+            h = np.concatenate([quinas, np.ones(quinas.shape[:2] + (1,))], -1) @ m.T
+            w = h[..., 3]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                nx, ny = h[..., 0] / w, h[..., 1] / w
+            janx = (2.0 * (px - 2) / iw - 1.0, 2.0 * (px + 3) / iw - 1.0)
+            jany = (1.0 - 2.0 * (py + 3) / ih, 1.0 - 2.0 * (py - 2) / ih)
+            frente = (w > 1e-9).all(1)
+            cand |= frente & (nx.max(1) >= janx[0]) & (nx.min(1) <= janx[1]) & (ny.max(1) >= jany[0]) & (ny.min(1) <= jany[1])
+        cand = np.flatnonzero(cand)
+        if not len(cand):
+            return None
+        ids, trabalho = cx.ids[cand], []
+        for e in self._lotes:
+            if e["vbuf"] is not None:
+                ob = e["lote"].objetos
+                ob = ob[np.isin(ob["id_step"], ids)]
+                trabalho.append((e, ob["primeiro_indice"], ob["n_indices"], np.searchsorted(ids, ob["id_step"])))
+        self._id_trabalho = (len(ids), trabalho)
+        try:
+            img = self.grabFramebuffer()
+        finally:
+            self._id_trabalho = None
+            self.update()  # o alvo ficou com o passe de ID: redesenha a cena
+        if img.isNull():
+            return None
+        x0, y0 = max(px - 2, 0), max(py - 2, 0)
+        j = img.copy(x0, y0, min(px + 3, img.width()) - x0, min(py + 3, img.height()) - y0)
+        j = j.convertToFormat(QImage.Format.Format_RGB888)
+        a = np.frombuffer(j.constBits(), np.uint8, count=j.height() * j.bytesPerLine()).reshape(j.height(), -1)
+        a = a[:, :j.width() * 3].reshape(j.height(), j.width(), 3).astype(np.int64)
+        v = (a[..., 0] << 16) | (a[..., 1] << 8) | a[..., 2]
+        yy, xx = np.mgrid[0:j.height(), 0:j.width()]
+        dist = np.where((v >= 1) & (v <= len(ids)), (yy - (py - y0)) ** 2 + (xx - (px - x0)) ** 2, np.iinfo(np.int64).max)
+        k = int(np.argmin(dist))  # centro = distância 0 vence; senão o pixel de peça mais perto
+        if dist.flat[k] == np.iinfo(np.int64).max:
+            return None
+        return int(ids[v.flat[k] - 1]), cx.guids[cand][v.flat[k] - 1].decode("ascii")
 
     def pick(self, x: float, y: float):
         """Id do objeto sob o ponto (x, y) em pixels lógicos do widget, ou None.
@@ -294,12 +348,12 @@ class CuboViewport(QRhiWidget, Viewport):
             avisar = True
         else:
             avisar = False
-        for n in ("_vbuf", "_ibuf", "_ubuf", "_srb", "_pipeline", "_ubuf_m", "_srb_m", "_pipeline_m", "_ubuf_d", "_srb_d", "_pip_fill", "_pip_mask", "_pip_ring"):
+        for n in ("_vbuf", "_ibuf", "_ubuf", "_srb", "_pipeline", "_ubuf_m", "_srb_m", "_pipeline_m", "_ubuf_d", "_srb_d", "_pip_fill", "_pip_mask", "_pip_ring", "_pip_id", "_ubuf_id", "_srb_id"):
             o = getattr(self, n, None)
             if o is not None:
                 o.deleteLater()
             setattr(self, n, None)
-        self._rhi_antigo, self._pronto, self._malha_nova = None, False, True
+        self._rhi_antigo, self._pronto, self._malha_nova, self._cap_id = None, False, True, 0
         if avisar:
             self.contexto_perdido.emit()
 
@@ -373,6 +427,17 @@ class CuboViewport(QRhiWidget, Viewport):
                 pipe.setTargetBlends([sem_cor])
             pipe.create()
             setattr(self, nome, pipe)
+        pipe = rhi.newGraphicsPipeline()  # passe de ID: cor chapada, sem mistura, com profundidade (mesmo layout de _srb_d)
+        pipe.setShaderStages([QRhiShaderStage(QRhiShaderStage.Vertex, self._carregar("destaque.vert.qsb")),
+                              QRhiShaderStage(QRhiShaderStage.Fragment, self._carregar("destaque.frag.qsb"))])
+        pipe.setVertexInputLayout(camada)
+        pipe.setShaderResourceBindings(self._srb_d)
+        pipe.setRenderPassDescriptor(self.renderTarget().renderPassDescriptor())
+        pipe.setSampleCount(self.sampleCount())
+        pipe.setDepthTest(True)
+        pipe.setDepthWrite(True)
+        pipe.create()
+        self._pip_id = pipe
 
     def _desenhar_destaque(self, cb, tam) -> None:
         """Só com destaque: preenchimento nas partes visíveis, máscara da silhueta e contorno por cima de tudo."""
@@ -478,6 +543,8 @@ class CuboViewport(QRhiWidget, Viewport):
             for k, d in enumerate(((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, 1), (1, -1), (-1, -1)), 1):
                 blocos[k, 20:24], blocos[k, 24:26] = (*COR_CONTORNO, 1.0), esp * d
             rub.updateDynamicBuffer(self._ubuf_d, 0, blocos.nbytes, blocos.tobytes())
+        if self._id_trabalho is not None:
+            return self._passe_id(cb, rub, rhi, tam, np.array(mvp.data(), dtype=np.float32))
         cb.beginPass(self.renderTarget(), QColor(30, 30, 40), QRhiDepthStencilClearValue(1.0, 0), rub)
         cb.setGraphicsPipeline(self._pipeline_m)
         cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
@@ -488,4 +555,33 @@ class CuboViewport(QRhiWidget, Viewport):
                 cb.drawIndexed(e["n_idx"])
         if self._destaque:
             self._desenhar_destaque(cb, tam)
+        cb.endPass()
+
+    def _passe_id(self, cb, rub, rhi, tam, mvp) -> None:
+        """Só no pick: desenha cada candidato chapado com a cor (k+1) em 24 bits; fundo preto = 0."""
+        n, trabalho = self._id_trabalho
+        if self._cap_id < n:
+            for o in (self._ubuf_id, self._srb_id):
+                if o is not None:
+                    o.deleteLater()
+            self._cap_id = max(n, 2 * self._cap_id)
+            self._ubuf_id = rhi.newBuffer(QRhiBuffer.Dynamic, QRhiBuffer.UniformBuffer, self._cap_id * self._passo_d)
+            self._ubuf_id.create()
+            self._srb_id = rhi.newShaderResourceBindings()
+            self._srb_id.setBindings([QRhiShaderResourceBinding.uniformBufferWithDynamicOffset(
+                0, QRhiShaderResourceBinding.VertexStage, self._ubuf_id, 112)])
+            self._srb_id.create()
+        k = np.arange(1, n + 1)
+        blocos = np.zeros((n, self._passo_d // 4), dtype=np.float32)
+        blocos[:, :16], blocos[:, 23] = mvp, 1.0  # cor.a = 1: destaque.vert pinta chapado
+        blocos[:, 20], blocos[:, 21], blocos[:, 22] = (k >> 16) / 255.0, ((k >> 8) & 255) / 255.0, (k & 255) / 255.0
+        rub.updateDynamicBuffer(self._ubuf_id, 0, blocos.nbytes, blocos.tobytes())
+        cb.beginPass(self.renderTarget(), QColor(0, 0, 0), QRhiDepthStencilClearValue(1.0, 0), rub)
+        cb.setGraphicsPipeline(self._pip_id)
+        cb.setViewport(QRhiViewport(0, 0, tam.width(), tam.height()))
+        for e, prim, nidx, ks in trabalho:
+            cb.setVertexInput(0, [(e["vbuf"], 0)], e["ibuf"], 0, QRhiCommandBuffer.IndexUInt32)
+            for p, c, kk in zip(prim.tolist(), nidx.tolist(), ks.tolist()):
+                cb.setShaderResources(self._srb_id, 1, (0, kk * self._passo_d))
+                cb.drawIndexed(c, 1, p, 0, 0)
         cb.endPass()
