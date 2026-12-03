@@ -9,5 +9,11 @@ const unsigned char QSB_VERT[] = {
 const unsigned char QSB_FRAG[] = {
 #include "malha_frag.inc"
 };
-const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG;
+const unsigned char QSB_DVERT[] = {
+#include "destaque_vert.inc"
+};
+const unsigned char QSB_DFRAG[] = {
+#include "destaque_frag.inc"
+};
+const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG, QSB_DVERT_N = sizeof QSB_DVERT, QSB_DFRAG_N = sizeof QSB_DFRAG;
 }  // namespace obim

@@ -10,7 +10,8 @@ Contrato minimo (decisao N10a "A restrita", reports/F1-S02/N10a_decisao.md):
 - `PainelViewport3D.selecionar_em` e `guid_selecionado()` nao mudam; `guids_selecionados` (N9a) so se existir.
   Ctrl+clique, duplo clique e destaque continuam cobertos pelos oraculos do N9a e do N9b, nao aqui.
 - Vidro (alfa < 255) e opaco para o pick (PO, 02/12). Peca em varios lotes (mesmo id_step/guid) e uma so; o vao
-  entre os pedacos nao e dela. id_step com 32 bits. `deslocamento` nao muda nada. Raio por ~41 700 caixas: < 50 ms.
+  entre os pedacos nao e dela. id_step com 32 bits. `deslocamento` nao muda nada.
+  Raio por ~41 700 caixas: < 50 ms em placa (< 100 ms em software, decisao do PO 03/12).
 Verdade = imagem desenhada (cor propria por peca; malha.frag desenha opaco, vidro inclusive): pixel interior (erodido
 1 px) seleciona a peca; fundo a 3 px ou mais de toda peca seleciona None; de 1 a 2 px sem regra (exceto ripa fina).
 Guardas: pixel exige tela (`pular_sem_tela`; local: kwin_wayland --virtual). obimcore: pula sem o modulo (falha com
@@ -44,7 +45,7 @@ from n10_apoio import (ALT, AZUL, CAM_RIPA, CENAS, FORA, GEO, LARG, TOL, G, alvo
                        dilatar, dividida, erodir, fileira, ripa_fina, sala, tabela)
 from obrigatorio import pular, pular_sem_tela
 from PySide6.QtCore import QCoreApplication, QElapsedTimer, QEvent
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtGui import QGuiApplication, QImage, QRhiDriverInfo
 from PySide6.QtWidgets import QApplication
 
 from openbim_app.camera_3d import EstadoCamera
@@ -256,7 +257,12 @@ def test_pior_caso_tempo(tela):
         tempos.append((time.perf_counter() - t0) * 1000)
         assert r is not None and r[1] == G("FIM"), f"clique ({dx},{dy}) pegou {r}, nao a parede visivel"
     med = statistics.median(tempos)
-    assert med < 50.0, f"clique lento: mediana {med:.1f} ms (exige < 50)"
+    # PO (03/12): 50 ms vale em placa de video; sem placa (rasterizacao por CPU do CI) o teto e 100 ms.
+    di = tela.w.rhi().driverInfo()
+    nome = bytes(di.deviceName).decode(errors="replace").lower()
+    soft = di.deviceType == QRhiDriverInfo.DeviceType.CpuDevice or "llvmpipe" in nome
+    lim = 100.0 if soft else 50.0
+    assert med < lim, f"clique lento: mediana {med:.1f} ms (exige < {lim:.0f}; {'software' if soft else 'placa'})"
 
 
 # ---------- obimcore (motor nativo): mesma regra, mesmo resultado ----------

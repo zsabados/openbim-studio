@@ -112,7 +112,7 @@ def test_cmake_aponta_para_os_shaders_novos():
     pasta = Path(m.group(1).replace("${CMAKE_CURRENT_SOURCE_DIR}", str(RAIZ / "native" / "obimcore"))).resolve()
     assert pasta == (QRHI_NOVO / "shaders").resolve(), f"OBIM_SHADERS aponta para {pasta}"
     nomes = re.search(r"foreach\(sh ([^)]+)\)", texto).group(1).split()
-    assert nomes == ["malha_vert", "malha_frag"]
+    assert nomes == ["malha_vert", "malha_frag", "destaque_vert", "destaque_frag"]  # N9c: destaque nativo entra na lista
     for sh in nomes:
         assert (pasta / (sh.replace("_", ".") + ".qsb")).stat().st_size > 0
 
