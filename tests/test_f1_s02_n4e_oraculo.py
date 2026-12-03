@@ -132,7 +132,7 @@ class _AlvoFalso:
     def enquadrar_tudo(self): self.tudo += 1  # noqa: E704
     def enquadrar_selecao(self): self.selecao += 1  # noqa: E704
     def aplicar_camera(self, cam, *a, **k): self.cam = cam; self.aplicadas.append(cam)  # noqa: E704,E702
-    def selecionar_em(self, x, y): self.sel.append((x, y)); return self.acerta  # noqa: E704,E702
+    def selecionar_em(self, x, y, *, somar=False): self.sel.append((x, y)); return self.acerta  # noqa: E704,E702
 
 
 @pytest.fixture
