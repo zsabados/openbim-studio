@@ -2,11 +2,12 @@
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
 import shiboken6
-from PySide6.QtCore import QEvent, QTimer, QUrl
+from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
 from openbim_app import registro
+from openbim_app.arvore_painel import PainelModelo
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
@@ -36,9 +37,13 @@ class MainWindow(QMainWindow):
         self.last_error = None
         self._error_box = None
         self._resumo = ""
+        self._caminho_ifc = None
 
         self.viewport_3d = PainelViewport3D(self)
         self.setCentralWidget(self.viewport_3d)
+        self.painel_modelo = PainelModelo(self)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.painel_modelo)
+        self.viewport_3d.carga_terminou.connect(self._carga_terminou)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
         v = self.viewport_3d
@@ -254,8 +259,13 @@ class MainWindow(QMainWindow):
                 box.open()
                 self._error_box = box
         else:
+            self._caminho_ifc = str(path)
             self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
         return error
+
+    def _carga_terminou(self, resumo):
+        if getattr(resumo, "estado", None) == "concluido" and self._caminho_ifc:
+            self.painel_modelo.carregar_arquivo(self._caminho_ifc)
 
     def ifc_error_text(self, path):
         """Lê o arquivo (resumo vai ao painel) e devolve a mensagem de erro, ou None se ok."""
@@ -290,6 +300,7 @@ class MainWindow(QMainWindow):
         if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
             self._janela_cfg.close()
         self._timer_fps.stop()
+        self.painel_modelo.limpar()
         self.viewport_3d.fechar()
         super().closeEvent(event)
 
