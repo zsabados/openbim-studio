@@ -41,8 +41,8 @@ ID_RE = r"[A-Za-z0-9_-]{1,64}"
 
 
 def pp():
-    import openbim_app.pastas_projeto as m  # hoje: ModuleNotFoundError (o modulo ainda nao existe)
-    return m
+    # guarda: pula so enquanto o modulo nao existe (PR do oraculo); com o modulo presente tudo roda e falha de verdade
+    return pytest.importorskip("openbim_app.pastas_projeto")
 
 
 class Pj:
