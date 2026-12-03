@@ -81,12 +81,11 @@ class PainelViewport3D(QWidget):
         self._cena = None
         self._cubo = None
         self._superficies = []  # recebem o mouse/teclado; o painel filtra os eventos delas
-        janela = None
+        janela = conteiner = motivo = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         # Cena cria QOffscreenSurface no construtor: em offscreen/minimal nem olhar o obimcore.
         if _nome_plataforma() not in ("offscreen", "minimal"):
-            conteiner = None
             try:
                 mod = _carregar_obimcore()
                 antes = {shiboken6.getCppPointer(w)[0] for w in QGuiApplication.allWindows()}
@@ -101,13 +100,15 @@ class PainelViewport3D(QWidget):
                 self._cena = cena
                 self._superficies = [conteiner] + ([janela] if janela is not None else [])
             except Exception as exc:  # sem módulo ou sem placa: reserva silenciosa, sem diálogo
-                self._cena = None
+                self._cena, motivo = None, exc
                 if conteiner is not None:
                     layout.removeWidget(conteiner)
                     conteiner.hide()
                     conteiner.deleteLater()
                     registro.log.warning("obimcore indisponível, usando a reserva: %s", exc)
         if self._cena is None:
+            if conteiner is None and _nome_plataforma() not in ("offscreen", "minimal"):
+                registro.log.warning("obimcore indisponível, usando a reserva: %s", motivo)
             self._cubo = CuboViewport(self, girar=False)
             layout.addWidget(self._cubo)
             self._cubo.setFocusPolicy(Qt.ClickFocus)
