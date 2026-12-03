@@ -183,7 +183,7 @@ jobs:
         run: |
           export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
           OBIM_CI=1 pytest -q -rsP tests/test_s04_viewport_b.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_s04_profundidade.py tests/test_s04_fluxo_a.py tests/test_s04_fluxo_a_camera_selecao.py
-          OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n10_oraculo.py -k obimcore  # caso 12: nativo igual à imagem (tela virtual em subprocesso)
+          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n10_oraculo.py -k obimcore  # caso 12: nativo igual à imagem (tela virtual em subprocesso)
       - name: Viewport C++, parte 7 (S04-T06/T07; bloqueia o merge)
         if: matrix.parte == 7
         shell: bash -elo pipefail {0}
