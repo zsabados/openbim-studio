@@ -451,6 +451,17 @@ class PainelViewport3D(QWidget):
     def limpar_selecao(self) -> None:
         self._definir_sel(())
 
+    def definir_selecao(self, guids) -> None:
+        """Define a selecao vinda da arvore, ignorando GUIDs sem desenho no 3D."""
+        if not guids:
+            self._definir_sel(())
+            return
+        validos = tuple(dict.fromkeys(g for g in guids if g in self._caixas))
+        if not validos:
+            self.aviso_estado.emit(self.tr("Sem desenho no 3D"), 4000)
+            return
+        self._definir_sel(validos)
+
     def guids_selecionados(self) -> tuple:
         return self._guids_sel
 
