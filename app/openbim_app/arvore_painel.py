@@ -11,11 +11,13 @@ from PySide6.QtCore import QAbstractItemModel, QItemSelection, QItemSelectionMod
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QPushButton, QStackedWidget, QStyle, QToolButton, QTreeView, QVBoxLayout, QWidget,
+    QMenu, QPushButton, QSplitter, QStackedWidget, QStyle, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
 
 from openbim_app import registro
 from openbim_app.arvore_modelo import No, construir_arvore, filtrar_classes, guids_do_no
+from openbim_app.pastas_painel import PainelPastas
+from openbim_app.pastas_sessao import SessaoPastas
 
 CLASSE_CONEXAO = "IfcDistributionPort"
 NOMES_CLASSES_PT: dict[str, str] = {
@@ -47,6 +49,19 @@ def _contar_classes(raiz: No) -> dict[str, int]:
 
     anda(raiz)
     return cont
+
+
+def _mapa_nomes(raiz: No) -> dict[str, str]:
+    nomes: dict[str, str] = {}
+
+    def anda(n: No) -> None:
+        if n.tipo == "elemento" and n.guid:
+            nomes[n.guid] = n.nome
+        for f in n.filhos:
+            anda(f)
+
+    anda(raiz)
+    return nomes
 
 
 def _filtrar_busca(no: No, termo_norm: str) -> No | None:
@@ -229,7 +244,16 @@ class PainelModelo(QDockWidget):
         self.arvore_view.activated.connect(self._ao_ativar)
         self._pilha.addWidget(self.lbl_vazio)
         self._pilha.addWidget(self.arvore_view)
-        layout.addWidget(self._pilha, 1)
+        self.sessao_pastas = SessaoPastas()
+        self.painel_pastas = PainelPastas(self.sessao_pastas, conteudo)
+        self.painel_pastas.selecao_pedida.connect(self.selecao_pedida)
+        self.painel_pastas.hide()
+        self._divisor = QSplitter(Qt.Orientation.Vertical, conteudo)
+        self._divisor.addWidget(self._pilha)
+        self._divisor.addWidget(self.painel_pastas)
+        self._divisor.setStretchFactor(0, 3)
+        self._divisor.setStretchFactor(1, 1)
+        layout.addWidget(self._divisor, 1)
         self.setWidget(conteudo)
 
         self._atalho_busca = QShortcut(QKeySequence.StandardKey.Find, self)
@@ -266,6 +290,9 @@ class PainelModelo(QDockWidget):
             self._sincronizando = False
         self.lbl_vazio.setText(self.tr("Nenhum projeto aberto."))
         self._pilha.setCurrentWidget(self.lbl_vazio)
+        self.sessao_pastas.reiniciar()
+        self.painel_pastas.definir_nomes(None)
+        self.painel_pastas.hide()
 
     def _ao_mudar_selecao(self, _selecionados=None, _desmarcados=None) -> None:
         if self._sincronizando or self._raiz_original is None:
@@ -333,6 +360,9 @@ class PainelModelo(QDockWidget):
         self._classes_ativas = set(self._contagem_classes) - {CLASSE_CONEXAO}
         self._reconstruir_menu_filtro()
         self._atualizar_visao()
+        self.sessao_pastas.reiniciar()
+        self.painel_pastas.definir_nomes(_mapa_nomes(raiz))
+        self.painel_pastas.show()
 
     def _reconstruir_menu_filtro(self) -> None:
         self.menu_filtro.clear()
