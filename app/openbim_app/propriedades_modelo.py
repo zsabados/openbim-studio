@@ -52,6 +52,8 @@ class Ficha:
     classe: str
     classe_pt: str
     grupos: tuple[Grupo, ...]
+    tipo_nome: str = ""
+    tipo_contagem: int = 0
 
 
 def _formatar_valor(valor) -> str:
@@ -206,7 +208,11 @@ def ficha_propriedades(modelo, guid: str) -> Ficha | None:
     tipo = ifc_elem.get_type(elem)
     if tipo == elem:
         tipo = None
+    tipo_nome = ""
+    tipo_contagem = 0
     if tipo is not None:
+        tipo_nome = getattr(tipo, "Name", None) or ""
+        tipo_contagem = len(ifc_elem.get_types(tipo))
         grupos.append(Grupo("Tipo", (
             Linha("Nome", _formatar_valor(getattr(tipo, "Name", None)), "", "tipo"),
             Linha("Classe IFC", tipo.is_a(), "", "tipo"),
@@ -227,6 +233,8 @@ def ficha_propriedades(modelo, guid: str) -> Ficha | None:
         classe=classe,
         classe_pt=nome_classe_pt(classe),
         grupos=tuple(grupos),
+        tipo_nome=tipo_nome,
+        tipo_contagem=tipo_contagem,
     )
 
 
@@ -262,10 +270,17 @@ def combinar_fichas(fichas: list[Ficha] | tuple[Ficha, ...]) -> Ficha:
         if linhas_comb:
             grupos_comb.append(Grupo(g0.nome, tuple(linhas_comb), g0.categoria))
 
+    tipos_nome = {f.tipo_nome for f in fichas}
+    tipos_contagem = {f.tipo_contagem for f in fichas}
+    tipo_nome = primeira.tipo_nome if len(tipos_nome) == 1 else ""
+    tipo_contagem = primeira.tipo_contagem if tipo_nome and len(tipos_contagem) == 1 else 0
+
     return Ficha(
         guid="",
         nome=f"{len(fichas)} selecionados",
         classe=primeira.classe if len(classes) == 1 else "",
         classe_pt=primeira.classe_pt if len(classes_pt) == 1 else "Vários tipos",
         grupos=tuple(grupos_comb),
+        tipo_nome=tipo_nome,
+        tipo_contagem=tipo_contagem,
     )
