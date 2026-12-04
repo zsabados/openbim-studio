@@ -265,7 +265,7 @@ def test_pick_de_tela_cadeira_com_camera_dentro_da_parede():
 def painel(qapp):
     from openbim_app.viewport.painel_3d import PainelViewport3D
     p = PainelViewport3D()
-    p.resize(800, 600)
+    p.resize(1200, 800)
     p.show()
     QTest.qWait(10)
     yield p

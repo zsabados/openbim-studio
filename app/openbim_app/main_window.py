@@ -16,6 +16,8 @@ from openbim_app.caminhos import ErroCaminho
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
 from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_preferencias, salvar_preferencias
+from openbim_app.propriedades_ligacao import ControladorPropriedades
+from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.viewport.painel_3d import PainelViewport3D
 
 
@@ -43,6 +45,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.viewport_3d)
         self.painel_modelo = PainelModelo(self)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.painel_modelo)
+        self.painel_propriedades = PainelPropriedades(self)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_propriedades)
+        self._ctrl_propriedades = ControladorPropriedades(self.painel_propriedades, self)
         self.viewport_3d.carga_terminou.connect(self._carga_terminou)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
@@ -52,6 +57,8 @@ class MainWindow(QMainWindow):
         v.voo_mudou.connect(self._voo_mudou)
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
+        v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
+        self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
         self.painel_modelo.selecao_pedida.connect(v.definir_selecao)
         self.painel_modelo.foco_pedido.connect(self._enquadrar_selecao)
         self._timer_fps = QTimer(self)
