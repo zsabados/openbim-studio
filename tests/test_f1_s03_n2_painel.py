@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Testes do painel lateral 'Modelo' (F1-S03-N2a)."""
+"""Testes do painel lateral 'Modelo' (F1-S03-N2)."""
 from __future__ import annotations
 
 import time
@@ -64,9 +64,8 @@ def test_estrutura_ordem_contagem_icones_e_expansao(qapp):
     m, v = p.modelo_arvore(), p.arvore_view
     assert v.rootIsDecorated() and v.contextMenuPolicy() == Qt.ContextMenuPolicy.NoContextMenu
     assert _textos_visiveis(m) == [
-        ("Casa Teste (6)", [("Terreno (6)", [("Bloco 1 (6)", [("Térreo (6)", [
+        ("Casa Teste (4)", [("Terreno (4)", [("Bloco 1 (4)", [("Térreo (4)", [
             ("Anotações (1)", [("Anotação Cota", [])]),
-            ("IfcDistributionPort (2)", [("Conexão 1", []), ("Conexão 2", [])]),
             ("Paredes (2)", [("Parede A", []), ("Parede B", [])]),
             ("Janelas (1)", [("Janela Correr", [])]),
         ])])])]),
@@ -79,6 +78,49 @@ def test_estrutura_ordem_contagem_icones_e_expansao(qapp):
     assert v.indexWidget(idx_proj) is None and v.indexWidget(idx_cat) is None
     assert v.isExpanded(idx_pav) and not v.isExpanded(idx_cat)
     assert nome_classe_pt("IfcWall") == "Paredes" and nome_classe_pt("IfcClasseInventada") == "IfcClasseInventada"
+
+
+def test_padrao_esconde_conexoes_e_botao_mostrar(qapp):
+    p = PainelModelo()
+    p.show()
+    p.definir_arvore(_arvore_exemplo())
+    qapp.processEvents()
+    assert p.aviso_conexoes.isVisible() and "2 conexões escondidas" in p.lbl_conexoes.text()
+    p.btn_mostrar_conexoes.click()
+    qapp.processEvents()
+    assert not p.aviso_conexoes.isVisible()
+    assert p.modelo_arvore().data(p.modelo_arvore().index(0, 0), Qt.ItemDataRole.DisplayRole) == "Casa Teste (6)"
+
+
+def test_filtro_classes_todas_nenhuma(qapp):
+    p = PainelModelo()
+    p.definir_arvore(_arvore_exemplo())
+    m = p.modelo_arvore()
+    acoes = {a.text().split(" (")[0]: a for a in p.menu_filtro.actions() if a.isCheckable()}
+    assert "Paredes" in acoes and "IfcDistributionPort" in acoes and not acoes["IfcDistributionPort"].isChecked()
+    acoes["Paredes"].setChecked(False)
+    assert m.data(m.index(0, 0), Qt.ItemDataRole.DisplayRole) == "Casa Teste (2)"
+    next(a for a in p.menu_filtro.actions() if a.text() == "Nenhuma").trigger()
+    assert m.data(m.index(0, 0), Qt.ItemDataRole.DisplayRole) == "Casa Teste (0)"
+    next(a for a in p.menu_filtro.actions() if a.text() == "Todas").trigger()
+    assert m.data(m.index(0, 0), Qt.ItemDataRole.DisplayRole) == "Casa Teste (6)"
+
+
+def test_busca_sem_acento_esc_e_vazio(qapp):
+    p = PainelModelo()
+    p.definir_arvore(_arvore_exemplo())
+    m = p.modelo_arvore()
+    p.campo_busca.setText("anotacao")
+    idx_proj = m.index(0, 0)
+    idx_el = m.index(0, 0, m.index(0, 0, m.index(0, 0, m.index(0, 0, m.index(0, 0, idx_proj)))))
+    assert m.data(idx_proj, Qt.ItemDataRole.DisplayRole) == "Casa Teste (1)"
+    assert m.data(idx_el, Qt.ItemDataRole.DisplayRole) == "Anotação Cota (Térreo > Anotações)"
+    p._acoes_classe["IfcAnnotation"].setChecked(False)
+    assert p._pilha.currentWidget() is p.lbl_vazio and p.lbl_vazio.text() == "Nada com essa busca."
+    p._acoes_classe["IfcAnnotation"].setChecked(True)
+    p._atalho_esc.activated.emit()
+    assert p.campo_busca.text() == ""
+    assert m.data(m.index(0, 0), Qt.ItemDataRole.DisplayRole) == "Casa Teste (4)"
 
 
 def test_mil_elementos_sinteticos_rapido(qapp):
@@ -126,3 +168,9 @@ def test_main_window_abre_ifc_e_preenche_painel(qapp, tmp_path):
     finally:
         w.close()
     assert w.painel_modelo.esta_vazio()
+
+
+def test_campo_busca_nao_rouba_o_foco_ao_abrir():
+    from PySide6.QtCore import Qt
+    p = PainelModelo()
+    assert p.campo_busca.focusPolicy() == Qt.FocusPolicy.ClickFocus

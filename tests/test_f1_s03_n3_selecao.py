@@ -177,3 +177,25 @@ def test_main_window_ligacao_bidirecional_e_vazio(qapp):
         assert emissoes == []
     finally:
         w.close()
+
+
+def test_selecao_permanece_apos_filtro_e_busca(qapp):
+    p = PainelModelo()
+    d = _Duble3D({"g1", "g2"})
+    p.selecao_pedida.connect(d.definir_selecao)
+    d.selecao_mudou.connect(p.marcar_guids)
+    p.definir_arvore(_arvore())
+
+    d.definir_selecao(("g1",))
+    p.campo_busca.setText("parede")  # busca nao esconde o selecionado
+    assert d.selecionados == ("g1",)
+    sel = p.arvore_view.selectionModel().selectedRows()
+    assert [i.data() for i in sel] == ["Parede 1 (Térreo > Paredes)"]
+
+    p.campo_busca.setText("")
+    p._definir_todas(False)  # filtro esconde tudo: 3D nao muda
+    assert d.selecionados == ("g1",)
+    p._definir_todas(True)
+    sel = p.arvore_view.selectionModel().selectedRows()
+    assert [i.data() for i in sel] == ["Parede 1"]
+    assert d.selecionados == ("g1",)
