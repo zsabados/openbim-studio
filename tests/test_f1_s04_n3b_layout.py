@@ -96,7 +96,7 @@ def test_paineis_na_area_direita_um_sobre_o_outro_com_264px(qapp):
     assert w.dockWidgetArea(w.painel_propriedades) == D.RightDockWidgetArea
     assert w.dockWidgetArea(w.painel_modelo) == D.RightDockWidgetArea
     assert w.painel_propriedades.geometry().bottom() <= w.painel_modelo.geometry().top() + 1
-    assert abs(w.painel_propriedades.width() - 264) <= 4 and abs(w.painel_modelo.width() - 264) <= 4
+    assert abs(w.painel_propriedades.width() - 264) <= 16 and abs(w.painel_modelo.width() - 264) <= 16  # Windows soma moldura
     assert w.painel_propriedades.minimumWidth() >= 240 and w.painel_modelo.minimumWidth() >= 240
     assert w.dockWidgetArea(w.painel_modelo) != D.LeftDockWidgetArea
     w.close()
