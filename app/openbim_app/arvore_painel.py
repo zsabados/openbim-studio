@@ -2,12 +2,15 @@
 """Painel lateral esquerdo 'Modelo' (QDockWidget) com arvore virtual sobre `No`."""
 from __future__ import annotations
 
+import json
 import threading
 import unicodedata
 from dataclasses import replace
 
 import ifcopenshell
-from PySide6.QtCore import QAbstractItemModel, QItemSelection, QItemSelectionModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractItemModel, QByteArray, QItemSelection, QItemSelectionModel, QMimeData, QModelIndex, Qt, Signal,
+)
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QHBoxLayout, QLabel, QLineEdit,
@@ -16,7 +19,7 @@ from PySide6.QtWidgets import (
 
 from openbim_app import registro
 from openbim_app.arvore_modelo import No, construir_arvore, filtrar_classes, guids_do_no
-from openbim_app.pastas_painel import PainelPastas
+from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
 
 CLASSE_CONEXAO = "IfcDistributionPort"
@@ -174,6 +177,33 @@ class ModeloArvore(QAbstractItemModel):
             return f"{nome_classe_pt(no.classe)}: {no.nome}" + (f" — {cam}" if cam else "")
         return no if role == Qt.ItemDataRole.UserRole else None
 
+    def flags(self, index: QModelIndex) -> Qt.ItemFlag:
+        base = super().flags(index)
+        if not index.isValid():
+            return base
+        no: No = index.internalPointer()
+        if no.tipo in ("elemento", "categoria", "pavimento", "sem_pavimento"):
+            return base | Qt.ItemFlag.ItemIsDragEnabled
+        return base
+
+    def mimeTypes(self) -> list[str]:
+        return [MIME_GUIDS]
+
+    def supportedDragActions(self) -> Qt.DropAction:
+        return Qt.DropAction.CopyAction
+
+    def mimeData(self, indexes: list[QModelIndex]) -> QMimeData:
+        vistos: dict[str, None] = {}
+        for idx in indexes:
+            if idx.isValid() and idx.column() == 0:
+                no: No | None = idx.internalPointer()
+                if no is not None:
+                    for g in guids_do_no(no):
+                        vistos.setdefault(g, None)
+        mime = QMimeData()
+        mime.setData(MIME_GUIDS, QByteArray(json.dumps(list(vistos)).encode("utf-8")))
+        return mime
+
 
 class PainelModelo(QDockWidget):
     """Painel lateral esquerdo 'Modelo' com filtro por classe, busca e arvore virtual."""
@@ -237,7 +267,9 @@ class PainelModelo(QDockWidget):
         self.arvore_view.setUniformRowHeights(True)
         self.arvore_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.arvore_view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.arvore_view.setDragEnabled(False)
+        self.arvore_view.setDragEnabled(True)
+        self.arvore_view.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.arvore_view.setDefaultDropAction(Qt.DropAction.CopyAction)
         self.arvore_view.setAcceptDrops(False)
         self.arvore_view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.arvore_view.selectionModel().selectionChanged.connect(self._ao_mudar_selecao)

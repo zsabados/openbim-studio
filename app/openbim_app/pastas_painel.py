@@ -2,7 +2,9 @@
 """Painel das pastas livres do usuário no navegador lateral."""
 from __future__ import annotations
 
-from PySide6.QtCore import QModelIndex, Qt, Signal
+import json
+
+from PySide6.QtCore import QByteArray, QMimeData, QModelIndex, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QInputDialog, QMenu, QMessageBox, QPushButton, QTreeView, QVBoxLayout, QWidget,
@@ -13,6 +15,103 @@ from openbim_app.pastas_sessao import SessaoPastas
 
 _PAPEL_ID = Qt.ItemDataRole.UserRole
 _PAPEL_TIPO = Qt.ItemDataRole.UserRole + 1
+MIME_GUIDS = "application/x-openbim-guids"
+MIME_PASTA = "application/x-openbim-pasta"
+
+
+class _ModeloPastas(QStandardItemModel):
+    """Modelo das pastas com MIME próprio apenas para reordenar pastas."""
+
+    def mimeTypes(self) -> list[str]:
+        return [MIME_PASTA]
+
+    def supportedDragActions(self) -> Qt.DropAction:
+        return Qt.DropAction.MoveAction
+
+    def supportedDropActions(self) -> Qt.DropAction:
+        return Qt.DropAction.CopyAction | Qt.DropAction.MoveAction
+
+    def mimeData(self, indexes: list[QModelIndex]) -> QMimeData:
+        mime = QMimeData()
+        for idx in indexes:
+            if idx.isValid() and idx.column() == 0 and idx.data(_PAPEL_TIPO) == "pasta":
+                pid = idx.data(_PAPEL_ID)
+                if pid:
+                    mime.setData(MIME_PASTA, QByteArray(str(pid).encode("utf-8")))
+                    break
+        return mime
+
+
+class _ArvorePastas(QTreeView):
+    """Árvore das pastas que aceita soltar elementos/pastas e Delete para tirar itens."""
+
+    def __init__(self, painel: PainelPastas, parent=None) -> None:
+        super().__init__(parent)
+        self._painel = painel
+
+    def _pasta_alvo(self, idx: QModelIndex) -> str | None:
+        if not idx.isValid():
+            return None
+        tipo = idx.data(_PAPEL_TIPO)
+        if tipo == "pasta":
+            return idx.data(_PAPEL_ID)
+        if tipo == "item":
+            return idx.parent().data(_PAPEL_ID)
+        return None
+
+    def dragEnterEvent(self, event) -> None:
+        md = event.mimeData()
+        if md.hasFormat(MIME_GUIDS) or md.hasFormat(MIME_PASTA):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        md = event.mimeData()
+        idx = self.indexAt(event.position().toPoint())
+        if not idx.isValid():
+            event.ignore()
+            return
+        if md.hasFormat(MIME_GUIDS):
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+        elif md.hasFormat(MIME_PASTA) and self._pasta_alvo(idx) is not None:
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:
+        md = event.mimeData()
+        idx = self.indexAt(event.position().toPoint())
+        alvo_id = self._pasta_alvo(idx)
+        if alvo_id is None:
+            event.ignore()
+            return
+        if md.hasFormat(MIME_GUIDS):
+            try:
+                guids = json.loads(bytes(md.data(MIME_GUIDS)).decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                event.ignore()
+                return
+            self._painel.soltar_guids(alvo_id, guids)
+            event.setDropAction(Qt.DropAction.CopyAction)
+            event.accept()
+            return
+        if md.hasFormat(MIME_PASTA):
+            arrastada_id = bytes(md.data(MIME_PASTA)).decode("utf-8")
+            self._painel.soltar_pasta(arrastada_id, alvo_id)
+            event.setDropAction(Qt.DropAction.MoveAction)
+            event.accept()
+            return
+        event.ignore()
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Delete:
+            self._painel.tirar_itens_selecionados()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class PainelPastas(QWidget):
@@ -35,12 +134,16 @@ class PainelPastas(QWidget):
         self.btn_nova_pasta.clicked.connect(self._ao_clicar_nova_pasta)
         layout.addWidget(self.btn_nova_pasta)
 
-        self.arvore = QTreeView(self)
-        self.modelo = QStandardItemModel(self.arvore)
+        self.arvore = _ArvorePastas(self, self)
+        self.modelo = _ModeloPastas(self.arvore)
         self.arvore.setModel(self.modelo)
         self.arvore.setHeaderHidden(True)
         self.arvore.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.arvore.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.arvore.setDragEnabled(True)
+        self.arvore.setAcceptDrops(True)
+        self.arvore.setDropIndicatorShown(True)
+        self.arvore.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.arvore.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.arvore.customContextMenuRequested.connect(self._abrir_menu_contexto)
         self.arvore.selectionModel().selectionChanged.connect(self._ao_mudar_selecao)
@@ -86,6 +189,7 @@ class PainelPastas(QWidget):
                         item.setForeground(QBrush(QColor(Qt.GlobalColor.gray)))
                     item.setData(guid, _PAPEL_ID)
                     item.setData("item", _PAPEL_TIPO)
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
                     item_pasta.appendRow(item)
                 self.modelo.appendRow(item_pasta)
         finally:
@@ -148,20 +252,66 @@ class PainelPastas(QWidget):
         if nome is not None:
             self._executar_seguro(self._sessao.criar, nome)
 
+    def soltar_guids(self, pasta_id: str, guids) -> None:
+        """Adiciona GlobalIds à pasta alvo via sessão."""
+        lista = [g for g in guids if isinstance(g, str)]
+        if pasta_id and lista:
+            self._executar_seguro(self._sessao.adicionar_itens, pasta_id, lista)
+
+    def soltar_pasta(self, pasta_arrastada_id: str, pasta_alvo_id: str) -> None:
+        """Move a pasta arrastada para a posição da pasta alvo."""
+        if not pasta_arrastada_id or not pasta_alvo_id or pasta_arrastada_id == pasta_alvo_id:
+            return
+        ids = [p.id for p in self._sessao.pastas()]
+        if pasta_arrastada_id not in ids or pasta_alvo_id not in ids:
+            return
+        pos_alvo = ids.index(pasta_alvo_id)
+        ids.remove(pasta_arrastada_id)
+        ids.insert(pos_alvo, pasta_arrastada_id)
+        self._executar_seguro(self._sessao.reordenar, ids)
+
+    def tirar_itens_selecionados(self) -> None:
+        """Remove das pastas os itens atualmente selecionados (ignora pastas selecionadas)."""
+        sm = self.arvore.selectionModel()
+        if sm is None:
+            return
+        por_pasta: dict[str, list[str]] = {}
+        for idx in sm.selectedRows():
+            if idx.data(_PAPEL_TIPO) == "item":
+                pid = idx.parent().data(_PAPEL_ID)
+                guid = idx.data(_PAPEL_ID)
+                if pid and guid:
+                    por_pasta.setdefault(pid, []).append(guid)
+        for pid, guids in por_pasta.items():
+            self._tirar_da_pasta(pid, guids)
+
+    def _tirar_da_pasta(self, pasta_id: str, guids) -> None:
+        if pasta_id and guids:
+            self._executar_seguro(self._sessao.remover_itens, pasta_id, list(guids))
+
     def _abrir_menu_contexto(self, pos) -> None:
         idx: QModelIndex = self.arvore.indexAt(pos)
-        if not idx.isValid() or idx.data(_PAPEL_TIPO) != "pasta":
+        if not idx.isValid():
             return
-        pasta_id = idx.data(_PAPEL_ID)
-        pasta = next((p for p in self._sessao.pastas() if p.id == pasta_id), None)
-        if pasta is None:
-            return
-        menu = QMenu(self)
-        ac_renomear = menu.addAction(self.tr("Renomear"))
-        ac_apagar = menu.addAction(self.tr("Apagar"))
-        ac_renomear.triggered.connect(lambda: self._renomear_pasta(pasta))
-        ac_apagar.triggered.connect(lambda: self._apagar_pasta(pasta))
-        menu.exec(self.arvore.viewport().mapToGlobal(pos))
+        tipo = idx.data(_PAPEL_TIPO)
+        if tipo == "pasta":
+            pasta_id = idx.data(_PAPEL_ID)
+            pasta = next((p for p in self._sessao.pastas() if p.id == pasta_id), None)
+            if pasta is None:
+                return
+            menu = QMenu(self)
+            ac_renomear = menu.addAction(self.tr("Renomear"))
+            ac_apagar = menu.addAction(self.tr("Apagar"))
+            ac_renomear.triggered.connect(lambda: self._renomear_pasta(pasta))
+            ac_apagar.triggered.connect(lambda: self._apagar_pasta(pasta))
+            menu.exec(self.arvore.viewport().mapToGlobal(pos))
+        elif tipo == "item":
+            pasta_id = idx.parent().data(_PAPEL_ID)
+            guid = idx.data(_PAPEL_ID)
+            menu = QMenu(self)
+            ac_tirar = menu.addAction(self.tr("Tirar da pasta"))
+            ac_tirar.triggered.connect(lambda: self._tirar_da_pasta(pasta_id, [guid]))
+            menu.exec(self.arvore.viewport().mapToGlobal(pos))
 
     def _renomear_pasta(self, pasta: Pasta) -> None:
         nome = self._pedir_nome(self.tr("Renomear pasta"), pasta.nome)
