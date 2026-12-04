@@ -198,9 +198,10 @@ class PainelModelo(QDockWidget):
     """Painel lateral esquerdo 'Modelo' com filtro por classe, busca e arvore virtual."""
 
     arvore_pronta = Signal()
+    modelo_ifc_pronto = Signal(object)
     selecao_pedida = Signal(tuple)
     foco_pedido = Signal()
-    _carga_concluida = Signal(int, object)
+    _carga_concluida = Signal(int, object, object)
 
     def __init__(self, parent=None):
         super().__init__(self.tr("Modelo"), parent)
@@ -314,6 +315,7 @@ class PainelModelo(QDockWidget):
         self.sessao_pastas.reiniciar()
         self.painel_pastas.definir_nomes(None)
         self.painel_pastas.hide()
+        self.modelo_ifc_pronto.emit(None)
 
     def _ao_mudar_selecao(self, _selecionados=None, _desmarcados=None) -> None:
         if self._sincronizando or self._raiz_original is None:
@@ -362,18 +364,21 @@ class PainelModelo(QDockWidget):
 
         def trabalho() -> None:
             try:
-                raiz = construir_arvore(ifcopenshell.open(str(caminho)))
+                modelo = ifcopenshell.open(str(caminho))
+                raiz = construir_arvore(modelo)
             except Exception as exc:
                 registro.log.warning("árvore do modelo indisponível: %s", exc)
+                modelo = None
                 raiz = None
-            self._carga_concluida.emit(gen, raiz)
+            self._carga_concluida.emit(gen, raiz, modelo)
 
         threading.Thread(target=trabalho, daemon=True).start()
 
-    def _ao_carregar_arvore(self, gen: int, raiz: No | None) -> None:
+    def _ao_carregar_arvore(self, gen: int, raiz: No | None, modelo=None) -> None:
         if gen == self._geracao and raiz is not None:
             self.definir_arvore(raiz)
             self.arvore_pronta.emit()
+            self.modelo_ifc_pronto.emit(modelo)
 
     def definir_arvore(self, raiz: No) -> None:
         self._raiz_original = raiz
