@@ -5,7 +5,7 @@ from __future__ import annotations
 import threading
 
 import ifcopenshell
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import QAbstractItemModel, QItemSelection, QItemSelectionModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QLabel,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from openbim_app import registro
-from openbim_app.arvore_modelo import No, construir_arvore
+from openbim_app.arvore_modelo import No, construir_arvore, guids_do_no
 
 NOMES_CLASSES_PT: dict[str, str] = {
     "IfcWall": "Paredes", "IfcWallStandardCase": "Paredes", "IfcDoor": "Portas",
@@ -46,21 +46,37 @@ class ModeloArvore(QAbstractItemModel):
         super().__init__(parent)
         self._raiz: No | None = None
         self._pais: dict[int, tuple[No, int]] = {}
+        self._por_guid: dict[str, list[No]] = {}
         self._icones = _criar_icones(QApplication.style())
 
     def definir_raiz(self, raiz: No | None) -> None:
         self.beginResetModel()
         self._raiz = raiz
         self._pais.clear()
+        self._por_guid.clear()
         if raiz is not None:
             self._indexar(raiz)
         self.endResetModel()
 
     def _indexar(self, no: No) -> None:
+        if no.tipo == "elemento" and no.guid:
+            self._por_guid.setdefault(no.guid, []).append(no)
         for idx, filho in enumerate(no.filhos):
             self._pais[id(filho)] = (no, idx)
-            if filho.filhos:
-                self._indexar(filho)
+            self._indexar(filho)
+
+    def indices_para_guids(self, guids) -> list[QModelIndex]:
+        indices: list[QModelIndex] = []
+        vistos: set[int] = set()
+        for g in guids:
+            for no in self._por_guid.get(g, ()):
+                if id(no) in vistos:
+                    continue
+                vistos.add(id(no))
+                info = self._pais.get(id(no))
+                if info is not None:
+                    indices.append(self.createIndex(info[1], 0, no))
+        return indices
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         if parent.column() > 0:
@@ -109,6 +125,8 @@ class PainelModelo(QDockWidget):
     """Painel lateral esquerdo 'Modelo' com arvore virtual."""
 
     arvore_pronta = Signal()
+    selecao_pedida = Signal(tuple)
+    foco_pedido = Signal()
     _carga_concluida = Signal(int, object)
 
     def __init__(self, parent=None):
@@ -116,6 +134,7 @@ class PainelModelo(QDockWidget):
         self.setObjectName("PainelModelo")
         self._raiz: No | None = None
         self._geracao = 0
+        self._sincronizando = False
 
         conteudo = QWidget(self)
         layout = QVBoxLayout(conteudo)
@@ -131,9 +150,12 @@ class PainelModelo(QDockWidget):
         self.arvore_view.setHeaderHidden(True)
         self.arvore_view.setUniformRowHeights(True)
         self.arvore_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.arvore_view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.arvore_view.setDragEnabled(False)
         self.arvore_view.setAcceptDrops(False)
         self.arvore_view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.arvore_view.selectionModel().selectionChanged.connect(self._ao_mudar_selecao)
+        self.arvore_view.activated.connect(self._ao_ativar)
         self._pilha.addWidget(self.lbl_vazio)
         self._pilha.addWidget(self.arvore_view)
         layout.addWidget(self._pilha, 1)
@@ -150,8 +172,51 @@ class PainelModelo(QDockWidget):
     def limpar(self) -> None:
         self._geracao += 1
         self._raiz = None
-        self._modelo.definir_raiz(None)
+        self._sincronizando = True
+        try:
+            self._modelo.definir_raiz(None)
+        finally:
+            self._sincronizando = False
         self._pilha.setCurrentWidget(self.lbl_vazio)
+
+    def _ao_mudar_selecao(self, _selecionados=None, _desmarcados=None) -> None:
+        if self._sincronizando or self._raiz is None:
+            return
+        sm = self.arvore_view.selectionModel()
+        if sm is None:
+            return
+        vistos: dict[str, None] = {}
+        for idx in sm.selectedRows():
+            no: No | None = idx.internalPointer()
+            if no is not None:
+                for g in guids_do_no(no):
+                    vistos.setdefault(g, None)
+        self.selecao_pedida.emit(tuple(vistos))
+
+    def _ao_ativar(self, index: QModelIndex) -> None:
+        if index.isValid() and self._raiz is not None:
+            self.foco_pedido.emit()
+
+    def marcar_guids(self, guids: tuple) -> None:
+        """Marca as linhas correspondentes aos GUIDs na arvore sem emitir selecao_pedida."""
+        sm = self.arvore_view.selectionModel()
+        if sm is None or self._raiz is None:
+            return
+        indices = self._modelo.indices_para_guids(guids) if guids else []
+        selecao = QItemSelection()
+        for idx in indices:
+            selecao.select(idx, idx)
+        self._sincronizando = True
+        try:
+            sm.select(
+                selecao,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
+            if indices:
+                self.arvore_view.scrollTo(indices[0], QAbstractItemView.ScrollHint.EnsureVisible)
+        finally:
+            self._sincronizando = False
 
     def carregar_arquivo(self, caminho: str) -> None:
         """Abre o IFC fora da thread de UI para montar a arvore sem travar a janela."""
@@ -175,7 +240,11 @@ class PainelModelo(QDockWidget):
 
     def definir_arvore(self, raiz: No) -> None:
         self._raiz = raiz
-        self._modelo.definir_raiz(raiz)
+        self._sincronizando = True
+        try:
+            self._modelo.definir_raiz(raiz)
+        finally:
+            self._sincronizando = False
         self._pilha.setCurrentWidget(self.arvore_view)
         self.arvore_view.collapseAll()
 
