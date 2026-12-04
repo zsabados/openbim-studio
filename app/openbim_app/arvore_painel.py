@@ -19,22 +19,11 @@ from PySide6.QtWidgets import (
 
 from openbim_app import registro
 from openbim_app.arvore_modelo import No, construir_arvore, filtrar_classes, guids_do_no
+from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
 
 CLASSE_CONEXAO = "IfcDistributionPort"
-NOMES_CLASSES_PT: dict[str, str] = {
-    "IfcWall": "Paredes", "IfcWallStandardCase": "Paredes", "IfcDoor": "Portas",
-    "IfcWindow": "Janelas", "IfcSlab": "Lajes", "IfcColumn": "Pilares",
-    "IfcBeam": "Vigas", "IfcRoof": "Coberturas", "IfcFurnishingElement": "Mobiliário",
-    "IfcFurniture": "Mobiliário", "IfcStair": "Escadas", "IfcStairFlight": "Escadas",
-    "IfcRailing": "Guarda-corpos", "IfcSpace": "Espaços",
-    "IfcAnnotation": "Anotações", "IfcBuildingElementProxy": "Outros",
-}
-
-
-def nome_classe_pt(classe: str | None) -> str:
-    return NOMES_CLASSES_PT.get(classe, classe) if classe else ""
 
 
 def _normalizar(texto: str) -> str:
