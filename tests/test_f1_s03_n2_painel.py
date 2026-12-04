@@ -168,3 +168,9 @@ def test_main_window_abre_ifc_e_preenche_painel(qapp, tmp_path):
     finally:
         w.close()
     assert w.painel_modelo.esta_vazio()
+
+
+def test_campo_busca_nao_rouba_o_foco_ao_abrir():
+    from PySide6.QtCore import Qt
+    p = PainelModelo()
+    assert p.campo_busca.focusPolicy() == Qt.FocusPolicy.ClickFocus

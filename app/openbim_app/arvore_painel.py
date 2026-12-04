@@ -188,6 +188,7 @@ class PainelModelo(QDockWidget):
         self.campo_busca = QLineEdit(conteudo)
         self.campo_busca.setPlaceholderText(self.tr("Buscar elemento..."))
         self.campo_busca.setClearButtonEnabled(True)
+        self.campo_busca.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # nao rouba as teclas do 3D ao abrir a janela
         self.campo_busca.textChanged.connect(self._atualizar_visao)
         barra.addWidget(self.campo_busca, 1)
 
