@@ -154,7 +154,7 @@ def novo_painel(app, registrar, lotes=((GA, GB),), cam=CAM0):
 def nova_mw(app, registrar, lotes=((GA, GB),)):
     w = registrar(MainWindow())
     w.show_error_dialogs = False
-    w.resize(800, 600), w.show(), w.activateWindow()
+    w.resize(1200, 800), w.show(), w.activateWindow()
     QTest.qWaitForWindowActive(w)
     for g in lotes:
         w.viewport_3d.adicionar_lote(lote(g))

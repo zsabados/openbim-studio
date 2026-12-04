@@ -108,7 +108,7 @@ def janelas(qapp):
             QLocale.setDefault(QLocale(QLocale.Language.Portuguese, QLocale.Country.Brazil)), fixar_numerico_c()
         w = MainWindow()
         w.show_error_dialogs = False
-        w.resize(800, 600), w.show(), w.activateWindow(), QTest.qWaitForWindowActive(w), qapp.processEvents()
+        w.resize(1200, 800), w.show(), w.activateWindow(), QTest.qWaitForWindowActive(w), qapp.processEvents()
         abertas.append(w)
         return w
 
