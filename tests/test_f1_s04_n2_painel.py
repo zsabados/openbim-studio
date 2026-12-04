@@ -66,7 +66,7 @@ def test_linhas_valor_unidade_e_marcador_do_tipo(qapp):
     assert _linhas(p, 2) == [("Length", "5 m")]
     nomes = dict(_linhas(p, 1))
     assert nomes["FireRating"] == "2HR"
-    assert "Reference (do tipo)" in nomes
+    assert "Reference" in nomes and "Reference (do tipo)" not in nomes  # v4: selo na coluna 3
 
 
 def test_varios_valores_em_italico(qapp):

@@ -5,9 +5,9 @@ from __future__ import annotations
 import unicodedata
 
 from PySide6.QtCore import QEvent, QModelIndex, Qt
-from PySide6.QtGui import QFont, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDockWidget, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QDockWidget, QHeaderView, QLabel, QLineEdit,
     QStackedWidget, QTreeView, QVBoxLayout, QWidget,
 )
 
@@ -23,9 +23,8 @@ def _normalizar(texto: str) -> str:
 
 def _formatar_linha(linha: Linha) -> tuple[str, str]:
     """Retorna os textos (nome, valor) formatados para exibicao na arvore."""
-    nome = f"{linha.nome} (do tipo)" if linha.origem == "tipo" else linha.nome
     valor = f"{linha.valor} {linha.unidade}" if linha.unidade else linha.valor
-    return nome, valor
+    return linha.nome, valor
 
 
 class PainelPropriedades(QDockWidget):
@@ -53,6 +52,10 @@ class PainelPropriedades(QDockWidget):
         self.lbl_subtitulo = QLabel(conteudo)
         layout.addWidget(self.lbl_subtitulo)
 
+        self.lbl_tipo = QLabel(conteudo)
+        self.lbl_tipo.hide()
+        layout.addWidget(self.lbl_tipo)
+
         self.campo_busca = QLineEdit(conteudo)
         self.campo_busca.setPlaceholderText(self.tr("Buscar propriedade..."))
         self.campo_busca.setClearButtonEnabled(True)
@@ -68,12 +71,14 @@ class PainelPropriedades(QDockWidget):
 
         self.arvore_view = QTreeView(self._pilha)
         self._modelo = QStandardItemModel(self.arvore_view)
-        self._modelo.setColumnCount(2)
+        self._modelo.setColumnCount(3)
         self.arvore_view.setModel(self._modelo)
         self.arvore_view.setHeaderHidden(True)
+        self.arvore_view.setIndentation(14)
         self.arvore_view.setUniformRowHeights(True)
         self.arvore_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.arvore_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._configurar_colunas()
         self.arvore_view.collapsed.connect(self._ao_colapsar)
         self.arvore_view.expanded.connect(self._ao_expandir)
 
@@ -108,13 +113,24 @@ class PainelPropriedades(QDockWidget):
         self.campo_busca.setFocus()
         self.campo_busca.selectAll()
 
+    def _configurar_colunas(self) -> None:
+        header = self.arvore_view.header()
+        header.setStretchLastSection(False)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.arvore_view.setColumnWidth(0, 112)  # 88 px de rotulo + recuo da arvore
+
     def limpar(self) -> None:
         """Limpa a ficha atual e exibe o estado vazio."""
         self._ficha = None
         self.lbl_titulo.setText("")
         self.lbl_subtitulo.setText("")
+        self.lbl_tipo.setText("")
+        self.lbl_tipo.hide()
         self._modelo.clear()
-        self._modelo.setColumnCount(2)
+        self._modelo.setColumnCount(3)
+        self._configurar_colunas()
         self._pilha.setCurrentWidget(self.lbl_vazio)
 
     def definir_ficha(self, ficha: Ficha | None) -> None:
@@ -125,6 +141,12 @@ class PainelPropriedades(QDockWidget):
         self._ficha = ficha
         self.lbl_titulo.setText(ficha.nome)
         self.lbl_subtitulo.setText(ficha.classe_pt)
+        if ficha.tipo_nome:
+            self.lbl_tipo.setText(f"{ficha.tipo_nome} · {ficha.tipo_contagem} no projeto")
+            self.lbl_tipo.show()
+        else:
+            self.lbl_tipo.setText("")
+            self.lbl_tipo.hide()
         self._reconstruir_modelo()
         self._pilha.setCurrentWidget(self.arvore_view)
 
@@ -160,29 +182,44 @@ class PainelPropriedades(QDockWidget):
         fonte_negrito.setBold(True)
         fonte_italico = QFont(self.arvore_view.font())
         fonte_italico.setItalic(True)
+        pincel_selo = QBrush(QColor("#6B7280"))
+        pincel_busca = QBrush(QColor("#FEF3C7"))
 
         self._reconstruindo = True
         try:
-            self._modelo.clear()
-            self._modelo.setColumnCount(2)
-            raiz = self._modelo.invisibleRootItem()
-            para_expandir: list[QStandardItem] = []
+            if self._modelo.columnCount() != 3:
+                self._modelo.setColumnCount(3)
+                self._configurar_colunas()
 
+            grupos_visiveis: list[tuple] = []
             for grupo in self._ficha.grupos:
                 linhas = [
                     ln for ln in grupo.linhas
                     if not busca_ativa or termo in _normalizar(ln.nome) or termo in _normalizar(ln.valor)
                 ]
-                if not linhas:
-                    continue
+                if linhas:
+                    grupos_visiveis.append((grupo, linhas))
 
-                item_nome_grp = QStandardItem(f"{grupo.nome} ({len(linhas)})")
-                item_nome_grp.setEditable(False)
-                item_nome_grp.setFont(fonte_negrito)
-                item_nome_grp.setData(grupo.nome, _PAPEL_NOME_GRUPO)
+            raiz = self._modelo.invisibleRootItem()
+            para_expandir: list[tuple[QStandardItem, bool]] = []
 
-                item_vazio_grp = QStandardItem("")
-                item_vazio_grp.setEditable(False)
+            for idx_grp, (grupo, linhas) in enumerate(grupos_visiveis):
+                if idx_grp < self._modelo.rowCount():
+                    item_nome_grp = self._modelo.item(idx_grp, 0)
+                    item_nome_grp.setText(f"{grupo.nome} ({len(linhas)})")
+                    item_nome_grp.setFont(fonte_negrito)
+                    item_nome_grp.setData(grupo.nome, _PAPEL_NOME_GRUPO)
+                    item_nome_grp.removeRows(0, item_nome_grp.rowCount())
+                else:
+                    item_nome_grp = QStandardItem(f"{grupo.nome} ({len(linhas)})")
+                    item_nome_grp.setEditable(False)
+                    item_nome_grp.setFont(fonte_negrito)
+                    item_nome_grp.setData(grupo.nome, _PAPEL_NOME_GRUPO)
+                    item_vazio_grp = QStandardItem("")
+                    item_vazio_grp.setEditable(False)
+                    item_selo_grp = QStandardItem("")
+                    item_selo_grp.setEditable(False)
+                    raiz.appendRow([item_nome_grp, item_vazio_grp, item_selo_grp])
 
                 for ln in linhas:
                     nome_txt, valor_txt = _formatar_linha(ln)
@@ -192,14 +229,26 @@ class PainelPropriedades(QDockWidget):
                     it_valor.setEditable(False)
                     if ln.valor == "Vários valores":
                         it_valor.setFont(fonte_italico)
-                    item_nome_grp.appendRow([it_nome, it_valor])
+                    if busca_ativa:
+                        it_nome.setBackground(pincel_busca)
+                        it_valor.setBackground(pincel_busca)
+                    it_selo = QStandardItem("do tipo" if ln.origem == "tipo" else "")
+                    it_selo.setEditable(False)
+                    if ln.origem == "tipo":
+                        it_selo.setForeground(pincel_selo)
+                    item_nome_grp.appendRow([it_nome, it_valor, it_selo])
 
-                raiz.appendRow([item_nome_grp, item_vazio_grp])
-                if busca_ativa or grupo.nome not in self._grupos_fechados:
-                    para_expandir.append(item_nome_grp)
+                para_expandir.append((item_nome_grp, busca_ativa or grupo.nome not in self._grupos_fechados))
 
-            for item_grp in para_expandir:
-                self.arvore_view.expand(self._modelo.indexFromItem(item_grp))
-            self.arvore_view.resizeColumnToContents(0)
+            excesso = self._modelo.rowCount() - len(grupos_visiveis)
+            if excesso > 0:
+                self._modelo.removeRows(len(grupos_visiveis), excesso)
+
+            for r in range(self._modelo.rowCount()):  # nome do grupo ocupa a linha toda
+                self.arvore_view.setFirstColumnSpanned(r, QModelIndex(), True)
+            for item_grp, aberto in para_expandir:  # linhas reaproveitadas: abrir e fechar explicitamente
+                idx = self._modelo.indexFromItem(item_grp)
+                self.arvore_view.expand(idx) if aberto else self.arvore_view.collapse(idx)
+            self.arvore_view.resizeColumnToContents(2)
         finally:
             self._reconstruindo = False

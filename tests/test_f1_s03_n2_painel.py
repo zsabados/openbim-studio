@@ -153,7 +153,7 @@ def test_main_window_abre_ifc_e_preenche_painel(qapp, tmp_path):
     w = MainWindow()
     w.show_error_dialogs = False
     try:
-        assert w.dockWidgetArea(w.painel_modelo) == Qt.DockWidgetArea.LeftDockWidgetArea
+        assert w.dockWidgetArea(w.painel_modelo) == Qt.DockWidgetArea.RightDockWidgetArea
         assert isinstance(w.painel_modelo, QDockWidget) and w.painel_modelo.esta_vazio()
         pronto = []
         w.painel_modelo.arvore_pronta.connect(lambda: pronto.append(True))
