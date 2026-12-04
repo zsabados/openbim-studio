@@ -125,7 +125,10 @@ def test_modelo_nao_e_alterado(cenario):
     assert f.to_string() == antes
 
 
-def test_ifc2x3():
+def test_ifc2x3(monkeypatch):
+    import ifcopenshell.api.owner.settings as cfg
+    monkeypatch.setattr(cfg, "get_user", cfg.get_user)  # restaurados no fim; _dono troca os dois
+    monkeypatch.setattr(cfg, "get_application", cfg.get_application)
     f, st = _modelo("IFC2X3")
     w = api.run("root.create_entity", f, ifc_class="IfcWall", name="Velha")
     api.run("spatial.assign_container", f, products=[w], relating_structure=st)
