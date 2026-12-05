@@ -23,6 +23,17 @@ _UNIDADES_QTO_METRO = {
     "IfcQuantityTime": "",
 }
 
+_TIPO_VALOR_PARA_UNIDADE = {
+    "IfcLengthMeasure": "LENGTHUNIT",
+    "IfcPositiveLengthMeasure": "LENGTHUNIT",
+    "IfcAreaMeasure": "AREAUNIT",
+    "IfcVolumeMeasure": "VOLUMEUNIT",
+    "IfcPlaneAngleMeasure": "PLANEANGLEUNIT",
+    "IfcPositivePlaneAngleMeasure": "PLANEANGLEUNIT",
+    "IfcMassMeasure": "MASSUNIT",
+    "IfcTimeMeasure": "TIMEUNIT",
+}
+
 
 @dataclass(frozen=True)
 class Linha:
@@ -83,6 +94,26 @@ def _unidade_quantidade(classe_qto: str | None, unidade_proj) -> str:
     return str(getattr(unidade_proj, "Name", "") or "")
 
 
+def _unidade_por_tipo(value_type: str | None, modelo_ou_unidades) -> str:
+    """Determina o simbolo da unidade do projeto para um tipo de valor IFC."""
+    tipo_unidade = _TIPO_VALOR_PARA_UNIDADE.get(value_type or "")
+    if not tipo_unidade or modelo_ou_unidades is None:
+        return ""
+    if isinstance(modelo_ou_unidades, dict):
+        unidade_ou_simbolo = modelo_ou_unidades.get(tipo_unidade)
+        if isinstance(unidade_ou_simbolo, str):
+            return unidade_ou_simbolo
+        unidade = unidade_ou_simbolo
+    else:
+        unidade = ifc_unit.get_project_unit(modelo_ou_unidades, tipo_unidade)
+    if unidade is None:
+        return ""
+    simbolo = ifc_unit.get_unit_symbol(unidade)
+    if not simbolo or "?" in simbolo:
+        return ""
+    return simbolo.replace("m2", "m²").replace("m3", "m³")
+
+
 def _grupo_identificacao(elem, classe: str) -> Grupo:
     """Monta o grupo Identificação com atributos basicos do elemento."""
     linhas = [
@@ -97,20 +128,28 @@ def _grupo_identificacao(elem, classe: str) -> Grupo:
     return Grupo("Identificação", tuple(linhas), "identificacao")
 
 
-def _grupos_psets(elem, tipo) -> list[Grupo]:
+def _grupos_psets(elem, tipo, modelo=None) -> list[Grupo]:
     """Monta grupos de Psets mesclando tipo (base) e elemento (prioritario)."""
-    psets_tipo = ifc_elem.get_psets(tipo, psets_only=True, should_inherit=False) if tipo else {}
-    psets_elem = ifc_elem.get_psets(elem, psets_only=True, should_inherit=False)
+    psets_tipo = ifc_elem.get_psets(tipo, psets_only=True, should_inherit=False, verbose=True) if tipo else {}
+    psets_elem = ifc_elem.get_psets(elem, psets_only=True, should_inherit=False, verbose=True)
     nomes = list(dict.fromkeys([*psets_tipo.keys(), *psets_elem.keys()]))
+    cache_unidades: dict[str | None, str] = {}
     grupos: list[Grupo] = []
     for nome_pset in nomes:
         props: dict[str, Linha] = {}
-        for chave, val in psets_tipo.get(nome_pset, {}).items():
-            if chave != "id":
-                props[chave] = Linha(chave, _formatar_valor(val), "", "tipo")
-        for chave, val in psets_elem.get(nome_pset, {}).items():
-            if chave != "id":
-                props[chave] = Linha(chave, _formatar_valor(val), "", "elemento")
+        for origem, fonte in (("tipo", psets_tipo), ("elemento", psets_elem)):
+            for chave, info in fonte.get(nome_pset, {}).items():
+                if chave == "id":
+                    continue
+                if isinstance(info, dict):
+                    val = _formatar_valor(info.get("value"))
+                    vtype = info.get("value_type")
+                    if vtype not in cache_unidades:
+                        cache_unidades[vtype] = _unidade_por_tipo(vtype, modelo)
+                    unidade = cache_unidades[vtype]
+                else:
+                    val, unidade = _formatar_valor(info), ""
+                props[chave] = Linha(chave, val, unidade, origem)
         if props:
             grupos.append(Grupo(nome_pset, tuple(props.values()), "pset"))
     return grupos
@@ -218,7 +257,7 @@ def ficha_propriedades(modelo, guid: str) -> Ficha | None:
             Linha("Classe IFC", tipo.is_a(), "", "tipo"),
         ), "tipo"))
 
-    grupos.extend(_grupos_psets(elem, tipo))
+    grupos.extend(_grupos_psets(elem, tipo, modelo))
     unidade_proj = ifc_unit.get_project_unit(modelo, "LENGTHUNIT")
     grupos.extend(_grupos_qtos(elem, tipo, unidade_proj))
 
