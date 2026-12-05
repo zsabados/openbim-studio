@@ -57,9 +57,7 @@ class ControladorVisibilidade:
         if self._vis is None:
             return
         self._viewport.definir_ocultos(sorted(self._vis.ocultos()))
-        fn_transp = getattr(self._viewport, "definir_transparencias", None)
-        if fn_transp is not None:
-            fn_transp(self._vis.transparentes())
+        self._viewport.definir_transparencias(self._vis.transparentes())
         self._painel.modelo_arvore().atualizar_visibilidade()
 
     def limpar(self) -> None:
@@ -67,9 +65,7 @@ class ControladorVisibilidade:
         self._vis = None
         self._elementos = {}
         self._viewport.definir_ocultos([])
-        fn_transp = getattr(self._viewport, "definir_transparencias", None)
-        if fn_transp is not None:
-            fn_transp({})
+        self._viewport.definir_transparencias({})
         self._painel.modelo_arvore().definir_visibilidade(None)
 
     def _ao_pedir_menu(self, guids: tuple[str, ...], pos: QPoint | None) -> None:
