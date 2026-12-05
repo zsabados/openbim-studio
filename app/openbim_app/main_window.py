@@ -67,6 +67,8 @@ class MainWindow(QMainWindow):
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
+        v.menu_contexto_pedido.connect(self.controle_visibilidade.pedir_menu)
+        v.camadas_pedido.connect(lambda: self.controle_visibilidade.abrir_camadas(v.botao_camadas))
         self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
         self.painel_modelo.arvore_pronta.connect(self._ao_ficar_arvore_pronta)
         self.painel_modelo.selecao_pedida.connect(v.definir_selecao)

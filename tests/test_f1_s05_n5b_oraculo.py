@@ -8,7 +8,7 @@ Contrato:
 1. `ControladorNavegacao3D.menu_pedido = Signal(float, float)` (x, y locais): emitido ao soltar o botao direito sem arrasto
    (> LIMITE_ARRASTO) e sem voo; nunca com esquerdo/meio, nem apos arrasto, nem se WASD entrou em voo.
 2. `PainelViewport3D._ao_pedir_menu(x, y)` e `PainelViewport3D.menu_contexto_pedido = Signal(tuple, object)` (guids, pos global):
-   peca sob o ponto fora da selecao -> seleciona so ela e emite (peca,); peca dentro da selecao -> emite a selecao inteira
+   peca sob o ponto fora da selecao -> emite (peca,) SEM mudar a selecao (decisao N4a.1 da S02: o direito nao altera a selecao); peca dentro da selecao -> emite a selecao inteira
    sem mexer nela; fundo -> emite ((), pos) sem limpar a selecao.
 3. `PainelViewport3D.botao_camadas` (QAbstractButton, objectName "BotaoCamadas", visivel e dentro da area, topo-direita, sem
    cobrir o cubo de vistas) e `camadas_pedido = Signal()` emitido ao clicar. Sem atalho (nenhum QShortcut/QAction com tecla).
@@ -139,7 +139,7 @@ def painel(qapp, tmp_path, monkeypatch):
     p.close()
 
 
-def test_menu_no_3d_em_peca_fora_da_selecao_seleciona_so_ela(painel):
+def test_menu_no_3d_em_peca_fora_da_selecao_emite_so_ela_sem_mexer_na_selecao(painel):
     cena = _CenaFake()
     painel._cena = cena
     painel._caixas = {"a": None, "b": None, "c": None}
@@ -148,7 +148,7 @@ def test_menu_no_3d_em_peca_fora_da_selecao_seleciona_so_ela(painel):
     vistos = []
     painel.menu_contexto_pedido.connect(lambda g, pos: vistos.append(g))
     painel._ao_pedir_menu(50.0, 50.0)
-    assert vistos == [("a",)] and painel._guids_sel == ("a",)
+    assert vistos == [("a",)] and painel._guids_sel == ("b",)
     painel._cena = None
 
 
