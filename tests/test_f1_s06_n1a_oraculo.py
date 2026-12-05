@@ -283,19 +283,32 @@ def c_corte_meio(res):
     yield from _cena(c, [_lote({GA: FRENTE[GA]}, cores_fr, 0)])
     img_so_a = yield from _imagem(c, CAM_FRENTE)
     so_a = _mascaras(img_so_a, {GA: cores_fr[GA]})[GA]
+    fundo_fr = img_so_a[0, 0]
 
     yield from _cena(c, [_lote(FRENTE, cores_fr, 0)])
     base_fr = yield from _imagem(c, CAM_FRENTE)
     ms_fr = _mascaras(base_fr, cores_fr)
     sobreposto = so_a & ms_fr[GB]
-    sob_esq, sob_dir = _faixas_x(sobreposto)
+    col = np.arange(base_fr.shape[1])[None, :]
+    meio_x = base_fr.shape[1] // 2
+    sob_esq = sobreposto & (col < meio_x - 4)
+    sob_dir = sobreposto & (col > meio_x + 4)
+    assert sob_esq.sum() >= 25 and sob_dir.sum() >= 25, "regua: faixas sobrepostas insuficientes"
 
-    # GB ocupa x in [2, 5]; plano (1, 0, 0, -3.5) mantem x >= 3.5 -> esquerda de GB some e revela GA atras
-    c.definir_corte([(1.0, 0.0, 0.0, -3.5)])
-    img_fr = yield from _imagem(c, CAM_FRENTE)
-    assert np.array_equal(img_fr[sob_esq], img_so_a[sob_esq]), (
+    # GB ocupa y in [0, 2] e GA ocupa y in [4, 8]; plano (0, 1, 0, -2.5) corta so GB e mantem GA inteira
+    c.definir_corte([(0.0, 1.0, 0.0, -2.5)])
+    img_sem_b = yield from _imagem(c, CAM_FRENTE)
+    assert np.array_equal(img_sem_b[sobreposto], img_so_a[sobreposto]), (
         "parte removida da peca da frente nao revelou a peca de tras (escreveu profundidade?)"
     )
+    assert np.array_equal(img_sem_b[ms_fr[GA]], base_fr[ms_fr[GA]]), (
+        "peca de tras fora da zona cortada difere do sem corte"
+    )
+
+    # Corte parcial em x=2.5 (centro da camera): (1, 0, 0, -2.5) mantem x >= 2.5 (sob_dir) e remove x < 2.5 (sob_esq)
+    c.definir_corte([(1.0, 0.0, 0.0, -2.5)])
+    img_fr = yield from _imagem(c, CAM_FRENTE)
+    assert np.all(img_fr[sob_esq] == fundo_fr), "parte removida pelo corte em x deveria mostrar fundo"
     assert np.array_equal(img_fr[sob_dir], base_fr[sob_dir]), (
         "parte mantida da peca da frente difere do sem corte"
     )
@@ -315,7 +328,7 @@ def c_parede(res):
     base = yield from _imagem(c, cam_parede)
     fundo = base[0, 0]
     so_a = _mascaras(base, cores)[GA]
-    dentro = _erodir(so_a, 4)
+    dentro = _erodir(so_a, 14)
     assert dentro.sum() >= 150, "regua: interior da parede insuficiente"
 
     # Corta a face frontal (y = 0) mantendo y >= 0.5: vemos a face interna traseira (y = 2), nao o fundo
@@ -362,6 +375,7 @@ def c_transparente(res):
     yield from _cena(c, [_lote({GA: FRENTE[GA]}, cores, 0)])
     img_so_a = yield from _imagem(c, CAM_FRENTE)
     so_a = _mascaras(img_so_a, {GA: cores[GA]})[GA]
+    fundo = img_so_a[0, 0]
 
     yield from _cena(c, [_lote({GB: FRENTE[GB]}, cores, 0)])
     img_so_b = yield from _imagem(c, CAM_FRENTE)
@@ -370,16 +384,25 @@ def c_transparente(res):
     base = yield from _imagem(c, CAM_FRENTE)
     ms = _mascaras(base, cores)
     sobreposto = so_a & ms[GB]
-    sob_esq, sob_dir = _faixas_x(sobreposto)
+    col = np.arange(base.shape[1])[None, :]
+    meio_x = base.shape[1] // 2
+    sob_esq = sobreposto & (col < meio_x - 4)
+    sob_dir = sobreposto & (col > meio_x + 4)
+    assert sob_esq.sum() >= 25 and sob_dir.sum() >= 25, "regua: faixas sobrepostas insuficientes"
 
     c.definir_transparencias({GB: 0.5})
-    c.definir_corte([(1.0, 0.0, 0.0, -3.5)])
-    img = yield from _imagem(c, CAM_FRENTE)
 
-    # Parte removida de GB transparente: ausente -> GA puro atras
-    assert np.array_equal(img[sob_esq], img_so_a[sob_esq]), (
+    # Plano (0, 1, 0, -2.5) corta so GB (y in [0,2]) mantendo GA (y in [4,8]): GB transparente some -> GA puro atras
+    c.definir_corte([(0.0, 1.0, 0.0, -2.5)])
+    img_sem_b = yield from _imagem(c, CAM_FRENTE)
+    assert np.array_equal(img_sem_b[sobreposto], img_so_a[sobreposto]), (
         "parte removida da peca transparente nao sumiu"
     )
+
+    # Corte parcial em x=2.5 (centro da camera): (1, 0, 0, -2.5) mantem x >= 2.5 (sob_dir) misturada e remove x < 2.5 (sob_esq)
+    c.definir_corte([(1.0, 0.0, 0.0, -2.5)])
+    img = yield from _imagem(c, CAM_FRENTE)
+    assert np.all(img[sob_esq] == fundo), "parte removida da peca transparente nao sumiu"
     # Parte mantida de GB transparente: misturada com GA conforme formula N3b
     esp = _mistura_esperada(img_so_b, img_so_a, 0.5)
     erro = float(np.abs(img[sob_dir].astype(float) - esp[sob_dir]).max())

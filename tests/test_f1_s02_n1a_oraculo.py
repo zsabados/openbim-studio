@@ -114,7 +114,7 @@ def test_cmake_aponta_para_os_shaders_novos():
     nomes = re.search(r"foreach\(sh ([^)]+)\)", texto).group(1).split()
     assert nomes == ["malha_vert", "malha_frag", "destaque_vert", "destaque_frag", "transp_frag", "corte_vert", "corte_frag", "corte_transp_frag"]  # N9c: destaque nativo; S05-N3b: transparencia; S06-N1a: corte
     for sh in nomes:
-        assert (pasta / (sh.replace("_", ".") + ".qsb")).stat().st_size > 0
+        assert (pasta / (".".join(sh.rsplit("_", 1)) + ".qsb")).stat().st_size > 0
 
 
 def test_cubo_rhi_le_os_shaders_da_pasta_nova():
