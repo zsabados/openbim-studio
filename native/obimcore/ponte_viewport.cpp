@@ -152,6 +152,32 @@ void registrar_viewport(nb::module_& m) {
       .def("definir_estilo_destaque", [](Viewport& v, std::vector<double> cor_destaque, std::vector<double> cor_contorno, int espessura_px) {
         nb::gil_scoped_release lib; v.definir_estilo(cor_destaque, cor_contorno, espessura_px);
       }, nb::arg("cor_destaque"), nb::arg("cor_contorno"), nb::arg("espessura_px"))
+      .def("definir_corte", [](Viewport& v, nb::object planos) {  // troca até 6 planos (nx, ny, nz, d); [] desliga; valida tudo antes
+        if (nb::isinstance<nb::str>(planos) || nb::isinstance<nb::bytes>(planos))
+          throw std::invalid_argument("planos: esperada uma sequência de planos");
+        std::vector<std::array<double, 4>> ps;
+        try {
+          for (nb::handle item : planos) {
+            if (nb::isinstance<nb::str>(item) || nb::isinstance<nb::bytes>(item))
+              throw std::invalid_argument("plano: esperados 4 números");
+            std::array<double, 4> p{};
+            size_t k = 0;
+            for (nb::handle x : item) {
+              if (k >= 4 || nb::isinstance<nb::bool_>(x)) throw std::invalid_argument("plano: esperados 4 números");
+              p[k++] = nb::cast<double>(x);
+            }
+            if (k != 4) throw std::invalid_argument("plano: esperados 4 números");
+            ps.push_back(p);
+          }
+        } catch (const std::invalid_argument&) {
+          throw;
+        } catch (const std::exception&) {
+          throw std::invalid_argument("planos: formato inválido (esperados até 6 planos de 4 números)");
+        }
+        nb::gil_scoped_release lib;
+        v.definir_corte(ps);
+      }, nb::arg("planos"))
+      .def("corte", &Viewport::corte)
       .def("definir_escala_teste", &Viewport::definir_escala_teste, nb::arg("r"))
       .def("estatisticas", [](Viewport& v) {
         const Estatisticas s = v.estatisticas(); nb::dict r;
