@@ -81,6 +81,7 @@ std::vector<std::shared_ptr<Dados>> DadosCena::preparar(const LoteBruto& L) {
     std::memcpy(&o.id_step, p + O_ID, 4); std::memcpy(&o.pi, p + O_PI, 4); std::memcpy(&o.ni, p + O_NI, 4);
     std::memcpy(&o.pv, p + O_PV, 4); std::memcpy(&o.nv, p + O_NV, 4); std::memcpy(o.cmin, p + O_MIN, 12); std::memcpy(o.cmax, p + O_MAX, 12);
     o.guid = std::string(reinterpret_cast<const char*>(p + O_GUID), strnlen(reinterpret_cast<const char*>(p + O_GUID), N_GUID));  // construtor: capacidade = tamanho (assign sobre string vazia dobra para 30)
+    if (o.pi % 3 || o.ni % 3) { erro = "objetos: faixa de índices deve ser múltipla de 3"; break; }
     if (uint64_t(o.pi) + o.ni > I.n || uint64_t(o.pv) + o.nv > V.n) { erro = "objetos: faixa fora do lote"; break; }
     objs.push_back(std::move(o));
   }

@@ -15,5 +15,8 @@ const unsigned char QSB_DVERT[] = {
 const unsigned char QSB_DFRAG[] = {
 #include "destaque_frag.inc"
 };
-const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG, QSB_DVERT_N = sizeof QSB_DVERT, QSB_DFRAG_N = sizeof QSB_DFRAG;
+const unsigned char QSB_TFRAG[] = {
+#include "transp_frag.inc"
+};
+const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG, QSB_DVERT_N = sizeof QSB_DVERT, QSB_DFRAG_N = sizeof QSB_DFRAG, QSB_TFRAG_N = sizeof QSB_TFRAG;
 }  // namespace obim

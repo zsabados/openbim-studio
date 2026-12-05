@@ -54,7 +54,7 @@
 namespace obim {
 using Rel = std::chrono::steady_clock;
 double agora_ms();  // motor.cpp
-extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
+extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[], QSB_TFRAG[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N, QSB_TFRAG_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
 struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque; };
 constexpr size_t ORCAMENTO_BYTES = 2u << 20;  // por quadro (cabe em ~1 ms no software); lote maior é partido em fatias
 constexpr auto ORCAMENTO_TEMPO = std::chrono::milliseconds(4);
@@ -72,7 +72,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   std::mutex mc_; Quadro quadro_;
   std::atomic<double> dpr_{1.0}, escala_teste_{0.0};  // dpr_: devicePixelRatio da janela (atualizado na thread da janela); escala_teste_ > 0 o substitui (gancho de teste)
   // N9c: seleção e estilo do destaque (o Python manda; o C++ não tem cópia das constantes). `ms_` é mutex folha. Estilo não definido (esp_ 0): sem destaque.
-  std::mutex ms_; std::set<std::string> sel_, ocultos_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0;  // selv_/ocultosv_: sobem a cada troca (chave do cache do desenho)
+  std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0;  // selv_/ocultosv_/transpv_: sobem a cada troca (chave do cache do desenho)
   std::atomic<int64_t> quadros_dest{0};  // quadros apresentados que rodaram o desenho do destaque
   DadosCena cena_;  // fila de lotes, cópia compacta, sequência e caixa; o Python entra direto, com mutex próprio
   explicit Motor(bool gl) : gl_(gl) {}
@@ -174,8 +174,11 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     std::unique_ptr<QRhiGraphicsPipeline> pipe; bool pronta = false;
     struct Sel { const L* e; uint32_t pi, ni; };  // peça selecionada que já está na placa (cache; ponteiros valem enquanto `pos` não muda)
     std::vector<Sel> dsel; std::vector<const Dados*> sel_pos; uint64_t sel_v = ~0ull, sel_oc_v = ~0ull; bool sel_vazia = true;
-    struct Faixa { uint32_t pi, ni; };  // faixas de índices visíveis quando há peças ocultas
-    std::vector<std::vector<Faixa>> docultos; std::vector<const Dados*> oc_pos; uint64_t oc_v = ~0ull; bool tem_ocultos = false;
+    struct Faixa { uint32_t pi, ni; };  // faixas de índices visíveis quando há peças ocultas ou transparentes
+    std::vector<std::vector<Faixa>> docultos; std::vector<const Dados*> oc_pos; uint64_t oc_v = ~0ull, oc_tv = ~0ull; bool tem_ocultos = false;
+    struct Transp { const L* e; uint32_t pi, ni, slot; };
+    std::vector<Transp> dtransp; std::vector<float> alfas_t; std::vector<const Dados*> tr_pos; uint64_t tr_v = ~0ull, tr_oc_v = ~0ull; bool tr_vazia = true;
+    std::unique_ptr<QRhiBuffer> ubt; std::unique_ptr<QRhiShaderResourceBindings> srbt; std::unique_ptr<QRhiGraphicsPipeline> pipe_t; int passo_t = 0;
     std::unique_ptr<QRhiBuffer> ubd; std::unique_ptr<QRhiShaderResourceBindings> srbd; int passo_d = 0;  // destaque: 9 blocos de 112 bytes (offset dinâmico)
     std::unique_ptr<QRhiGraphicsPipeline> pip_fill, pip_mask, pip_ring;  // preenchimento (com profundidade), máscara de estêncil, contorno fora da máscara
     // T30b2: a placa é uma visão POR POSIÇÃO do instantâneo da cena. `pos`: o que o desenho usa (completo); `prontos`: versões novas já completas à espera da
@@ -249,6 +252,24 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       return p->create();
     };
     if (!novo(g.pip_fill, true, std::nullopt, true) || !novo(g.pip_mask, false, P::Always, false) || !novo(g.pip_ring, false, P::NotEqual, true)) return false;
+    g.passo_t = (16 + g.rhi->ubufAlignment() - 1) / g.rhi->ubufAlignment() * g.rhi->ubufAlignment();
+    g.ubt.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, quint32(256 * g.passo_t)));
+    if (!g.ubt->create()) return false;
+    g.srbt.reset(g.rhi->newShaderResourceBindings());
+    g.srbt->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, g.ub.get()),
+                         QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(1, QRhiShaderResourceBinding::FragmentStage, g.ubt.get(), 16)});
+    if (!g.srbt->create()) return false;
+    g.pipe_t.reset(g.rhi->newGraphicsPipeline());
+    g.pipe_t->setShaderStages({{QRhiShaderStage::Vertex, sh(QSB_VERT, QSB_VERT_N)}, {QRhiShaderStage::Fragment, sh(QSB_TFRAG, QSB_TFRAG_N)}});
+    g.pipe_t->setVertexInputLayout(lay); g.pipe_t->setShaderResourceBindings(g.srbt.get()); g.pipe_t->setRenderPassDescriptor(g.rp.get());
+    g.pipe_t->setDepthTest(true); g.pipe_t->setDepthWrite(false); g.pipe_t->setCullMode(P::Back); // CullMode Back: triangulos de orientacao negativa deixam buracos; decisao do PO pendente (lote Opus 87 item 5)
+    {
+      P::TargetBlend tb; tb.enable = true;
+      tb.srcColor = P::SrcAlpha; tb.dstColor = P::OneMinusSrcAlpha; tb.opColor = P::Add;
+      tb.srcAlpha = P::One; tb.dstAlpha = P::OneMinusSrcAlpha; tb.opAlpha = P::Add;
+      g.pipe_t->setTargetBlends({tb});
+    }
+    if (!g.pipe_t->create()) return false;
     ++contextos; tri_placa = 0; seq_placa_ = 0;
     return true;
   }
@@ -341,26 +362,40 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       {  // a varredura dos objetos só roda quando a seleção, os ocultos ou o que está na placa mudou
         std::lock_guard<std::mutex> l(ms_); esp = esp_; std::copy(cd_, cd_ + 3, cd); std::copy(cc_, cc_ + 3, cc);
         std::vector<const Dados*> pos; for (auto& sl : g.pos) pos.push_back(sl.d.get());
-        const bool sem_oc = ocultos_.empty();
-        if (ocultosv_ != g.oc_v || pos != g.oc_pos || sem_oc != !g.tem_ocultos) {
-          g.oc_v = ocultosv_; g.oc_pos = pos; g.tem_ocultos = !sem_oc; g.docultos.clear();
+        const bool sem_oc = ocultos_.empty() && transparentes_.empty();
+        if (ocultosv_ != g.oc_v || transpv_ != g.oc_tv || pos != g.oc_pos || sem_oc != !g.tem_ocultos) {
+          g.oc_v = ocultosv_; g.oc_tv = transpv_; g.oc_pos = pos; g.tem_ocultos = !sem_oc; g.docultos.clear();
           if (g.tem_ocultos) {
             g.docultos.resize(g.pos.size());
             for (size_t idx = 0; idx < g.pos.size(); ++idx) {
               auto& sl = g.pos[idx]; if (!sl.e.n) continue;
-              if (sl.d->objs.empty()) { g.docultos[idx].push_back({0, sl.e.n}); continue; }
-              std::vector<Gpu::Faixa> fs;
-              for (auto& o : sl.d->objs) if (o.ni && !ocultos_.count(o.guid)) fs.push_back({o.pi, o.ni});
-              std::sort(fs.begin(), fs.end(), [](const Gpu::Faixa& a, const Gpu::Faixa& b) { return a.pi < b.pi; });
+              std::vector<Gpu::Faixa> excl;
+              for (auto& o : sl.d->objs) if (o.ni && (ocultos_.count(o.guid) || transparentes_.count(o.guid))) excl.push_back({o.pi, o.ni});
               auto& out = g.docultos[idx];
-              for (const auto& f : fs) {
-                if (!out.empty() && out.back().pi + out.back().ni >= f.pi) {
-                  const uint32_t fim = (std::max)(out.back().pi + out.back().ni, f.pi + f.ni);
-                  out.back().ni = fim - out.back().pi;
-                } else {
-                  out.push_back(f);
-                }
+              if (excl.empty()) { out.push_back({0, sl.e.n}); continue; }
+              std::sort(excl.begin(), excl.end(), [](const Gpu::Faixa& a, const Gpu::Faixa& b) { return a.pi < b.pi; });
+              uint32_t cur = 0;
+              for (const auto& f : excl) {
+                if (f.pi > cur) out.push_back({cur, f.pi - cur});
+                cur = (std::max)(cur, f.pi + f.ni);
               }
+              if (cur < sl.e.n) out.push_back({cur, sl.e.n - cur});
+            }
+          }
+        }
+        const bool sem_tr = transparentes_.empty();
+        if (transpv_ != g.tr_v || ocultosv_ != g.tr_oc_v || pos != g.tr_pos || sem_tr != g.tr_vazia) {
+          g.tr_v = transpv_; g.tr_oc_v = ocultosv_; g.tr_pos = pos; g.tr_vazia = sem_tr;
+          g.dtransp.clear(); g.alfas_t.clear();
+          if (!sem_tr) {
+            for (auto& sl : g.pos) if (sl.e.n) for (auto& o : sl.d->objs) {
+              if (!o.ni || ocultos_.count(o.guid)) continue;
+              auto it = transparentes_.find(o.guid);
+              if (it == transparentes_.end()) continue;
+              uint32_t slot = 0;
+              while (slot < g.alfas_t.size() && g.alfas_t[slot] != it->second) ++slot;
+              if (slot == g.alfas_t.size()) g.alfas_t.push_back(it->second);
+              g.dtransp.push_back({&sl.e, o.pi, o.ni, slot});
             }
           }
         }
@@ -406,6 +441,11 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         }
         rub->updateDynamicBuffer(g.ubd.get(), 0, quint32(bl.size() * 4), bl.data());
       }
+      if (!g.dtransp.empty()) {
+        std::vector<float> bt(g.alfas_t.size() * size_t(g.passo_t / 4), 0.0f);
+        for (size_t k = 0; k < g.alfas_t.size(); ++k) bt[k * size_t(g.passo_t / 4)] = g.alfas_t[k];
+        rub->updateDynamicBuffer(g.ubt.get(), 0, quint32(bt.size() * 4), bt.data());
+      }
       QRhiCommandBuffer* cb = g.sc->currentFrameCommandBuffer();
       cb->beginPass(g.sc->currentFrameRenderTarget(), QColor(30, 30, 40), {1.0f, 0}, rub);
       cb->setGraphicsPipeline(g.pipe.get());
@@ -418,6 +458,17 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         cb->setVertexInput(0, 1, &vi, e.ib.get(), 0, QRhiCommandBuffer::IndexUInt32);
         if (!g.tem_ocultos) cb->drawIndexed(e.n);
         else for (const Gpu::Faixa& f : g.docultos[idx]) cb->drawIndexed(f.ni, 1, f.pi, 0, 0);
+      }
+      if (!g.dtransp.empty()) {
+        cb->setGraphicsPipeline(g.pipe_t.get());
+        cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
+        for (const Gpu::Transp& t : g.dtransp) {
+          const QRhiCommandBuffer::DynamicOffset off(1, quint32(t.slot * g.passo_t));
+          cb->setShaderResources(g.srbt.get(), 1, &off);
+          const QRhiCommandBuffer::VertexInput vi(t.e->vb.get(), 0);
+          cb->setVertexInput(0, 1, &vi, t.e->ib.get(), 0, QRhiCommandBuffer::IndexUInt32);
+          cb->drawIndexed(t.ni, 1, t.pi, 0, 0);
+        }
       }
       if (!dsel.empty()) {
         struct Passe { QRhiGraphicsPipeline* p; quint32 ref; int b0, b1; };
@@ -554,7 +605,23 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   void parar() { m_->parar(); }
   bool viva() { return m_->viva(); }
   int64_t adicionar_lote(const LoteBruto& lote) { return m_->cena_.adicionar_lote(lote); }  // valida/copia sem o mutex do Motor
-  void limpar() { m_->cena_.limpar(); std::lock_guard<std::mutex> l(m_->ms_); m_->sel_.clear(); ++m_->selv_; m_->ocultos_.clear(); ++m_->ocultosv_; }  // seleção e ocultos não vazam entre cenas
+  void limpar() { m_->cena_.limpar(); std::lock_guard<std::mutex> l(m_->ms_); m_->sel_.clear(); ++m_->selv_; m_->ocultos_.clear(); ++m_->ocultosv_; m_->transparentes_.clear(); ++m_->transpv_; }  // seleção, ocultos e transparentes não vazam entre cenas
+  void definir_transparencias(const std::map<std::string, double>& itens) {  // TROCA o conjunto; valida tudo antes (erro = invalid_argument, nada muda)
+    std::set<std::string> falta;
+    std::map<std::string, float> alvo;
+    for (const auto& [guid, alfa] : itens) {
+      if (!std::isfinite(alfa) || alfa <= 0.0 || alfa > 1.0) throw std::invalid_argument("definir_transparencias: alfa deve estar em (0, 1]");
+      const long q = std::lround(alfa * 255.0);
+      if (q <= 0) throw std::invalid_argument("definir_transparencias: alfa deve estar em (0, 1]");
+      falta.insert(guid);
+      if (q < 255) alvo[guid] = float(q) / 255.0f;
+    }
+    if (!falta.empty()) {
+      for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
+      if (!falta.empty()) throw std::invalid_argument("definir_transparencias: GUID fora da cena: " + *falta.begin());
+    }
+    std::lock_guard<std::mutex> l(m_->ms_); m_->transparentes_ = std::move(alvo); ++m_->transpv_;
+  }
   void definir_ocultos(const std::vector<std::string>& guids) {  // TROCA o conjunto; tudo é validado antes (GUID fora da cena = invalid_argument, nada muda)
     std::set<std::string> alvo(guids.begin(), guids.end()), falta = alvo;
     for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
