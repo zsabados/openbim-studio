@@ -351,6 +351,8 @@ class PainelViewport3D(QWidget):
             self._caixas[g] = (mn, mx)
         if self._guids_ocultos:
             self._aplicar_ocultos()
+        if self._transparencias:
+            self._aplicar_transparencias()
 
     def limpar(self) -> None:
         self._motor().limpar()
@@ -482,12 +484,19 @@ class PainelViewport3D(QWidget):
         self._guids_ocultos = tuple(dict.fromkeys(guids))
         self._aplicar_ocultos()
 
+    def _aplicar_transparencias(self) -> None:
+        if self._cena is None or not hasattr(self._cena, "definir_transparencias"):
+            return
+        visiveis = {g: a for g, a in self._transparencias.items() if g in self._caixas}
+        try:
+            self._cena.definir_transparencias(visiveis)
+        except ValueError as exc:
+            registro.log.warning("transparencias recusadas: %s", exc)
+
     def definir_transparencias(self, itens) -> None:
         """Define o mapa de transparencias (guid -> alfa) na cena 3D."""
-        copia = dict(itens)
-        if self._cena is not None and hasattr(self._cena, "definir_transparencias"):
-            self._cena.definir_transparencias(copia)
-        self._transparencias = copia
+        self._transparencias = dict(itens)
+        self._aplicar_transparencias()
 
     def guids_selecionados(self) -> tuple:
         return self._guids_sel

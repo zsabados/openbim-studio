@@ -262,7 +262,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     g.pipe_t.reset(g.rhi->newGraphicsPipeline());
     g.pipe_t->setShaderStages({{QRhiShaderStage::Vertex, sh(QSB_VERT, QSB_VERT_N)}, {QRhiShaderStage::Fragment, sh(QSB_TFRAG, QSB_TFRAG_N)}});
     g.pipe_t->setVertexInputLayout(lay); g.pipe_t->setShaderResourceBindings(g.srbt.get()); g.pipe_t->setRenderPassDescriptor(g.rp.get());
-    g.pipe_t->setDepthTest(true); g.pipe_t->setDepthWrite(false); g.pipe_t->setCullMode(P::Back);
+    g.pipe_t->setDepthTest(true); g.pipe_t->setDepthWrite(false); g.pipe_t->setCullMode(P::Back); // CullMode Back: triangulos de orientacao negativa deixam buracos; decisao do PO pendente (lote Opus 87 item 5)
     {
       P::TargetBlend tb; tb.enable = true;
       tb.srcColor = P::SrcAlpha; tb.dstColor = P::OneMinusSrcAlpha; tb.opColor = P::Add;

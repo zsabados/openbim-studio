@@ -149,6 +149,7 @@ def test_painel_definir_transparencias_sem_obimcore(tmp_path, monkeypatch):
 
         fake = _CenaFake()
         p._cena = fake
+        p._caixas = {GA: None, GB: None}  # N3c-3: so GUIDs com desenho vao ao motor
         d = {GA: 0.4}
         p.definir_transparencias(d)
         d[GB] = 0.8
