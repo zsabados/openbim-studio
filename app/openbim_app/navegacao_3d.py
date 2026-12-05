@@ -71,6 +71,7 @@ class ControladorNavegacao3D(QObject):
     velocidade_voo_mudou = Signal(float)
     cursor_mudou = Signal(object)
     dica_mudou = Signal(str)
+    menu_pedido = Signal(float, float)
 
     _TECLAS = {
         Qt.Key_W: (1, 0, 0), Qt.Key_S: (-1, 0, 0),
@@ -250,6 +251,9 @@ class ControladorNavegacao3D(QObject):
                 self._alvo.selecionar_em(x, y, somar=True)  # Ctrl+clique soma/tira; fundo nao limpa
             elif not self._alvo.selecionar_em(x, y):
                 self._alvo.limpar_selecao()
+        elif (botao == Qt.RightButton and era == Qt.RightButton
+              and not self._arrastou and not self._voo and not self._voo_por_direito):
+            self.menu_pedido.emit(x, y)
         self._inicio = None
         self._clicavel = self._arrastou = False
         self._atualizar_cursor()

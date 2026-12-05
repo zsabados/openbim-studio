@@ -12,9 +12,10 @@ import weakref
 
 import numpy as np
 import shiboken6
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QCursor, QGuiApplication, QMouseEvent, QWheelEvent, QWindow
-from PySide6.QtWidgets import QApplication, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QCursor, QGuiApplication, QIcon, QMouseEvent,
+                           QPainter, QPen, QPixmap, QPolygonF, QWheelEvent, QWindow)
+from PySide6.QtWidgets import QApplication, QMessageBox, QToolButton, QVBoxLayout, QWidget
 
 from openbim_app import registro
 from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
@@ -37,6 +38,20 @@ def _carregar_obimcore():
 
 def _nome_plataforma() -> str:
     return QGuiApplication.platformName()
+
+
+def _icone_camadas() -> QIcon:
+    """Icone simples de tres camadas empilhadas em #1E1E1E."""
+    pix = QPixmap(16, 16)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#1E1E1E"), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawPolygon(QPolygonF([QPointF(8.0, 2.5), QPointF(14.0, 5.5), QPointF(8.0, 8.5), QPointF(2.0, 5.5)]))
+    p.drawPolyline(QPolygonF([QPointF(2.0, 8.2), QPointF(8.0, 11.2), QPointF(14.0, 8.2)]))
+    p.drawPolyline(QPolygonF([QPointF(2.0, 10.9), QPointF(8.0, 13.9), QPointF(14.0, 10.9)]))
+    p.end()
+    return QIcon(pix)
 
 
 class _Alvo(QObject):
@@ -62,6 +77,8 @@ class PainelViewport3D(QWidget):
     velocidade_voo_mudou = Signal(float)
     dica_mudou = Signal(str)
     selecao_mudou = Signal(tuple)
+    menu_contexto_pedido = Signal(tuple, object)
+    camadas_pedido = Signal()
 
     _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                           QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
@@ -124,6 +141,7 @@ class PainelViewport3D(QWidget):
         self.navegacao.velocidade_voo_mudou.connect(self.velocidade_voo_mudou)
         self.navegacao.dica_mudou.connect(self.dica_mudou)
         self.navegacao.cursor_mudou.connect(self._aplicar_cursor)
+        self.navegacao.menu_pedido.connect(self._ao_pedir_menu)
         self._timer_voo = QTimer(self)
         self._timer_voo.setInterval(16)
         self._timer_voo.timeout.connect(self._passo_voo)
@@ -144,6 +162,7 @@ class PainelViewport3D(QWidget):
         self._adaptador.terminou.connect(self.carga_terminou)
         self._adaptador.erro.connect(self.carga_erro)
         self._criar_cubo_vistas()
+        self._criar_botao_camadas()
         self._marcas = collections.deque(maxlen=256)  # quadros do qrhi (ms); o obimcore tem relogio proprio
         if self._cubo is not None:
             self._cubo.frameSubmitted.connect(self._marcar_quadro)
@@ -160,6 +179,7 @@ class PainelViewport3D(QWidget):
     # --- cubo de vistas sobreposto ---
     _MARGEM_CUBO = 8
     cubo_vistas = None
+    botao_camadas = None
     _topo = None
     _MOUSE_CUBO = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                              QEvent.MouseButtonRelease))
@@ -182,6 +202,40 @@ class PainelViewport3D(QWidget):
         self.cubo_vistas = cv
         cv.sincronizar_camera(self._cam.azimute, self._cam.elevacao)
 
+    def _criar_botao_camadas(self) -> None:
+        btn = QToolButton(self)
+        btn.setObjectName("BotaoCamadas")
+        btn.setFixedSize(28, 28)
+        btn.setText(self.tr("Camadas"))
+        btn.setToolTip(self.tr("Camadas"))
+        btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        btn.setIcon(_icone_camadas())
+        btn.setIconSize(QSize(16, 16))
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setCursor(Qt.ArrowCursor)
+        btn.setStyleSheet(
+            "QToolButton#BotaoCamadas { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
+            " border-radius: 6px; padding: 0px; }"
+            "QToolButton#BotaoCamadas:hover { background-color: #F2F2F2; }"
+        )
+        if self._cena is not None:
+            btn.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+            btn.setAttribute(Qt.WA_ShowWithoutActivating)
+            btn.setAttribute(Qt.WA_TranslucentBackground)
+        btn.hide()
+        btn.clicked.connect(self.camadas_pedido)
+        self.botao_camadas = btn
+
+    def _posicionar_sobreposto(self, w: QWidget, pos: QPoint, visivel: bool, topo: QWidget) -> None:
+        if not visivel:
+            return w.hide()
+        w.move(self.mapToGlobal(pos) if self._cena is not None else pos)
+        w.show()
+        if self._cena is not None and w.windowHandle() is not None and topo.windowHandle() is not None:
+            w.windowHandle().setTransientParent(topo.windowHandle())
+        if self._cena is None:
+            w.raise_()
+
     def _posicionar_cubo(self) -> None:
         cv = self.cubo_vistas
         if not self._aberto or not shiboken6.isValid(cv):
@@ -193,18 +247,17 @@ class PainelViewport3D(QWidget):
                 anterior.removeEventFilter(self)
             topo.installEventFilter(self)
             self._topo = weakref.ref(topo)
+        visivel = self.isVisible() and topo.isVisible() and not topo.isMinimized()
         cabe = self.width() >= cv.width() and self.height() >= cv.height()
-        if not (cabe and self.isVisible() and topo.isVisible() and not topo.isMinimized()):
-            return cv.hide()
         m = self._MARGEM_CUBO
-        x, y = max(0, self.width() - cv.width() - m), max(0, min(m, self.height() - cv.height()))
-        pos = QPoint(x, y)
-        cv.move(self.mapToGlobal(pos) if self._cena is not None else pos)
-        cv.show()
-        if self._cena is not None and cv.windowHandle() is not None and topo.windowHandle() is not None:
-            cv.windowHandle().setTransientParent(topo.windowHandle())
-        if self._cena is None:
-            cv.raise_()
+        x_cubo, y_cubo = max(0, self.width() - cv.width() - m), max(0, min(m, self.height() - cv.height()))
+        self._posicionar_sobreposto(cv, QPoint(x_cubo, y_cubo), cabe and visivel, topo)
+        btn = self.botao_camadas
+        if shiboken6.isValid(btn):
+            x_btn = x_cubo - m - btn.width()
+            y_btn = max(0, min(m, self.height() - btn.height()))
+            cabe_btn = cabe and x_btn >= 0 and self.height() >= btn.height()
+            self._posicionar_sobreposto(btn, QPoint(x_btn, y_btn), cabe_btn and visivel, topo)
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -419,19 +472,38 @@ class PainelViewport3D(QWidget):
             self._cubo.update()
 
     # --- seleção e pivô ---
-    def selecionar_em(self, x: float, y: float, *, somar: bool = False):
-        s = self._superficies[0] if self._superficies and isinstance(self._superficies[0], QWidget) else self
+    def _superficie_principal(self) -> QWidget:
+        return self._superficies[0] if self._superficies and isinstance(self._superficies[0], QWidget) else self
+
+    def _pick_em(self, x: float, y: float):
+        s = self._superficie_principal()
         w, h = s.width(), s.height()
         if not (math.isfinite(x) and math.isfinite(y) and w > 0 and h > 0 and 0.0 <= x < w and 0.0 <= y < h):
-            r = None
-        elif self._cena is not None:
+            return None
+        if self._cena is not None:
             try:
-                r = self._cena.selecionar(x, y)
+                return self._cena.selecionar(x, y)
             except ValueError:  # fora da área ou antes do 1º quadro
-                r = None
+                return None
+        r = self._cubo.pick_objeto(x, y)  # pick por caixas com deslocamento zerado
+        return None if r is None else r[1]
+
+    def _ao_pedir_menu(self, x: float, y: float) -> None:
+        if not self._aberto:
+            return
+        r = self._pick_em(x, y)
+        if r is None:
+            guids = ()
+        elif r in self._guids_sel:
+            guids = self._guids_sel
         else:
-            r = self._cubo.pick_objeto(x, y)  # pick por caixas com deslocamento zerado
-            r = None if r is None else r[1]
+            self._definir_sel((r,))
+            guids = (r,)
+        pos_global = self._superficie_principal().mapToGlobal(QPoint(int(round(x)), int(round(y))))
+        self.menu_contexto_pedido.emit(guids, pos_global)
+
+    def selecionar_em(self, x: float, y: float, *, somar: bool = False):
+        r = self._pick_em(x, y)
         if r is None:
             if not somar:
                 self._definir_sel(())
@@ -586,6 +658,9 @@ class PainelViewport3D(QWidget):
             self.cubo_vistas.removeEventFilter(self)
             self.cubo_vistas.hide()
             self.cubo_vistas.deleteLater()
+        if shiboken6.isValid(self.botao_camadas):
+            self.botao_camadas.hide()
+            self.botao_camadas.deleteLater()
         for s in self._superficies:
             if shiboken6.isValid(s):
                 s.removeEventFilter(self)
