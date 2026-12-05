@@ -73,7 +73,7 @@ def test_cabecalho_e_ordem_dos_grupos(cenario):
     fi = ficha_propriedades(f, w.GlobalId)
     assert (fi.guid, fi.nome, fi.classe, fi.classe_pt) == (w.GlobalId, "Parede 1", "IfcWall", "Paredes")
     cats = [g.categoria for g in fi.grupos]
-    ordem = ["identificacao", "tipo", "pset", "qto", "material", "posicao"]
+    ordem = ["identificacao", "posicao", "tipo", "pset", "qto", "material"]  # F1-S04b-B2: Posicao logo apos Identificacao
     assert cats == sorted(cats, key=ordem.index)
     assert set(cats) == set(ordem)
 
