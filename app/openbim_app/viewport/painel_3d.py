@@ -74,6 +74,7 @@ class PainelViewport3D(QWidget):
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
         self._guids_sel = ()
         self._guids_ocultos = ()
+        self._transparencias = {}
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -355,6 +356,7 @@ class PainelViewport3D(QWidget):
         self._motor().limpar()
         self._caixas.clear()
         self._guids_ocultos = ()
+        self._transparencias = {}
         self._definir_sel(())
 
     def enquadrar(self) -> None:
@@ -479,6 +481,13 @@ class PainelViewport3D(QWidget):
         """Define o conjunto de GUIDs ocultos na cena 3D."""
         self._guids_ocultos = tuple(dict.fromkeys(guids))
         self._aplicar_ocultos()
+
+    def definir_transparencias(self, itens) -> None:
+        """Define o mapa de transparencias (guid -> alfa) na cena 3D."""
+        copia = dict(itens)
+        if self._cena is not None and hasattr(self._cena, "definir_transparencias"):
+            self._cena.definir_transparencias(copia)
+        self._transparencias = copia
 
     def guids_selecionados(self) -> tuple:
         return self._guids_sel

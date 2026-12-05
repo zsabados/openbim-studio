@@ -138,6 +138,17 @@ void registrar_viewport(nb::module_& m) {
         for (nb::handle h : guids) { if (!nb::isinstance<nb::str>(h)) throw nb::type_error("guids: esperados textos"); g.push_back(nb::cast<std::string>(h)); }
         nb::gil_scoped_release lib; v.definir_ocultos(g);
       }, nb::arg("guids"))
+      .def("definir_transparencias", [](Viewport& v, nb::object itens) {
+        if (!nb::isinstance<nb::dict>(itens)) throw nb::value_error("itens: esperado um dict");
+        std::map<std::string, double> mapa;
+        for (auto [k, val] : nb::cast<nb::dict>(itens)) {
+          if (!nb::isinstance<nb::str>(k)) throw nb::value_error("guid: esperado texto");
+          if (nb::isinstance<nb::bool_>(val) || (!nb::isinstance<nb::float_>(val) && !nb::isinstance<nb::int_>(val)))
+            throw nb::value_error("alfa: esperado número em (0, 1]");
+          mapa[nb::cast<std::string>(k)] = nb::cast<double>(val);
+        }
+        nb::gil_scoped_release lib; v.definir_transparencias(mapa);
+      }, nb::arg("itens"))
       .def("definir_estilo_destaque", [](Viewport& v, std::vector<double> cor_destaque, std::vector<double> cor_contorno, int espessura_px) {
         nb::gil_scoped_release lib; v.definir_estilo(cor_destaque, cor_contorno, espessura_px);
       }, nb::arg("cor_destaque"), nb::arg("cor_contorno"), nb::arg("espessura_px"))

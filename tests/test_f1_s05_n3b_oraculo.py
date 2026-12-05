@@ -457,8 +457,10 @@ def c_partida(res):
     fundo = np.broadcast_to(base[0, 0], img.shape)
     esp_a1 = _mistura_esperada(img_a1, fundo, 0.5)
     esp_a2 = _mistura_esperada(img_a2, fundo, 0.5)
-    assert np.abs(img[ms_a1].astype(float) - esp_a1[ms_a1]).max() <= 5.0, "1a parte da peca partida nao ficou transparente"
-    assert np.abs(img[ms_a2].astype(float) - esp_a2[ms_a2]).max() <= 5.0, "2a parte da peca partida nao ficou transparente"
+    so1, so2 = ms_a1 & ~ms_a2, ms_a2 & ~ms_a1  # na faixa onde as duas partes se cobrem a mistura e dupla: fora da conferencia
+    assert so1.sum() >= 50 and so2.sum() >= 50, "regua: partes quase sem pixels exclusivos"
+    assert np.abs(img[so1].astype(float) - esp_a1[so1]).max() <= 5.0, "1a parte da peca partida nao ficou transparente"
+    assert np.abs(img[so2].astype(float) - esp_a2[so2]).max() <= 5.0, "2a parte da peca partida nao ficou transparente"
 
     res["ok"] = True
     c.parar()
