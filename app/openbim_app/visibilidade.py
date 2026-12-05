@@ -102,6 +102,15 @@ class Visibilidade:
             self._isolados = None
             self._versao += 1
 
+    def mostrar_tudo(self) -> None:
+        """Limpa elementos ocultos, categorias ocultas e isolamento, mantendo a transparencia."""
+        if not (self._elementos_ocultos or self._categorias_ocultas or self._isolados is not None):
+            return
+        self._elementos_ocultos.clear()
+        self._categorias_ocultas.clear()
+        self._isolados = None
+        self._versao += 1
+
     def definir_transparencia(self, guids: Iterable[str], alfa: float) -> None:
         """Define transparencia alfa em (0, 1] para os elementos; 1.0 remove."""
         if isinstance(alfa, bool) or not isinstance(alfa, (int, float)):
