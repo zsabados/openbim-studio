@@ -178,7 +178,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     std::vector<std::vector<Faixa>> docultos; std::vector<const Dados*> oc_pos; uint64_t oc_v = ~0ull, oc_tv = ~0ull; bool tem_ocultos = false;
     struct Transp { const L* e; uint32_t pi, ni, slot; };
     std::vector<Transp> dtransp; std::vector<float> alfas_t; std::vector<const Dados*> tr_pos; uint64_t tr_v = ~0ull, tr_oc_v = ~0ull; bool tr_vazia = true;
-    std::unique_ptr<QRhiBuffer> ubt; std::unique_ptr<QRhiShaderResourceBindings> srbt; std::unique_ptr<QRhiGraphicsPipeline> pipe_t; int passo_t = 0; size_t cap_ubt = 0;
+    std::unique_ptr<QRhiBuffer> ubt; std::unique_ptr<QRhiShaderResourceBindings> srbt; std::unique_ptr<QRhiGraphicsPipeline> pipe_t; int passo_t = 0;
     std::unique_ptr<QRhiBuffer> ubd; std::unique_ptr<QRhiShaderResourceBindings> srbd; int passo_d = 0;  // destaque: 9 blocos de 112 bytes (offset dinâmico)
     std::unique_ptr<QRhiGraphicsPipeline> pip_fill, pip_mask, pip_ring;  // preenchimento (com profundidade), máscara de estêncil, contorno fora da máscara
     // T30b2: a placa é uma visão POR POSIÇÃO do instantâneo da cena. `pos`: o que o desenho usa (completo); `prontos`: versões novas já completas à espera da
@@ -253,8 +253,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     };
     if (!novo(g.pip_fill, true, std::nullopt, true) || !novo(g.pip_mask, false, P::Always, false) || !novo(g.pip_ring, false, P::NotEqual, true)) return false;
     g.passo_t = (16 + g.rhi->ubufAlignment() - 1) / g.rhi->ubufAlignment() * g.rhi->ubufAlignment();
-    g.cap_ubt = 256;
-    g.ubt.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, quint32(g.cap_ubt * g.passo_t)));
+    g.ubt.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, quint32(256 * g.passo_t)));
     if (!g.ubt->create()) return false;
     g.srbt.reset(g.rhi->newShaderResourceBindings());
     g.srbt->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, g.ub.get()),
@@ -370,19 +369,17 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
             g.docultos.resize(g.pos.size());
             for (size_t idx = 0; idx < g.pos.size(); ++idx) {
               auto& sl = g.pos[idx]; if (!sl.e.n) continue;
-              if (sl.d->objs.empty()) { g.docultos[idx].push_back({0, sl.e.n}); continue; }
-              std::vector<Gpu::Faixa> fs;
-              for (auto& o : sl.d->objs) if (o.ni && !ocultos_.count(o.guid) && !transparentes_.count(o.guid)) fs.push_back({o.pi, o.ni});
-              std::sort(fs.begin(), fs.end(), [](const Gpu::Faixa& a, const Gpu::Faixa& b) { return a.pi < b.pi; });
+              std::vector<Gpu::Faixa> excl;
+              for (auto& o : sl.d->objs) if (o.ni && (ocultos_.count(o.guid) || transparentes_.count(o.guid))) excl.push_back({o.pi, o.ni});
               auto& out = g.docultos[idx];
-              for (const auto& f : fs) {
-                if (!out.empty() && out.back().pi + out.back().ni >= f.pi) {
-                  const uint32_t fim = (std::max)(out.back().pi + out.back().ni, f.pi + f.ni);
-                  out.back().ni = fim - out.back().pi;
-                } else {
-                  out.push_back(f);
-                }
+              if (excl.empty()) { out.push_back({0, sl.e.n}); continue; }
+              std::sort(excl.begin(), excl.end(), [](const Gpu::Faixa& a, const Gpu::Faixa& b) { return a.pi < b.pi; });
+              uint32_t cur = 0;
+              for (const auto& f : excl) {
+                if (f.pi > cur) out.push_back({cur, f.pi - cur});
+                cur = (std::max)(cur, f.pi + f.ni);
               }
+              if (cur < sl.e.n) out.push_back({cur, sl.e.n - cur});
             }
           }
         }
@@ -445,14 +442,6 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         rub->updateDynamicBuffer(g.ubd.get(), 0, quint32(bl.size() * 4), bl.data());
       }
       if (!g.dtransp.empty()) {
-        if (g.alfas_t.size() > g.cap_ubt) {
-          g.cap_ubt = g.alfas_t.size();
-          g.ubt.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, quint32(g.cap_ubt * g.passo_t)));
-          g.ubt->create();
-          g.srbt->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, g.ub.get()),
-                               QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(1, QRhiShaderResourceBinding::FragmentStage, g.ubt.get(), 16)});
-          g.srbt->create();
-        }
         std::vector<float> bt(g.alfas_t.size() * size_t(g.passo_t / 4), 0.0f);
         for (size_t k = 0; k < g.alfas_t.size(); ++k) bt[k * size_t(g.passo_t / 4)] = g.alfas_t[k];
         rub->updateDynamicBuffer(g.ubt.get(), 0, quint32(bt.size() * 4), bt.data());
@@ -622,8 +611,10 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
     std::map<std::string, float> alvo;
     for (const auto& [guid, alfa] : itens) {
       if (!std::isfinite(alfa) || alfa <= 0.0 || alfa > 1.0) throw std::invalid_argument("definir_transparencias: alfa deve estar em (0, 1]");
+      const long q = std::lround(alfa * 255.0);
+      if (q <= 0) throw std::invalid_argument("definir_transparencias: alfa deve estar em (0, 1]");
       falta.insert(guid);
-      if (alfa < 1.0) alvo[guid] = float(alfa);
+      if (q < 255) alvo[guid] = float(q) / 255.0f;
     }
     if (!falta.empty()) {
       for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
