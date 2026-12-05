@@ -11,6 +11,15 @@ from openbim_app.propriedades_modelo import ficha_propriedades
 from test_f1_s04_n1_ficha import _modelo
 
 
+@pytest.fixture(autouse=True)
+def _restaura_owner():
+    """O _dono() do teste N1 troca get_user/get_application do ifcopenshell para sempre; devolve ao fim de cada teste."""
+    import ifcopenshell.api.owner.settings as cfg
+    gu, ga = cfg.get_user, cfg.get_application
+    yield
+    cfg.get_user, cfg.get_application = gu, ga
+
+
 def _pset_medidas(f, elem, nome="Dimensions", **medidas):
     """medidas: nome -> (classe do valor IFC, numero ou texto)."""
     props = [
