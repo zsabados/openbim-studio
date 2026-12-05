@@ -7,6 +7,7 @@
 #include "cena.h"
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 namespace obim {
@@ -15,5 +16,5 @@ struct Raio { double o[3], d[3]; double tmin = 0; };  // origem, direção (unit
 // o raio só vale a partir dele (distância medida ao longo do raio = perto / cos do ângulo com o eixo da câmera).
 Raio raio_do_pixel(const Camera& c, int larg, int alt, double x, double y, double perto = 0);
 // GlobalId do objeto cujo triângulo o raio acerta primeiro; nullopt se nenhum (ou se o mais perto é geometria sem objeto).
-std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>& lotes, const Raio& r);
+std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>& lotes, const Raio& r, const std::set<std::string>* ocultos = nullptr);
 }  // namespace obim

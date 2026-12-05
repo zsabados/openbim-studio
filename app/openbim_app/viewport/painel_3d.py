@@ -73,6 +73,7 @@ class PainelViewport3D(QWidget):
         self.mostrar_dialogos = True
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
         self._guids_sel = ()
+        self._guids_ocultos = ()
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -347,10 +348,13 @@ class PainelViewport3D(QWidget):
             if g in self._caixas:  # peca em varios lotes: une as caixas
                 mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
             self._caixas[g] = (mn, mx)
+        if self._guids_ocultos:
+            self._aplicar_ocultos()
 
     def limpar(self) -> None:
         self._motor().limpar()
         self._caixas.clear()
+        self._guids_ocultos = ()
         self._definir_sel(())
 
     def enquadrar(self) -> None:
@@ -461,6 +465,20 @@ class PainelViewport3D(QWidget):
             self.aviso_estado.emit(self.tr("Sem desenho no 3D"), 4000)
             return
         self._definir_sel(validos)
+
+    def _aplicar_ocultos(self) -> None:
+        if self._cena is None or not hasattr(self._cena, "definir_ocultos"):
+            return
+        visiveis_ocultar = [g for g in self._guids_ocultos if g in self._caixas]
+        try:
+            self._cena.definir_ocultos(visiveis_ocultar)
+        except ValueError as exc:
+            registro.log.warning("ocultos recusados: %s", exc)
+
+    def definir_ocultos(self, guids) -> None:
+        """Define o conjunto de GUIDs ocultos na cena 3D."""
+        self._guids_ocultos = tuple(dict.fromkeys(guids))
+        self._aplicar_ocultos()
 
     def guids_selecionados(self) -> tuple:
         return self._guids_sel
