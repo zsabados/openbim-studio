@@ -224,7 +224,7 @@ def c_api(res):
     assert np.array_equal(img_a_oculta, img_sem_a), "ocultar A difere da cena sem A (vizinhas ou fundo alterados)"
     assert np.array_equal(img_a_oculta[~ms[GA]], base[~ms[GA]]), "peca vizinha mudou ao ocultar A"
     img_a_oculta_cam2 = yield from _imagem(c, CAM_SEP2)
-    assert np.array_equal(_mascaras(img_a_oculta_cam2, cores)[GA], False), "A reapareceu ao mudar a camera"
+    assert not _mascaras(img_a_oculta_cam2, cores)[GA].any(), "A reapareceu ao mudar a camera"
 
     c.definir_ocultos([GB])  # troca, nao soma: A volta e B some
     img_b_oculta = yield from _imagem(c, CAM_SEP)
