@@ -78,15 +78,20 @@ def test_varios_valores_em_italico(qapp):
 
 
 def test_grupos_comecam_abertos_e_lembram_o_fechado(qapp):
+    # F1-S04b-B2: so os grupos prioritarios (Identificacao...) nascem abertos; o resto nasce recolhido
     p = PainelPropriedades()
     p.definir_ficha(_ficha())
     m = p.arvore_view.model()
-    assert all(p.arvore_view.isExpanded(m.index(r, 0)) for r in range(m.rowCount()))
-    p.arvore_view.collapse(m.index(1, 0))
+    assert p.arvore_view.isExpanded(m.index(0, 0))
+    assert not p.arvore_view.isExpanded(m.index(1, 0)) and not p.arvore_view.isExpanded(m.index(2, 0))
+    p.arvore_view.expand(m.index(1, 0))  # o usuario abre o Pset
     p.definir_ficha(_ficha(nome="Parede 2"))
     m = p.arvore_view.model()
-    assert not p.arvore_view.isExpanded(m.index(1, 0))
-    assert p.arvore_view.isExpanded(m.index(0, 0))
+    assert p.arvore_view.isExpanded(m.index(1, 0))
+    assert not p.arvore_view.isExpanded(m.index(2, 0))
+    p.arvore_view.collapse(m.index(0, 0))  # e fecha a Identificacao
+    p.definir_ficha(_ficha(nome="Parede 3"))
+    assert not p.arvore_view.isExpanded(p.arvore_view.model().index(0, 0))
 
 
 def test_busca_sem_acento_e_caixa_filtra_linhas_e_grupos(qapp):
