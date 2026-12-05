@@ -50,6 +50,9 @@ class ControladorVisibilidade:
         self._vis: Visibilidade | None = None
         self._popover: PopoverCamadas | None = None
         self._painel.menu_contexto_pedido.connect(self._ao_pedir_menu)
+        corte_mudou = getattr(self._viewport, "corte_mudou", None)
+        if corte_mudou is not None:
+            corte_mudou.connect(self._ao_mudar_corte)
 
     @property
     def vis(self) -> Visibilidade | None:
@@ -158,6 +161,14 @@ class ControladorVisibilidade:
         pop.show()
         self._popover = pop
         return pop
+
+    def _ao_mudar_corte(self) -> None:
+        if self._vis is None:
+            return
+        guid_fora = getattr(self._viewport, "guid_fora_do_corte", None)
+        fora = [g for g in self._elementos if guid_fora(g)] if guid_fora is not None else []
+        self._vis.definir_fora_do_corte(fora)
+        self._painel.modelo_arvore().atualizar_visibilidade()
 
     def _ao_pedir_menu(self, guids: tuple[str, ...], pos: QPoint | None) -> None:
         if guids:
