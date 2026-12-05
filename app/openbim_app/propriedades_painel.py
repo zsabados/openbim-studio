@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTreeView, QVBoxLayout, QWidget,
 )
 
-from openbim_app.propriedades_modelo import Ficha, Linha
+from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
 _PAPEL_NOME_GRUPO = Qt.ItemDataRole.UserRole + 1
 
@@ -35,6 +35,7 @@ class PainelPropriedades(QDockWidget):
         self.setObjectName("PainelPropriedades")
         self._ficha: Ficha | None = None
         self._grupos_fechados: set[str] = set()
+        self._grupos_vistos: set[str] = set()
         self._reconstruindo = False
 
         conteudo = QWidget(self)
@@ -237,6 +238,11 @@ class PainelPropriedades(QDockWidget):
                     if ln.origem == "tipo":
                         it_selo.setForeground(pincel_selo)
                     item_nome_grp.appendRow([it_nome, it_valor, it_selo])
+
+                if grupo.nome not in self._grupos_vistos:
+                    self._grupos_vistos.add(grupo.nome)
+                    if not grupo_prioritario(grupo):
+                        self._grupos_fechados.add(grupo.nome)
 
                 para_expandir.append((item_nome_grp, busca_ativa or grupo.nome not in self._grupos_fechados))
 

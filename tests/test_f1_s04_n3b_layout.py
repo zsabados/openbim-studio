@@ -104,8 +104,8 @@ def test_paineis_na_area_direita_um_sobre_o_outro_com_264px(qapp):
 
 def test_grupo_fechado_continua_fechado_ao_trocar_de_ficha(qapp):
     p = PainelPropriedades()
-    g1 = Grupo("A", (Linha("x", "1"),), "pset")
-    g2 = Grupo("B", (Linha("y", "2"),), "pset")
+    g1 = Grupo("Dimensions", (Linha("x", "1"),), "pset")  # grupos prioritarios nascem abertos (F1-S04b-B2)
+    g2 = Grupo("Other", (Linha("y", "2"),), "pset")
     p.definir_ficha(Ficha("1", "n", "IfcWall", "Paredes", (g1, g2)))
     m = p.arvore_view.model()
     p.arvore_view.collapse(m.index(1, 0))  # fecha B

@@ -7,6 +7,7 @@ sobre o elemento consultado (sem varrer o modelo inteiro) e nunca altera o model
 from __future__ import annotations
 
 import math
+import unicodedata
 from dataclasses import dataclass
 
 import ifcopenshell.util.element as ifc_elem
@@ -33,6 +34,54 @@ _TIPO_VALOR_PARA_UNIDADE = {
     "IfcMassMeasure": "MASSUNIT",
     "IfcTimeMeasure": "TIMEUNIT",
 }
+
+_ORDEM_PRIORITARIA = {
+    "identificacao": 0,
+    "posicao": 1,
+    "dimensions": 2,
+    "dimensoes": 2,
+    "identity data": 3,
+    "other": 4,
+}
+_VALORES_NAO_REPETIDOS = frozenset({"-", "Sim", "Não"})
+
+
+def _normalizar_nome_grupo(texto: str) -> str:
+    """Remove acentos e normaliza caixa para comparar nomes de grupo."""
+    return "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c)).casefold()
+
+
+def grupo_prioritario(grupo: Grupo) -> bool:
+    """Retorna True se o grupo pertence a lista fixa de grupos prioritarios."""
+    return _normalizar_nome_grupo(grupo.nome) in _ORDEM_PRIORITARIA
+
+
+def ordenar_grupos(grupos) -> tuple[Grupo, ...]:
+    """Ordena grupos colocando os prioritarios na ordem fixa e mantendo o resto estavel."""
+    return tuple(sorted(grupos, key=lambda g: _ORDEM_PRIORITARIA.get(_normalizar_nome_grupo(g.nome), 5)))
+
+
+def remover_repetidas(grupos) -> tuple[Grupo, ...]:
+    """Remove linhas com texto repetido ja exibido antes, descartando grupos vazios."""
+    vistos: set[str] = set()
+    resultado: list[Grupo] = []
+    for grupo in grupos:
+        linhas_mantidas: list[Linha] = []
+        for linha in grupo.linhas:
+            elegivel = (
+                not linha.unidade
+                and linha.valor not in _VALORES_NAO_REPETIDOS
+                and any(c.isalpha() for c in linha.valor)
+            )
+            if elegivel:
+                chave = "".join(linha.valor.split())  # espacos nao contam: "A: B" repete "A:B"
+                if chave in vistos:
+                    continue
+                vistos.add(chave)
+            linhas_mantidas.append(linha)
+        if linhas_mantidas:
+            resultado.append(Grupo(grupo.nome, tuple(linhas_mantidas), grupo.categoria))
+    return tuple(resultado)
 
 
 @dataclass(frozen=True)
@@ -271,7 +320,7 @@ def ficha_propriedades(modelo, guid: str) -> Ficha | None:
         nome=nome,
         classe=classe,
         classe_pt=nome_classe_pt(classe),
-        grupos=tuple(grupos),
+        grupos=remover_repetidas(ordenar_grupos(grupos)),
         tipo_nome=tipo_nome,
         tipo_contagem=tipo_contagem,
     )
