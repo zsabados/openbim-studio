@@ -74,9 +74,10 @@ def remover_repetidas(grupos) -> tuple[Grupo, ...]:
                 and any(c.isalpha() for c in linha.valor)
             )
             if elegivel:
-                if linha.valor in vistos:
+                chave = "".join(linha.valor.split())  # espacos nao contam: "A: B" repete "A:B"
+                if chave in vistos:
                     continue
-                vistos.add(linha.valor)
+                vistos.add(chave)
             linhas_mantidas.append(linha)
         if linhas_mantidas:
             resultado.append(Grupo(grupo.nome, tuple(linhas_mantidas), grupo.categoria))

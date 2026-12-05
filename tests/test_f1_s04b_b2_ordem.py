@@ -106,6 +106,14 @@ def test_numero_zero_traco_e_sim_nao_nunca_contam_como_repetidos():
     assert [len(x.linhas) for x in out] == [3, 3]
 
 
+def test_espacos_nao_contam_na_comparacao():
+    from openbim_app.propriedades_modelo import remover_repetidas
+    a = Grupo("Other", (Linha("Family and Type", "Basic Wall: Composta - 27 cm"),), "pset")
+    b = Grupo("Tipo", (Linha("Nome", "Basic Wall:Composta - 27 cm"), Linha("Classe", "IfcWallType")), "tipo")
+    out = remover_repetidas((a, b))
+    assert [l.nome for l in out[1].linhas] == ["Classe"]
+
+
 def test_grupo_que_fica_vazio_some():
     from openbim_app.propriedades_modelo import remover_repetidas
     a = Grupo("Identity Data", (Linha("Type Name", "Generico"),), "pset")
