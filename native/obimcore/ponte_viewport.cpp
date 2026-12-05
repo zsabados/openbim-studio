@@ -185,6 +185,28 @@ void registrar_viewport(nb::module_& m) {
         v.definir_corte(ps);
       }, nb::arg("planos"))
       .def("corte", &Viewport::corte)
+      .def("definir_linhas", [](Viewport& v, nb::object segmentos, nb::object cores) {
+        nb::object np = nb::module_::import_("numpy");
+        nb::object sa, ca;
+        try {
+          sa = np.attr("ascontiguousarray")(segmentos, "float32");
+          ca = np.attr("ascontiguousarray")(cores, "float32");
+        } catch (const nb::python_error&) {
+          throw std::invalid_argument("definir_linhas: segmentos (N, 2, 3) e cores (N, 3) inválidos");
+        }
+        if (nb::cast<int>(sa.attr("ndim")) != 3) throw std::invalid_argument("definir_linhas: segmentos deve ter forma (N, 2, 3)");
+        auto ss = nb::cast<std::vector<size_t>>(sa.attr("shape"));
+        if (ss[1] != 2 || ss[2] != 3) throw std::invalid_argument("definir_linhas: segmentos deve ter forma (N, 2, 3)");
+        if (nb::cast<int>(ca.attr("ndim")) != 2) throw std::invalid_argument("definir_linhas: cores deve ter forma (N, 3)");
+        auto cs = nb::cast<std::vector<size_t>>(ca.attr("shape"));
+        if (cs[1] != 3) throw std::invalid_argument("definir_linhas: cores deve ter forma (N, 3)");
+        if (ss[0] != cs[0]) throw std::invalid_argument("definir_linhas: N divergente entre segmentos e cores");
+        const size_t n = ss[0];
+        const float* sp = n ? reinterpret_cast<const float*>(nb::cast<uintptr_t>(sa.attr("ctypes").attr("data"))) : nullptr;
+        const float* cp = n ? reinterpret_cast<const float*>(nb::cast<uintptr_t>(ca.attr("ctypes").attr("data"))) : nullptr;
+        nb::gil_scoped_release lib;
+        v.definir_linhas(sp, cp, n);
+      }, nb::arg("segmentos"), nb::arg("cores"))
       .def("definir_escala_teste", &Viewport::definir_escala_teste, nb::arg("r"))
       .def("estatisticas", [](Viewport& v) {
         const Estatisticas s = v.estatisticas(); nb::dict r;
