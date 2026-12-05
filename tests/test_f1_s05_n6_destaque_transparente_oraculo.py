@@ -11,8 +11,8 @@ Casos (referencia gerada pelo proprio motor, sem constantes de cor; cada caso gr
    onde A cobre B) = alfa * cor_do_destaque_opaco + (1 - alfa) * pixel_de_fundo (tolerancia <= 5.0 como no N3b),
    provando que B continua visivel atras (pixel != destaque opaco).
 2. Mesma verificacao para alfas 0.25 e 0.75 (alfas diferentes produzem misturas diferentes).
-3. Peca opaca selecionada: regressao byte a byte igual ao comportamento atual (preenchimento cheio com cor de
-   destaque sombreada; referencia interna compartilhada pelos casos).
+3. Peca opaca selecionada: coerencia interna no proprio motor novo (preenchimento cheio com cor de
+   destaque sombreada e bytes identicos entre sem transparencia, {} e alfa 1.0; nao compara com motor antigo).
 4. Contorno branco mantido: pixels do contorno fora da peca iguais aos do contorno da peca opaca selecionada.
 5. Selecionada transparente e depois oculta: sem destaque nem contorno (igual a cena sem A).
 6. Ordem e troca:
@@ -21,6 +21,8 @@ Casos (referencia gerada pelo proprio motor, sem constantes de cor; cada caso gr
    6c. Voltar `definir_transparencias({})` com A ainda selecionada -> volta ao preenchimento cheio (bytes = caso 3).
 7. Selecao de duas pecas (uma transparente e uma opaca): cada uma com o seu comportamento.
 8. Vizinha transparente nao selecionada ao lado de selecionada opaca: sem destaque na vizinha; opaca = caso 3.
+9. Selecao de duas pecas transparentes ao mesmo tempo com alfas diferentes (GA 0.25 e GB 0.75, separadas):
+   cada uma bate com a mistura do seu proprio alfa (tolerancia <= 5.0).
 
 Guarda: `nativo` pula sem `obimcore` ou sem tela virtual (xvfb-run; Windows so no CI); com OBIM_S04_OBRIGATORIO=1
 vira falha. Metodo novo ausente = FALHA (nao pula).
@@ -29,12 +31,12 @@ Mutantes que este oraculo mata:
 - preenchimento sempre cheio/opaco -> test_destaque_transparente_alfa_05, test_destaque_transparente_alfas_025_e_075,
   test_ordem_selecionar_depois_transparente, test_ordem_transparente_depois_selecionar
 - alfa fixo -> test_destaque_transparente_alfas_025_e_075
-- alfa trocado entre pecas -> test_selecao_duas_pecas_transparente_e_opaca, test_vizinha_transparente_nao_selecionada
+- alfa trocado entre pecas -> test_selecao_duas_pecas_transparentes_alfas_diferentes, test_selecao_duas_pecas_transparente_e_opaca, test_vizinha_transparente_nao_selecionada
 - contorno perdido -> test_contorno_branco_mantido
 - destaque que ignora oculta -> test_selecionada_transparente_depois_oculta
 - troca de transparencia que nao atualiza o destaque -> test_ordem_selecionar_depois_transparente,
   test_ordem_transparente_depois_selecionar, test_troca_voltar_opaca_com_selecao
-- regressao em peca opaca selecionada -> test_peca_opaca_selecionada_regressao
+- coerencia interna em peca opaca selecionada (referencia do proprio motor) -> test_peca_opaca_selecionada_regressao
 """
 from __future__ import annotations
 
@@ -89,7 +91,7 @@ def test_destaque_transparente_alfas_025_e_075(nativo):
 
 
 def test_peca_opaca_selecionada_regressao(nativo):
-    """Caso 3: peca opaca selecionada mantem preenchimento cheio e bytes identicos ao comportamento atual."""
+    """Caso 3: peca opaca selecionada mantem preenchimento cheio e coerencia interna com a referencia do proprio motor."""
     assert _caso("opaca_regressao")["ok"]
 
 
@@ -126,6 +128,11 @@ def test_selecao_duas_pecas_transparente_e_opaca(nativo):
 def test_vizinha_transparente_nao_selecionada(nativo):
     """Caso 8: vizinha transparente nao selecionada fica sem destaque; selecionada opaca igual ao caso 3."""
     assert _caso("vizinha_transp")["ok"]
+
+
+def test_selecao_duas_pecas_transparentes_alfas_diferentes(nativo):
+    """Caso 9: duas pecas transparentes selecionadas com alfas diferentes (0.25 e 0.75) usam cada qual seu alfa."""
+    assert _caso("duas_pecas_transp_alfas")["ok"]
 
 
 # ---------- casos (rodam no subprocesso, sob tela virtual) ----------
@@ -429,6 +436,42 @@ def c_vizinha_transp(res):
 
     assert np.array_equal(img[ms[GB]], img_gb_so_transp[ms[GB]]), "vizinha transparente nao selecionada recebeu destaque"
     assert np.array_equal(img[ms[GA]], img_ga_opaca_sel[ms[GA]]), "selecionada opaca mudou com vizinha transparente"
+
+    res["ok"] = True
+    c.parar()
+
+
+def c_duas_pecas_transp_alfas(res):
+    from test_s04_viewport import novo
+    c, w, _ = novo(0)
+    cores = dict(zip(SEPARADAS, _paleta()))
+    cd, cc, esp = _destaque()
+    c.definir_estilo_destaque(tuple(float(x) for x in cd), tuple(float(x) for x in cc), int(esp))
+
+    yield from _cena(c, [_lote(SEPARADAS, cores, 0)])
+    base = yield from _imagem(c, CAM_SEP)
+    ms = _mascaras(base, cores)
+    dentro_a = _erodir(ms[GA], esp + 2)
+    dentro_b = _erodir(ms[GB], esp + 2)
+    assert dentro_a.sum() >= 50 and dentro_b.sum() >= 50, "regua: interior de GA ou GB pequeno"
+
+    c.definir_selecao([GA, GB])
+    img_ambas_opacas_sel = yield from _imagem(c, CAM_SEP)
+    c.definir_selecao([])
+    c.definir_ocultos([GA, GB])
+    img_sem_ambas = yield from _imagem(c, CAM_SEP)
+    c.definir_ocultos([])
+
+    c.definir_transparencias({GA: 0.25, GB: 0.75})
+    c.definir_selecao([GA, GB])
+    img = yield from _imagem(c, CAM_SEP)
+
+    for nome, dentro, alfa in (("GA", dentro_a, 0.25), ("GB", dentro_b, 0.75)):
+        esp_p = _mistura_esperada(img_ambas_opacas_sel, img_sem_ambas, alfa)
+        erro = float(np.abs(img[dentro].astype(float) - esp_p[dentro]).max())
+        assert erro <= 5.0, f"{nome} transparente (alfa {alfa}) fora da mistura esperada (max={erro:.2f})"
+        dif_opaco = float(np.abs(img[dentro].astype(float) - img_ambas_opacas_sel[dentro].astype(float)).mean())
+        assert dif_opaco >= 10.0, f"{nome} transparente (alfa {alfa}) igual a opaca selecionada (dif={dif_opaco:.2f})"
 
     res["ok"] = True
     c.parar()
