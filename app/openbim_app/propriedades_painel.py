@@ -14,6 +14,8 @@ from PySide6.QtWidgets import (
 from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
 _PAPEL_NOME_GRUPO = Qt.ItemDataRole.UserRole + 1
+_MIN_LARGURA_NOME = 64
+_MIN_LARGURA_VALOR = 80
 
 
 def _normalizar(texto: str) -> str:
@@ -38,6 +40,7 @@ class PainelPropriedades(QDockWidget):
         self._grupos_vistos: set[str] = set()
         self._reconstruindo = False
         self._ajustando_colunas = False
+        self._viewport_pronto = False
         self._largura_nome = 112
 
         conteudo = QWidget(self)
@@ -83,6 +86,7 @@ class PainelPropriedades(QDockWidget):
         self.arvore_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._configurar_colunas()
         self.arvore_view.header().sectionResized.connect(self._ao_redimensionar_coluna)
+        self.arvore_view.viewport().installEventFilter(self)
         self.arvore_view.collapsed.connect(self._ao_colapsar)
         self.arvore_view.expanded.connect(self._ao_expandir)
 
@@ -106,10 +110,13 @@ class PainelPropriedades(QDockWidget):
         self._atalho_copiar.activated.connect(self._copiar_selecao)
 
     def eventFilter(self, obj, event) -> bool:
-        """Limpa o campo de busca ao pressionar Esc dentro dele."""
+        """Limpa o campo de busca ao pressionar Esc e reaplica limite de coluna ao redimensionar."""
         if obj is self.campo_busca and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             self.campo_busca.clear()
             return True
+        if obj is self.arvore_view.viewport() and event.type() == QEvent.Type.Resize:
+            self._viewport_pronto = True
+            self._aplicar_largura_nome()
         return super().eventFilter(obj, event)
 
     def focar_busca(self) -> None:
@@ -117,9 +124,36 @@ class PainelPropriedades(QDockWidget):
         self.campo_busca.setFocus()
         self.campo_busca.selectAll()
 
+    def _largura_nome_efetiva(self) -> int:
+        """Calcula a largura efetiva da coluna do nome preservando o minimo da coluna de valor."""
+        if not self._viewport_pronto:
+            return self._largura_nome
+        largura_vp = self.arvore_view.viewport().width()
+        if largura_vp <= 0:
+            return self._largura_nome
+        largura_col2 = self.arvore_view.header().sectionSize(2)
+        limite = max(_MIN_LARGURA_NOME, largura_vp - _MIN_LARGURA_VALOR - largura_col2)
+        return min(self._largura_nome, limite)
+
+    def _aplicar_largura_nome(self) -> None:
+        """Aplica a largura efetiva na coluna 0 sem sobrescrever `_largura_nome`."""
+        efetiva = self._largura_nome_efetiva()
+        if self.arvore_view.header().sectionSize(0) == efetiva:
+            return
+        self._ajustando_colunas = True
+        try:
+            self.arvore_view.setColumnWidth(0, efetiva)
+        finally:
+            self._ajustando_colunas = False
+
     def _ao_redimensionar_coluna(self, indice: int, _antigo: int, novo: int) -> None:
-        if indice == 0 and not self._ajustando_colunas and not self._reconstruindo:
-            self._largura_nome = max(64, novo)
+        if self._ajustando_colunas or self._reconstruindo:
+            return
+        if indice == 0:
+            self._largura_nome = max(_MIN_LARGURA_NOME, novo)
+            self._aplicar_largura_nome()
+        elif indice == 2:
+            self._aplicar_largura_nome()
 
     def _configurar_colunas(self) -> None:
         self._ajustando_colunas = True
@@ -127,11 +161,11 @@ class PainelPropriedades(QDockWidget):
             self._modelo.setHorizontalHeaderLabels(["Propriedade", "Valor", ""])
             header = self.arvore_view.header()
             header.setStretchLastSection(False)
-            header.setMinimumSectionSize(64)
+            header.setMinimumSectionSize(0)
             header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
             header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
             header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-            self.arvore_view.setColumnWidth(0, self._largura_nome)
+            self.arvore_view.setColumnWidth(0, self._largura_nome_efetiva())
         finally:
             self._ajustando_colunas = False
 
