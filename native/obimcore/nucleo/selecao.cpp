@@ -58,7 +58,7 @@ Raio raio_do_pixel(const Camera& c, int larg, int alt, double x, double y, doubl
   return r;
 }
 
-std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>& lotes, const Raio& r) {
+std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>& lotes, const Raio& r, const std::set<std::string>* ocultos) {
   static const std::string SEM_OBJETO;
   double inv[3];
   for (int a = 0; a < 3; ++a) inv[a] = r.d[a] != 0 ? 1.0 / r.d[a] : 1e300;
@@ -72,7 +72,8 @@ std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>&
       continue;
     }
     for (auto& o : d->objs)
-      if (o.ni && o.nv && caixa_raio(r, inv, o.cmin, o.cmax, ent)) cands.push_back({ent, d.get(), o.pi, o.ni, &o.guid});
+      if (o.ni && o.nv && (!ocultos || !ocultos->count(o.guid)) && caixa_raio(r, inv, o.cmin, o.cmax, ent))
+        cands.push_back({ent, d.get(), o.pi, o.ni, &o.guid});
   }
   std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.t < b.t; });
   double melhor = 1e300; const std::string* guid = nullptr;  // 2) triângulos só dos candidatos, do mais perto para o mais longe
