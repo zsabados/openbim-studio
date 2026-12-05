@@ -54,7 +54,7 @@
 namespace obim {
 using Rel = std::chrono::steady_clock;
 double agora_ms();  // motor.cpp
-extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[], QSB_TFRAG[], QSB_CVERT[], QSB_CFRAG[], QSB_CTFRAG[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N, QSB_TFRAG_N, QSB_CVERT_N, QSB_CFRAG_N, QSB_CTFRAG_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
+extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[], QSB_TFRAG[], QSB_CVERT[], QSB_CFRAG[], QSB_CTFRAG[], QSB_CDVERT[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N, QSB_TFRAG_N, QSB_CVERT_N, QSB_CFRAG_N, QSB_CTFRAG_N, QSB_CDVERT_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
 struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque; };
 constexpr size_t ORCAMENTO_BYTES = 2u << 20;  // por quadro (cabe em ~1 ms no software); lote maior é partido em fatias
 constexpr auto ORCAMENTO_TEMPO = std::chrono::milliseconds(4);
@@ -180,7 +180,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     std::vector<Transp> dtransp; std::vector<float> alfas_t; std::vector<const Dados*> tr_pos; uint64_t tr_v = ~0ull, tr_oc_v = ~0ull, tr_sel_v = ~0ull; bool tr_vazia = true, tr_com_esp = false;
     std::unique_ptr<QRhiBuffer> ubt; std::unique_ptr<QRhiShaderResourceBindings> srbt; std::unique_ptr<QRhiGraphicsPipeline> pipe_t, pipe_t_c; int passo_t = 0;
     std::unique_ptr<QRhiBuffer> ubd; std::unique_ptr<QRhiShaderResourceBindings> srbd; int passo_d = 0;  // destaque: 9 blocos de 112 bytes (offset dinâmico)
-    std::unique_ptr<QRhiGraphicsPipeline> pip_fill, pip_fill_t, pip_mask, pip_ring;  // preenchimento (opaco e transparente), máscara de estêncil, contorno fora da máscara
+    std::unique_ptr<QRhiGraphicsPipeline> pip_fill, pip_fill_t, pip_mask, pip_ring, pip_fill_c, pip_fill_t_c, pip_mask_c, pip_ring_c;  // preenchimento (opaco e transparente), máscara de estêncil, contorno fora da máscara (normais e variantes com corte)
     // T30b2: a placa é uma visão POR POSIÇÃO do instantâneo da cena. `pos`: o que o desenho usa (completo); `prontos`: versões novas já completas à espera da
     // entrada atômica; `pend`: a que está sendo enviada. Tudo some junto com a placa: a perda de contexto reenvia tudo.
     std::vector<Slot> pos; std::map<size_t, Slot> prontos; Pend pend; int64_t ger = -1;
@@ -246,32 +246,33 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     g.srbd->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, QRhiShaderResourceBinding::VertexStage, g.ubd.get(), 112),
                          QRhiShaderResourceBinding::uniformBuffer(2, QRhiShaderResourceBinding::FragmentStage, g.ubc.get())});
     if (!g.srbd->create()) return false;
-    const QShader dv = sh(QSB_DVERT, QSB_DVERT_N), df = sh(QSB_DFRAG, QSB_DFRAG_N);
-    auto novo = [&](std::unique_ptr<P>& p, bool prof, std::optional<P::CompareOp> est, bool cor) {
-      p.reset(g.rhi->newGraphicsPipeline());
-      p->setShaderStages({{QRhiShaderStage::Vertex, dv}, {QRhiShaderStage::Fragment, df}});
-      p->setVertexInputLayout(lay); p->setShaderResourceBindings(g.srbd.get()); p->setRenderPassDescriptor(g.rp.get());
-      p->setDepthTest(prof); p->setDepthOp(P::LessOrEqual); p->setDepthWrite(false);  // cai sobre os mesmos pixels do desenho normal
-      if (est) {
-        P::StencilOpState op; op.compareOp = *est; op.passOp = *est == P::Always ? P::Replace : P::Keep;
-        p->setStencilTest(true); p->setStencilFront(op); p->setStencilBack(op); p->setStencilReadMask(0xFF); p->setStencilWriteMask(0xFF); p->setFlags(P::UsesStencilRef);
-      }
-      if (!cor) { P::TargetBlend tb; tb.colorWrite = {}; p->setTargetBlends({tb}); }
-      return p->create();
-    };
-    if (!novo(g.pip_fill, true, std::nullopt, true) || !novo(g.pip_mask, false, P::Always, false) || !novo(g.pip_ring, false, P::NotEqual, true)) return false;
-    g.pip_fill_t.reset(g.rhi->newGraphicsPipeline());
-    g.pip_fill_t->setShaderStages({{QRhiShaderStage::Vertex, dv}, {QRhiShaderStage::Fragment, df}});
-    g.pip_fill_t->setVertexInputLayout(lay); g.pip_fill_t->setShaderResourceBindings(g.srbd.get()); g.pip_fill_t->setRenderPassDescriptor(g.rp.get());
-    g.pip_fill_t->setDepthTest(true); g.pip_fill_t->setDepthOp(P::LessOrEqual); g.pip_fill_t->setDepthWrite(false);
-    g.pip_fill_t->setCullMode(P::Back); g.pip_fill_t->setFlags(P::UsesBlendConstants);
-    {
+    auto criar_destaque = [&](const QShader& vs, const QShader& fs, std::unique_ptr<P>& fill, std::unique_ptr<P>& fill_t, std::unique_ptr<P>& mask, std::unique_ptr<P>& ring) {
+      auto novo = [&](std::unique_ptr<P>& p, bool prof, std::optional<P::CompareOp> est, bool cor) {
+        p.reset(g.rhi->newGraphicsPipeline());
+        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
+        p->setVertexInputLayout(lay); p->setShaderResourceBindings(g.srbd.get()); p->setRenderPassDescriptor(g.rp.get());
+        p->setDepthTest(prof); p->setDepthOp(P::LessOrEqual); p->setDepthWrite(false);  // cai sobre os mesmos pixels do desenho normal
+        if (est) {
+          P::StencilOpState op; op.compareOp = *est; op.passOp = *est == P::Always ? P::Replace : P::Keep;
+          p->setStencilTest(true); p->setStencilFront(op); p->setStencilBack(op); p->setStencilReadMask(0xFF); p->setStencilWriteMask(0xFF); p->setFlags(P::UsesStencilRef);
+        }
+        if (!cor) { P::TargetBlend tb; tb.colorWrite = {}; p->setTargetBlends({tb}); }
+        return p->create();
+      };
+      if (!novo(fill, true, std::nullopt, true) || !novo(mask, false, P::Always, false) || !novo(ring, false, P::NotEqual, true)) return false;
+      fill_t.reset(g.rhi->newGraphicsPipeline());
+      fill_t->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
+      fill_t->setVertexInputLayout(lay); fill_t->setShaderResourceBindings(g.srbd.get()); fill_t->setRenderPassDescriptor(g.rp.get());
+      fill_t->setDepthTest(true); fill_t->setDepthOp(P::LessOrEqual); fill_t->setDepthWrite(false);
+      fill_t->setCullMode(P::Back); fill_t->setFlags(P::UsesBlendConstants);
       P::TargetBlend tb; tb.enable = true;
       tb.srcColor = P::ConstantAlpha; tb.dstColor = P::OneMinusConstantAlpha; tb.opColor = P::Add;
       tb.srcAlpha = P::One; tb.dstAlpha = P::OneMinusConstantAlpha; tb.opAlpha = P::Add;
-      g.pip_fill_t->setTargetBlends({tb});
-    }
-    if (!g.pip_fill_t->create()) return false;
+      fill_t->setTargetBlends({tb});
+      return fill_t->create();
+    };
+    if (!criar_destaque(sh(QSB_DVERT, QSB_DVERT_N), sh(QSB_DFRAG, QSB_DFRAG_N), g.pip_fill, g.pip_fill_t, g.pip_mask, g.pip_ring) ||
+        !criar_destaque(sh(QSB_CDVERT, QSB_CDVERT_N), sh(QSB_CFRAG, QSB_CFRAG_N), g.pip_fill_c, g.pip_fill_t_c, g.pip_mask_c, g.pip_ring_c)) return false;
     g.passo_t = (16 + g.rhi->ubufAlignment() - 1) / g.rhi->ubufAlignment() * g.rhi->ubufAlignment();
     g.ubt.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, quint32(256 * g.passo_t)));
     if (!g.ubt->create()) return false;
@@ -528,12 +529,12 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
           cb->drawIndexed(s.ni, 1, s.pi, 0, 0);
         };
         if (g.sel_tem_opaca) {
-          cb->setGraphicsPipeline(g.pip_fill.get()); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
+          cb->setGraphicsPipeline(corte_ativo ? g.pip_fill_c.get() : g.pip_fill.get()); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
           cb->setShaderResources(g.srbd.get(), 1, &off0);
           for (const Gpu::Sel& s : dsel) if (s.alfa >= 1.0f) desenhar(s);
         }
         if (g.sel_tem_transp) {
-          cb->setGraphicsPipeline(g.pip_fill_t.get()); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
+          cb->setGraphicsPipeline(corte_ativo ? g.pip_fill_t_c.get() : g.pip_fill_t.get()); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
           cb->setShaderResources(g.srbd.get(), 1, &off0);
           for (const Gpu::Sel& s : dsel) if (s.alfa < 1.0f) {
             cb->setBlendConstants(QColor::fromRgbF(0.0f, 0.0f, 0.0f, s.alfa));
@@ -541,7 +542,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
           }
         }
         struct Passe { QRhiGraphicsPipeline* p; int b0, b1; };
-        for (const Passe& ps : {Passe{g.pip_mask.get(), 0, 1}, Passe{g.pip_ring.get(), 1, 9}}) {
+        for (const Passe& ps : {Passe{corte_ativo ? g.pip_mask_c.get() : g.pip_mask.get(), 0, 1}, Passe{corte_ativo ? g.pip_ring_c.get() : g.pip_ring.get(), 1, 9}}) {
           cb->setGraphicsPipeline(ps.p); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
           for (int b = ps.b0; b < ps.b1; ++b) {  // contorno = 8 cópias da peça deslocadas; só aparecem fora da máscara
             const QRhiCommandBuffer::DynamicOffset off(0, quint32(b * g.passo_d));

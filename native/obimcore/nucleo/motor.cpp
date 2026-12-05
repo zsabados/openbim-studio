@@ -27,5 +27,8 @@ const unsigned char QSB_CFRAG[] = {
 const unsigned char QSB_CTFRAG[] = {
 #include "corte_transp_frag.inc"
 };
-const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG, QSB_DVERT_N = sizeof QSB_DVERT, QSB_DFRAG_N = sizeof QSB_DFRAG, QSB_TFRAG_N = sizeof QSB_TFRAG, QSB_CVERT_N = sizeof QSB_CVERT, QSB_CFRAG_N = sizeof QSB_CFRAG, QSB_CTFRAG_N = sizeof QSB_CTFRAG;
+const unsigned char QSB_CDVERT[] = {
+#include "corte_dest_vert.inc"
+};
+const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG, QSB_DVERT_N = sizeof QSB_DVERT, QSB_DFRAG_N = sizeof QSB_DFRAG, QSB_TFRAG_N = sizeof QSB_TFRAG, QSB_CVERT_N = sizeof QSB_CVERT, QSB_CFRAG_N = sizeof QSB_CFRAG, QSB_CTFRAG_N = sizeof QSB_CTFRAG, QSB_CDVERT_N = sizeof QSB_CDVERT;
 }  // namespace obim
