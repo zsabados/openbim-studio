@@ -759,13 +759,20 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   // (x, y) em pixels LÓGICOS (os do mouse do Qt); o pixel físico do backbuffer é lógico * devicePixelRatio. Câmera, tamanho e `perto` vêm juntos do último
   // quadro apresentado; trabalha sobre cópia imutável dos dados (nenhum mutex do Motor é pedido).
   std::optional<std::string> selecionar(double x, double y) {
-    Motor::Quadro q; { std::lock_guard<std::mutex> l(m_->mc_); q = m_->quadro_; }
-    double r = m_->escala_teste_.load(); if (!(r > 0)) r = m_->dpr_.load();
-    const double px = x * r, py = y * r;
-    if (!q.ok || !std::isfinite(x) || !std::isfinite(y) || q.larg <= 0 || q.alt <= 0 || x < 0 || y < 0 || px >= q.larg || py >= q.alt) throw std::invalid_argument("selecionar: ponto fora da janela");
-    std::set<std::string> oc;
-    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; }
-    return obim::selecionar(m_->cena_.lotes(), raio_do_pixel(q.c, q.larg, q.alt, px, py, q.perto), oc.empty() ? nullptr : &oc);
+    const Raio r = raio_pixel_(x, y, "selecionar");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::selecionar(m_->cena_.lotes(), r, oc.empty() ? nullptr : &oc, pl.data(), np);
+  }
+  std::tuple<std::tuple<double, double, double>, std::tuple<double, double, double>> raio(double x, double y) {
+    const Raio r = raio_pixel_(x, y, "raio");
+    return {{r.o[0], r.o[1], r.o[2]}, {r.d[0], r.d[1], r.d[2]}};
+  }
+  std::optional<std::array<double, 3>> ponto_em(double x, double y) {
+    const Raio r = raio_pixel_(x, y, "ponto_em");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::ponto_em(m_->cena_.lotes(), r, oc.empty() ? nullptr : &oc, pl.data(), np);
   }
   void definir_escala_teste(double r) {  // gancho de teste: usa r (> 0) no lugar do devicePixelRatio real
     if (!std::isfinite(r) || r <= 0) throw std::invalid_argument("escala deve ser maior que zero");
@@ -780,6 +787,14 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   bool desenho_por_software() { return m_->software(); }  // true quando não há placa de vídeo compatível
   std::string aviso() { return m_->aviso(); }  // texto para mostrar ao usuário; vazio com placa de vídeo
  private:
+  Raio raio_pixel_(double x, double y, const char* quem) {
+    Motor::Quadro q; { std::lock_guard<std::mutex> l(m_->mc_); q = m_->quadro_; }
+    double r = m_->escala_teste_.load(); if (!(r > 0)) r = m_->dpr_.load();
+    const double px = x * r, py = y * r;
+    if (!q.ok || !std::isfinite(x) || !std::isfinite(y) || q.larg <= 0 || q.alt <= 0 || x < 0 || y < 0 || px >= q.larg || py >= q.alt)
+      throw std::invalid_argument(std::string(quem) + ": ponto fora da janela");
+    return raio_do_pixel(q.c, q.larg, q.alt, px, py, q.perto);
+  }
   std::shared_ptr<Motor> m_; QPointer<QWidget> cont_;
 };
 }  // namespace obim
