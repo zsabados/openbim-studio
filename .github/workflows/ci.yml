@@ -185,7 +185,7 @@ jobs:
           OBIM_CI=1 pytest -q -rsP tests/test_s04_viewport_b.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_s04_profundidade.py tests/test_s04_fluxo_a.py tests/test_s04_fluxo_a_camera_selecao.py
           PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n10_oraculo.py -k obimcore  # caso 12 do N10: nativo igual à imagem (tela virtual em subprocesso)
           PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n9c_oraculo.py  # N9c: destaque no motor nativo (o -k acima só vale para o N10)
-          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s05_n3a_oraculo.py  # S05-N3a: ocultar peças no motor nativo
+          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py  # S05-N3a: ocultar peças no motor nativo
       - name: Viewport C++, parte 7 (S04-T06/T07; bloqueia o merge)
         if: matrix.parte == 7
         shell: bash -elo pipefail {0}
@@ -581,7 +581,7 @@ jobs:
           # T23d: balanceado por tempo de pytest medido (metas é o arquivo mais lento)
           - {parte: 1, alvo: "tests/test_s04_metas.py"}
           - {parte: 2, alvo: "tests/test_s04_viewport.py tests/test_s04_selecao_c.py tests/test_s04_viewport_software.py"}
-          - {parte: 3, alvo: "tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py"}
+          - {parte: 3, alvo: "tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py"}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

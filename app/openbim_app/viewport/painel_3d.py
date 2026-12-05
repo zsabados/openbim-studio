@@ -348,6 +348,8 @@ class PainelViewport3D(QWidget):
             if g in self._caixas:  # peca em varios lotes: une as caixas
                 mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
             self._caixas[g] = (mn, mx)
+        if self._guids_ocultos:
+            self._aplicar_ocultos()
 
     def limpar(self) -> None:
         self._motor().limpar()
@@ -464,11 +466,19 @@ class PainelViewport3D(QWidget):
             return
         self._definir_sel(validos)
 
+    def _aplicar_ocultos(self) -> None:
+        if self._cena is None or not hasattr(self._cena, "definir_ocultos"):
+            return
+        visiveis_ocultar = [g for g in self._guids_ocultos if g in self._caixas]
+        try:
+            self._cena.definir_ocultos(visiveis_ocultar)
+        except ValueError as exc:
+            registro.log.warning("ocultos recusados: %s", exc)
+
     def definir_ocultos(self, guids) -> None:
         """Define o conjunto de GUIDs ocultos na cena 3D."""
         self._guids_ocultos = tuple(dict.fromkeys(guids))
-        if self._cena is not None and hasattr(self._cena, "definir_ocultos"):
-            self._cena.definir_ocultos(list(self._guids_ocultos))
+        self._aplicar_ocultos()
 
     def guids_selecionados(self) -> tuple:
         return self._guids_sel
