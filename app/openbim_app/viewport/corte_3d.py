@@ -289,6 +289,8 @@ def ponto_do_clique(
         return None
 
     t = (float(z_ref) - float(origem[2])) / dz
+    if t <= 0.0:
+        return None
     return (
         float(origem[0]) + t * float(direcao[0]),
         float(origem[1]) + t * float(direcao[1]),
