@@ -10,12 +10,33 @@ namespace {
 constexpr double PI = 3.14159265358979323846, MEIO_FOV = 22.5 * PI / 180, EPS_BARI = 1e-7;  // EPS_BARI: sem frestas entre triângulos vizinhos (arredondamento)
 struct Cand { double t; const Dados* d; uint32_t pi, ni; const std::string* guid; };
 
+// Recorta o intervalo [tmin, tmax] do raio à interseção dos semiespaços n·p + d >= 0; false se vazio.
+bool recortar_raio(Raio& r, const float* planos, int nplanos) {
+  for (int i = 0; i < nplanos; ++i) {
+    const float* p = planos + i * 4;
+    const double den = double(p[0]) * r.d[0] + double(p[1]) * r.d[1] + double(p[2]) * r.d[2];
+    const double num = double(p[0]) * r.o[0] + double(p[1]) * r.o[1] + double(p[2]) * r.o[2] + double(p[3]);
+    if (std::abs(den) <= 1e-12) {
+      if (num < 0) return false;
+      continue;
+    }
+    const double t = -num / den;
+    if (den > 0) {
+      if (t > r.tmin) r.tmin = t;
+    } else {
+      if (t < r.tmax) r.tmax = t;
+    }
+    if (r.tmin > r.tmax) return false;
+  }
+  return true;
+}
+
 // Entrada do raio na caixa (método das lajes); false se não cruza. A caixa é engordada um pouco: objeto plano tem espessura zero.
 bool caixa_raio(const Raio& r, const double* inv, const float* mn, const float* mx, double& ent) {
   double diag = 0;
   for (int a = 0; a < 3; ++a) diag += double(mx[a] - mn[a]) * (mx[a] - mn[a]);
   const double folga = 1e-5 * std::sqrt(diag) + 1e-6;
-  double t0 = r.tmin, t1 = 1e300;
+  double t0 = r.tmin, t1 = r.tmax;
   for (int a = 0; a < 3; ++a) {
     double ta = (mn[a] - folga - r.o[a]) * inv[a], tb = (mx[a] + folga - r.o[a]) * inv[a];
     if (ta > tb) std::swap(ta, tb);
@@ -40,25 +61,14 @@ inline double triangulo(const Raio& r, const float* a, const float* b, const flo
   const double v = (r.d[0] * q[0] + r.d[1] * q[1] + r.d[2] * q[2]) * inv;
   if (v < -EPS_BARI || u + v > 1 + EPS_BARI) return -1;
   const double t = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
-  return t > r.tmin ? t : -1;
-}
-}  // namespace
-
-Raio raio_do_pixel(const Camera& c, int larg, int alt, double x, double y, double perto) {
-  const double az = c.azimute * PI / 180, el = c.elevacao * PI / 180, tv = std::tan(MEIO_FOV), th = tv * double(larg) / alt;
-  const double para[3] = {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};  // do alvo para a câmera
-  const double dir[3] = {-std::sin(az), std::cos(az), 0}, cima[3] = {-std::sin(el) * std::cos(az), -std::sin(el) * std::sin(az), std::cos(el)};
-  const double nx = (2 * x / larg - 1) * th, ny = (1 - 2 * y / alt) * tv;
-  Raio r; double n = 0;
-  for (int k = 0; k < 3; ++k) { r.o[k] = c.alvo[k] + c.distancia * para[k]; r.d[k] = -para[k] + nx * dir[k] + ny * cima[k]; n += r.d[k] * r.d[k]; }
-  n = std::sqrt(n);
-  for (double& v : r.d) v /= n;
-  const double cosang = -(r.d[0] * para[0] + r.d[1] * para[1] + r.d[2] * para[2]);  // d . frente (frente = -para): o plano perto é perpendicular ao eixo
-  r.tmin = perto > 0 && cosang > 1e-9 ? perto / cosang : 0;
-  return r;
+  return (t > 0 && t >= r.tmin && t <= r.tmax) ? t : -1;
 }
 
-std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>& lotes, const Raio& r, const std::set<std::string>* ocultos) {
+struct Acerto { const std::string* guid = nullptr; double t = 1e300; };
+
+Acerto buscar_acerto(const std::vector<std::shared_ptr<Dados>>& lotes, Raio r,
+                     const std::set<std::string>* ocultos, const float* planos, int nplanos) {
+  if (planos && nplanos > 0 && !recortar_raio(r, planos, nplanos)) return {};
   static const std::string SEM_OBJETO;
   double inv[3];
   for (int a = 0; a < 3; ++a) inv[a] = r.d[a] != 0 ? 1.0 / r.d[a] : 1e300;
@@ -76,19 +86,47 @@ std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>&
         cands.push_back({ent, d.get(), o.pi, o.ni, &o.guid});
   }
   std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.t < b.t; });
-  double melhor = 1e300; const std::string* guid = nullptr;  // 2) triângulos só dos candidatos, do mais perto para o mais longe
+  Acerto melhor;  // 2) triângulos só dos candidatos, do mais perto para o mais longe
   for (const Cand& c : cands) {
-    if (c.t > melhor) break;  // este e todos os seguintes entram na caixa depois do melhor acerto
+    if (c.t > melhor.t) break;  // este e todos os seguintes entram na caixa depois do melhor acerto
     const unsigned char* base = c.d->v.data(); const uint32_t* ind = c.d->i.data() + c.pi;
     for (uint32_t k = 0; k + 2 < c.ni; k += 3) {
       const auto* A = reinterpret_cast<const float*>(base + size_t(ind[k]) * BYTES_VERTICE);
       const auto* B = reinterpret_cast<const float*>(base + size_t(ind[k + 1]) * BYTES_VERTICE);
       const auto* C = reinterpret_cast<const float*>(base + size_t(ind[k + 2]) * BYTES_VERTICE);
       const double t = triangulo(r, A, B, C);
-      if (t > 0 && t < melhor) { melhor = t; guid = c.guid; }
+      if (t > 0 && t < melhor.t) { melhor.t = t; melhor.guid = c.guid; }
     }
   }
-  if (!guid || guid->empty()) return std::nullopt;
-  return *guid;
+  return melhor;
+}
+}  // namespace
+
+Raio raio_do_pixel(const Camera& c, int larg, int alt, double x, double y, double perto) {
+  const double az = c.azimute * PI / 180, el = c.elevacao * PI / 180, tv = std::tan(MEIO_FOV), th = tv * double(larg) / alt;
+  const double para[3] = {std::cos(el) * std::cos(az), std::cos(el) * std::sin(az), std::sin(el)};  // do alvo para a câmera
+  const double dir[3] = {-std::sin(az), std::cos(az), 0}, cima[3] = {-std::sin(el) * std::cos(az), -std::sin(el) * std::sin(az), std::cos(el)};
+  const double nx = (2 * x / larg - 1) * th, ny = (1 - 2 * y / alt) * tv;
+  Raio r; double n = 0;
+  for (int k = 0; k < 3; ++k) { r.o[k] = c.alvo[k] + c.distancia * para[k]; r.d[k] = -para[k] + nx * dir[k] + ny * cima[k]; n += r.d[k] * r.d[k]; }
+  n = std::sqrt(n);
+  for (double& v : r.d) v /= n;
+  const double cosang = -(r.d[0] * para[0] + r.d[1] * para[1] + r.d[2] * para[2]);  // d . frente (frente = -para): o plano perto é perpendicular ao eixo
+  r.tmin = perto > 0 && cosang > 1e-9 ? perto / cosang : 0;
+  return r;
+}
+
+std::optional<std::string> selecionar(const std::vector<std::shared_ptr<Dados>>& lotes, const Raio& r,
+                                      const std::set<std::string>* ocultos, const float* planos, int nplanos) {
+  const Acerto h = buscar_acerto(lotes, r, ocultos, planos, nplanos);
+  if (!h.guid || h.guid->empty()) return std::nullopt;
+  return *h.guid;
+}
+
+std::optional<std::array<double, 3>> ponto_em(const std::vector<std::shared_ptr<Dados>>& lotes, const Raio& r,
+                                              const std::set<std::string>* ocultos, const float* planos, int nplanos) {
+  const Acerto h = buscar_acerto(lotes, r, ocultos, planos, nplanos);
+  if (!h.guid) return std::nullopt;
+  return std::array<double, 3>{r.o[0] + h.t * r.d[0], r.o[1] + h.t * r.d[1], r.o[2] + h.t * r.d[2]};
 }
 }  // namespace obim
