@@ -582,7 +582,7 @@ jobs:
           # T23d: balanceado por tempo de pytest medido (metas é o arquivo mais lento)
           - {parte: 1, alvo: "tests/test_s04_metas.py"}
           - {parte: 2, alvo: "tests/test_s04_viewport.py tests/test_s04_selecao_c.py tests/test_s04_viewport_software.py"}
-          - {parte: 3, alvo: "tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py tests/test_f1_s05_n3c3_painel.py"}
+          - {parte: 3, alvo: "tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py tests/test_f1_s05_n3c3_painel.py tests/test_f1_s05_n6_destaque_transparente_oraculo.py"}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
