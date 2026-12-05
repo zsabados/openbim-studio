@@ -280,7 +280,7 @@ def test_previa_entre_cliques_e_dois_cliques_geram_plano_vertical_com_camera_no_
     )
     assert tem_previa, "Deve haver linha de previa do 1o ponto ate o ponto sob o mouse"
 
-    cam_pos = tuple(float(v) for v in painel_n7.estado_camera().posicao())
+    cam_pos = tuple(float(v) for v in painel_n7.estado_camera().posicao)
     esperado = corte_3d.plano_de_dois_pontos(p1, p2, cam_pos)
     assert esperado is not None
 
