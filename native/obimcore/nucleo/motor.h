@@ -72,7 +72,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   std::mutex mc_; Quadro quadro_;
   std::atomic<double> dpr_{1.0}, escala_teste_{0.0};  // dpr_: devicePixelRatio da janela (atualizado na thread da janela); escala_teste_ > 0 o substitui (gancho de teste)
   // N9c: seleção e estilo do destaque (o Python manda; o C++ não tem cópia das constantes). `ms_` é mutex folha. Estilo não definido (esp_ 0): sem destaque.
-  std::mutex ms_; std::set<std::string> sel_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0;  // selv_: sobe a cada troca da seleção (chave do cache do desenho)
+  std::mutex ms_; std::set<std::string> sel_, ocultos_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0;  // selv_/ocultosv_: sobem a cada troca (chave do cache do desenho)
   std::atomic<int64_t> quadros_dest{0};  // quadros apresentados que rodaram o desenho do destaque
   DadosCena cena_;  // fila de lotes, cópia compacta, sequência e caixa; o Python entra direto, com mutex próprio
   explicit Motor(bool gl) : gl_(gl) {}
@@ -173,7 +173,9 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     std::unique_ptr<QRhiRenderPassDescriptor> rp; std::unique_ptr<QRhiBuffer> ub; std::unique_ptr<QRhiShaderResourceBindings> srb;
     std::unique_ptr<QRhiGraphicsPipeline> pipe; bool pronta = false;
     struct Sel { const L* e; uint32_t pi, ni; };  // peça selecionada que já está na placa (cache; ponteiros valem enquanto `pos` não muda)
-    std::vector<Sel> dsel; std::vector<const Dados*> sel_pos; uint64_t sel_v = ~0ull; bool sel_vazia = true;
+    std::vector<Sel> dsel; std::vector<const Dados*> sel_pos; uint64_t sel_v = ~0ull, sel_oc_v = ~0ull; bool sel_vazia = true;
+    struct Faixa { uint32_t pi, ni; };  // faixas de índices visíveis quando há peças ocultas
+    std::vector<std::vector<Faixa>> docultos; std::vector<const Dados*> oc_pos; uint64_t oc_v = ~0ull; bool tem_ocultos = false;
     std::unique_ptr<QRhiBuffer> ubd; std::unique_ptr<QRhiShaderResourceBindings> srbd; int passo_d = 0;  // destaque: 9 blocos de 112 bytes (offset dinâmico)
     std::unique_ptr<QRhiGraphicsPipeline> pip_fill, pip_mask, pip_ring;  // preenchimento (com profundidade), máscara de estêncil, contorno fora da máscara
     // T30b2: a placa é uma visão POR POSIÇÃO do instantâneo da cena. `pos`: o que o desenho usa (completo); `prontos`: versões novas já completas à espera da
@@ -336,12 +338,36 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       QRhiResourceUpdateBatch* rub = g.rhi->nextResourceUpdateBatch();
       enviar(g, rub);
       float cd[3], cc[3]; int esp;
-      {  // a varredura dos objetos só roda quando a seleção ou o que está na placa mudou
+      {  // a varredura dos objetos só roda quando a seleção, os ocultos ou o que está na placa mudou
         std::lock_guard<std::mutex> l(ms_); esp = esp_; std::copy(cd_, cd_ + 3, cd); std::copy(cc_, cc_ + 3, cc);
         std::vector<const Dados*> pos; for (auto& sl : g.pos) pos.push_back(sl.d.get());
-        if (selv_ != g.sel_v || pos != g.sel_pos || (sel_.empty() || esp <= 0) != g.sel_vazia) {
-          g.sel_v = selv_; g.sel_pos = std::move(pos); g.sel_vazia = sel_.empty() || esp <= 0; g.dsel.clear();
-          if (!g.sel_vazia) for (auto& sl : g.pos) if (sl.e.n) for (auto& o : sl.d->objs) if (o.ni && sel_.count(o.guid)) g.dsel.push_back({&sl.e, o.pi, o.ni});
+        const bool sem_oc = ocultos_.empty();
+        if (ocultosv_ != g.oc_v || pos != g.oc_pos || sem_oc != !g.tem_ocultos) {
+          g.oc_v = ocultosv_; g.oc_pos = pos; g.tem_ocultos = !sem_oc; g.docultos.clear();
+          if (g.tem_ocultos) {
+            g.docultos.resize(g.pos.size());
+            for (size_t idx = 0; idx < g.pos.size(); ++idx) {
+              auto& sl = g.pos[idx]; if (!sl.e.n) continue;
+              if (sl.d->objs.empty()) { g.docultos[idx].push_back({0, sl.e.n}); continue; }
+              std::vector<Gpu::Faixa> fs;
+              for (auto& o : sl.d->objs) if (o.ni && !ocultos_.count(o.guid)) fs.push_back({o.pi, o.ni});
+              std::sort(fs.begin(), fs.end(), [](const Gpu::Faixa& a, const Gpu::Faixa& b) { return a.pi < b.pi; });
+              auto& out = g.docultos[idx];
+              for (const auto& f : fs) {
+                if (!out.empty() && out.back().pi + out.back().ni >= f.pi) {
+                  const uint32_t fim = (std::max)(out.back().pi + out.back().ni, f.pi + f.ni);
+                  out.back().ni = fim - out.back().pi;
+                } else {
+                  out.push_back(f);
+                }
+              }
+            }
+          }
+        }
+        if (selv_ != g.sel_v || ocultosv_ != g.sel_oc_v || pos != g.sel_pos || (sel_.empty() || esp <= 0) != g.sel_vazia) {
+          g.sel_v = selv_; g.sel_oc_v = ocultosv_; g.sel_pos = std::move(pos); g.sel_vazia = sel_.empty() || esp <= 0; g.dsel.clear();
+          if (!g.sel_vazia) for (auto& sl : g.pos) if (sl.e.n) for (auto& o : sl.d->objs)
+            if (o.ni && sel_.count(o.guid) && !ocultos_.count(o.guid)) g.dsel.push_back({&sl.e, o.pi, o.ni});
         }
       }
       const std::vector<Gpu::Sel>& dsel = g.dsel;
@@ -385,11 +411,13 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       cb->setGraphicsPipeline(g.pipe.get());
       cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
       cb->setShaderResources();
-      for (auto& sl : g.pos) {
-        auto& e = sl.e; if (!e.n) continue;
+      for (size_t idx = 0; idx < g.pos.size(); ++idx) {
+        auto& e = g.pos[idx].e; if (!e.n) continue;
+        if (g.tem_ocultos && g.docultos[idx].empty()) continue;
         const QRhiCommandBuffer::VertexInput vi(e.vb.get(), 0);
         cb->setVertexInput(0, 1, &vi, e.ib.get(), 0, QRhiCommandBuffer::IndexUInt32);
-        cb->drawIndexed(e.n);
+        if (!g.tem_ocultos) cb->drawIndexed(e.n);
+        else for (const Gpu::Faixa& f : g.docultos[idx]) cb->drawIndexed(f.ni, 1, f.pi, 0, 0);
       }
       if (!dsel.empty()) {
         struct Passe { QRhiGraphicsPipeline* p; quint32 ref; int b0, b1; };
@@ -526,7 +554,13 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   void parar() { m_->parar(); }
   bool viva() { return m_->viva(); }
   int64_t adicionar_lote(const LoteBruto& lote) { return m_->cena_.adicionar_lote(lote); }  // valida/copia sem o mutex do Motor
-  void limpar() { m_->cena_.limpar(); std::lock_guard<std::mutex> l(m_->ms_); m_->sel_.clear(); ++m_->selv_; }  // a seleção não vaza entre cenas
+  void limpar() { m_->cena_.limpar(); std::lock_guard<std::mutex> l(m_->ms_); m_->sel_.clear(); ++m_->selv_; m_->ocultos_.clear(); ++m_->ocultosv_; }  // seleção e ocultos não vazam entre cenas
+  void definir_ocultos(const std::vector<std::string>& guids) {  // TROCA o conjunto; tudo é validado antes (GUID fora da cena = invalid_argument, nada muda)
+    std::set<std::string> alvo(guids.begin(), guids.end()), falta = alvo;
+    for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
+    if (!falta.empty()) throw std::invalid_argument("definir_ocultos: GUID fora da cena: " + *falta.begin());
+    std::lock_guard<std::mutex> l(m_->ms_); m_->ocultos_ = std::move(alvo); ++m_->ocultosv_;
+  }
   void definir_selecao(const std::vector<std::string>& guids) {  // TROCA o conjunto; tudo é validado antes (GUID fora da cena = invalid_argument, nada muda)
     std::set<std::string> alvo(guids.begin(), guids.end()), falta = alvo;
     for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
@@ -573,7 +607,9 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
     double r = m_->escala_teste_.load(); if (!(r > 0)) r = m_->dpr_.load();
     const double px = x * r, py = y * r;
     if (!q.ok || !std::isfinite(x) || !std::isfinite(y) || q.larg <= 0 || q.alt <= 0 || x < 0 || y < 0 || px >= q.larg || py >= q.alt) throw std::invalid_argument("selecionar: ponto fora da janela");
-    return obim::selecionar(m_->cena_.lotes(), raio_do_pixel(q.c, q.larg, q.alt, px, py, q.perto));
+    std::set<std::string> oc;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; }
+    return obim::selecionar(m_->cena_.lotes(), raio_do_pixel(q.c, q.larg, q.alt, px, py, q.perto), oc.empty() ? nullptr : &oc);
   }
   void definir_escala_teste(double r) {  // gancho de teste: usa r (> 0) no lugar do devicePixelRatio real
     if (!std::isfinite(r) || r <= 0) throw std::invalid_argument("escala deve ser maior que zero");
