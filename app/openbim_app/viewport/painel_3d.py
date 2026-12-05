@@ -497,7 +497,6 @@ class PainelViewport3D(QWidget):
         elif r in self._guids_sel:
             guids = self._guids_sel
         else:
-            self._definir_sel((r,))
             guids = (r,)
         pos_global = self._superficie_principal().mapToGlobal(QPoint(int(round(x)), int(round(y))))
         self.menu_contexto_pedido.emit(guids, pos_global)
