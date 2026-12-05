@@ -19,7 +19,7 @@ from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_prefer
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.viewport.painel_3d import PainelViewport3D
-from openbim_app.visibilidade_controle import ControladorVisibilidade
+from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
 
 def _ifc_paths(mime):
@@ -57,6 +57,7 @@ class MainWindow(QMainWindow):
         self.controle_visibilidade = ControladorVisibilidade(self.painel_modelo, self.viewport_3d)
         self._vp_pronto = False
         self._arvore_pronta = False
+        self._modelo_ifc = None
         self.viewport_3d.carga_terminou.connect(self._carga_terminou)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
@@ -70,6 +71,7 @@ class MainWindow(QMainWindow):
         v.menu_contexto_pedido.connect(self.controle_visibilidade.pedir_menu)
         v.camadas_pedido.connect(lambda: self.controle_visibilidade.abrir_camadas(v.botao_camadas))
         self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
+        self.painel_modelo.modelo_ifc_pronto.connect(self._ao_receber_modelo_ifc)
         self.painel_modelo.arvore_pronta.connect(self._ao_ficar_arvore_pronta)
         self.painel_modelo.selecao_pedida.connect(v.definir_selecao)
         self.painel_modelo.foco_pedido.connect(self._enquadrar_selecao)
@@ -283,6 +285,7 @@ class MainWindow(QMainWindow):
         else:
             self._vp_pronto = False
             self._arvore_pronta = False
+            self._modelo_ifc = None
             self.controle_visibilidade.limpar()
             self._caminho_ifc = str(path)
             self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
@@ -299,15 +302,21 @@ class MainWindow(QMainWindow):
         self._arvore_pronta = True
         self._tentar_iniciar_visibilidade()
 
+    def _ao_receber_modelo_ifc(self, modelo):
+        self._modelo_ifc = modelo
+        if modelo is not None:
+            self._tentar_iniciar_visibilidade()
+
     def _tentar_iniciar_visibilidade(self):
-        if not (self._vp_pronto and self._arvore_pronta):
+        if not (self._vp_pronto and self._arvore_pronta and self._modelo_ifc is not None):
             return
         raiz = self.painel_modelo._raiz_original
         if raiz is None:
             return
         elementos = mapa_elementos(raiz)
         com_desenho = set(getattr(self.viewport_3d, "_caixas", ()))
-        self.controle_visibilidade.definir_modelo(elementos, com_desenho)
+        partes = mapa_partes(self._modelo_ifc, set(elementos))
+        self.controle_visibilidade.definir_modelo(elementos, com_desenho, partes=partes)
 
     def ifc_error_text(self, path):
         """Lê o arquivo (resumo vai ao painel) e devolve a mensagem de erro, ou None se ok."""
@@ -344,6 +353,7 @@ class MainWindow(QMainWindow):
         self._timer_fps.stop()
         self._vp_pronto = False
         self._arvore_pronta = False
+        self._modelo_ifc = None
         self.controle_visibilidade.limpar()
         self.painel_modelo.limpar()
         self.viewport_3d.fechar()

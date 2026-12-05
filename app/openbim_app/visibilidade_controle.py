@@ -12,6 +12,32 @@ from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_ui import PopoverCamadas, menu_contexto
 
 
+def mapa_partes(modelo, guids: Iterable[str]) -> dict[str, str]:
+    """Mapeia cada descendente de IfcRelAggregates (recursivo) para o guid raiz em guids."""
+    guids_set = set(guids)
+    if modelo is None or not guids_set:
+        return {}
+    mapa: dict[str, str] = {}
+    for raiz_guid in guids_set:
+        try:
+            raiz_ent = modelo.by_guid(raiz_guid)
+        except RuntimeError:
+            continue
+        pilha = [raiz_ent]
+        visitados = {raiz_guid}
+        while pilha:
+            atual = pilha.pop()
+            for rel in getattr(atual, "IsDecomposedBy", ()) or ():
+                for filho in getattr(rel, "RelatedObjects", ()) or ():
+                    f_guid = getattr(filho, "GlobalId", None)
+                    if not f_guid or f_guid in visitados or f_guid in guids_set:
+                        continue
+                    visitados.add(f_guid)
+                    mapa[f_guid] = raiz_guid
+                    pilha.append(filho)
+    return mapa
+
+
 class ControladorVisibilidade:
     """Liga o motor Visibilidade a arvore do modelo, menu de contexto, popover Camadas e viewport."""
 
@@ -19,6 +45,8 @@ class ControladorVisibilidade:
         self._painel = painel_modelo
         self._viewport = viewport
         self._elementos: dict[str, tuple[str, str]] = {}
+        self._partes: dict[str, str] = {}
+        self._filhos_por_pai: dict[str, list[str]] = {}
         self._vis: Visibilidade | None = None
         self._popover: PopoverCamadas | None = None
         self._painel.menu_contexto_pedido.connect(self._ao_pedir_menu)
@@ -32,19 +60,39 @@ class ControladorVisibilidade:
         self,
         elementos: Mapping[str, tuple[str, str]],
         com_desenho: Iterable[str],
+        partes: Mapping[str, str] | None = None,
     ) -> None:
         """Cria uma nova instancia de Visibilidade para o modelo e aplica ao viewport e arvore."""
         self._elementos = dict(elementos)
+        self._partes = dict(partes) if partes else {}
+        self._filhos_por_pai = {}
+        for parte, raiz in self._partes.items():
+            self._filhos_por_pai.setdefault(raiz, []).append(parte)
+        desenhados = set(com_desenho)
+        for parte, raiz in self._partes.items():
+            if parte in desenhados:
+                desenhados.add(raiz)
         classes_por_guid = {guid: classe for guid, (_, classe) in self._elementos.items()}
-        self._vis = Visibilidade(classes_por_guid, com_desenho=com_desenho)
+        self._vis = Visibilidade(classes_por_guid, com_desenho=desenhados)
         self._painel.modelo_arvore().definir_visibilidade(self._vis)
         self.aplicar()
+
+    def _resolver_guids(self, guids: Iterable[str]) -> list[str]:
+        vistos: dict[str, None] = {}
+        for g in guids:
+            raiz = self._partes.get(g, g)
+            if raiz in self._elementos:
+                vistos.setdefault(raiz, None)
+        return list(vistos)
 
     def menu(self, guids: Sequence[str], parent: QWidget | None = None) -> QMenu:
         """Constroi o menu de contexto de visibilidade ligado a aplicar()."""
         if self._vis is None:
             return QMenu(parent)
-        return menu_contexto(self._vis, self._elementos, guids, ao_mudar=self.aplicar, parent=parent)
+        alvos = self._resolver_guids(guids)
+        if not alvos:
+            return QMenu(parent)
+        return menu_contexto(self._vis, self._elementos, alvos, ao_mudar=self.aplicar, parent=parent)
 
     def popover(self, parent: QWidget | None = None) -> PopoverCamadas | None:
         """Cria o popover Camadas ligado a mesma instancia de Visibilidade."""
@@ -58,8 +106,15 @@ class ControladorVisibilidade:
         """Propaga ocultos e transparencias ao viewport e atualiza a arvore."""
         if self._vis is None:
             return
-        self._viewport.definir_ocultos(sorted(self._vis.ocultos()))
-        self._viewport.definir_transparencias(self._vis.transparentes())
+        ocultos = set(self._vis.ocultos())
+        for pai in list(ocultos):
+            ocultos.update(self._filhos_por_pai.get(pai, ()))
+        self._viewport.definir_ocultos(sorted(ocultos))
+        transp = dict(self._vis.transparentes())
+        for pai, valor in list(transp.items()):
+            for parte in self._filhos_por_pai.get(pai, ()):
+                transp[parte] = valor
+        self._viewport.definir_transparencias(transp)
         self._painel.modelo_arvore().atualizar_visibilidade()
 
     def limpar(self) -> None:
@@ -69,6 +124,8 @@ class ControladorVisibilidade:
         self._popover = None
         self._vis = None
         self._elementos = {}
+        self._partes = {}
+        self._filhos_por_pai = {}
         self._viewport.definir_ocultos([])
         self._viewport.definir_transparencias({})
         self._painel.modelo_arvore().definir_visibilidade(None)
@@ -77,7 +134,10 @@ class ControladorVisibilidade:
         """Exibe o menu de contexto de visibilidade para os GUIDs informados."""
         if self._vis is None:
             return
-        menu = self.menu(guids, parent=self._painel)
+        alvos = tuple(self._resolver_guids(guids))
+        if not alvos:
+            return
+        menu = self.menu(alvos, parent=self._painel)
         self._exibir(menu, pos)
 
     def abrir_camadas(self, ancora: QWidget | None = None) -> PopoverCamadas | None:
