@@ -235,13 +235,18 @@ class DelegateArvore(QStyledItemDelegate):
             return
         estilo = option.widget.style() if option.widget is not None else QApplication.style()
         rect_texto = estilo.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
-        largura = rect_texto.width() if rect_texto.isValid() and rect_texto.width() > 0 else option.rect.width()
+        margem_h = estilo.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, option, option.widget) + 1
+        largura_bruta = rect_texto.width() if rect_texto.isValid() and rect_texto.width() > 0 else option.rect.width()
+        largura = max(0, largura_bruta - 2 * margem_h)
         fm = option.fontMetrics
         if fm.horizontalAdvance(option.text) <= largura:
             return
         base = option.text[: -len(MARCADOR_OCULTO)]
         largura_base = max(0, largura - fm.horizontalAdvance(MARCADOR_OCULTO))
         base_cortada = fm.elidedText(base, Qt.TextElideMode.ElideRight, largura_base)
+        while largura_base > 0 and fm.horizontalAdvance(f"{base_cortada}{MARCADOR_OCULTO}") > largura:
+            largura_base -= 1
+            base_cortada = fm.elidedText(base, Qt.TextElideMode.ElideRight, largura_base)
         option.text = f"{base_cortada}{MARCADOR_OCULTO}"
 
 
