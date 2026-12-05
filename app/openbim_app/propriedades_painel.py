@@ -37,6 +37,8 @@ class PainelPropriedades(QDockWidget):
         self._grupos_fechados: set[str] = set()
         self._grupos_vistos: set[str] = set()
         self._reconstruindo = False
+        self._ajustando_colunas = False
+        self._largura_nome = 112
 
         conteudo = QWidget(self)
         layout = QVBoxLayout(conteudo)
@@ -74,12 +76,13 @@ class PainelPropriedades(QDockWidget):
         self._modelo = QStandardItemModel(self.arvore_view)
         self._modelo.setColumnCount(3)
         self.arvore_view.setModel(self._modelo)
-        self.arvore_view.setHeaderHidden(True)
+        self.arvore_view.setHeaderHidden(False)
         self.arvore_view.setIndentation(14)
         self.arvore_view.setUniformRowHeights(True)
         self.arvore_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.arvore_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._configurar_colunas()
+        self.arvore_view.header().sectionResized.connect(self._ao_redimensionar_coluna)
         self.arvore_view.collapsed.connect(self._ao_colapsar)
         self.arvore_view.expanded.connect(self._ao_expandir)
 
@@ -114,13 +117,23 @@ class PainelPropriedades(QDockWidget):
         self.campo_busca.setFocus()
         self.campo_busca.selectAll()
 
+    def _ao_redimensionar_coluna(self, indice: int, _antigo: int, novo: int) -> None:
+        if indice == 0 and not self._ajustando_colunas and not self._reconstruindo:
+            self._largura_nome = max(64, novo)
+
     def _configurar_colunas(self) -> None:
-        header = self.arvore_view.header()
-        header.setStretchLastSection(False)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.arvore_view.setColumnWidth(0, 112)  # 88 px de rotulo + recuo da arvore
+        self._ajustando_colunas = True
+        try:
+            self._modelo.setHorizontalHeaderLabels(["Propriedade", "Valor", ""])
+            header = self.arvore_view.header()
+            header.setStretchLastSection(False)
+            header.setMinimumSectionSize(64)
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+            self.arvore_view.setColumnWidth(0, self._largura_nome)
+        finally:
+            self._ajustando_colunas = False
 
     def limpar(self) -> None:
         """Limpa a ficha atual e exibe o estado vazio."""
@@ -129,9 +142,13 @@ class PainelPropriedades(QDockWidget):
         self.lbl_subtitulo.setText("")
         self.lbl_tipo.setText("")
         self.lbl_tipo.hide()
-        self._modelo.clear()
-        self._modelo.setColumnCount(3)
-        self._configurar_colunas()
+        self._ajustando_colunas = True
+        try:
+            self._modelo.clear()
+            self._modelo.setColumnCount(3)
+            self._configurar_colunas()
+        finally:
+            self._ajustando_colunas = False
         self._pilha.setCurrentWidget(self.lbl_vazio)
 
     def definir_ficha(self, ficha: Ficha | None) -> None:
@@ -226,8 +243,10 @@ class PainelPropriedades(QDockWidget):
                     nome_txt, valor_txt = _formatar_linha(ln)
                     it_nome = QStandardItem(nome_txt)
                     it_nome.setEditable(False)
+                    it_nome.setToolTip(nome_txt)
                     it_valor = QStandardItem(valor_txt)
                     it_valor.setEditable(False)
+                    it_valor.setToolTip(valor_txt)
                     if ln.valor == "Vários valores":
                         it_valor.setFont(fonte_italico)
                     if busca_ativa:
