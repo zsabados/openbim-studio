@@ -97,7 +97,7 @@ class PainelViewport3D(QWidget):
 
     _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                           QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
-                          QEvent.FocusOut))
+                          QEvent.FocusOut, QEvent.Leave))
     _TECLAS_VOO = frozenset((Qt.Key_W, Qt.Key_A, Qt.Key_S, Qt.Key_D, Qt.Key_Q, Qt.Key_E))
 
     def __init__(self, parent=None):
@@ -476,6 +476,12 @@ class PainelViewport3D(QWidget):
         # sem foco as teclas do voo vao para a janela e nunca chegam ao painel
         self._sincronizar_mouse_tracking()
         if ativo and self._aberto:
+            if self._corte_arrasto is not None or self._corte_alca_hover is not None:
+                estava_arrastando = self._corte_arrasto is not None
+                self._limpar_interacao_corte()
+                self._atualizar_linhas_corte()
+                if estava_arrastando:
+                    self.corte_mudou.emit()
             for s in self._superficies:
                 if isinstance(s, QWidget) and shiboken6.isValid(s):
                     s.setFocus()
@@ -501,12 +507,21 @@ class PainelViewport3D(QWidget):
         self._caixas.clear()
         self._guids_ocultos = ()
         self._transparencias = {}
-        mudou = self._corte_ativo or self._corte_caixa is not None or self._corte_plano is not None
+        estava_aguardando = self._aguardando_pontos_plano()
+        mudou = (
+            self._corte_ativo
+            or self._corte_modo != "caixa"
+            or self._corte_caixa is not None
+            or self._corte_plano is not None
+        )
         self._corte_ativo = False
+        self._corte_modo = "caixa"
         self._corte_caixa = None
         self._corte_plano = None
         self._limpar_interacao_corte()
         self._aplicar_corte()
+        if estava_aguardando:
+            self.aviso_estado.emit("", 0)
         if mudou:
             self.corte_mudou.emit()
         self._definir_sel(())
@@ -753,6 +768,7 @@ class PainelViewport3D(QWidget):
         self._corte_plano_p1 = None
         self._corte_plano_previa = None
         self._aplicar_corte()
+        self.aviso_estado.emit("", 0)
         self.corte_mudou.emit()
 
     def _processar_evento_plano(self, ev) -> bool:
@@ -762,6 +778,8 @@ class PainelViewport3D(QWidget):
         if tipo == QEvent.MouseButtonDblClick:
             return True
         if tipo == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+            if self._corte_plano_p1 is None:
+                return False
             self._corte_plano_p1 = None
             self._corte_plano_previa = None
             self._atualizar_linhas_corte()
@@ -825,6 +843,21 @@ class PainelViewport3D(QWidget):
             return None, None
         return corte_3d.alca_em(raio, *self._corte_caixa), raio
 
+    @staticmethod
+    def _raio_quase_paralelo(face: int, raio) -> bool:
+        eixo = face // 2
+        d = raio[1]
+        norma = math.sqrt(float(d[0]) ** 2 + float(d[1]) ** 2 + float(d[2]) ** 2)
+        return norma < 1e-12 or abs(float(d[eixo])) / norma > 0.98
+
+    def _encerrar_arrasto_alca(self, ev) -> None:
+        self._corte_arrasto = None
+        face, _ = self._alca_no_ponto(ev)
+        self._corte_alca_hover = face
+        self._aplicar_cursor(Qt.CursorShape.OpenHandCursor if face is not None else None)
+        self._atualizar_linhas_corte()
+        self.corte_mudou.emit()
+
     def _processar_evento_alca(self, ev) -> bool:
         if not (
             self._corte_ativo
@@ -834,13 +867,28 @@ class PainelViewport3D(QWidget):
             and hasattr(self._cena, "raio")
         ):
             return False
+        if self.navegacao.em_voo():
+            return False
         tipo = ev.type()
         if tipo == QEvent.FocusOut:
             if self._corte_arrasto is not None or self._corte_alca_hover is not None:
+                estava_arrastando = self._corte_arrasto is not None
                 self._limpar_interacao_corte()
                 self._atualizar_linhas_corte()
+                if estava_arrastando:
+                    self.corte_mudou.emit()
             return False
-        if tipo == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+        if tipo == QEvent.Leave:
+            if self._corte_arrasto is None and self._corte_alca_hover is not None:
+                self._corte_alca_hover = None
+                self._aplicar_cursor(None)
+                self._atualizar_linhas_corte()
+            return False
+        if tipo in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            if self._corte_arrasto is not None:
+                return True
+            if ev.button() != Qt.LeftButton:
+                return False
             face, raio = self._alca_no_ponto(ev)
             if face is None:
                 return False
@@ -851,9 +899,12 @@ class PainelViewport3D(QWidget):
             return True
         if tipo == QEvent.MouseMove:
             if self._corte_arrasto is not None:
+                if not (ev.buttons() & Qt.LeftButton):
+                    self._encerrar_arrasto_alca(ev)
+                    return True
                 face, raio_inicio, caixa_inicio = self._corte_arrasto
                 raio_atual = self._raio_em(ev)
-                if raio_atual is not None:
+                if raio_atual is not None and not self._raio_quase_paralelo(face, raio_atual):
                     caixa_total = self._caixa_total()
                     limites = corte_3d.caixa_inicial(*caixa_total) if caixa_total is not None else caixa_inicio
                     self._corte_caixa = corte_3d.arrastar(face, *caixa_inicio, raio_inicio, raio_atual, limites)
@@ -867,13 +918,9 @@ class PainelViewport3D(QWidget):
                     self._aplicar_cursor(Qt.CursorShape.OpenHandCursor if face is not None else None)
                 return face is not None
             return False
-        if tipo == QEvent.MouseButtonRelease and self._corte_arrasto is not None and ev.button() == Qt.LeftButton:
-            self._corte_arrasto = None
-            face, _ = self._alca_no_ponto(ev)
-            self._corte_alca_hover = face
-            self._aplicar_cursor(Qt.CursorShape.OpenHandCursor if face is not None else None)
-            self._atualizar_linhas_corte()
-            self.corte_mudou.emit()
+        if tipo == QEvent.MouseButtonRelease and self._corte_arrasto is not None:
+            if ev.button() == Qt.LeftButton:
+                self._encerrar_arrasto_alca(ev)
             return True
         return False
 
@@ -911,6 +958,7 @@ class PainelViewport3D(QWidget):
 
     def ligar_corte(self, modo: str | None = None) -> None:
         """Liga o corte 3D no modo informado (``'caixa'`` ou ``'plano'``) ou no modo atual."""
+        estava_aguardando = self._aguardando_pontos_plano()
         if modo is not None:
             if modo not in ("caixa", "plano"):
                 raise ValueError(f"Modo de corte invalido: {modo!r}")
@@ -928,12 +976,17 @@ class PainelViewport3D(QWidget):
         self.corte_mudou.emit()
         if self._cena is not None and self._aguardando_pontos_plano():
             self._avisar_passo_plano()
+        elif estava_aguardando and not self._aguardando_pontos_plano():
+            self.aviso_estado.emit("", 0)
 
     def desligar_corte(self) -> None:
         """Desliga o corte 3D mantendo o estado na memoria da sessao."""
+        estava_aguardando = self._aguardando_pontos_plano()
         self._corte_ativo = False
         self._limpar_interacao_corte()
         self._aplicar_corte()
+        if estava_aguardando:
+            self.aviso_estado.emit("", 0)
         self.corte_mudou.emit()
 
     def redefinir_corte(self) -> None:
