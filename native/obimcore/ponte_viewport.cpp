@@ -126,6 +126,13 @@ void registrar_viewport(nb::module_& m) {
         std::optional<std::string> r; { nb::gil_scoped_release lib; r = v.selecionar(x, y); }
         return r ? nb::object(nb::str(r->c_str())) : nb::none();
       }, nb::arg("x"), nb::arg("y"))
+      .def("raio", [](Viewport& v, double x, double y) {
+        nb::gil_scoped_release lib; return v.raio(x, y);
+      }, nb::arg("x"), nb::arg("y"))
+      .def("ponto_em", [](Viewport& v, double x, double y) -> nb::object {
+        std::optional<std::array<double, 3>> r; { nb::gil_scoped_release lib; r = v.ponto_em(x, y); }
+        return r ? nb::object(nb::make_tuple((*r)[0], (*r)[1], (*r)[2])) : nb::none();
+      }, nb::arg("x"), nb::arg("y"))
       .def("definir_selecao", [](Viewport& v, nb::object guids) {  // troca o conjunto destacado; [] limpa; GUID fora da cena = ValueError e nada muda
         if (!nb::isinstance<nb::list>(guids) && !nb::isinstance<nb::tuple>(guids)) throw nb::type_error("guids: esperada uma lista de textos");
         std::vector<std::string> g;
