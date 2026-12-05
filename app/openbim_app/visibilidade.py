@@ -96,6 +96,12 @@ class Visibilidade:
             self._isolados = novo
             self._versao += 1
 
+    def limpar_isolamento(self) -> None:
+        """Remove o isolamento ativo, sem alterar outras regras."""
+        if self._isolados is not None:
+            self._isolados = None
+            self._versao += 1
+
     def definir_transparencia(self, guids: Iterable[str], alfa: float) -> None:
         """Define transparencia alfa em (0, 1] para os elementos; 1.0 remove."""
         if isinstance(alfa, bool) or not isinstance(alfa, (int, float)):
