@@ -7,7 +7,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
 from openbim_app import registro
-from openbim_app.arvore_painel import PainelModelo
+from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
@@ -19,6 +19,7 @@ from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_prefer
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.viewport.painel_3d import PainelViewport3D
+from openbim_app.visibilidade_controle import ControladorVisibilidade
 
 
 def _ifc_paths(mime):
@@ -53,6 +54,9 @@ class MainWindow(QMainWindow):
         self.resizeDocks([self.painel_propriedades, self.painel_modelo], [264, 264], Qt.Orientation.Horizontal)
         self.resizeDocks([self.painel_propriedades, self.painel_modelo], [460, 300], Qt.Orientation.Vertical)
         self._ctrl_propriedades = ControladorPropriedades(self.painel_propriedades, self)
+        self.controle_visibilidade = ControladorVisibilidade(self.painel_modelo, self.viewport_3d)
+        self._vp_pronto = False
+        self._arvore_pronta = False
         self.viewport_3d.carga_terminou.connect(self._carga_terminou)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
@@ -64,6 +68,7 @@ class MainWindow(QMainWindow):
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
         self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
+        self.painel_modelo.arvore_pronta.connect(self._ao_ficar_arvore_pronta)
         self.painel_modelo.selecao_pedida.connect(v.definir_selecao)
         self.painel_modelo.foco_pedido.connect(self._enquadrar_selecao)
         self._timer_fps = QTimer(self)
@@ -274,13 +279,33 @@ class MainWindow(QMainWindow):
                 box.open()
                 self._error_box = box
         else:
+            self._vp_pronto = False
+            self._arvore_pronta = False
+            self.controle_visibilidade.limpar()
             self._caminho_ifc = str(path)
             self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
         return error
 
     def _carga_terminou(self, resumo):
-        if getattr(resumo, "estado", None) == "concluido" and self._caminho_ifc:
-            self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+        if getattr(resumo, "estado", None) == "concluido":
+            self._vp_pronto = True
+            if self._caminho_ifc:
+                self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+            self._tentar_iniciar_visibilidade()
+
+    def _ao_ficar_arvore_pronta(self):
+        self._arvore_pronta = True
+        self._tentar_iniciar_visibilidade()
+
+    def _tentar_iniciar_visibilidade(self):
+        if not (self._vp_pronto and self._arvore_pronta):
+            return
+        raiz = self.painel_modelo._raiz_original
+        if raiz is None:
+            return
+        elementos = mapa_elementos(raiz)
+        com_desenho = set(getattr(self.viewport_3d, "_caixas", ()))
+        self.controle_visibilidade.definir_modelo(elementos, com_desenho)
 
     def ifc_error_text(self, path):
         """Lê o arquivo (resumo vai ao painel) e devolve a mensagem de erro, ou None se ok."""
@@ -315,6 +340,9 @@ class MainWindow(QMainWindow):
         if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
             self._janela_cfg.close()
         self._timer_fps.stop()
+        self._vp_pronto = False
+        self._arvore_pronta = False
+        self.controle_visibilidade.limpar()
         self.painel_modelo.limpar()
         self.viewport_3d.fechar()
         super().closeEvent(event)

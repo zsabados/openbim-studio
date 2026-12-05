@@ -63,7 +63,7 @@ class PopoverCamadas(QFrame):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        titulo = QLabel(self.tr("O que aparece nesta vista (Camadas)"), self)
+        titulo = QLabel(self.tr("Camadas"), self)
         titulo.setObjectName("TituloPainel")
         layout.addWidget(titulo)
 
