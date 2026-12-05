@@ -77,7 +77,9 @@ def test_dimensoes_em_portugues_tambem_entra_na_ordem():
 
 def test_sem_posicao_quando_nao_ha_pavimento():
     f, w = _parede_revit()
-    api.run("spatial.unassign_container", f, products=[w])
+    # sem a API: o _dono() dos testes antigos deixa um get_user global que quebra o unassign na suite toda
+    for rel in f.by_type("IfcRelContainedInSpatialStructure"):
+        f.remove(rel)
     assert "Posição" not in _nomes(ficha_propriedades(f, w.GlobalId))
 
 
