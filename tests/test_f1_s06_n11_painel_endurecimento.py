@@ -315,22 +315,37 @@ def test_focus_out_no_meio_do_arrasto_emite_corte_mudou_e_encerra_arrasto(painel
 # ---------------------------------------------------------------------------
 
 
-def test_esc_em_modo_plano_sem_primeiro_ponto_nao_e_consumido_e_sai_do_voo(painel_n11):
+def test_esc_em_modo_plano_sem_primeiro_ponto_nao_e_consumido_e_sai_do_voo(
+    painel_n11, monkeypatch
+):
     _configurar_pontos_plano(painel_n11._cena)
     painel_n11.ligar_corte("plano")
 
-    # Sem voo e sem 1o ponto: Esc nao e consumido pelo painel
-    assert _enviar_tecla(painel_n11, Qt.Key_Escape) is False
+    recebidos = []
+    orig_processar = painel_n11.navegacao.processar_evento
+
+    def espiao_processar(ev, largura, altura):
+        recebidos.append(ev)
+        return orig_processar(ev, largura, altura)
+
+    monkeypatch.setattr(painel_n11.navegacao, "processar_evento", espiao_processar)
+
+    # Sem voo e sem 1o ponto: eventFilter nao consome Esc e repassa para a navegacao
+    ev_sem_voo = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+    assert painel_n11.eventFilter(painel_n11._superficies[0], ev_sem_voo) is False
+    assert recebidos == [ev_sem_voo]
 
     # Em voo e sem 1o ponto: Esc passa para a navegacao e sai do voo
     painel_n11.navegacao.iniciar_voo_teclado()
     assert painel_n11.navegacao.em_voo() is True
 
-    _enviar_tecla(painel_n11, Qt.Key_Escape)
+    ev_em_voo = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+    painel_n11.eventFilter(painel_n11._superficies[0], ev_em_voo)
+    assert recebidos == [ev_sem_voo, ev_em_voo]
     assert painel_n11.navegacao.em_voo() is False
 
 
-def test_esc_em_modo_plano_com_primeiro_ponto_cancela_e_consome(painel_n11):
+def test_esc_em_modo_plano_com_primeiro_ponto_cancela_e_consome(painel_n11, monkeypatch):
     cena = painel_n11._cena
     _configurar_pontos_plano(cena)
     painel_n11.ligar_corte("plano")
@@ -339,7 +354,18 @@ def test_esc_em_modo_plano_com_primeiro_ponto_cancela_e_consome(painel_n11):
     painel_n11.navegacao.iniciar_voo_teclado()
     assert painel_n11.navegacao.em_voo() is True
 
-    assert _enviar_tecla(painel_n11, Qt.Key_Escape) is True
+    recebidos = []
+    orig_processar = painel_n11.navegacao.processar_evento
+
+    def espiao_processar(ev, largura, altura):
+        recebidos.append(ev)
+        return orig_processar(ev, largura, altura)
+
+    monkeypatch.setattr(painel_n11.navegacao, "processar_evento", espiao_processar)
+
+    ev = QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier)
+    assert painel_n11.eventFilter(painel_n11._superficies[0], ev) is True
+    assert recebidos == []
     assert painel_n11.navegacao.em_voo() is True
 
     # 1o ponto foi cancelado: proximo clique em (200, 100) nao cria plano
