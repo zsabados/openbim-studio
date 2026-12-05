@@ -81,9 +81,9 @@ def test_definir_modelo_cria_vis_sem_regras(ctx):
 def test_menu_ocultar_vai_ao_viewport_e_a_arvore(ctx):
     c, p, vp = ctx
     _acao(c.menu(["a"]), "Ocultar elemento").trigger()
-    assert vp.ocultos == ["a"] and _texto(p, "a").endswith(" (oculto)")
+    assert vp.ocultos == ["a"] and _texto(p, "a").endswith(" [Oculto]")
     _acao(c.menu(["a"]), "Mostrar elemento").trigger()
-    assert vp.ocultos == [] and "(oculto)" not in _texto(p, "a")
+    assert vp.ocultos == [] and "[Oculto]" not in _texto(p, "a")
 
 
 def test_menu_categoria_isolar_e_mostrar_tudo(ctx):
@@ -95,7 +95,7 @@ def test_menu_categoria_isolar_e_mostrar_tudo(ctx):
     _acao(c.menu(["c"]), "Mostrar tudo").trigger()
     assert vp.ocultos == []
     _acao(c.menu(["c"]), "Isolar elemento").trigger()
-    assert set(vp.ocultos) == {"a", "b"} and "(oculto)" not in _texto(p, "c")
+    assert set(vp.ocultos) == {"a", "b"} and "[Oculto]" not in _texto(p, "c")
 
 
 def test_transparencia_vai_ao_viewport(ctx):
@@ -112,7 +112,7 @@ def test_popover_compartilha_a_visibilidade(ctx):
     item = next(pop.lista.item(i) for i in range(pop.lista.count()) if pop.lista.item(i).data(0x0100) == "IfcDoor")
     from PySide6.QtCore import Qt
     item.setCheckState(Qt.CheckState.Unchecked)
-    assert vp.ocultos == ["c"] and _texto(p, "c").endswith(" (oculto)")
+    assert vp.ocultos == ["c"] and _texto(p, "c").endswith(" [Oculto]")
     pop.close()
 
 
@@ -120,7 +120,7 @@ def test_limpar_zera_tudo(ctx):
     c, p, vp = ctx
     _acao(c.menu(["a"]), "Ocultar elemento").trigger()
     c.limpar()
-    assert c.vis is None and vp.ocultos == [] and "(oculto)" not in _texto(p, "a")
+    assert c.vis is None and vp.ocultos == [] and "[Oculto]" not in _texto(p, "a")
     c.aplicar()  # sem modelo: nao quebra
 
 

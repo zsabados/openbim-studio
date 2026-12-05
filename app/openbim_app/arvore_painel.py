@@ -14,7 +14,8 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QPushButton, QSplitter, QStackedWidget, QStyle, QToolButton, QTreeView, QVBoxLayout, QWidget,
+    QMenu, QPushButton, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QTreeView, QVBoxLayout,
+    QWidget,
 )
 
 from openbim_app import registro
@@ -24,6 +25,7 @@ from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
 
 CLASSE_CONEXAO = "IfcDistributionPort"
+MARCADOR_OCULTO = " [Oculto]"
 
 
 def _normalizar(texto: str) -> str:
@@ -174,7 +176,7 @@ class ModeloArvore(QAbstractItemModel):
             if no.tipo == "elemento":
                 cam = self._caminhos.get(id(no), "") if self._busca_ativa else ""
                 base = f"{no.nome} ({cam})" if cam else no.nome
-                return f"{base} (oculto)" if (no.guid and no.guid in self._ocultos) else base
+                return f"{base}{MARCADOR_OCULTO}" if (no.guid and no.guid in self._ocultos) else base
             nome = nome_classe_pt(no.classe) if no.tipo == "categoria" else no.nome
             return f"{nome} ({no.contagem})"
         if role == Qt.ItemDataRole.ForegroundRole and no.tipo == "elemento":
@@ -222,6 +224,30 @@ class ModeloArvore(QAbstractItemModel):
         mime = QMimeData()
         mime.setData(MIME_GUIDS, QByteArray(json.dumps(list(vistos)).encode("utf-8")))
         return mime
+
+
+class DelegateArvore(QStyledItemDelegate):
+    """Delegate da arvore que preserva o marcador ` [Oculto]` ao cortar nomes longos."""
+
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        if not option.text.endswith(MARCADOR_OCULTO) or option.rect.width() <= 0:
+            return
+        estilo = option.widget.style() if option.widget is not None else QApplication.style()
+        rect_texto = estilo.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
+        margem_h = estilo.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, option, option.widget) + 1
+        largura_bruta = rect_texto.width() if rect_texto.isValid() and rect_texto.width() > 0 else option.rect.width()
+        largura = max(0, largura_bruta - 2 * margem_h)
+        fm = option.fontMetrics
+        if fm.horizontalAdvance(option.text) <= largura:
+            return
+        base = option.text[: -len(MARCADOR_OCULTO)]
+        largura_base = max(0, largura - fm.horizontalAdvance(MARCADOR_OCULTO))
+        base_cortada = fm.elidedText(base, Qt.TextElideMode.ElideRight, largura_base)
+        while largura_base > 0 and fm.horizontalAdvance(f"{base_cortada}{MARCADOR_OCULTO}") > largura:
+            largura_base -= 1
+            base_cortada = fm.elidedText(base, Qt.TextElideMode.ElideRight, largura_base)
+        option.text = f"{base_cortada}{MARCADOR_OCULTO}"
 
 
 class PainelModelo(QDockWidget):
@@ -284,6 +310,7 @@ class PainelModelo(QDockWidget):
         self.arvore_view = QTreeView(self._pilha)
         self._modelo = ModeloArvore(self.arvore_view)
         self.arvore_view.setModel(self._modelo)
+        self.arvore_view.setItemDelegate(DelegateArvore(self.arvore_view))
         self.arvore_view.setHeaderHidden(True)
         self.arvore_view.setUniformRowHeights(True)
         self.arvore_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
