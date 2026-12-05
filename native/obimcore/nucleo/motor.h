@@ -55,7 +55,7 @@ namespace obim {
 using Rel = std::chrono::steady_clock;
 double agora_ms();  // motor.cpp
 extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[], QSB_TFRAG[], QSB_CVERT[], QSB_CFRAG[], QSB_CTFRAG[], QSB_CDVERT[], QSB_LVERT[], QSB_LFRAG[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N, QSB_TFRAG_N, QSB_CVERT_N, QSB_CFRAG_N, QSB_CTFRAG_N, QSB_CDVERT_N, QSB_LVERT_N, QSB_LFRAG_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
-struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque; };
+struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque, quadros_com_corte; };
 constexpr size_t ORCAMENTO_BYTES = 2u << 20;  // por quadro (cabe em ~1 ms no software); lote maior é partido em fatias
 constexpr auto ORCAMENTO_TEMPO = std::chrono::milliseconds(4);
 constexpr auto LIMITE_PARAR = std::chrono::seconds(5);  // Espera máxima de Motor::parar() pela thread de desenho (depois, abandono controlado)
@@ -73,7 +73,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   std::atomic<double> dpr_{1.0}, escala_teste_{0.0};  // dpr_: devicePixelRatio da janela (atualizado na thread da janela); escala_teste_ > 0 o substitui (gancho de teste)
   // N9c: seleção e estilo do destaque (o Python manda; o C++ não tem cópia das constantes). `ms_` é mutex folha. Estilo não definido (esp_ 0): sem destaque.
   std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0; std::array<float, 24> planos_{}; int nplanos_ = 0; uint64_t cortev_ = 0; std::vector<float> linhas_; uint64_t linhasv_ = 0;  // selv_/ocultosv_/transpv_/cortev_/linhasv_: sobem a cada troca (chave do cache do desenho)
-  std::atomic<int64_t> quadros_dest{0};  // quadros apresentados que rodaram o desenho do destaque
+  std::atomic<int64_t> quadros_dest{0}, quadros_corte{0};  // quadros apresentados que rodaram o desenho do destaque e com variante de corte ativa
   DadosCena cena_;  // fila de lotes, cópia compacta, sequência e caixa; o Python entra direto, com mutex próprio
   explicit Motor(bool gl) : gl_(gl) {}
   ~Motor() {  // pode rodar NA thread de desenho (último dono = o shared_ptr dela): aí não há join de si mesma
@@ -116,7 +116,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   Estatisticas estatisticas() {
     std::lock_guard<std::mutex> l(m_);  // Motor::m_ e, dentro de totais(), DadosCena::m_: sempre nesta ordem
     const Totais t = cena_.totais();
-    return {t.bytes, t.lotes, t.triangulos, t.vertices, fatias_.load(), tri_placa.load(), contextos.load(), superficies_soltas.load(), solturas_atrasadas.load(), paradas_atrasadas.load(), t.nao_partidos, t.pecas_maiores_que_c, t.ger, quadros_dest.load()};
+    return {t.bytes, t.lotes, t.triangulos, t.vertices, fatias_.load(), tri_placa.load(), contextos.load(), superficies_soltas.load(), solturas_atrasadas.load(), paradas_atrasadas.load(), t.nao_partidos, t.pecas_maiores_que_c, t.ger, quadros_dest.load(), quadros_corte.load()};
   }
   std::vector<std::tuple<double, int64_t>> relogio() {
     std::vector<std::tuple<double, int64_t>> r; size_t n;
@@ -585,6 +585,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       if (fim == QRhi::FrameOpDeviceLost) return Fim::Perdido;
       { std::lock_guard<std::mutex> l(mc_); quadro_ = {c, alvo.width(), alvo.height(), perto, true}; }  // Câmera, tamanho e perto do quadro apresentado
       if (!dsel.empty()) ++quadros_dest;
+      if (corte_ativo) ++quadros_corte;
       const double t = agora_ms();  // quadro apresentado (armadilha 6)
       { std::lock_guard<std::mutex> l(mq_); anel_[n_++ % anel_.size()] = {t, seq_placa_}; }
       if (rb && !rb->data.isEmpty()) {
@@ -707,11 +708,11 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       for (size_t i = 0; i < n; ++i) {
         const float* s = segs + i * 6;
         const float* c = cores + i * 3;
-        for (int k = 0; k < 6; ++k) if (!std::isfinite(s[k])) throw std::invalid_argument("definir_linhas: coordenada com NaN ou infinito");
-        for (int k = 0; k < 3; ++k) if (!std::isfinite(c[k]) || c[k] < 0.0f || c[k] > 1.0f) throw std::invalid_argument("definir_linhas: cor fora de [0, 1]");
         float* dst = novo.data() + i * 12;
         std::copy_n(s, 3, dst); std::copy_n(c, 3, dst + 3);
         std::copy_n(s + 3, 3, dst + 6); std::copy_n(c, 3, dst + 9);
+        for (int k : {0, 1, 2, 6, 7, 8}) if (!std::isfinite(dst[k])) throw std::invalid_argument("definir_linhas: coordenada com NaN ou infinito");
+        for (int k : {3, 4, 5}) if (!std::isfinite(dst[k]) || dst[k] < 0.0f || dst[k] > 1.0f) throw std::invalid_argument("definir_linhas: cor fora de [0, 1]");
       }
     }
     std::lock_guard<std::mutex> l(m_->ms_);
@@ -725,7 +726,11 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       for (double v : p) if (!std::isfinite(v)) throw std::invalid_argument("definir_corte: plano com NaN ou infinito");
       const double comp = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
       if (!(comp >= 1e-9)) throw std::invalid_argument("definir_corte: normal degenerada");
-      for (size_t k = 0; k < 4; ++k) novo[i * 4 + k] = float(p[k] / comp);
+      for (size_t k = 0; k < 4; ++k) {
+        const float f = float(p[k] / comp);
+        if (!std::isfinite(f)) throw std::invalid_argument("definir_corte: plano com NaN ou infinito após conversão para float32");
+        novo[i * 4 + k] = f;
+      }
     }
     std::lock_guard<std::mutex> l(m_->ms_);
     m_->planos_ = novo; m_->nplanos_ = int(planos.size()); ++m_->cortev_;
