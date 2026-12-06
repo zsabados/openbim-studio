@@ -37,6 +37,12 @@ Mutantes que este oraculo mata:
 - sem juntar candidatos iguais (vertice de duas pecas duas vezes) -> test_vertice_comum_aparece_uma_vez
 - centro so pela distancia ao centro (cursor na borda do cilindro nao acha) -> test_centro_do_cilindro
 - ponto travado fora da reta do eixo, sem None no raio paralelo -> test_ponto_travado
+Mutantes novos (reforco OR3, revisao Neon 01):
+- arestas atras da camera (NaN na projecao) entram no laco O(n^2) de intersecoes -> test_custo_arestas_atras_da_camera
+- intersecao: parametros t e s fora de [0, 1] ao mesmo tempo travam so um (T obliquo perdido)
+  -> test_intersecao_em_t_obliquo
+- tolerancia de intersecao frouxa (2e-4 ou 1 cm aceitos) -> test_intersecao_em_t_obliquo
+- paralelas/colineares sobrepostas viram intersecao -> test_paralelas_sobrepostas_sem_intersecao
 """
 from __future__ import annotations
 
@@ -387,3 +393,56 @@ def test_ponto_travado():
     assert cap.ponto_travado(p0, 0, None, ((0.0, -5.0, 0.0), quase)) is None, "raio quase paralelo ao eixo: None"
     ok = tuple(np.array((1.0, 0.35, 0.1)) / np.linalg.norm((1.0, 0.35, 0.1)))  # |cos| = 0,94
     assert cap.ponto_travado(p0, 0, None, ((0.0, -5.0, 0.0), ok)) is not None
+
+
+# ---------- reforco OR3: custo com arestas atras da camera, T obliquo, paralelas sobrepostas ----------
+def test_custo_arestas_atras_da_camera():
+    """2000 arestas com os dois extremos atras da camera (projecao NaN): lista vazia e rapido (o laco O(n^2) leva
+    segundos; o correto descarta as arestas sem projecao antes de formar pares). Limite 0,5 s = ~10x a folga."""
+    import time
+
+    cam = Camera((5.0, -6.0, 6.0), (2.0, 0.0, 3.0))
+    rng = np.random.default_rng(7)
+    atras = cam.o - 3.0 * cam.fr + rng.uniform(-1, 1, (2000, 2, 3))
+    assert np.all(np.isnan(cam.projetar(atras.reshape(-1, 3))))
+    t0 = time.perf_counter()
+    pilha = _pilha([_geom(arestas=atras)], cam, (400.0, 300.0))
+    gasto = time.perf_counter() - t0
+    assert pilha == []
+    assert gasto < 0.5, f"{gasto:.2f} s para 2000 arestas atras da camera"
+
+
+def _par_obliquo():
+    a = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+    b = [(0.6, 5e-5, 0.0), (-0.4, 1.5e-4, 0.0)]  # quase paralela a `a`; reta de `b` cruza `a` fora dos dois segmentos
+    return a, b
+
+
+def test_intersecao_em_t_obliquo():
+    """T obliquo: o ponto de `b` mais perto de `a` e a ponta (0,6; 5e-5; 0), distancia 5e-5 <= TOL, interior de `a`
+    (t = 0,6). Da intersecao em (0,6; 2,5e-5; 0), em qualquer ordem. A 2e-4 (> TOL) ou 1 cm: nada."""
+    cam, esperado = _cam_inter(), (0.6, 2.5e-5, 0.0)
+    cursor = cam.p(esperado) + (1.0, 1.0)
+    a, b = _par_obliquo()
+    for geoms in ([_geom(arestas=[a]), _geom(arestas=[b])], [_geom(arestas=[b]), _geom(arestas=[a])],
+                  [_geom(arestas=[a, b[::-1]])], [_geom(arestas=[a[::-1], b])]):
+        pilha = _pilha(geoms, cam, cursor)
+        assert pilha and pilha[0].tipo == "intersecao" and _perto(pilha[0].ponto, esperado, 1e-9), _tipos(pilha)
+    for y0, y1 in ((2e-4, 3e-4), (1e-2, 1.1e-2)):
+        longe = [(0.6, y0, 0.0), (-0.4, y1, 0.0)]
+        pilha = _pilha([_geom(arestas=[a]), _geom(arestas=[longe])], cam, cursor)
+        assert pilha and "intersecao" not in _tipos(pilha), (y0, _tipos(pilha))
+    reversa = [(0.5, -1.0, 0.01), (0.5, 1.0, 0.01)]  # reversas a 1 cm
+    pilha = _pilha([_geom(arestas=[a]), _geom(arestas=[reversa])], cam, cam.p((0.5, 0.0, 0.0)) + (1.0, 1.0))
+    assert pilha and "intersecao" not in _tipos(pilha), _tipos(pilha)
+
+
+def test_paralelas_sobrepostas_sem_intersecao():
+    """Segmentos paralelos que se sobrepõem (mesma reta ou lado a lado) nao se cruzam: nenhuma intersecao."""
+    cam = _cam_inter()
+    a = [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)]
+    cursor = cam.p((0.75, 0.0, 0.0)) + (1.0, 1.0)
+    for outra in ([(0.5, 0.0, 0.0), (1.5, 0.0, 0.0)], [(1.5, 0.0, 0.0), (0.5, 0.0, 0.0)],
+                  [(0.5, 0.0, 1e-5), (1.5, 0.0, 1e-5)]):
+        pilha = _pilha([_geom(arestas=[a]), _geom(arestas=[outra])], cam, cursor)
+        assert pilha and "intersecao" not in _tipos(pilha), (outra, _tipos(pilha))
