@@ -9,6 +9,8 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 #include "nucleo/motor.h"
+#include "nucleo/tampa.h"
+#include <cstring>
 namespace nb = nanobind;
 using namespace obim;
 
@@ -272,4 +274,33 @@ void registrar_viewport(nb::module_& m) {
       .def("travar_desenho_teste", &Viewport::travar_desenho_teste, nb::arg("ms"))
       .def("perder_contexto", &Viewport::perder_contexto).def("info", &Viewport::info)
       .def("desenho_por_software", &Viewport::desenho_por_software).def("aviso", &Viewport::aviso);
+
+  m.def("secao_malha", [](nb::handle vertices, nb::handle indices, nb::handle planos) {
+    struct TiposTampa { nb::object np, vert, ind; };
+    static const TiposTampa* t = [] {
+      nb::object np = nb::module_::import_("numpy");
+      nb::object dt = np.attr("dtype");
+      return new TiposTampa{np, dt(nb::eval("[('pos','<f4',(3,)),('normal','<f4',(3,)),('cor','u1',(4,))]")), dt("<u4")};
+    }();
+    Vista vv = vetor(vertices, t->vert, "vertices");
+    Vista vi = vetor(indices, t->ind, "indices");
+    nb::object dono_pl;
+    size_t n_pl = 0;
+    const double* ppl = matriz_f64(planos, dono_pl, 4, 6, n_pl, "planos");
+    std::vector<std::array<double, 4>> ps(n_pl);
+    for (size_t i = 0; i < n_pl; ++i)
+      ps[i] = {ppl[i * 4], ppl[i * 4 + 1], ppl[i * 4 + 2], ppl[i * 4 + 3]};
+    ResultadoTampa res;
+    {
+      nb::gil_scoped_release lib;
+      res = secao_malha(reinterpret_cast<const VerticeTampa*>(vv.p), vv.n,
+                        reinterpret_cast<const uint32_t*>(vi.p), vi.n, ps);
+    }
+    nb::object vt = t->np.attr("empty")(res.vertices.size(), nb::arg("dtype") = t->vert);
+    if (!res.vertices.empty()) {
+      void* dst = reinterpret_cast<void*>(nb::cast<uintptr_t>(vt.attr("ctypes").attr("data")));
+      std::memcpy(dst, res.vertices.data(), res.vertices.size() * sizeof(VerticeTampa));
+    }
+    return nb::make_tuple(vt, numpy_de<uint32_t>(std::move(res.indices), 0), res.cascas_descartadas);
+  }, nb::arg("vertices"), nb::arg("indices"), nb::arg("planos"));
 }
