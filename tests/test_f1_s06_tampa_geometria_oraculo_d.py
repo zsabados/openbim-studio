@@ -12,7 +12,8 @@ Casos que FALHAM hoje no build atual (prova do defeito N1 em `conectar_furo`):
 
 Casos que PASSAM hoje (lacunas N4):
 - `test_37_casca_aberta_3_planos_caixa_descarta_uma`
-- `test_38_anel_vazio_e_peca_nao_cortada_sem_erro`
+- `test_38_anel_vazio_e_peca_nao_cortada_sem_erro` (cobre `segs.empty()`, não `aneis.empty()`)
+- `test_39_lajes_l_e_u_furos_setor_reflexo` (ramo do setor reflexo em `conectar_furo`)
 """
 from __future__ import annotations
 
@@ -248,7 +249,7 @@ def test_37_casca_aberta_3_planos_caixa_descarta_uma(nativo):
 
 
 def test_38_anel_vazio_e_peca_nao_cortada_sem_erro(nativo):
-    """Lacuna N4: malha vazia, peça não cortada e anel vazio (segmentos cancelados/tangência) devolvem vazio sem erro."""
+    """Lacuna N4: malha vazia, peça não cortada e `segs.empty()` (tangência/cancelamento; não alcança `aneis.empty()`)."""
     pl_z = np.array([[0.0, 0.0, 1.0, -0.5]], dtype=np.float64)
 
     # 1) Malha vazia
@@ -271,10 +272,65 @@ def test_38_anel_vazio_e_peca_nao_cortada_sem_erro(nativo):
         vt, it, desc = _chamar_secao(nativo, v_cx, i_cx, pl)
         assert vt.size == 0 and it.size == 0 and desc == 0
 
-    # 3) Anel vazio: caixa tangente ao plano (sem cruzar) e par de caixas idênticas (segmentos se anulam)
+    # 3) Saída por `segs.empty()` (não alcança `aneis.empty()`): tangência sem cruzar e par de caixas idênticas
     vt, it, desc = _chamar_secao(nativo, v_cx, i_cx, np.array([[0.0, 0.0, 1.0, 0.0]], dtype=np.float64))
     assert vt.size == 0 and it.size == 0 and desc == 0
 
     v_dup, i_dup = _juntar_compartilhando_vertices(_caixa((0.0, 0.0, 0.0), (2.0, 2.0, 2.0)), _caixa((0.0, 0.0, 0.0), (2.0, 2.0, 2.0)))
     vt, it, desc = _chamar_secao(nativo, v_dup, i_dup, pl_z)
     assert vt.size == 0 and it.size == 0 and desc == 0
+
+
+def _gerar_furos_perto_reflexo(
+    rng: np.random.Generator, n_furos: int, tipo: str, margem: float = 0.2,
+) -> list[tuple[float, float, float, float]]:
+    caixas: list[tuple[float, float, float, float]] = []
+    for _ in range(6000):
+        if len(caixas) == n_furos:
+            break
+        w, h = float(rng.uniform(0.45, 1.35)), float(rng.uniform(0.45, 1.15))
+        if len(caixas) < n_furos // 2:
+            cx, cy = (6.5, 4.5) if tipo == "L" else (3.5 if len(caixas) % 2 == 0 else 8.5, 4.0)
+            x0 = float(rng.uniform(max(margem, cx - 3.5), min(12.0 - margem - w, cx + 2.5)))
+            y0 = float(rng.uniform(max(margem, cy - 3.5), min(8.0 - margem - h, cy + 2.0)))
+        else:
+            x0, y0 = float(rng.uniform(margem, 12.0 - margem - w)), float(rng.uniform(margem, 8.0 - margem - h))
+        x1, y1 = x0 + w, y0 + h
+        cabe = _dentro_laje_l(x0, y0, x1, y1, margem) if tipo == "L" else (
+            margem <= x0 and margem <= y0 and x1 <= 12.0 - margem and y1 <= 8.0 - margem
+            and not (x1 > 3.5 - margem and x0 < 8.5 + margem and y1 > 4.0 - margem)
+        )
+        if not cabe or any(not (x1 + margem <= ax0 or x0 >= ax1 + margem or y1 + margem <= ay0 or y0 >= ay1 + margem)
+                           for ax0, ay0, ax1, ay1 in caixas):
+            continue
+        caixas.append((x0, y0, x1, y1))
+    assert len(caixas) == n_furos, f"não gerou {n_furos} furos disjuntos ({tipo})"
+    return caixas
+
+
+def test_39_lajes_l_e_u_furos_setor_reflexo(nativo):
+    """Setor reflexo de `conectar_furo`: 60 lajes em L e U com 12 a 16 furos perto dos cantos reflexos, 2 sentidos."""
+    cont_l = [(0.0, 0.0), (12.0, 0.0), (12.0, 4.5), (6.5, 4.5), (6.5, 8.0), (0.0, 8.0)]
+    cont_u = [(0.0, 0.0), (12.0, 0.0), (12.0, 8.0), (8.5, 8.0), (8.5, 4.0), (3.5, 4.0), (3.5, 8.0), (0.0, 8.0)]
+    falhas: list[str] = []
+    for seed in (4321, 4322, 4323):
+        rng = np.random.default_rng(seed)
+        for idx in range(20):
+            tipo = "L" if idx % 2 == 0 else "U"
+            ext = cont_l if tipo == "L" else cont_u
+            caixas = _gerar_furos_perto_reflexo(rng, int(rng.integers(12, 17)), tipo)
+            area_esp = _area_poligono(ext) - sum((x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in caixas)
+            v, i = _prisma_aneis_eixo([ext] + [_ret(*c) for c in caixas], eixo="z", c0=0.0, c1=0.3)
+            for sinal in (1.0, -1.0):
+                pl = _plano_eixo("z", 0.15, sinal)
+                vt, it, desc = _chamar_secao(nativo, v, i, pl)
+                area = _area_total(vt, it)
+                if desc != 0 or abs(area - area_esp) > TOL_AREA:
+                    falhas.append(f"seed={seed} #{idx} ({tipo},{len(caixas)}f) s={sinal:+.0f}: area={area:.4f}/{area_esp:.4f} desc={desc}")
+                    continue
+                n_pl = (0.0, 0.0, sinal)
+                assert _contar_triangulos_cobrindo_ponto(vt, it, (0.09, 0.11, 0.15), n_pl) == 1
+                for x0, y0, x1, y1 in caixas:
+                    assert _contar_triangulos_cobrindo_ponto(vt, it, (0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.15), n_pl) == 0
+                _checar_orientacao_e_normal(vt, it, pl)
+    assert not falhas, f"{len(falhas)}/120 cortes falharam:\n" + "\n".join(falhas[:12])

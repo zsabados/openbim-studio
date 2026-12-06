@@ -19,7 +19,7 @@ Casos que FALHAM hoje no build atual (defeitos da revisão crítica):
 Mutantes sobreviventes de `native/obimcore/nucleo/tampa.cpp` mortos por este arquivo:
 - M4 (L37, `ponto_em_tri` estrito) -> `test_24_grade_furos_alinhados_5x5_e_20x20`
 - M6 (L379, sem checagem de área) -> `test_30_casca_auto_intersectante_descartada`
-- M7 (L96, ponte no extremo de menor x) -> `test_29_ponte_furo_entalhe_eberly`
+- M7 (L96, ponte no extremo de menor x) -> sobrevive; equivalente em segurança (nunca desenha errado, descarta até menos)
 - M10 (L464, vizinhança só na própria célula) -> `test_31_divisa_celula_vizinhanca_27`
 - M11 (L106, ponte sem teste de vértice no triângulo) -> `test_29_ponte_furo_entalhe_eberly`
 - M12 (L344, pai = primeiro anel que contém, não o menor) -> `test_23_ilha_dentro_de_furo_e_quatro_niveis`
@@ -322,7 +322,7 @@ def test_28_ear_clipping_6000_pontos_tempo(nativo):
 
 
 def test_29_ponte_furo_entalhe_eberly(nativo):
-    """Caso de Eberly (mata M7 em L96 e M11 em L106): furo à direita de entalhe com vértice reflexo e vértice escondido."""
+    """Caso de Eberly (mata M11 em L106; M7 sobrevive e é equivalente em segurança): furo à direita de entalhe com vértice reflexo e vértice escondido."""
     ext_uv = [
         (0.0, 2.0), (2.0, 2.0), (9.0, 8.0), (11.0, 5.0),
         (12.0, 9.5), (9.0, 9.5), (6.0, 5.8), (5.5, 9.5), (0.0, 9.5),
