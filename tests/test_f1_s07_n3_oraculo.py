@@ -43,6 +43,14 @@ Mutantes novos (reforco OR3, revisao Neon 01):
   -> test_intersecao_em_t_obliquo
 - tolerancia de intersecao frouxa (2e-4 ou 1 cm aceitos) -> test_intersecao_em_t_obliquo
 - paralelas/colineares sobrepostas viram intersecao -> test_paralelas_sobrepostas_sem_intersecao
+Mutantes novos (custo, pedido do lider apos a N6a-OR): resultado CORRETO e mediana de 5 chamadas < 100 ms com
+  (a) 500 arestas cruzando o plano da camera (uma ponta com projecao NaN) -> test_custo_500_arestas_cruzando_a_camera
+  (b) 500 arestas concorrentes num ponto sob o cursor                      -> test_custo_500_arestas_concorrentes
+  (c) 2000 arestas visiveis em grade, ~100 perto do cursor                 -> test_custo_2000_arestas_em_grade
+  Medido hoje: (a) ~585 ms, (b) ~200 ms. DICA ao implementador: antes do laco de pares (1) recortar cada segmento pelo
+  plano da camera (parte a frente do `perto`; sem parte a frente: descarta) e projetar so o pedaco que fica; (2) descartar
+  o segmento cuja caixa envolvente projetada (+ margem do raio) nao toca o disco do cursor; (3) entre os restantes,
+  formar pares so com caixa envolvente projetada que se sobrepoe (vetorizado em numpy, sem laco Python por par).
 """
 from __future__ import annotations
 
@@ -446,3 +454,66 @@ def test_paralelas_sobrepostas_sem_intersecao():
                   [(0.5, 0.0, 1e-5), (1.5, 0.0, 1e-5)]):
         pilha = _pilha([_geom(arestas=[a]), _geom(arestas=[outra])], cam, cursor)
         assert pilha and "intersecao" not in _tipos(pilha), (outra, _tipos(pilha))
+
+
+# ---------- custo com resultado correto (mediana de 5 chamadas) ----------
+def _no_plano(cam, prof, x, y):
+    """Ponto na profundidade `prof` da camera, com deslocamentos x (direita) e y (cima)."""
+    return cam.o + prof * cam.fr + x * cam.dir + y * cam.cima
+
+
+def _mediana_de_5(geoms, cam, cursor):
+    import time
+
+    tempos, pilha = [], None
+    for _ in range(5):
+        t0 = time.perf_counter()
+        pilha = _pilha(geoms, cam, cursor)
+        tempos.append(time.perf_counter() - t0)
+    return sorted(tempos)[2], pilha
+
+
+def test_custo_500_arestas_cruzando_a_camera():
+    """498 paralelas com uma ponta ATRAS da camera (NaN) e um X de duas arestas a 4 m: a unica intersecao e o X."""
+    cam = Camera((5.0, -6.0, 6.0), (2.0, 0.0, 3.0))
+    deriva = 0.3 * cam.dir
+    fundo = [(i * 0.05 - 0.55, j * 0.05 - 0.55) for i in range(22) for j in range(23)][:498]
+    arestas = [(_no_plano(cam, -2.0, gx, gy), _no_plano(cam, 8.0, gx, gy) + deriva) for gx, gy in fundo]
+    p = _no_plano(cam, 4.0, 0.0123, 0.0237)
+    arestas += [(p - 0.5 * cam.dir, p + 0.5 * cam.dir), (p - 0.5 * cam.cima, p + 0.5 * cam.cima)]
+    arestas = np.array(arestas, float)
+    assert len(arestas) == 500 and np.isnan(cam.projetar(arestas[:498, 0])).all()
+    cursor = tuple(cam.p(p))
+    gasto, pilha = _mediana_de_5([_geom(arestas=arestas)], cam, cursor)
+    inter = [c for c in pilha if c.tipo == "intersecao"]
+    assert len(inter) == 1 and _perto(inter[0].ponto, p, 1e-6) and pilha[0] is inter[0]
+    assert gasto < 0.1, f"{gasto * 1000:.0f} ms (mediana) para 500 arestas cruzando o plano da camera"
+
+
+def test_custo_500_arestas_concorrentes():
+    """500 arestas atravessando o MESMO ponto C sob o cursor: a pilha comeca na intersecao em C (uma so, apos juntar)."""
+    cam = Camera((5.0, -6.0, 6.0), (2.0, 0.0, 3.0))
+    c = _no_plano(cam, 5.0, 0.0, 0.0)
+    rng = np.random.default_rng(11)
+    dirs = rng.normal(size=(500, 3))
+    dirs /= np.linalg.norm(dirs, axis=1)[:, None]
+    arestas = np.stack([c - 0.9 * dirs, c + 0.9 * dirs], 1)
+    gasto, pilha = _mediana_de_5([_geom(arestas=arestas)], cam, tuple(cam.p(c)))
+    assert pilha and pilha[0].tipo == "intersecao" and _perto(pilha[0].ponto, c, 1e-6)
+    assert sum(x.tipo == "intersecao" for x in pilha) == 1
+    assert gasto < 0.1, f"{gasto * 1000:.0f} ms (mediana) para 500 arestas concorrentes"
+
+
+def test_custo_2000_arestas_em_grade():
+    """Grade de 1000 horizontais e 1000 verticais (passo 2 mm, a 5 m): ~100 perto do cursor, cursor num cruzamento."""
+    cam = Camera((5.0, -6.0, 6.0), (2.0, 0.0, 3.0))
+    ks = (np.arange(1000) - 500) * 0.002 + 0.0007  # cruzamentos em (x, y) = (ks[i], ks[j]); nenhum exatamente em 0
+    h = np.array([(_no_plano(cam, 5.0, -1.0, y), _no_plano(cam, 5.0, 1.0, y)) for y in ks])
+    v = np.array([(_no_plano(cam, 5.0, x, -1.0), _no_plano(cam, 5.0, x, 1.0)) for x in ks])
+    arestas = np.concatenate([h, v])
+    assert len(arestas) == 2000
+    alvo = _no_plano(cam, 5.0, ks[500], ks[500])
+    gasto, pilha = _mediana_de_5([_geom(arestas=arestas)], cam, tuple(cam.p(alvo)))
+    assert pilha and pilha[0].tipo == "intersecao" and _perto(pilha[0].ponto, alvo, 1e-6) and pilha[0].dist_px < 1e-6
+    assert len(pilha) <= 16
+    assert gasto < 0.1, f"{gasto * 1000:.0f} ms (mediana) para 2000 arestas em grade"
