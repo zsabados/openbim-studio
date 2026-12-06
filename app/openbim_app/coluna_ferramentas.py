@@ -1,22 +1,48 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Coluna de ferramentas (esquerda): Selecionar e Medir, formato icone + nome (148 px; v4 formato 3)."""
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QMenu, QToolBar, QToolButton
+from PySide6.QtWidgets import QMenu, QToolBar, QToolButton, QWidget
 
 LARGURA_PADRAO = 148
+LARGURAS = (44, 76, 148)  # so icones / 2 colunas so icones / icone e nome (design v4)
+LARGURA_ALCA = 5
 MOTIVO_SEM_MEDIR = "A medição precisa do desenho acelerado."
 DICA_SELECIONAR = "Selecionar · Esc"
 DICA_MEDIR = "Medir · ME · Mede distância rápida entre pontos."
 MODOS_MEDIR = (("dois_pontos", "Dois pontos"), ("somar", "Somar trechos"))
 
+def formato_para_largura(px: float) -> int:
+    """Encaixa uma largura arrastada no formato: <60 = 44, 60 a 110 = 76, acima = 148."""
+    return 44 if px < 60 else 76 if px <= 110 else 148
+
+
 _ESTILO = """
 QToolBar#ColunaFerramentas { background: #FFFFFF; border: 0; border-right: 1px solid #E6E6E6; spacing: 2px; padding: 6px 4px; }
-QToolBar#ColunaFerramentas QToolButton { border: 0; padding: 6px 8px; min-width: 116px; color: #1E1E1E; text-align: left; }
+QToolBar#ColunaFerramentas QToolButton { border: 0; padding: 6px 8px; color: #1E1E1E; text-align: left; }
 QToolBar#ColunaFerramentas QToolButton:hover { background: #F5F5F5; }
 QToolBar#ColunaFerramentas QToolButton:checked { background: #0D99FF; color: #FFFFFF; }
 QToolBar#ColunaFerramentas QToolButton:disabled { color: #C2C2C2; background: transparent; }
 """
+
+
+class _Alca(QWidget):
+    """Alca na borda direita: arrastar e soltar manda a largura (em px da borda esquerda da coluna) a `definir_largura`."""
+
+    def __init__(self, coluna):
+        super().__init__(coluna)
+        self.setObjectName("AlcaColuna")
+        self.setCursor(Qt.SizeHorCursor)
+        self._arrastando = False
+
+    def mousePressEvent(self, e):
+        self._arrastando = e.button() == Qt.LeftButton
+
+    def mouseReleaseEvent(self, e):
+        if self._arrastando and e.button() == Qt.LeftButton:
+            self._arrastando = False
+            pai = self.parentWidget()
+            pai.definir_largura(round(pai.mapFromGlobal(e.globalPosition()).x()))
 
 
 def _icone(desenho) -> QIcon:
@@ -51,6 +77,7 @@ class ColunaFerramentas(QToolBar):
     """Dois botoes exclusivos. `ferramenta_escolhida` so sai quando o USUARIO escolhe; `definir_ferramenta` nao reemite."""
 
     ferramenta_escolhida = Signal(str)
+    largura_mudou = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,8 +87,10 @@ class ColunaFerramentas(QToolBar):
         self.setFloatable(False)
         self.setIconSize(QSize(16, 16))
         self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self._largura = LARGURA_PADRAO
         self.setFixedWidth(LARGURA_PADRAO)
         self.setStyleSheet(_ESTILO)
+        self._alca = _Alca(self)
         grupo = QActionGroup(self)
         grupo.setExclusive(True)
         self._acoes = {}
@@ -80,6 +109,7 @@ class ColunaFerramentas(QToolBar):
         self._montar_menu_medir()
         self._medir_disponivel = True
         self.definir_medir_disponivel(True)
+        self._aplicar()
 
     def _nome(self, acao):
         return next(n for n, a in self._acoes.items() if a is acao)
@@ -97,7 +127,45 @@ class ColunaFerramentas(QToolBar):
         self.widgetForAction(self._acoes["medir"]).setPopupMode(QToolButton.MenuButtonPopup)
 
     def largura_formato(self) -> int:
-        return LARGURA_PADRAO  # N5b: passa a depender do formato escolhido
+        return self._largura
+
+    def definir_largura(self, px: float) -> None:
+        """Encaixa no formato mais proximo; emite `largura_mudou` so quando o formato muda."""
+        novo = formato_para_largura(px)
+        if novo == self._largura:
+            return
+        self._largura = novo
+        self._aplicar()
+        self.largura_mudou.emit(novo)
+
+    def _aplicar(self):
+        self.setFixedWidth(self._largura)
+        self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if self._largura == 148 else Qt.ToolButtonIconOnly)
+        for a in self._acoes.values():
+            self.widgetForAction(a).setFixedWidth(33 if self._largura == 76 else self._largura - 8)  # 76: 2 por linha
+        self.updateGeometry()
+        self._arrumar()
+
+    def _arrumar(self):
+        """A barra vertical empilha tudo; no formato 76 sobe o 2o botao para a linha do 1o (2 colunas)."""
+        self._alca.setGeometry(self.width() - LARGURA_ALCA, 0, LARGURA_ALCA, self.height())
+        self._alca.raise_()
+        if self._largura == 76:
+            a, b = (self.widgetForAction(x) for x in self._acoes.values())
+            a.move(4, a.y())
+            b.move(4 + a.width() + 2, a.y())
+
+    def sizeHint(self):  # a janela dimensiona a coluna pela dica; sem isso o 76 abre com 41 px
+        return QSize(self._largura, super().sizeHint().height())
+
+    def minimumSizeHint(self):
+        return QSize(self._largura, super().minimumSizeHint().height())
+
+    def event(self, e):
+        r = super().event(e)  # o layout ja rodou (QLayout.widgetEvent vem antes)
+        if e.type() in (QEvent.LayoutRequest, QEvent.Resize, QEvent.Show):
+            self._arrumar()
+        return r
 
     def ferramenta(self) -> str:
         return self._nome(next(a for a in self._acoes.values() if a.isChecked()))

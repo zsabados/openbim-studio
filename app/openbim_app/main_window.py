@@ -99,6 +99,8 @@ class MainWindow(QMainWindow):
         v.navegacao.definir_modo(p.modo_mouse or "A")
         v.navegacao.definir_velocidade_voo(p.velocidade_voo)
         v.cubo_vistas.definir_vista_inicial(*p.vista_inicial)
+        self.coluna_ferramentas.definir_largura(p.largura_coluna)
+        self.coluna_ferramentas.largura_mudou.connect(self._salvar_largura)
         v.velocidade_voo_mudou.connect(self._salvar_velocidade)
         v.velocidade_voo_mudou.connect(self._sincronizar_janela_cfg)
         self._janela_cfg = None
@@ -190,6 +192,10 @@ class MainWindow(QMainWindow):
 
     def _salvar_velocidade(self, v):
         self.preferencias.velocidade_voo = float(v)
+        self._salvar()
+
+    def _salvar_largura(self, largura):
+        self.preferencias.largura_coluna = int(largura)
         self._salvar()
 
     def _salvar_vista(self, az, el):
