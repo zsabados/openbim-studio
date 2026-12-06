@@ -556,7 +556,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
           cb->setGraphicsPipeline(corte_ativo ? g.pip_fill_t_c.get() : g.pip_fill_t.get()); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
           cb->setShaderResources(g.srbd.get(), 1, &off0);
           for (const Gpu::Sel& s : dsel) if (s.alfa < 1.0f) {
-            cb->setBlendConstants(QColor::fromRgbF(0.0f, 0.0f, 0.0f, s.alfa));
+            cb->setBlendConstants(QColor::fromRgbF(s.alfa, s.alfa, s.alfa, s.alfa));  // RGB = alfa tambem: o D3D11 le o fator constante pelo RGB, o OpenGL pelo alfa
             desenhar(s);
           }
         }
