@@ -38,11 +38,14 @@ class _Alca(QWidget):
     def mousePressEvent(self, e):
         self._arrastando = e.button() == Qt.LeftButton
 
+    def mouseMoveEvent(self, e):
+        if self._arrastando and (e.buttons() & Qt.LeftButton):
+            pai = self.parentWidget()
+            pai.definir_largura(round(pai.mapFromGlobal(e.globalPosition()).x()))
+
     def mouseReleaseEvent(self, e):
         if self._arrastando and e.button() == Qt.LeftButton:
             self._arrastando = False
-            pai = self.parentWidget()
-            pai.definir_largura(round(pai.mapFromGlobal(e.globalPosition()).x()))
 
 
 def _icone(desenho) -> QIcon:
@@ -124,7 +127,12 @@ class ColunaFerramentas(QToolBar):
             a.setActionGroup(grupo)
             a.triggered.connect(lambda _=False, k=chave: setattr(self, "_modo", k))
         self._acoes["medir"].setMenu(menu)
-        self.widgetForAction(self._acoes["medir"]).setPopupMode(QToolButton.MenuButtonPopup)
+        btn = self.widgetForAction(self._acoes["medir"])
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        btn.customContextMenuRequested.connect(
+            lambda pos, b=btn, m=menu: m.popup(b.mapToGlobal(pos)) if self._medir_disponivel else None
+        )
 
     def largura_formato(self) -> int:
         return self._largura
