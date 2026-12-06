@@ -24,6 +24,7 @@ from openbim_app.cubo_vistas import CuboDeVistas
 from openbim_app.navegacao_3d import ControladorNavegacao3D
 
 from . import corte_3d
+from .medicao_controle import ControladorMedicao
 from .viewport_qrhi.adaptador import AdaptadorCarga
 from .viewport_qrhi.cubo_rhi import CuboViewport
 from .viewport_qrhi import destaque
@@ -94,6 +95,8 @@ class PainelViewport3D(QWidget):
     menu_contexto_pedido = Signal(tuple, object)
     camadas_pedido = Signal()
     corte_mudou = Signal()
+    ferramenta_mudou = Signal(str)
+    medida_mudou = Signal(str)
 
     _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                           QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
@@ -187,6 +190,7 @@ class PainelViewport3D(QWidget):
         self._criar_cubo_vistas()
         self._criar_botao_camadas()
         self._criar_botao_corte()
+        self._medicao_ctrl = ControladorMedicao(self, parent=self)
         self._marcas = collections.deque(maxlen=256)  # quadros do qrhi (ms); o obimcore tem relogio proprio
         if self._cubo is not None:
             self._cubo.frameSubmitted.connect(self._marcar_quadro)
@@ -409,6 +413,8 @@ class PainelViewport3D(QWidget):
             return False
         if tipo == QEvent.MouseButtonPress:
             self._focar_superficie()
+        if self._medicao_ctrl.processar_evento(ev):
+            return True
         if self._processar_evento_alca(ev) or self._processar_evento_plano(ev):
             return True
         if tipo in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in self._TECLAS_VOO and ev.isAutoRepeat():
@@ -464,9 +470,20 @@ class PainelViewport3D(QWidget):
         if w is not None:
             w.setFocus()
 
+    def definir_ferramenta(self, nome: str) -> None:
+        self._medicao_ctrl.definir_ferramenta(nome)
+
+    def definir_modo_medicao(self, modo: str) -> None:
+        self._medicao_ctrl.definir_modo(modo)
+
+    def definir_unidade_comprimento(self, simbolo: str | None, metros_por_unidade: float | None) -> None:
+        self._medicao_ctrl.definir_unidade(simbolo, metros_por_unidade)
+
     def _sincronizar_mouse_tracking(self) -> None:
-        ativo = self.navegacao.em_voo() or (
-            self._corte_ativo and (self._corte_modo == "caixa" or self._corte_plano is None)
+        ativo = (
+            self.navegacao.em_voo()
+            or self._medicao_ctrl.precisa_rastreio_mouse()
+            or (self._corte_ativo and (self._corte_modo == "caixa" or self._corte_plano is None))
         )
         for s in self._superficies:
             if isinstance(s, QWidget) and shiboken6.isValid(s):
@@ -491,6 +508,7 @@ class PainelViewport3D(QWidget):
 
     def adicionar_lote(self, lote) -> None:
         self._motor().adicionar_lote(lote)
+        self._medicao_ctrl.invalidar_lote(lote)
         for o in lote.objetos:
             g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
             mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
@@ -504,6 +522,7 @@ class PainelViewport3D(QWidget):
 
     def limpar(self) -> None:
         self._motor().limpar()
+        self._medicao_ctrl.limpar()
         self._caixas.clear()
         self._guids_ocultos = ()
         self._transparencias = {}
@@ -545,6 +564,7 @@ class PainelViewport3D(QWidget):
         self._sincronizar_cubo()
         if self._cena is not None:
             self._cena.definir_camera(cam.alvo, cam.distancia, cam.azimute, cam.elevacao)
+            self._medicao_ctrl.notificar_camera_mudou()
         else:
             c = self._cubo.camera
             c.alvo, c.distancia, c.azimute, c.elevacao = np.array(cam.alvo), cam.distancia, cam.azimute, cam.elevacao
@@ -577,6 +597,7 @@ class PainelViewport3D(QWidget):
         self._sincronizar_cubo()
         if self._cena is not None:
             self._cena.definir_camera(self._cam.alvo, self._cam.distancia, self._cam.azimute, self._cam.elevacao)
+            self._medicao_ctrl.notificar_camera_mudou()
         else:
             c = self._cubo.camera
             c.alvo, c.distancia, c.azimute, c.elevacao = (np.array(self._cam.alvo), self._cam.distancia,
@@ -924,24 +945,34 @@ class PainelViewport3D(QWidget):
             return True
         return False
 
-    def _atualizar_linhas_corte(self) -> None:
-        if self._cena is None or not hasattr(self._cena, "definir_linhas"):
-            return
+    def _linhas_corte(self) -> tuple[np.ndarray, np.ndarray]:
         if self._corte_ativo and self._corte_modo == "caixa" and self._corte_caixa is not None:
-            seg, cor = corte_3d.contorno_e_alcas(*self._corte_caixa, alca_ativa=self._alca_ativa_corte())
-            self._cena.definir_linhas(seg, cor)
-        elif self._corte_ativo and self._corte_modo == "plano":
+            return corte_3d.contorno_e_alcas(*self._corte_caixa, alca_ativa=self._alca_ativa_corte())
+        if self._corte_ativo and self._corte_modo == "plano":
             if self._corte_plano is not None:
-                seg, cor = self._traco_plano_corte()
-                self._cena.definir_linhas(seg, cor)
-            elif self._corte_plano_p1 is not None and self._corte_plano_previa is not None:
+                return self._traco_plano_corte()
+            if self._corte_plano_p1 is not None and self._corte_plano_previa is not None:
                 seg = np.array([[self._corte_plano_p1, self._corte_plano_previa]], dtype=float)
                 cor = np.array([[1.0, 0.85, 0.2]], dtype=float)
-                self._cena.definir_linhas(seg, cor)
-            else:
-                self._cena.definir_linhas(np.zeros((0, 2, 3), dtype=float), np.zeros((0, 3), dtype=float))
-        else:
-            self._cena.definir_linhas(np.zeros((0, 2, 3), dtype=float), np.zeros((0, 3), dtype=float))
+                return seg, cor
+        return np.zeros((0, 2, 3), dtype=float), np.zeros((0, 3), dtype=float)
+
+    def _atualizar_linhas(self) -> None:
+        if self._cena is None or not hasattr(self._cena, "definir_linhas"):
+            return
+        seg, cor = self._linhas_corte()
+        if self._medicao_ctrl.ativo():
+            seg_m, cor_m = self._medicao_ctrl.linhas()
+            if len(seg_m) > 0:
+                if len(seg) > 0:
+                    seg = np.vstack((seg, seg_m))
+                    cor = np.vstack((cor, cor_m))
+                else:
+                    seg, cor = seg_m, cor_m
+        self._cena.definir_linhas(seg, cor)
+
+    def _atualizar_linhas_corte(self) -> None:
+        self._atualizar_linhas()
 
     def _aplicar_corte(self) -> None:
         if shiboken6.isValid(self.botao_corte):
@@ -1094,6 +1125,7 @@ class PainelViewport3D(QWidget):
         if not self._aberto:
             return
         self._aberto = False
+        self._medicao_ctrl.fechar()
         self._timer_cam.stop()
         self._timer_voo.stop()
         self.navegacao.sair_voo()

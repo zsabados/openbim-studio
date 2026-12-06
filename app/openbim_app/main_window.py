@@ -72,6 +72,8 @@ class MainWindow(QMainWindow):
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.dica_mudou.connect(self.barra_estado.definir_dica)
+        if hasattr(v, "medida_mudou"):
+            v.medida_mudou.connect(self.barra_estado.definir_medida)
         v.voo_mudou.connect(self._voo_mudou)
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
@@ -132,6 +134,9 @@ class MainWindow(QMainWindow):
         return menu
 
     def _ferramenta_escolhida(self, nome):
+        if nome == "medir" and hasattr(self.viewport_3d, "definir_modo_medicao"):
+            modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
+            self.viewport_3d.definir_modo_medicao(modo)
         if hasattr(self.viewport_3d, "definir_ferramenta"):  # nasce na N6a
             self.viewport_3d.definir_ferramenta(nome)
 
