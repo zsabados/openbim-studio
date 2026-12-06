@@ -69,7 +69,7 @@ def _mais_perto_seg_raio(
     uu = np.sum(u * u, axis=1)
     ud = u @ direcao
     uw = np.sum(u * w0, axis=1)
-    dw = float(np.dot(direcao, w0)) if w0.ndim == 1 else w0 @ direcao
+    dw = w0 @ direcao
     denom = uu - ud * ud
 
     t = np.zeros(len(arestas), dtype=np.float64)
@@ -106,26 +106,24 @@ def _intersecao_segmentos(
     t = (b * e - c * d) / denom
     s = (a * e - b * d) / denom
 
-    if t < 0.0:
-        t = 0.0
-        s = max(0.0, min(1.0, e / c))
-    elif t > 1.0:
-        t = 1.0
-        s = max(0.0, min(1.0, (e + b) / c))
-    elif s < 0.0:
-        s = 0.0
-        t = max(0.0, min(1.0, -d / a))
-    elif s > 1.0:
-        s = 1.0
-        t = max(0.0, min(1.0, (-d + b) / a))
-
-    if s <= 0.0 or s >= 1.0:
+    if t < 0.0 or t > 1.0 or s < 0.0 or s > 1.0:
+        candidatos_ts: list[tuple[float, float]] = []
+        if t < 0.0:
+            candidatos_ts.append((0.0, max(0.0, min(1.0, e / c))))
+        elif t > 1.0:
+            candidatos_ts.append((1.0, max(0.0, min(1.0, (e + b) / c))))
         if s < 0.0:
-            s = 0.0
-            t = max(0.0, min(1.0, -d / a))
+            candidatos_ts.append((max(0.0, min(1.0, -d / a)), 0.0))
         elif s > 1.0:
-            s = 1.0
-            t = max(0.0, min(1.0, (-d + b) / a))
+            candidatos_ts.append((max(0.0, min(1.0, (-d + b) / a)), 1.0))
+
+        melhor_d2 = math.inf
+        for tc, sc in candidatos_ts:
+            diff = (a1 + tc * u) - (a2 + sc * v)
+            d2 = float(np.dot(diff, diff))
+            if d2 < melhor_d2:
+                melhor_d2 = d2
+                t, s = tc, sc
 
     interior_1 = _TOL_INTERIOR < t < 1.0 - _TOL_INTERIOR
     interior_2 = _TOL_INTERIOR < s < 1.0 - _TOL_INTERIOR
@@ -209,17 +207,29 @@ def _coletar_intersecoes(
     candidatas: list[np.ndarray] = []
     margem = raio_px + 1.0
     for seg, (a2, b2) in zip(todas_arestas, proj_extremos):
-        if not (np.all(np.isfinite(a2)) and np.all(np.isfinite(b2))):
-            candidatas.append(seg)
-        elif _dist_seg_2d(cursor, a2, b2) <= margem:
+        fin_a = bool(np.all(np.isfinite(a2)))
+        fin_b = bool(np.all(np.isfinite(b2)))
+        if not fin_a and not fin_b:
+            continue
+        if (not fin_a or not fin_b) or _dist_seg_2d(cursor, a2, b2) <= margem:
             candidatas.append(seg)
 
-    pts_inter: list[np.ndarray] = []
     n = len(candidatas)
+    if n < 2:
+        return
+
+    arr_cand = np.asarray(candidatas, dtype=np.float64)
+    mins = arr_cand.min(axis=1) - TOL_INTERSECAO
+    maxs = arr_cand.max(axis=1) + TOL_INTERSECAO
+
+    pts_inter: list[np.ndarray] = []
     for i in range(n):
-        a1, b1 = candidatas[i][0], candidatas[i][1]
+        a1, b1 = arr_cand[i, 0], arr_cand[i, 1]
+        min_i, max_i = mins[i], maxs[i]
         for j in range(i + 1, n):
-            p = _intersecao_segmentos(a1, b1, candidatas[j][0], candidatas[j][1])
+            if np.any(maxs[j] < min_i) or np.any(mins[j] > max_i):
+                continue
+            p = _intersecao_segmentos(a1, b1, arr_cand[j, 0], arr_cand[j, 1])
             if p is not None:
                 pts_inter.append(p)
 
