@@ -46,7 +46,16 @@ bool ponto_dentro_par_impar(const V2& pt, const std::vector<Seg2D>& segs) {
   return (cruz & 1) != 0;
 }
 
-bool ear_clipping(std::vector<V2> poly, double eps, std::vector<std::array<V2, 3>>& tris) {
+bool ponto_em_anel(const V2& pt, const std::vector<V2>& anel) {
+  int cruz = 0;
+  for (size_t i = 0; i < anel.size(); ++i) {
+    const V2 &a = anel[i], &b = anel[(i + 1) % anel.size()];
+    if ((a.y > pt.y) != (b.y > pt.y) && pt.x < a.x + (pt.y - a.y) * (b.x - a.x) / (b.y - a.y)) ++cruz;
+  }
+  return (cruz & 1) != 0;
+}
+
+void simplificar_anel(std::vector<V2>& poly, double eps) {
   bool mudou = true;
   while (mudou && poly.size() > 3) {
     mudou = false;
@@ -58,6 +67,57 @@ bool ear_clipping(std::vector<V2> poly, double eps, std::vector<std::array<V2, 3
       }
     }
   }
+}
+
+/// Liga um furo horário ao anel externo anti-horário por uma ponte no vértice mais à direita.
+void conectar_furo(std::vector<V2>& ext, const std::vector<V2>& furo) {
+  size_t im = 0;
+  for (size_t i = 1; i < furo.size(); ++i)
+    if (std::tie(furo[i].x, furo[i].y) > std::tie(furo[im].x, furo[im].y)) im = i;
+  const V2& M = furo[im];
+
+  double melhor_x = std::numeric_limits<double>::infinity();
+  size_t iv_a = 0, iv_b = 0;
+  bool achou = false;
+  size_t n = ext.size();
+  for (size_t i = 0; i < n; ++i) {
+    size_t j = (i + 1) % n;
+    const V2 &A = ext[i], &B = ext[j];
+    if ((A.y <= M.y && B.y > M.y) || (B.y <= M.y && A.y > M.y)) {
+      double ix = A.x + (M.y - A.y) * (B.x - A.x) / (B.y - A.y);
+      if (ix >= M.x - 1e-12 && ix < melhor_x) { melhor_x = ix; iv_a = i; iv_b = j; achou = true; }
+    } else if (A.y == M.y && A.x >= M.x - 1e-12 && A.x < melhor_x) {
+      melhor_x = A.x; iv_a = i; iv_b = i; achou = true;
+    }
+  }
+  if (!achou) return;
+
+  V2 I{melhor_x, M.y};
+  size_t iv = (std::tie(ext[iv_a].x, ext[iv_a].y) >= std::tie(ext[iv_b].x, ext[iv_b].y)) ? iv_a : iv_b;
+  const V2& V = ext[iv];
+  if (dist2(I, V) > 1e-24) {
+    double melhor_ang = std::numeric_limits<double>::infinity(), melhor_d2 = std::numeric_limits<double>::infinity();
+    bool orient = cross2(I - M, V - M) >= 0.0;
+    const V2 &t1 = orient ? I : V, &t2 = orient ? V : I;
+    for (size_t i = 0; i < n; ++i) {
+      if (i == iv) continue;
+      const V2& R = ext[i];
+      if (R.x < M.x - 1e-12 || dist2(R, M) <= 1e-24 || dist2(R, V) <= 1e-24) continue;
+      if (!ponto_em_tri(R, M, t1, t2)) continue;
+      double ang = std::atan2(std::abs(R.y - M.y), std::max(0.0, R.x - M.x)), d2 = dist2(M, R);
+      if (std::tie(ang, d2) < std::tie(melhor_ang, melhor_d2)) { melhor_ang = ang; melhor_d2 = d2; iv = i; }
+    }
+  }
+
+  std::vector<V2> novo;
+  novo.reserve(n + furo.size() + 2);
+  for (size_t i = 0; i <= iv; ++i) novo.push_back(ext[i]);
+  for (size_t k = 0; k <= furo.size(); ++k) novo.push_back(furo[(im + k) % furo.size()]);
+  for (size_t i = iv; i < n; ++i) novo.push_back(ext[i]);
+  ext.swap(novo);
+}
+
+bool ear_clipping(std::vector<V2> poly, std::vector<std::array<V2, 3>>& tris) {
   if (poly.size() < 3) return true;
   size_t guard = poly.size() * poly.size() + 16;
   while (poly.size() > 3 && guard-- > 0) {
@@ -68,8 +128,11 @@ bool ear_clipping(std::vector<V2> poly, double eps, std::vector<std::array<V2, 3
       const V2 &a = poly[prev], &b = poly[i], &c = poly[next];
       if (cross2(b - a, c - a) <= 0.0) continue;
       bool tem_dentro = false;
-      for (size_t j = 0; j < m && !tem_dentro; ++j)
-        if (j != prev && j != i && j != next && ponto_em_tri(poly[j], a, b, c)) tem_dentro = true;
+      for (size_t j = 0; j < m && !tem_dentro; ++j) {
+        if (j == prev || j == i || j == next) continue;
+        if (dist2(poly[j], a) <= 1e-24 || dist2(poly[j], b) <= 1e-24 || dist2(poly[j], c) <= 1e-24) continue;
+        if (ponto_em_tri(poly[j], a, b, c)) tem_dentro = true;
+      }
       if (!tem_dentro) { tris.push_back({a, b, c}); poly.erase(poly.begin() + ptrdiff_t(i)); achou = true; break; }
     }
     if (!achou) return false;
@@ -79,9 +142,48 @@ bool ear_clipping(std::vector<V2> poly, double eps, std::vector<std::array<V2, 3
   return poly.size() == 3;
 }
 
+/// Recorta um triângulo 2D pelos demais semiplanos da caixa de corte e triangula em leque.
+void recortar_triangulo_planos(const std::array<V2, 3>& tri, const V3& orig, const V3& u, const V3& v,
+                               const std::vector<std::array<double, 4>>& planos, size_t idx_plano,
+                               double eps, std::vector<std::array<V2, 3>>& saida) {
+  std::vector<V2> poly = {tri[0], tri[1], tri[2]};
+  for (size_t j = 0; j < planos.size(); ++j) {
+    if (j == idx_plano) continue;
+    V3 nj{planos[j][0], planos[j][1], planos[j][2]};
+    double a = dot(u, nj), b = dot(v, nj), c = dot(orig, nj) + planos[j][3];
+    if (std::hypot(a, b) <= 1e-12) {
+      if (c < -eps) return;
+      continue;
+    }
+    std::vector<V2> prox;
+    prox.reserve(poly.size() + 2);
+    for (size_t k = 0; k < poly.size(); ++k) {
+      const V2 &A = poly[k], &B = poly[(k + 1) % poly.size()];
+      double da = a * A.x + b * A.y + c, db = a * B.x + b * B.y + c;
+      bool in_a = (da >= 0.0), in_b = (db >= 0.0);
+      if (in_a) prox.push_back(A);
+      if (in_a != in_b) {
+        double t = std::clamp(da / (da - db), 0.0, 1.0);
+        prox.push_back(A + (B - A) * t);
+      }
+    }
+    double min_d2 = (0.1 * eps) * (0.1 * eps);
+    poly.clear();
+    for (const V2& p : prox)
+      if (poly.empty() || dist2(poly.back(), p) > min_d2) poly.push_back(p);
+    if (poly.size() >= 2 && dist2(poly.front(), poly.back()) <= min_d2) poly.pop_back();
+    if (poly.size() < 3) return;
+  }
+  for (size_t k = 1; k + 1 < poly.size(); ++k) {
+    if (std::abs(cross2(poly[k] - poly[0], poly[k + 1] - poly[0])) > eps * eps)
+      saida.push_back({poly[0], poly[k], poly[k + 1]});
+  }
+}
+
 bool processar_casca(const VerticeTampa* verts, const std::vector<uint32_t>& tri_indices,
-                     const uint32_t* indices, const std::array<double, 4>& plano,
-                     double eps, double tol_fech, ResultadoTampa& out) {
+                     const uint32_t* indices, const std::vector<std::array<double, 4>>& planos,
+                     size_t idx_plano, double eps, double tol_fech, ResultadoTampa& out) {
+  const auto& plano = planos[idx_plano];
   V3 n{plano[0], plano[1], plano[2]};
   V3 ref = (std::abs(n.x) < 0.9) ? V3{1, 0, 0} : V3{0, 1, 0};
   V3 u = cross(n, ref);
@@ -208,7 +310,7 @@ bool processar_casca(const VerticeTampa* verts, const std::vector<uint32_t>& tri
 
   // Extração de anéis fechados
   std::vector<bool> visitado(segs.size(), false);
-  struct Anel { std::vector<V2> pts; double area; uint8_t cor[3]; };
+  struct Anel { std::vector<V2> pts; double area = 0.0; double max_x = 0.0; int depth = 0; int pai = -1; uint8_t cor[3] = {0, 0, 0}; };
   std::vector<Anel> aneis;
   for (uint32_t s0 = 0; s0 < segs.size(); ++s0) {
     if (visitado[s0]) continue;
@@ -222,29 +324,72 @@ bool processar_casca(const VerticeTampa* verts, const std::vector<uint32_t>& tri
       cur_seg = nx_seg; cur_ext = nx_ext;
     }
     if (anel.pts.size() < 3) continue;
+    simplificar_anel(anel.pts, eps);
+    if (anel.pts.size() < 3) continue;
     double area2 = 0.0;
     for (size_t i = 0; i < anel.pts.size(); ++i) area2 += cross2(anel.pts[i], anel.pts[(i + 1) % anel.pts.size()]);
     if (std::abs(0.5 * area2) <= eps * eps) continue;
-    if (area2 < 0.0) { std::reverse(anel.pts.begin(), anel.pts.end()); area2 = -area2; }
-    anel.area = 0.5 * area2;
+    anel.area = 0.5 * std::abs(area2);
     aneis.push_back(std::move(anel));
   }
   if (aneis.empty()) return true;
 
-  // Triangulação por anel (C1a: sem furos) e checagem de área 1%
-  double area_aneis = 0.0, area_tris = 0.0;
+  // Classificação par-ímpar dentro da casca e orientação (exterior CCW, furo CW)
+  for (size_t i = 0; i < aneis.size(); ++i) {
+    double area_pai = std::numeric_limits<double>::infinity();
+    for (size_t j = 0; j < aneis.size(); ++j) {
+      if (i == j || aneis[j].area <= aneis[i].area) continue;
+      if (ponto_em_anel(aneis[i].pts[0], aneis[j].pts)) {
+        ++aneis[i].depth;
+        if (aneis[j].area < area_pai) { area_pai = aneis[j].area; aneis[i].pai = int(j); }
+      }
+    }
+    double area2 = 0.0;
+    for (size_t k = 0; k < aneis[i].pts.size(); ++k)
+      area2 += cross2(aneis[i].pts[k], aneis[i].pts[(k + 1) % aneis[i].pts.size()]);
+    bool quer_ccw = (aneis[i].depth % 2 == 0);
+    if ((quer_ccw && area2 < 0.0) || (!quer_ccw && area2 > 0.0))
+      std::reverse(aneis[i].pts.begin(), aneis[i].pts.end());
+    aneis[i].max_x = -std::numeric_limits<double>::infinity();
+    for (const V2& p : aneis[i].pts) aneis[i].max_x = std::max(aneis[i].max_x, p.x);
+  }
+
+  // Triangulação com ponte para furos e checagem de área 1%
+  double area_esperada = 0.0, area_tris = 0.0;
   std::vector<std::array<V2, 3>> tris_2d;
   std::vector<std::array<uint8_t, 3>> cores_tris;
-  for (const auto& anel : aneis) {
-    area_aneis += anel.area;
+  for (size_t i = 0; i < aneis.size(); ++i) {
+    if (aneis[i].depth % 2 != 0) { area_esperada -= aneis[i].area; continue; }
+    area_esperada += aneis[i].area;
+    std::vector<size_t> furos;
+    for (size_t j = 0; j < aneis.size(); ++j)
+      if (aneis[j].depth % 2 == 1 && aneis[j].pai == int(i)) furos.push_back(j);
+    std::sort(furos.begin(), furos.end(), [&](size_t a, size_t b) {
+      return std::tie(aneis[a].max_x, a) > std::tie(aneis[b].max_x, b);
+    });
+    std::vector<V2> poly = aneis[i].pts;
+    for (size_t f : furos) conectar_furo(poly, aneis[f].pts);
     size_t ini = tris_2d.size();
-    if (!ear_clipping(anel.pts, eps, tris_2d)) return false;
+    if (!ear_clipping(std::move(poly), tris_2d)) return false;
     for (size_t k = ini; k < tris_2d.size(); ++k) {
       area_tris += 0.5 * std::abs(cross2(tris_2d[k][1] - tris_2d[k][0], tris_2d[k][2] - tris_2d[k][0]));
-      cores_tris.push_back({anel.cor[0], anel.cor[1], anel.cor[2]});
+      cores_tris.push_back({aneis[i].cor[0], aneis[i].cor[1], aneis[i].cor[2]});
     }
   }
-  if (std::abs(area_tris - area_aneis) > 0.01 * std::max(area_aneis, eps * eps)) return false;
+  if (std::abs(area_tris - area_esperada) > 0.01 * std::max(area_esperada, eps * eps)) return false;
+
+  // Recorte pelos demais N - 1 planos da caixa (quando N > 1)
+  if (planos.size() > 1) {
+    std::vector<std::array<V2, 3>> tris_rec;
+    std::vector<std::array<uint8_t, 3>> cores_rec;
+    for (size_t k = 0; k < tris_2d.size(); ++k) {
+      size_t ini = tris_rec.size();
+      recortar_triangulo_planos(tris_2d[k], orig, u, v, planos, idx_plano, eps, tris_rec);
+      for (size_t m = ini; m < tris_rec.size(); ++m) cores_rec.push_back(cores_tris[k]);
+    }
+    tris_2d.swap(tris_rec);
+    cores_tris.swap(cores_rec);
+  }
 
   // Orientação final, normal = -n e cor * 0.68
   V3 norm_tampa = n * (-1.0);
@@ -281,7 +426,6 @@ ResultadoTampa secao_malha(const VerticeTampa* vertices, size_t n_vertices,
     if (!(comp >= 1e-9)) throw std::invalid_argument("planos: normal degenerada");
     ps[i] = {p[0] / comp, p[1] / comp, p[2] / comp, p[3] / comp};
   }
-  if (ps.size() > 1) throw std::invalid_argument("caixa de corte: C1b");
   if (n_indices % 3 != 0) throw std::invalid_argument("indices: deve ser múltiplo de 3");
   ResultadoTampa res;
   if (n_vertices == 0 || n_indices == 0) return res;
@@ -295,13 +439,17 @@ ResultadoTampa secao_malha(const VerticeTampa* vertices, size_t n_vertices,
   double ulp = double(std::nextafter(float(max_c), std::numeric_limits<float>::infinity()) - float(max_c));
   double eps = std::max(1e-5, 4.0 * ulp), tol_fech = 4.0 * eps;
 
-  double min_d = 1e30, max_d = -1e30;
-  for (int m = 0; m < 8; ++m) {
-    double d = ps[0][0] * ((m & 1) ? cmax[0] : cmin[0]) + ps[0][1] * ((m & 2) ? cmax[1] : cmin[1]) +
-               ps[0][2] * ((m & 4) ? cmax[2] : cmin[2]) + ps[0][3];
-    min_d = std::min(min_d, d); max_d = std::max(max_d, d);
-  }
-  if (min_d > eps || max_d < -eps) return res;
+  auto aabb_plano = [&](const std::array<double, 4>& p) {
+    double min_d = 1e30, max_d = -1e30;
+    for (int m = 0; m < 8; ++m) {
+      double d = p[0] * ((m & 1) ? cmax[0] : cmin[0]) + p[1] * ((m & 2) ? cmax[1] : cmin[1]) +
+                 p[2] * ((m & 4) ? cmax[2] : cmin[2]) + p[3];
+      min_d = std::min(min_d, d); max_d = std::max(max_d, d);
+    }
+    return std::pair<double, double>{min_d, max_d};
+  };
+  for (const auto& p : ps)
+    if (aabb_plano(p).second < -eps) return res;
 
   struct CelVert { int64_t qx, qy, qz; uint32_t idx; };
   std::vector<CelVert> cel(n_vertices);
@@ -337,8 +485,12 @@ ResultadoTampa secao_malha(const VerticeTampa* vertices, size_t n_vertices,
     if (raiz_para_casca[r] == UINT32_MAX) { raiz_para_casca[r] = uint32_t(cascas.size()); cascas.emplace_back(); }
     cascas[raiz_para_casca[r]].push_back(t);
   }
-  for (const auto& c : cascas)
-    if (!processar_casca(vertices, c, indices, ps[0], eps, tol_fech, res)) ++res.cascas_descartadas;
+  for (size_t pi = 0; pi < ps.size(); ++pi) {
+    auto [min_d, max_d] = aabb_plano(ps[pi]);
+    if (min_d > eps || max_d < -eps) continue;
+    for (const auto& c : cascas)
+      if (!processar_casca(vertices, c, indices, ps, pi, eps, tol_fech, res)) ++res.cascas_descartadas;
+  }
   return res;
 }
 
