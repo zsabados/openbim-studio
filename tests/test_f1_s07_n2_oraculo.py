@@ -198,7 +198,9 @@ def test_parede():
 
 
 def test_cilindro_24_lados():
-    """r 0,3, h 2,8, 24 lados (15 graus): 2 circulos; lateral nao viva; borda nao vira vertice."""
+    """r 0,3, h 2,8, 24 lados (15 graus): 2 circulos; lateral nao viva; borda nao vira vertice; 26 faces (2 tampas +
+    24 facetas planas com centroide a r*cos(7,5 graus) do eixo). Obs.: a expectativa antiga (3 faces) e a de 2 faces
+    escritas no reforco estavam erradas pela spec 1.3 (face = ligada por aresta nao viva E coplanar), nao e afrouxamento."""
     x0, y0 = 2.0, -1.5
     g = _analisar(_cilindro(0.3, 2.8, 24, x0, y0))
     assert len(g.arcos) == 2
@@ -211,9 +213,18 @@ def test_cilindro_24_lados():
     assert len(g.arestas) == 48  # so os dois aneis; nenhuma aresta lateral
     assert np.allclose(g.arestas[:, 0, 2], g.arestas[:, 1, 2], atol=1e-9)
     assert len(g.vertices) == 0
-    # spec 1.3: face = coplanar (normal < 0,5 grau). A lateral e curva: nao e face. So as 2 tampas.
-    assert len(g.faces) == 2
-    _casa([f.centroide for f in g.faces], [(x0, y0, 0.0), (x0, y0, 2.8)], 1e-6)
+    # spec 1.3: face = triangulos ligados por aresta nao viva E coplanares (normal < 0,5 grau). Cada faceta plana da
+    # lateral (24 quadrilateros) e uma face propria: 2 tampas + 24 facetas = 26.
+    assert len(g.faces) == 26
+    centroides = sorted((np.asarray(f.centroide) for f in g.faces), key=lambda c: (round(c[2], 6), c[2]))
+    _casa([c for c in centroides if abs(c[2]) < 1e-6 or abs(c[2] - 2.8) < 1e-6 and np.hypot(c[0] - x0, c[1] - y0) < 1e-6],
+          [(x0, y0, 0.0), (x0, y0, 2.8)], 1e-6)
+    facetas = [c for c in centroides if abs(c[2] - 1.4) < 1e-6]
+    assert len(facetas) == 24
+    apotema = 0.3 * math.cos(math.radians(7.5))
+    assert all(abs(np.hypot(c[0] - x0, c[1] - y0) - apotema) < 1e-6 for c in facetas)
+    angulos = sorted(round(math.degrees(math.atan2(c[1] - y0, c[0] - x0)) % 360, 4) for c in facetas)
+    assert np.allclose(angulos, [7.5 + 15 * k for k in range(24)], atol=1e-3)
 
 
 def test_cilindro_8_lados():
