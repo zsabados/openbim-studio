@@ -35,6 +35,7 @@ Mutantes que este oráculo mata:
 - validação frouxa de `planos` (N=0, N>6, forma inválida, NaN, infinito, normal nula) -> `test_17_validacao_planos`
 - resultado não determinístico (ex.: ordem dependente de ponteiro ou hash aleatório) -> `test_18_determinismo_bytes`
 """
+import math
 import numpy as np  # noqa: F401
 import pytest  # noqa: F401
 from openbim_app.viewport.formato_malha import DTYPE_VERTICE  # noqa: F401
