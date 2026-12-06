@@ -31,11 +31,21 @@ Mutantes que este oraculo mata:
 - float32 mal tratado (tolerancia absoluta apertada demais) -> test_float32_longe_da_origem
 - teto ignorado ou processado -> test_peca_grande
 - estrutura mutavel (nao congelada) -> test_resultado_congelado
+Mutantes novos (reforco OR3, revisao Neon 01):
+- face por BFS so de aresta nao viva, sem coplanaridade (lateral curva vira face; duas faces a 20 graus viram uma)
+  -> test_faces_so_coplanares, test_rampa_curva_nao_e_uma_face, test_cilindro_24_lados
+- arco exigido na cadeia inteira entre vertices de grau != 2 (janela em arco nao acha arco) -> test_janela_em_arco
+- anel fechado quase reto (giro < 0,5 grau) sem vertice de corte: arestas somem -> test_anel_quase_reto
+- filtro de area minima desligado (_AREA_MINIMA < 0): triangulos de area 0 viram bordas -> test_degenerados_e_vazio
+- NaN/inf convertidos para inteiro na solda (RuntimeWarning) ou excecao -> test_nan_sem_aviso
+- checagem de coplanaridade do arco desligada (_TOL_PLANO_ARCO enorme): anel levemente torto vira arco
+  -> test_arco_nao_coplanar
 """
 from __future__ import annotations
 
 import dataclasses
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -201,7 +211,9 @@ def test_cilindro_24_lados():
     assert len(g.arestas) == 48  # so os dois aneis; nenhuma aresta lateral
     assert np.allclose(g.arestas[:, 0, 2], g.arestas[:, 1, 2], atol=1e-9)
     assert len(g.vertices) == 0
-    assert len(g.faces) == 3  # tampa de cima, de baixo e a lateral lisa
+    # spec 1.3: face = coplanar (normal < 0,5 grau). A lateral e curva: nao e face. So as 2 tampas.
+    assert len(g.faces) == 2
+    _casa([f.centroide for f in g.faces], [(x0, y0, 0.0), (x0, y0, 2.8)], 1e-6)
 
 
 def test_cilindro_8_lados():
@@ -315,3 +327,104 @@ def test_peca_grande():
     g = mod.analisar(pontos, np.tile(np.array([[0, 1, 2]], dtype=np.uint32), (n, 1)))
     assert g.grande_demais is True
     assert len(g.vertices) == 0 and len(g.arestas) == 0 and len(g.arcos) == 0 and len(g.faces) == 0
+
+
+# ---------- reforco OR3: faces so coplanares, arco aberto, anel quase reto, degenerados, NaN, arco torto ----------
+def test_faces_so_coplanares():
+    """Duas folhas a 20 graus (aresta nao viva, < 30): continuam DUAS faces; cada centroide no seu plano."""
+    a = math.radians(20)
+    folha1 = _quad((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0))
+    c, s = math.cos(a), math.sin(a)
+    folha2 = _quad((1, 0, 0), (1 + c, 0, s), (1 + c, 1, s), (1, 1, 0))
+    g = _analisar(folha1 + folha2)
+    assert len(g.faces) == 2
+    _casa([f.centroide for f in g.faces], [(0.5, 0.5, 0.0), (1 + c / 2, 0.5, s / 2)], 1e-9)
+    assert g.arestas.shape == (6, 2, 3)  # 2 folhas soltas: so a borda; a dobra (aresta nao viva) nao entra
+
+
+def test_rampa_curva_nao_e_uma_face():
+    """Tira curva: 10 trechos de 0,2 m, cada um 5 graus mais inclinado. Nenhuma aresta e viva, mas sao 10 faces."""
+    perfil, ang = [(0.0, 0.0)], 0.0
+    for _ in range(10):
+        perfil.append((perfil[-1][0] + 0.2 * math.cos(math.radians(ang)), perfil[-1][1] + 0.2 * math.sin(math.radians(ang))))
+        ang += 5.0
+    tris = []
+    for (x0, z0), (x1, z1) in zip(perfil, perfil[1:]):
+        tris += _quad((x0, 0, z0), (x1, 0, z1), (x1, 1, z1), (x0, 1, z0))
+    g = _analisar(tris)
+    assert len(g.faces) == 10
+    _casa([f.centroide for f in g.faces],
+          [((x0 + x1) / 2, 0.5, (z0 + z1) / 2) for (x0, z0), (x1, z1) in zip(perfil, perfil[1:])], 1e-9)
+
+
+def test_janela_em_arco():
+    """Folha: base 1 m, lados de 1 m e topo em semicirculo (12 lados de 15 graus, centro (0,5; 1), raio 0,5), tangente
+    aos lados. Acha 1 arco com centro e raio certos; os 3 trechos retos continuam arestas; o semicirculo nao e reta."""
+    raio, centro = 0.5, np.array([0.5, 1.0, 0.0])
+    arco = [centro + raio * np.array([math.cos(math.radians(15 * k)), math.sin(math.radians(15 * k)), 0.0]) for k in range(13)]
+    anel = [np.array([0.0, 0.0, 0.0]), np.array([1.0, 0.0, 0.0])] + arco  # arco[12] = (0, 1): fecha com o lado esquerdo
+    meio = np.array([0.5, 0.5, 0.0])
+    g = _analisar([(meio, anel[i], anel[(i + 1) % len(anel)]) for i in range(len(anel))])
+    assert len(g.arcos) == 1
+    a = g.arcos[0]
+    assert np.linalg.norm(np.asarray(a.centro) - centro) < 1e-6 and a.raio == pytest.approx(raio, abs=1e-6)
+    assert abs(abs(float(np.dot(a.normal, (0, 0, 1)))) - 1.0) < 1e-6 and len(a.segmentos) == 12
+    assert g.arestas.shape == (15, 2, 3)  # 3 retas + 12 trechos do arco
+    for p, q in (((0, 0, 0), (1, 0, 0)), ((1, 0, 0), (1, 1, 0)), ((0, 1, 0), (0, 0, 0))):
+        assert _tem_aresta(g, p, q), (p, q)
+    assert any(np.linalg.norm(v - (0, 0, 0)) < 1e-9 for v in g.vertices)  # canto de 90 graus continua vertice
+    assert any(np.linalg.norm(v - (1, 0, 0)) < 1e-9 for v in g.vertices)
+
+
+def test_anel_quase_reto():
+    """Folha de 800 lados (giro 0,45 grau, abaixo de 0,5): nao e arco, mas as arestas NAO podem sumir (anel fechado
+    sem canto). Pontas sobre o anel e comprimento total passa da metade do perimetro (6,28 m)."""
+    n = 800
+    ang = [2 * math.pi * i / n for i in range(n)]
+    anel = [np.array([math.cos(t), math.sin(t), 0.0]) for t in ang]
+    centro = np.zeros(3)
+    g = _analisar([(centro, anel[i], anel[(i + 1) % n]) for i in range(n)])
+    assert len(g.arcos) == 0
+    assert len(g.arestas) >= 1, "o anel fechado quase reto fez todas as arestas sumirem"
+    assert np.allclose(np.linalg.norm(g.arestas.reshape(-1, 3), axis=1), 1.0, atol=1e-9)
+    assert _comprimentos(g).sum() > 3.0
+
+
+def test_degenerados_e_vazio():
+    """Triangulos de area 0 (colineares ou pontos repetidos) sao ignorados: nada de bordas falsas; peca vazia nao cai."""
+    mod = __import__(CAMINHO, fromlist=["analisar"])
+    ruins = [((0, 0, 0), (0.5, 0, 0), (1, 0, 0)), ((0, 0, 0), (0, 0, 0), (1, 1, 1)), ((2, 2, 2), (2, 2, 2), (2, 2, 2))]
+    g = _analisar(ruins)
+    assert g.vertices.shape == (0, 3) and g.arestas.shape == (0, 2, 3) and len(g.arcos) == 0 and len(g.faces) == 0
+    g = _analisar(_caixa(1, 1, 1) + ruins)  # junto de um cubo (um dos ruins corre sobre a aresta do cubo)
+    assert len(g.vertices) == 8 and g.arestas.shape == (12, 2, 3) and len(g.faces) == 6 and len(g.arcos) == 0
+    for pontos, tri in ((np.empty((0, 3)), np.empty((0, 3), dtype=np.uint32)),
+                        (np.array([[0.0, 0, 0], [1, 0, 0], [0, 1, 0]]), np.empty((0, 3), dtype=np.uint32))):
+        g = mod.analisar(pontos, tri)
+        assert g.grande_demais is False
+        assert len(g.vertices) == 0 and len(g.arestas) == 0 and len(g.arcos) == 0 and len(g.faces) == 0
+
+
+def test_nan_sem_aviso():
+    """NaN e inf em `pontos`: o triangulo some, o resto da peca sai igual; sem excecao e sem RuntimeWarning."""
+    nan, inf = float("nan"), float("inf")
+    sujos = [((nan, 0, 0), (1, 0, 0), (0, 1, 0)), ((0, 0, 0), (inf, 0, 0), (0, 1, 0)), ((nan, nan, nan),) * 3]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        g = _analisar(_caixa(1, 1, 1) + sujos)
+        g2 = _analisar(sujos)
+    assert len(g.vertices) == 8 and g.arestas.shape == (12, 2, 3) and len(g.faces) == 6 and len(g.arcos) == 0
+    assert np.all(np.isfinite(g.vertices)) and np.all(np.isfinite(g.arestas))
+    assert len(g2.vertices) == 0 and len(g2.arestas) == 0 and len(g2.faces) == 0
+
+
+def test_arco_nao_coplanar():
+    """Cilindro de 24 lados com UM vertice do anel de cima erguido 1 mm: comprimentos e giros ainda dentro da tolerancia,
+    mas o anel nao e coplanar (1e-3 > 1e-4): so o anel de baixo e circulo."""
+    r, h = 0.3, 2.8
+    pontos, tri = _malha(_cilindro(r, h, 24))
+    alvo = np.array([r * math.cos(2 * math.pi * 5 / 24), r * math.sin(2 * math.pi * 5 / 24), h])
+    pontos[np.linalg.norm(pontos - alvo, axis=1) < 1e-9, 2] += 1e-3
+    g = __import__(CAMINHO, fromlist=["analisar"]).analisar(pontos, tri)
+    assert len(g.arcos) == 1 and g.arcos[0].centro[2] == pytest.approx(0.0, abs=1e-6)
+    assert g.arcos[0].raio == pytest.approx(r, abs=1e-6)
