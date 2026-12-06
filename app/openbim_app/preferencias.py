@@ -16,7 +16,7 @@ from openbim_app.registro import log
 
 ATALHOS_FABRICA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
                    "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
-                   "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD"}
+                   "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME"}
 
 
 @dataclass
