@@ -17,6 +17,8 @@ TOL_INTERSECAO: float = 1e-4
 _TOL_DEDUP: float = 1e-4
 _TOL_INTERIOR: float = 1e-6
 _MAX_VISIVEIS: int = 16
+_MAX_ARESTAS_INTERSECAO: int = 200
+_PASSOS_RECORTE_CAMERA: int = 18
 _COS_PARALELO_EIXO: float = 0.98
 
 _PRIORIDADE: dict[str, int] = {
@@ -83,58 +85,110 @@ def _mais_perto_seg_raio(
     return a + t[:, None] * u
 
 
-def _intersecao_segmentos(
+def _dist_seg_2d_lote(
+    p: np.ndarray, a: np.ndarray, b: np.ndarray
+) -> np.ndarray:
+    """Distancia 2D do ponto `p` a cada segmento (N, 2) definido por `a` e `b`."""
+    ab = b - a
+    l2 = np.sum(ab * ab, axis=1)
+    t = np.zeros(len(ab), dtype=np.float64)
+    valido = l2 >= 1e-12
+    t[valido] = np.clip(
+        np.sum((p - a[valido]) * ab[valido], axis=1) / l2[valido], 0.0, 1.0
+    )
+    return np.linalg.norm(p - (a + t[:, None] * ab), axis=1)
+
+
+def _recortar_projetar_arestas(
+    arestas: np.ndarray,
+    projetar: Callable[[np.ndarray], np.ndarray],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Projeta extremos e recorta por busca binaria arestas com uma ponta atras da camera."""
+    proj_extremos = _projetar_seguro(arestas.reshape(-1, 3), projetar).reshape(-1, 2, 2)
+    fin = np.all(np.isfinite(proj_extremos), axis=2)
+
+    misto = fin[:, 0] ^ fin[:, 1]
+    if np.any(misto):
+        idx_misto = np.flatnonzero(misto)
+        a_vis = np.where(fin[idx_misto, 0:1], arestas[idx_misto, 0], arestas[idx_misto, 1])
+        b_nan = np.where(fin[idx_misto, 0:1], arestas[idx_misto, 1], arestas[idx_misto, 0])
+        t_lo = np.zeros(len(idx_misto), dtype=np.float64)
+        t_hi = np.ones(len(idx_misto), dtype=np.float64)
+        for _ in range(_PASSOS_RECORTE_CAMERA):
+            t_mid = 0.5 * (t_lo + t_hi)
+            pts_mid = a_vis + t_mid[:, None] * (b_nan - a_vis)
+            proj_mid = _projetar_seguro(pts_mid, projetar)
+            ok_mid = np.all(np.isfinite(proj_mid), axis=1)
+            t_lo = np.where(ok_mid, t_mid, t_lo)
+            t_hi = np.where(ok_mid, t_hi, t_mid)
+        pts_clip = a_vis + t_lo[:, None] * (b_nan - a_vis)
+        proj_clip = _projetar_seguro(pts_clip, projetar)
+        subst_0 = ~fin[idx_misto, 0]
+        proj_extremos[idx_misto[subst_0], 0] = proj_clip[subst_0]
+        proj_extremos[idx_misto[~subst_0], 1] = proj_clip[~subst_0]
+
+    vis_mask = np.all(np.isfinite(proj_extremos), axis=(1, 2))
+    return arestas[vis_mask], proj_extremos[vis_mask]
+
+
+def _intersecao_segmentos_lote(
     a1: np.ndarray, b1: np.ndarray, a2: np.ndarray, b2: np.ndarray
-) -> np.ndarray | None:
-    """Ponto medio dos pontos mais proximos se distarem <= TOL_INTERSECAO e um for interior."""
+) -> np.ndarray:
+    """Pontos medios das intersecoes validas (distancia <= TOL_INTERSECAO e um interior)."""
     u = b1 - a1
     v = b2 - a2
-    a = float(np.dot(u, u))
-    c = float(np.dot(v, v))
-    if a < 1e-24 or c < 1e-24:
-        return None
-
-    b = float(np.dot(u, v))
+    a = np.sum(u * u, axis=1)
+    c = np.sum(v * v, axis=1)
+    b = np.sum(u * v, axis=1)
     denom = a * c - b * b
-    if denom <= 1e-12 * a * c:
-        return None
+
+    valido = (a >= 1e-24) & (c >= 1e-24) & (denom > 1e-12 * a * c)
+    if not np.any(valido):
+        return np.empty((0, 3), dtype=np.float64)
+
+    a1, u = a1[valido], u[valido]
+    a2, v = a2[valido], v[valido]
+    a, b, c, denom = a[valido], b[valido], c[valido], denom[valido]
 
     w0 = a1 - a2
-    d = float(np.dot(u, w0))
-    e = float(np.dot(v, w0))
+    d = np.sum(u * w0, axis=1)
+    e = np.sum(v * w0, axis=1)
 
     t = (b * e - c * d) / denom
     s = (a * e - b * d) / denom
 
-    if t < 0.0 or t > 1.0 or s < 0.0 or s > 1.0:
-        candidatos_ts: list[tuple[float, float]] = []
-        if t < 0.0:
-            candidatos_ts.append((0.0, max(0.0, min(1.0, e / c))))
-        elif t > 1.0:
-            candidatos_ts.append((1.0, max(0.0, min(1.0, (e + b) / c))))
-        if s < 0.0:
-            candidatos_ts.append((max(0.0, min(1.0, -d / a)), 0.0))
-        elif s > 1.0:
-            candidatos_ts.append((max(0.0, min(1.0, (-d + b) / a)), 1.0))
+    fora = (t < 0.0) | (t > 1.0) | (s < 0.0) | (s > 1.0)
+    if np.any(fora):
+        tf, sf = t[fora], s[fora]
+        af, bf, cf, df, ef = a[fora], b[fora], c[fora], d[fora], e[fora]
+        a1f, u_f, a2f, v_f = a1[fora], u[fora], a2[fora], v[fora]
 
-        melhor_d2 = math.inf
-        for tc, sc in candidatos_ts:
-            diff = (a1 + tc * u) - (a2 + sc * v)
-            d2 = float(np.dot(diff, diff))
-            if d2 < melhor_d2:
-                melhor_d2 = d2
-                t, s = tc, sc
+        t_a = np.where(tf < 0.0, 0.0, 1.0)
+        s_a = np.clip(np.where(tf < 0.0, ef, ef + bf) / cf, 0.0, 1.0)
+        diff_a = (a1f + t_a[:, None] * u_f) - (a2f + s_a[:, None] * v_f)
+        d2_a = np.where((tf < 0.0) | (tf > 1.0), np.sum(diff_a * diff_a, axis=1), np.inf)
 
-    interior_1 = _TOL_INTERIOR < t < 1.0 - _TOL_INTERIOR
-    interior_2 = _TOL_INTERIOR < s < 1.0 - _TOL_INTERIOR
-    if not (interior_1 or interior_2):
-        return None
+        s_b = np.where(sf < 0.0, 0.0, 1.0)
+        t_b = np.clip(np.where(sf < 0.0, -df, -df + bf) / af, 0.0, 1.0)
+        diff_b = (a1f + t_b[:, None] * u_f) - (a2f + s_b[:, None] * v_f)
+        d2_b = np.where((sf < 0.0) | (sf > 1.0), np.sum(diff_b * diff_b, axis=1), np.inf)
 
-    p1 = a1 + t * u
-    p2 = a2 + s * v
-    if float(np.linalg.norm(p1 - p2)) > TOL_INTERSECAO:
-        return None
-    return 0.5 * (p1 + p2)
+        usa_a = d2_a <= d2_b
+        t[fora] = np.where(usa_a, t_a, t_b)
+        s[fora] = np.where(usa_a, s_a, s_b)
+
+    interior_1 = (_TOL_INTERIOR < t) & (t < 1.0 - _TOL_INTERIOR)
+    interior_2 = (_TOL_INTERIOR < s) & (s < 1.0 - _TOL_INTERIOR)
+    ok_int = interior_1 | interior_2
+    if not np.any(ok_int):
+        return np.empty((0, 3), dtype=np.float64)
+
+    p1 = a1[ok_int] + t[ok_int, None] * u[ok_int]
+    p2 = a2[ok_int] + s[ok_int, None] * v[ok_int]
+    ok_tol = np.linalg.norm(p1 - p2, axis=1) <= TOL_INTERSECAO
+    if not np.any(ok_tol):
+        return np.empty((0, 3), dtype=np.float64)
+    return 0.5 * (p1[ok_tol] + p2[ok_tol])
 
 
 def _adicionar_lote(
@@ -194,6 +248,46 @@ def _coletar_centros(
         )
 
 
+def _adicionar_intersecoes_lote(
+    saida: list[Captura],
+    pontos: np.ndarray,
+    cursor: np.ndarray,
+    projetar: Callable[[np.ndarray], np.ndarray],
+    raio_px: float,
+) -> None:
+    """Projeta, filtra por raio_px e colapsa intersecoes coincidentes antes de montar Captura."""
+    proj = _projetar_seguro(pontos, projetar)
+    validos = np.all(np.isfinite(proj), axis=1)
+    if not np.any(validos):
+        return
+    pts_v = pontos[validos]
+    dists = np.linalg.norm(proj[validos] - cursor, axis=1)
+    dentro = dists <= raio_px
+    if not np.any(dentro):
+        return
+    pts_f = pts_v[dentro]
+    dists_f = dists[dentro]
+    ordem = np.argsort(dists_f, kind="mergesort")
+    pts_ord = pts_f[ordem]
+    dists_ord = dists_f[ordem]
+
+    ativos = np.ones(len(pts_ord), dtype=bool)
+    aceitas = 0
+    for i in range(len(pts_ord)):
+        if not ativos[i]:
+            continue
+        p = pts_ord[i]
+        saida.append(Captura(tipo="intersecao", ponto=_tupla3(p), dist_px=float(dists_ord[i])))
+        aceitas += 1
+        if aceitas == _MAX_VISIVEIS:
+            break
+        rest = np.flatnonzero(ativos[i + 1 :]) + (i + 1)
+        if len(rest) == 0:
+            break
+        perto = np.sum((pts_ord[rest] - p) ** 2, axis=1) < 1e-12
+        ativos[rest[perto]] = False
+
+
 def _coletar_intersecoes(
     saida: list[Captura],
     todas_arestas: np.ndarray,
@@ -201,42 +295,47 @@ def _coletar_intersecoes(
     projetar: Callable[[np.ndarray], np.ndarray],
     raio_px: float,
 ) -> None:
+    """Coleta intersecoes entre arestas visiveis perto do cursor (limite de _MAX_ARESTAS_INTERSECAO)."""
     if len(todas_arestas) < 2:
         return
-    proj_extremos = _projetar_seguro(todas_arestas.reshape(-1, 3), projetar).reshape(-1, 2, 2)
-    candidatas: list[np.ndarray] = []
-    margem = raio_px + 1.0
-    for seg, (a2, b2) in zip(todas_arestas, proj_extremos):
-        fin_a = bool(np.all(np.isfinite(a2)))
-        fin_b = bool(np.all(np.isfinite(b2)))
-        if not fin_a and not fin_b:
-            continue
-        if (not fin_a or not fin_b) or _dist_seg_2d(cursor, a2, b2) <= margem:
-            candidatas.append(seg)
-
-    n = len(candidatas)
-    if n < 2:
+    segs_vis, p2d = _recortar_projetar_arestas(todas_arestas, projetar)
+    if len(segs_vis) < 2:
         return
 
-    arr_cand = np.asarray(candidatas, dtype=np.float64)
-    mins = arr_cand.min(axis=1) - TOL_INTERSECAO
-    maxs = arr_cand.max(axis=1) + TOL_INTERSECAO
+    margem = raio_px + 1.0
+    dists_2d = _dist_seg_2d_lote(cursor, p2d[:, 0], p2d[:, 1])
+    idx_perto = np.flatnonzero(dists_2d <= margem)
+    if len(idx_perto) < 2:
+        return
 
-    pts_inter: list[np.ndarray] = []
-    for i in range(n):
-        a1, b1 = arr_cand[i, 0], arr_cand[i, 1]
-        min_i, max_i = mins[i], maxs[i]
-        for j in range(i + 1, n):
-            if np.any(maxs[j] < min_i) or np.any(mins[j] > max_i):
-                continue
-            p = _intersecao_segmentos(a1, b1, arr_cand[j, 0], arr_cand[j, 1])
-            if p is not None:
-                pts_inter.append(p)
+    # Limita ao teto de candidatas mais proximas do cursor em px para manter custo O(1) em cenas densas.
+    if len(idx_perto) > _MAX_ARESTAS_INTERSECAO:
+        ordem = np.argpartition(dists_2d[idx_perto], _MAX_ARESTAS_INTERSECAO)[
+            :_MAX_ARESTAS_INTERSECAO
+        ]
+        idx_perto = idx_perto[ordem]
 
-    if pts_inter:
-        _adicionar_lote(
-            saida, "intersecao", np.asarray(pts_inter, dtype=np.float64), cursor, projetar, raio_px
-        )
+    arr_cand = segs_vis[idx_perto]
+    p2d_cand = p2d[idx_perto]
+
+    min2 = p2d_cand.min(axis=1) - margem
+    max2 = p2d_cand.max(axis=1) + margem
+    min3 = arr_cand.min(axis=1) - TOL_INTERSECAO
+    max3 = arr_cand.max(axis=1) + TOL_INTERSECAO
+
+    ii, jj = np.triu_indices(len(arr_cand), k=1)
+    sobrepoe_2d = np.all((max2[ii] >= min2[jj]) & (max2[jj] >= min2[ii]), axis=1)
+    sobrepoe_3d = np.all((max3[ii] >= min3[jj]) & (max3[jj] >= min3[ii]), axis=1)
+    pares = sobrepoe_2d & sobrepoe_3d
+    if not np.any(pares):
+        return
+
+    ii, jj = ii[pares], jj[pares]
+    pts_inter = _intersecao_segmentos_lote(
+        arr_cand[ii, 0], arr_cand[ii, 1], arr_cand[jj, 0], arr_cand[jj, 1]
+    )
+    if len(pts_inter) > 0:
+        _adicionar_intersecoes_lote(saida, pts_inter, cursor, projetar, raio_px)
 
 
 def candidatos(
