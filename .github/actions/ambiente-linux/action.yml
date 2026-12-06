@@ -59,3 +59,23 @@ runs:
           echo "::error title=localidade pt_BR::não foi criada; os testes da T26 e do fluxo B não podem rodar"
           exit 1
         fi
+    - name: Fontes conhecidas para o Qt offscreen (F1-CI-FONTES)
+      shell: bash -elo pipefail {0}
+      run: |
+        # Fixa Ubuntu e Ubuntu Mono do proprio ambiente conda (evita fallback largo como DejaVu Sans em 185 px).
+        mkdir -p "$RUNNER_TEMP/qt_fonts"
+        for f in Ubuntu-R.ttf Ubuntu-B.ttf UbuntuMono-R.ttf UbuntuMono-B.ttf; do
+          cp "$CONDA_PREFIX/fonts/$f" "$RUNNER_TEMP/qt_fonts/"
+        done
+        cat > "$RUNNER_TEMP/fonts.conf" <<EOF
+        <?xml version="1.0"?>
+        <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+        <fontconfig>
+          <dir>$RUNNER_TEMP/qt_fonts</dir>
+          <alias><family>sans-serif</family><prefer><family>Ubuntu</family></prefer></alias>
+          <alias><family>monospace</family><prefer><family>Ubuntu Mono</family></prefer></alias>
+          <alias><family>JetBrains Mono</family><prefer><family>Ubuntu Mono</family></prefer></alias>
+        </fontconfig>
+        EOF
+        echo "FONTCONFIG_FILE=$RUNNER_TEMP/fonts.conf" >> "$GITHUB_ENV"
+        echo "QT_QPA_FONTDIR=$RUNNER_TEMP/qt_fonts" >> "$GITHUB_ENV"
