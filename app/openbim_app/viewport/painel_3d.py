@@ -12,9 +12,10 @@ import weakref
 
 import numpy as np
 import shiboken6
-from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QCursor, QGuiApplication, QMouseEvent, QWheelEvent, QWindow
-from PySide6.QtWidgets import QApplication, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QGuiApplication, QIcon,
+                           QMouseEvent, QPainter, QPen, QPixmap, QPolygonF, QWheelEvent, QWindow)
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QToolButton, QVBoxLayout, QWidget
 
 from openbim_app import registro
 from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
@@ -22,6 +23,8 @@ from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, e
 from openbim_app.cubo_vistas import CuboDeVistas
 from openbim_app.navegacao_3d import ControladorNavegacao3D
 
+from . import corte_3d
+from .medicao_controle import ControladorMedicao
 from .viewport_qrhi.adaptador import AdaptadorCarga
 from .viewport_qrhi.cubo_rhi import CuboViewport
 from .viewport_qrhi import destaque
@@ -37,6 +40,33 @@ def _carregar_obimcore():
 
 def _nome_plataforma() -> str:
     return QGuiApplication.platformName()
+
+
+def _icone_camadas() -> QIcon:
+    """Icone simples de tres camadas empilhadas em #1E1E1E."""
+    pix = QPixmap(16, 16)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#1E1E1E"), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawPolygon(QPolygonF([QPointF(8.0, 2.5), QPointF(14.0, 5.5), QPointF(8.0, 8.5), QPointF(2.0, 5.5)]))
+    p.drawPolyline(QPolygonF([QPointF(2.0, 8.2), QPointF(8.0, 11.2), QPointF(14.0, 8.2)]))
+    p.drawPolyline(QPolygonF([QPointF(2.0, 10.9), QPointF(8.0, 13.9), QPointF(14.0, 10.9)]))
+    p.end()
+    return QIcon(pix)
+
+
+def _icone_corte() -> QIcon:
+    """Icone simples de cubo com plano de corte em #1E1E1E."""
+    pix = QPixmap(16, 16)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#1E1E1E"), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.drawRect(3, 3, 10, 10)
+    p.drawLine(1, 10, 15, 6)
+    p.end()
+    return QIcon(pix)
 
 
 class _Alvo(QObject):
@@ -62,10 +92,15 @@ class PainelViewport3D(QWidget):
     velocidade_voo_mudou = Signal(float)
     dica_mudou = Signal(str)
     selecao_mudou = Signal(tuple)
+    menu_contexto_pedido = Signal(tuple, object)
+    camadas_pedido = Signal()
+    corte_mudou = Signal()
+    ferramenta_mudou = Signal(str)
+    medida_mudou = Signal(str)
 
     _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                           QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
-                          QEvent.FocusOut))
+                          QEvent.FocusOut, QEvent.Leave))
     _TECLAS_VOO = frozenset((Qt.Key_W, Qt.Key_A, Qt.Key_S, Qt.Key_D, Qt.Key_Q, Qt.Key_E))
 
     def __init__(self, parent=None):
@@ -75,6 +110,14 @@ class PainelViewport3D(QWidget):
         self._guids_sel = ()
         self._guids_ocultos = ()
         self._transparencias = {}
+        self._corte_ativo = False
+        self._corte_modo = "caixa"
+        self._corte_caixa = None
+        self._corte_plano = None
+        self._corte_plano_p1 = None
+        self._corte_plano_previa = None
+        self._corte_alca_hover = None
+        self._corte_arrasto = None
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -124,6 +167,7 @@ class PainelViewport3D(QWidget):
         self.navegacao.velocidade_voo_mudou.connect(self.velocidade_voo_mudou)
         self.navegacao.dica_mudou.connect(self.dica_mudou)
         self.navegacao.cursor_mudou.connect(self._aplicar_cursor)
+        self.navegacao.menu_pedido.connect(self._ao_pedir_menu)
         self._timer_voo = QTimer(self)
         self._timer_voo.setInterval(16)
         self._timer_voo.timeout.connect(self._passo_voo)
@@ -144,6 +188,9 @@ class PainelViewport3D(QWidget):
         self._adaptador.terminou.connect(self.carga_terminou)
         self._adaptador.erro.connect(self.carga_erro)
         self._criar_cubo_vistas()
+        self._criar_botao_camadas()
+        self._criar_botao_corte()
+        self._medicao_ctrl = ControladorMedicao(self, parent=self)
         self._marcas = collections.deque(maxlen=256)  # quadros do qrhi (ms); o obimcore tem relogio proprio
         if self._cubo is not None:
             self._cubo.frameSubmitted.connect(self._marcar_quadro)
@@ -160,6 +207,8 @@ class PainelViewport3D(QWidget):
     # --- cubo de vistas sobreposto ---
     _MARGEM_CUBO = 8
     cubo_vistas = None
+    botao_camadas = None
+    botao_corte = None
     _topo = None
     _MOUSE_CUBO = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                              QEvent.MouseButtonRelease))
@@ -182,6 +231,88 @@ class PainelViewport3D(QWidget):
         self.cubo_vistas = cv
         cv.sincronizar_camera(self._cam.azimute, self._cam.elevacao)
 
+    def _criar_botao_camadas(self) -> None:
+        btn = QToolButton(self)
+        btn.setObjectName("BotaoCamadas")
+        btn.setFixedSize(28, 28)
+        btn.setText(self.tr("Camadas"))
+        btn.setToolTip(self.tr("Camadas"))
+        btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        btn.setIcon(_icone_camadas())
+        btn.setIconSize(QSize(16, 16))
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setCursor(Qt.ArrowCursor)
+        btn.setStyleSheet(
+            "QToolButton#BotaoCamadas { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
+            " border-radius: 6px; padding: 0px; }"
+            "QToolButton#BotaoCamadas:hover { background-color: #F2F2F2; }"
+        )
+        if self._cena is not None:
+            btn.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+            btn.setAttribute(Qt.WA_ShowWithoutActivating)
+            btn.setAttribute(Qt.WA_TranslucentBackground)
+        btn.hide()
+        btn.clicked.connect(self.camadas_pedido)
+        self.botao_camadas = btn
+
+    def _criar_botao_corte(self) -> None:
+        btn = QToolButton(self)
+        btn.setObjectName("BotaoCorte")
+        btn.setFixedSize(34, 28)
+        btn.setText(self.tr("Corte"))
+        btn.setToolTip(self.tr("Corte"))
+        btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        btn.setIcon(_icone_corte())
+        btn.setIconSize(QSize(16, 16))
+        btn.setFocusPolicy(Qt.NoFocus)
+        btn.setCursor(Qt.ArrowCursor)
+        btn.setCheckable(True)
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        btn.setStyleSheet(
+            "QToolButton#BotaoCorte { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
+            " border-radius: 6px; padding: 0px 10px 0px 2px; }"
+            "QToolButton#BotaoCorte:hover { background-color: #F2F2F2; }"
+            "QToolButton#BotaoCorte:checked { background-color: #E3EFFD; border-color: #4A90E2; }"
+        )
+        menu = QMenu(btn)
+        grupo = QActionGroup(menu)
+        grupo.setExclusive(True)
+        ac_caixa = QAction(self.tr("Caixa de corte"), menu)
+        ac_caixa.setCheckable(True)
+        ac_caixa.setChecked(True)
+        grupo.addAction(ac_caixa)
+        menu.addAction(ac_caixa)
+        ac_plano = QAction(self.tr("Plano de corte (dois cliques)"), menu)
+        ac_plano.setCheckable(True)
+        grupo.addAction(ac_plano)
+        menu.addAction(ac_plano)
+        menu.addSeparator()
+        ac_redefinir = QAction(self.tr("Redefinir"), menu)
+        menu.addAction(ac_redefinir)
+        ac_caixa.triggered.connect(lambda: self._selecionar_modo_corte("caixa"))
+        ac_plano.triggered.connect(lambda: self._selecionar_modo_corte("plano"))
+        ac_redefinir.triggered.connect(self.redefinir_corte)
+        btn.setMenu(menu)
+        if self._cena is not None:
+            btn.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
+            btn.setAttribute(Qt.WA_ShowWithoutActivating)
+            btn.setAttribute(Qt.WA_TranslucentBackground)
+        btn.hide()
+        btn.clicked.connect(self._alternar_corte)
+        self._ac_corte_caixa = ac_caixa
+        self._ac_corte_plano = ac_plano
+        self.botao_corte = btn
+
+    def _posicionar_sobreposto(self, w: QWidget, pos: QPoint, visivel: bool, topo: QWidget) -> None:
+        if not visivel:
+            return w.hide()
+        w.move(self.mapToGlobal(pos) if self._cena is not None else pos)
+        w.show()
+        if self._cena is not None and w.windowHandle() is not None and topo.windowHandle() is not None:
+            w.windowHandle().setTransientParent(topo.windowHandle())
+        if self._cena is None:
+            w.raise_()
+
     def _posicionar_cubo(self) -> None:
         cv = self.cubo_vistas
         if not self._aberto or not shiboken6.isValid(cv):
@@ -193,18 +324,25 @@ class PainelViewport3D(QWidget):
                 anterior.removeEventFilter(self)
             topo.installEventFilter(self)
             self._topo = weakref.ref(topo)
+        visivel = self.isVisible() and topo.isVisible() and not topo.isMinimized()
         cabe = self.width() >= cv.width() and self.height() >= cv.height()
-        if not (cabe and self.isVisible() and topo.isVisible() and not topo.isMinimized()):
-            return cv.hide()
         m = self._MARGEM_CUBO
-        x, y = max(0, self.width() - cv.width() - m), max(0, min(m, self.height() - cv.height()))
-        pos = QPoint(x, y)
-        cv.move(self.mapToGlobal(pos) if self._cena is not None else pos)
-        cv.show()
-        if self._cena is not None and cv.windowHandle() is not None and topo.windowHandle() is not None:
-            cv.windowHandle().setTransientParent(topo.windowHandle())
-        if self._cena is None:
-            cv.raise_()
+        x_cubo, y_cubo = max(0, self.width() - cv.width() - m), max(0, min(m, self.height() - cv.height()))
+        self._posicionar_sobreposto(cv, QPoint(x_cubo, y_cubo), cabe and visivel, topo)
+        btn = self.botao_camadas
+        x_btn = x_cubo - m - btn.width() if shiboken6.isValid(btn) else x_cubo
+        cabe_btn = cabe and x_btn >= 0 and self.height() >= (btn.height() if shiboken6.isValid(btn) else 0)
+        if shiboken6.isValid(btn):
+            y_btn = max(0, min(m, self.height() - btn.height()))
+            self._posicionar_sobreposto(btn, QPoint(x_btn, y_btn), cabe_btn and visivel, topo)
+        bc = self.botao_corte
+        if shiboken6.isValid(bc):
+            x_bc = x_btn - m - bc.width()
+            y_bc = max(0, min(m, self.height() - bc.height()))
+            cabe_bc = cabe_btn and x_bc >= 0 and self.height() >= bc.height()
+            self._posicionar_sobreposto(bc, QPoint(x_bc, y_bc), cabe_bc and visivel, topo)
+        if hasattr(self, "_medicao_ctrl"):
+            self._medicao_ctrl.reposicionar_flutuantes()
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -221,6 +359,7 @@ class PainelViewport3D(QWidget):
     def hideEvent(self, ev):
         super().hideEvent(ev)
         self._posicionar_cubo()
+        self._medicao_ctrl.esconder_flutuantes()
 
     def ir_para_orientacao(self, az: float, el: float) -> None:
         self.transicionar_camera(dataclasses.replace(self._cam, azimute=az, elevacao=el))
@@ -277,6 +416,10 @@ class PainelViewport3D(QWidget):
             return False
         if tipo == QEvent.MouseButtonPress:
             self._focar_superficie()
+        if self._medicao_ctrl.processar_evento(ev):
+            return True
+        if self._processar_evento_alca(ev) or self._processar_evento_plano(ev):
+            return True
         if tipo in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in self._TECLAS_VOO and ev.isAutoRepeat():
             return True  # repetição automática não pode soltar a tecla presa
         r = self.navegacao.processar_evento(ev, self.width(), self.height())
@@ -330,12 +473,37 @@ class PainelViewport3D(QWidget):
         if w is not None:
             w.setFocus()
 
-    def _focar_no_voo(self, ativo):
-        # sem foco as teclas do voo vao para a janela e nunca chegam ao painel
+    def definir_ferramenta(self, nome: str) -> None:
+        self._medicao_ctrl.definir_ferramenta(nome)
+
+    def definir_modo_medicao(self, modo: str) -> None:
+        self._medicao_ctrl.definir_modo(modo)
+
+    def definir_unidade_comprimento(self, simbolo: str | None, metros_por_unidade: float | None) -> None:
+        self._medicao_ctrl.definir_unidade(simbolo, metros_por_unidade)
+
+    def _sincronizar_mouse_tracking(self) -> None:
+        ativo = (
+            self.navegacao.em_voo()
+            or self._medicao_ctrl.precisa_rastreio_mouse()
+            or (self._corte_ativo and (self._corte_modo == "caixa" or self._corte_plano is None))
+        )
         for s in self._superficies:
             if isinstance(s, QWidget) and shiboken6.isValid(s):
                 s.setMouseTracking(bool(ativo))
-                if ativo and self._aberto:
+
+    def _focar_no_voo(self, ativo):
+        # sem foco as teclas do voo vao para a janela e nunca chegam ao painel
+        self._sincronizar_mouse_tracking()
+        if ativo and self._aberto:
+            if self._corte_arrasto is not None or self._corte_alca_hover is not None:
+                estava_arrastando = self._corte_arrasto is not None
+                self._limpar_interacao_corte()
+                self._atualizar_linhas_corte()
+                if estava_arrastando:
+                    self.corte_mudou.emit()
+            for s in self._superficies:
+                if isinstance(s, QWidget) and shiboken6.isValid(s):
                     s.setFocus()
 
     def _motor(self):
@@ -343,6 +511,7 @@ class PainelViewport3D(QWidget):
 
     def adicionar_lote(self, lote) -> None:
         self._motor().adicionar_lote(lote)
+        self._medicao_ctrl.invalidar_lote(lote)
         for o in lote.objetos:
             g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
             mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
@@ -356,9 +525,27 @@ class PainelViewport3D(QWidget):
 
     def limpar(self) -> None:
         self._motor().limpar()
+        self._medicao_ctrl.limpar()
         self._caixas.clear()
         self._guids_ocultos = ()
         self._transparencias = {}
+        estava_aguardando = self._aguardando_pontos_plano()
+        mudou = (
+            self._corte_ativo
+            or self._corte_modo != "caixa"
+            or self._corte_caixa is not None
+            or self._corte_plano is not None
+        )
+        self._corte_ativo = False
+        self._corte_modo = "caixa"
+        self._corte_caixa = None
+        self._corte_plano = None
+        self._limpar_interacao_corte()
+        self._aplicar_corte()
+        if estava_aguardando:
+            self.aviso_estado.emit("", 0)
+        if mudou:
+            self.corte_mudou.emit()
         self._definir_sel(())
 
     def enquadrar(self) -> None:
@@ -380,6 +567,7 @@ class PainelViewport3D(QWidget):
         self._sincronizar_cubo()
         if self._cena is not None:
             self._cena.definir_camera(cam.alvo, cam.distancia, cam.azimute, cam.elevacao)
+            self._medicao_ctrl.notificar_camera_mudou()
         else:
             c = self._cubo.camera
             c.alvo, c.distancia, c.azimute, c.elevacao = np.array(cam.alvo), cam.distancia, cam.azimute, cam.elevacao
@@ -412,6 +600,7 @@ class PainelViewport3D(QWidget):
         self._sincronizar_cubo()
         if self._cena is not None:
             self._cena.definir_camera(self._cam.alvo, self._cam.distancia, self._cam.azimute, self._cam.elevacao)
+            self._medicao_ctrl.notificar_camera_mudou()
         else:
             c = self._cubo.camera
             c.alvo, c.distancia, c.azimute, c.elevacao = (np.array(self._cam.alvo), self._cam.distancia,
@@ -419,19 +608,40 @@ class PainelViewport3D(QWidget):
             self._cubo.update()
 
     # --- seleção e pivô ---
-    def selecionar_em(self, x: float, y: float, *, somar: bool = False):
-        s = self._superficies[0] if self._superficies and isinstance(self._superficies[0], QWidget) else self
+    def _superficie_principal(self) -> QWidget:
+        return self._superficies[0] if self._superficies and isinstance(self._superficies[0], QWidget) else self
+
+    def _pick_em(self, x: float, y: float):
+        s = self._superficie_principal()
         w, h = s.width(), s.height()
         if not (math.isfinite(x) and math.isfinite(y) and w > 0 and h > 0 and 0.0 <= x < w and 0.0 <= y < h):
-            r = None
-        elif self._cena is not None:
+            return None
+        if self._cena is not None:
             try:
-                r = self._cena.selecionar(x, y)
+                return self._cena.selecionar(x, y)
             except ValueError:  # fora da área ou antes do 1º quadro
-                r = None
+                return None
+        r = self._cubo.pick_objeto(x, y)  # pick por caixas com deslocamento zerado
+        return None if r is None else r[1]
+
+    def _ao_pedir_menu(self, x: float, y: float) -> None:
+        if not self._aberto:
+            return
+        r = self._pick_em(x, y)
+        if r is None:
+            guids = ()
+        elif r in self._guids_sel:
+            guids = self._guids_sel
         else:
-            r = self._cubo.pick_objeto(x, y)  # pick por caixas com deslocamento zerado
-            r = None if r is None else r[1]
+            guids = (r,)
+        pos_global = self._superficie_principal().mapToGlobal(QPoint(int(round(x)), int(round(y))))
+        self.menu_contexto_pedido.emit(guids, pos_global)
+
+    def selecionar_em(self, x: float, y: float, *, somar: bool = False):
+        if self._aguardando_pontos_plano():
+            self._registrar_ponto_plano(x, y)
+            return True
+        r = self._pick_em(x, y)
         if r is None:
             if not somar:
                 self._definir_sel(())
@@ -497,6 +707,352 @@ class PainelViewport3D(QWidget):
         """Define o mapa de transparencias (guid -> alfa) na cena 3D."""
         self._transparencias = dict(itens)
         self._aplicar_transparencias()
+
+    # --- corte 3D ---
+    def _alternar_corte(self) -> None:
+        if self._corte_ativo:
+            self.desligar_corte()
+        else:
+            self.ligar_corte()
+
+    def _selecionar_modo_corte(self, modo: str) -> None:
+        if self._corte_ativo:
+            self.ligar_corte(modo)
+        elif self._corte_modo != modo:
+            self._corte_modo = modo
+            self._aplicar_corte()
+            self.corte_mudou.emit()
+
+    def _planos_corte_atuais(self) -> list:
+        if not self._corte_ativo:
+            return []
+        if self._corte_modo == "caixa":
+            return [] if self._corte_caixa is None else corte_3d.planos_da_caixa(*self._corte_caixa)
+        return [] if self._corte_plano is None else [self._corte_plano]
+
+    def _alca_ativa_corte(self) -> int | None:
+        if self._corte_arrasto is not None:
+            return self._corte_arrasto[0]
+        return self._corte_alca_hover
+
+    def _limpar_interacao_corte(self) -> None:
+        tinha = self._corte_arrasto is not None or self._corte_alca_hover is not None
+        self._corte_arrasto = None
+        self._corte_alca_hover = None
+        self._corte_plano_p1 = None
+        self._corte_plano_previa = None
+        if tinha:
+            self._aplicar_cursor(None)
+
+    def _aguardando_pontos_plano(self) -> bool:
+        return self._corte_ativo and self._corte_modo == "plano" and self._corte_plano is None
+
+    def _avisar_passo_plano(self) -> None:
+        msg = (
+            self.tr("Clique o primeiro ponto da linha de corte")
+            if self._corte_plano_p1 is None
+            else self.tr("Clique o segundo ponto")
+        )
+        self.aviso_estado.emit(msg, 0)
+
+    def _ponto_em_pos(self, x: float, y: float):
+        if self._cena is None or not hasattr(self._cena, "raio"):
+            return None
+        try:
+            raio = self._cena.raio(float(x), float(y))
+        except ValueError:
+            return None
+        ponto_modelo = None
+        if hasattr(self._cena, "ponto_em"):
+            try:
+                ponto_modelo = self._cena.ponto_em(float(x), float(y))
+            except ValueError:
+                ponto_modelo = None
+        caixa = self._caixa_total()
+        z_ref = 0.0 if caixa is None else float(caixa[0][2])
+        return corte_3d.ponto_do_clique(raio, ponto_modelo, z_ref)
+
+    def _registrar_ponto_plano(self, x: float, y: float) -> None:
+        ponto = self._ponto_em_pos(x, y)
+        if ponto is None:
+            self.aviso_estado.emit(self.tr("Ponto fora do modelo ou raio horizontal."), 3000)
+            return
+        if self._corte_plano_p1 is None:
+            self._corte_plano_p1 = ponto
+            self._corte_plano_previa = None
+            self._atualizar_linhas_corte()
+            self._avisar_passo_plano()
+            return
+        cam_pos = tuple(float(v) for v in self.estado_camera().posicao)
+        plano = corte_3d.plano_de_dois_pontos(self._corte_plano_p1, ponto, cam_pos)
+        if plano is None:
+            self.aviso_estado.emit(self.tr("Pontos muito proximos para definir o plano."), 3000)
+            return
+        self._corte_plano = plano
+        self._corte_plano_p1 = None
+        self._corte_plano_previa = None
+        self._aplicar_corte()
+        self.aviso_estado.emit("", 0)
+        self.corte_mudou.emit()
+
+    def _processar_evento_plano(self, ev) -> bool:
+        if not (self._aguardando_pontos_plano() and self._cena is not None):
+            return False
+        tipo = ev.type()
+        if tipo == QEvent.MouseButtonDblClick:
+            return True
+        if tipo == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+            if self._corte_plano_p1 is None:
+                return False
+            self._corte_plano_p1 = None
+            self._corte_plano_previa = None
+            self._atualizar_linhas_corte()
+            self._avisar_passo_plano()
+            return True
+        if tipo == QEvent.MouseMove and ev.buttons() == Qt.NoButton and self._corte_plano_p1 is not None:
+            pos = ev.position()
+            ponto = self._ponto_em_pos(pos.x(), pos.y())
+            if ponto != self._corte_plano_previa:
+                self._corte_plano_previa = ponto
+                self._atualizar_linhas_corte()
+            return False
+        if tipo == QEvent.FocusOut and self._corte_plano_previa is not None:
+            self._corte_plano_previa = None
+            self._atualizar_linhas_corte()
+        return False
+
+    def _traco_plano_corte(self):
+        nx, ny, _nz, d = self._corte_plano
+        caixa = self._caixa_total()
+        if caixa is None:
+            return np.zeros((0, 2, 3), dtype=float), np.zeros((0, 3), dtype=float)
+        mn, mx = caixa
+        norma = math.hypot(nx, ny)
+        if norma < 1e-9:
+            return np.zeros((0, 2, 3), dtype=float), np.zeros((0, 3), dtype=float)
+        nx_u, ny_u, d_u = float(nx) / norma, float(ny) / norma, float(d) / norma
+        tx, ty = -ny_u, nx_u
+        cx = 0.5 * (float(mn[0]) + float(mx[0]))
+        cy = 0.5 * (float(mn[1]) + float(mx[1]))
+        dist = nx_u * cx + ny_u * cy + d_u
+        px, py = cx - dist * nx_u, cy - dist * ny_u
+        projs = [
+            (x - px) * tx + (y - py) * ty
+            for x in (float(mn[0]), float(mx[0]))
+            for y in (float(mn[1]), float(mx[1]))
+        ]
+        s_min, s_max = min(projs), max(projs)
+        if s_max - s_min < 0.01:
+            s_min -= 0.5
+            s_max += 0.5
+        z0, z1 = float(mn[2]), float(mx[2])
+        c0 = (px + s_min * tx, py + s_min * ty, z0)
+        c1 = (px + s_max * tx, py + s_max * ty, z0)
+        c2 = (px + s_max * tx, py + s_max * ty, z1)
+        c3 = (px + s_min * tx, py + s_min * ty, z1)
+        seg = np.array([[c0, c1], [c1, c2], [c2, c3], [c3, c0]], dtype=float)
+        cor = np.tile(np.array([0.95, 0.65, 0.15], dtype=float), (4, 1))
+        return seg, cor
+
+    def _raio_em(self, ev):
+        pos = ev.position()
+        try:
+            return self._cena.raio(float(pos.x()), float(pos.y()))
+        except ValueError:
+            return None
+
+    def _alca_no_ponto(self, ev):
+        raio = self._raio_em(ev)
+        if raio is None or self._corte_caixa is None:
+            return None, None
+        return corte_3d.alca_em(raio, *self._corte_caixa), raio
+
+    @staticmethod
+    def _raio_quase_paralelo(face: int, raio) -> bool:
+        eixo = face // 2
+        d = raio[1]
+        norma = math.sqrt(float(d[0]) ** 2 + float(d[1]) ** 2 + float(d[2]) ** 2)
+        return norma < 1e-12 or abs(float(d[eixo])) / norma > 0.98
+
+    def _encerrar_arrasto_alca(self, ev) -> None:
+        self._corte_arrasto = None
+        face, _ = self._alca_no_ponto(ev)
+        self._corte_alca_hover = face
+        self._aplicar_cursor(Qt.CursorShape.OpenHandCursor if face is not None else None)
+        self._atualizar_linhas_corte()
+        self.corte_mudou.emit()
+
+    def _processar_evento_alca(self, ev) -> bool:
+        if not (
+            self._corte_ativo
+            and self._corte_modo == "caixa"
+            and self._corte_caixa is not None
+            and self._cena is not None
+            and hasattr(self._cena, "raio")
+        ):
+            return False
+        if self.navegacao.em_voo():
+            return False
+        tipo = ev.type()
+        if tipo == QEvent.FocusOut:
+            if self._corte_arrasto is not None or self._corte_alca_hover is not None:
+                estava_arrastando = self._corte_arrasto is not None
+                self._limpar_interacao_corte()
+                self._atualizar_linhas_corte()
+                if estava_arrastando:
+                    self.corte_mudou.emit()
+            return False
+        if tipo == QEvent.Leave:
+            if self._corte_arrasto is None and self._corte_alca_hover is not None:
+                self._corte_alca_hover = None
+                self._aplicar_cursor(None)
+                self._atualizar_linhas_corte()
+            return False
+        if tipo in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick):
+            if self._corte_arrasto is not None:
+                return True
+            if ev.button() != Qt.LeftButton:
+                return False
+            face, raio = self._alca_no_ponto(ev)
+            if face is None:
+                return False
+            self._corte_arrasto = (face, raio, self._corte_caixa)
+            self._corte_alca_hover = face
+            self._aplicar_cursor(Qt.CursorShape.ClosedHandCursor)
+            self._atualizar_linhas_corte()
+            return True
+        if tipo == QEvent.MouseMove:
+            if self._corte_arrasto is not None:
+                if not (ev.buttons() & Qt.LeftButton):
+                    self._encerrar_arrasto_alca(ev)
+                    return True
+                face, raio_inicio, caixa_inicio = self._corte_arrasto
+                raio_atual = self._raio_em(ev)
+                if raio_atual is not None and not self._raio_quase_paralelo(face, raio_atual):
+                    caixa_total = self._caixa_total()
+                    limites = corte_3d.caixa_inicial(*caixa_total) if caixa_total is not None else caixa_inicio
+                    self._corte_caixa = corte_3d.arrastar(face, *caixa_inicio, raio_inicio, raio_atual, limites)
+                    self._aplicar_corte()
+                return True
+            if ev.buttons() == Qt.NoButton:
+                face, _ = self._alca_no_ponto(ev)
+                if face != self._corte_alca_hover:
+                    self._corte_alca_hover = face
+                    self._atualizar_linhas_corte()
+                    self._aplicar_cursor(Qt.CursorShape.OpenHandCursor if face is not None else None)
+                return face is not None
+            return False
+        if tipo == QEvent.MouseButtonRelease and self._corte_arrasto is not None:
+            if ev.button() == Qt.LeftButton:
+                self._encerrar_arrasto_alca(ev)
+            return True
+        return False
+
+    def _linhas_corte(self) -> tuple[np.ndarray, np.ndarray]:
+        if self._corte_ativo and self._corte_modo == "caixa" and self._corte_caixa is not None:
+            return corte_3d.contorno_e_alcas(*self._corte_caixa, alca_ativa=self._alca_ativa_corte())
+        if self._corte_ativo and self._corte_modo == "plano":
+            if self._corte_plano is not None:
+                return self._traco_plano_corte()
+            if self._corte_plano_p1 is not None and self._corte_plano_previa is not None:
+                seg = np.array([[self._corte_plano_p1, self._corte_plano_previa]], dtype=float)
+                cor = np.array([[1.0, 0.85, 0.2]], dtype=float)
+                return seg, cor
+        return np.zeros((0, 2, 3), dtype=float), np.zeros((0, 3), dtype=float)
+
+    def _atualizar_linhas(self) -> None:
+        if self._cena is None or not hasattr(self._cena, "definir_linhas"):
+            return
+        seg, cor = self._linhas_corte()
+        if self._medicao_ctrl.ativo():
+            seg_m, cor_m = self._medicao_ctrl.linhas()
+            if len(seg_m) > 0:
+                if len(seg) > 0:
+                    seg = np.vstack((seg, seg_m))
+                    cor = np.vstack((cor, cor_m))
+                else:
+                    seg, cor = seg_m, cor_m
+        self._cena.definir_linhas(seg, cor)
+
+    def _atualizar_linhas_corte(self) -> None:
+        self._atualizar_linhas()
+
+    def _aplicar_corte(self) -> None:
+        if shiboken6.isValid(self.botao_corte):
+            self.botao_corte.setChecked(self._corte_ativo)
+            self._ac_corte_caixa.setChecked(self._corte_modo == "caixa")
+            self._ac_corte_plano.setChecked(self._corte_modo == "plano")
+        self._sincronizar_mouse_tracking()
+        if self._cena is None:
+            return
+        planos = self._planos_corte_atuais()
+        if hasattr(self._cena, "definir_corte"):
+            self._cena.definir_corte(planos)
+        self._atualizar_linhas_corte()
+
+    def ligar_corte(self, modo: str | None = None) -> None:
+        """Liga o corte 3D no modo informado (``'caixa'`` ou ``'plano'``) ou no modo atual."""
+        estava_aguardando = self._aguardando_pontos_plano()
+        if modo is not None:
+            if modo not in ("caixa", "plano"):
+                raise ValueError(f"Modo de corte invalido: {modo!r}")
+            if modo != self._corte_modo:
+                self._limpar_interacao_corte()
+            self._corte_modo = modo
+        self._corte_ativo = True
+        if self._corte_modo == "caixa" and self._corte_caixa is None:
+            caixa = self._caixa_total()
+            if caixa is not None:
+                self._corte_caixa = corte_3d.caixa_inicial(*caixa)
+        if self._cena is None:
+            self.aviso_estado.emit(self.tr("O corte 3D precisa do desenho acelerado."), 4000)
+        self._aplicar_corte()
+        self.corte_mudou.emit()
+        if self._cena is not None and self._aguardando_pontos_plano():
+            self._avisar_passo_plano()
+        elif estava_aguardando and not self._aguardando_pontos_plano():
+            self.aviso_estado.emit("", 0)
+
+    def desligar_corte(self) -> None:
+        """Desliga o corte 3D mantendo o estado na memoria da sessao."""
+        estava_aguardando = self._aguardando_pontos_plano()
+        self._corte_ativo = False
+        self._limpar_interacao_corte()
+        self._aplicar_corte()
+        if estava_aguardando:
+            self.aviso_estado.emit("", 0)
+        self.corte_mudou.emit()
+
+    def redefinir_corte(self) -> None:
+        """Redefine a caixa para a caixa inicial do modelo ou limpa o plano de corte."""
+        self._limpar_interacao_corte()
+        if self._corte_modo == "caixa":
+            caixa = self._caixa_total()
+            self._corte_caixa = None if caixa is None else corte_3d.caixa_inicial(*caixa)
+        else:
+            self._corte_plano = None
+        self._aplicar_corte()
+        self.corte_mudou.emit()
+        if self._cena is not None and self._aguardando_pontos_plano():
+            self._avisar_passo_plano()
+
+    def estado_corte(self) -> dict:
+        """Retorna o estado atual do corte: ``{'ativo', 'modo', 'planos'}``."""
+        return {
+            "ativo": bool(self._corte_ativo),
+            "modo": self._corte_modo,
+            "planos": [tuple(float(v) for v in p) for p in self._planos_corte_atuais()],
+        }
+
+    def guid_fora_do_corte(self, guid: str) -> bool:
+        """Retorna True quando toda a caixa conhecida do ``guid`` esta fora do corte ativo."""
+        if not self._corte_ativo:
+            return False
+        caixa = self._caixas.get(guid)
+        if caixa is None:
+            return False
+        planos = self._planos_corte_atuais()
+        return bool(planos) and corte_3d.fora_do_corte(caixa, planos)
 
     def guids_selecionados(self) -> tuple:
         return self._guids_sel
@@ -572,6 +1128,7 @@ class PainelViewport3D(QWidget):
         if not self._aberto:
             return
         self._aberto = False
+        self._medicao_ctrl.fechar()
         self._timer_cam.stop()
         self._timer_voo.stop()
         self.navegacao.sair_voo()
@@ -586,6 +1143,12 @@ class PainelViewport3D(QWidget):
             self.cubo_vistas.removeEventFilter(self)
             self.cubo_vistas.hide()
             self.cubo_vistas.deleteLater()
+        if shiboken6.isValid(self.botao_camadas):
+            self.botao_camadas.hide()
+            self.botao_camadas.deleteLater()
+        if shiboken6.isValid(self.botao_corte):
+            self.botao_corte.hide()
+            self.botao_corte.deleteLater()
         for s in self._superficies:
             if shiboken6.isValid(s):
                 s.removeEventFilter(self)

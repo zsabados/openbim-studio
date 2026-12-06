@@ -62,7 +62,7 @@ def test_estrutura_ordem_contagem_icones_e_expansao(qapp):
     p = PainelModelo()
     p.definir_arvore(_arvore_exemplo())
     m, v = p.modelo_arvore(), p.arvore_view
-    assert v.rootIsDecorated() and v.contextMenuPolicy() == Qt.ContextMenuPolicy.NoContextMenu
+    assert v.rootIsDecorated() and v.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu  # S05-N5a: menu de visibilidade
     assert _textos_visiveis(m) == [
         ("Casa Teste (4)", [("Terreno (4)", [("Bloco 1 (4)", [("Térreo (4)", [
             ("Anotações (1)", [("Anotação Cota", [])]),

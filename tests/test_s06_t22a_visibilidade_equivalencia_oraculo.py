@@ -2,10 +2,21 @@
 """Oráculo F0-S06-T22a (T3): a otimização do motor de linhas visíveis (corte espacial por peça + subgrade local) NÃO muda o resultado.
 Dourado (tests/data/s06_t22a_dourado.npz) gravado com o motor ANTES da otimização (origin/main, 4b13ecc) em cenas de semente fixa.
 Compara `linhas_visiveis_multi`: mesma contagem de polilinhas/pontos por peça e pontas a até 1e-9 m (ordem canônica).
-Regerar o dourado só com o motor de referência: `python tests/test_s06_t22a_visibilidade_equivalencia_oraculo.py`. Não editar nesta tarefa."""
+Regerar o dourado só com o motor de referência (4b13ecc, extraído com `git archive 4b13ecc geometria`) no PYTHONPATH: `PYTHONPATH=<ref>/geometria python tests/test_s06_t22a_visibilidade_equivalencia_oraculo.py`; ele imprime o HASH_CENA, que deve ser igual ao da constante abaixo. F1-A26: o dourado atual foi conferido contra esse motor (igual a 1,8e-12 m).
+
+F1-A26 (cena sem BLAS): as cenas eram montadas com `@` (BLAS: MKL no Windows, OpenBLAS no Linux) e `np.cos/np.sin`, que diferem 1 a 8 ulp entre
+plataformas e viravam o sinal de `nz` de uma diagonal (caso a26, 8a polilinha só no Windows). Agora a cena é bit a bit igual em qualquer plataforma:
+  - produtos de matriz por soma elementar em ordem fixa (`_mul`, sem `@`/`dot`/`np.sum`; numpy não funde multiplicação e soma);
+  - cos/sin arredondados a 12 casas (`_cos`, `_sin`); cos(pi/2) vira 0 exato (antes ~6e-17), o que deixa as peças "alinhadas" realmente alinhadas;
+  - `test_a_cena_e_identica_em_toda_plataforma` fixa o hash dos vértices e triângulos de todos os casos.
+O que mudou na cena: só ruído nos vértices (até 2,3e-11 m; 4,7e-10 m em georref, 1 ulp); no dourado, 16 casos ganham ou perdem fiapos de 0,1 a 1,6 mm sobre arestas existentes (regra de silhueta sem tolerância, ver F1-A26); mesmos casos (a00..a39, d0..d5, etc.), mesma intenção geométrica, mesmas tolerâncias (TOL 1e-9).
+Um dourado só (o do Windows foi removido): a mesma cena e o mesmo motor dão o mesmo resultado nos dois sistemas.
+Mutantes mortos: (1) voltar a `v @ r.T` ou `r @ rot` (hash da cena muda no MKL com AVX2/FMA, e a26 falha); (2) voltar a np.cos/np.sin sem arredondar (hash muda);
+(3) mudar a associação da soma em `_mul`, ex. `a0b0 + (a1b1 + a2b2)` (hash muda; só trocar a ordem das parcelas é equivalente e sobrevive); (4) afrouxar a silhueta ou o min_len do motor (dourado muda, equivalência falha);
+(5) alterar uma coordenada de qualquer caso (hash muda e dourado falha)."""
 from __future__ import annotations
 
-import sys
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -13,14 +24,28 @@ import pytest
 
 from obim_geometria.visibilidade import linhas_visiveis_multi
 
-# Um dourado por plataforma: o ponto flutuante muda onde as polilinhas se partem (provado em CI: o motor antigo tambem falha no Windows com o dourado do Linux). O comparador e o mesmo e estrito.
-DOURADO = Path(__file__).parent / "data" / ("s06_t22a_dourado_windows.npz" if sys.platform == "win32" else "s06_t22a_dourado.npz")
+# Um dourado so: a cena e identica bit a bit em qualquer plataforma (ver docstring), entao o resultado do motor tambem e.
+DOURADO = Path(__file__).parent / "data" / "s06_t22a_dourado.npz"
+HASH_CENA = "c4c92bca17ffc87ac46a95e1c5f551f5efc731ecec50bbebb94322cbf946f30e"
 TOL = 1e-9
 F = np.array([[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [1, 2, 6], [1, 6, 5], [2, 3, 7], [2, 7, 6], [3, 0, 4], [3, 4, 7]])
 
 
+def _cos(x):
+    return np.round(np.cos(x), 12)  # arredondar tira a diferenca de ulp entre bibliotecas matematicas
+
+
+def _sin(x):
+    return np.round(np.sin(x), 12)
+
+
+def _mul(a, b):
+    """a @ b (a: n x 3, b: 3 x m) por soma elementar da esquerda para a direita: nao usa BLAS, igual em qualquer plataforma."""
+    return a[:, 0:1] * b[0] + a[:, 1:2] * b[1] + a[:, 2:3] * b[2]
+
+
 def _rz(th):
-    c, s = np.cos(th), np.sin(th)
+    c, s = _cos(th), _sin(th)
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
 
 
@@ -28,8 +53,8 @@ def caixa(c, s, th=0.0, incl=0.0):
     v = np.array([[x, y, z] for z in (0, 1) for x, y in ((0, 0), (1, 0), (1, 1), (0, 1))], float) * s - np.array(s) / 2
     r = _rz(th)
     if incl:
-        r = r @ np.array([[np.cos(incl), 0, np.sin(incl)], [0, 1, 0], [-np.sin(incl), 0, np.cos(incl)]])
-    return v @ r.T + c, F.copy()
+        r = _mul(r, np.array([[_cos(incl), 0, _sin(incl)], [0, 1, 0], [-_sin(incl), 0, _cos(incl)]]))
+    return _mul(v, r.T) + c, F.copy()
 
 
 def tiras(x0, y0, comp, larg, n, th, z0, incl):
@@ -39,12 +64,12 @@ def tiras(x0, y0, comp, larg, n, th, z0, incl):
     v = np.c_[pts, z0 + incl * pts[:, 1]]
     k = np.arange(n)[:, None] * 4
     t = np.concatenate([k + [0, 1, 2], k + [0, 2, 3]]).reshape(2, n, 3).transpose(1, 0, 2).reshape(-1, 3)
-    return v @ _rz(th).T, t
+    return _mul(v, _rz(th).T), t
 
 
 def cilindro(c, r, h, n):
     a = np.linspace(0, 2 * np.pi, n, endpoint=False)
-    b = np.c_[c[0] + r * np.cos(a), c[1] + r * np.sin(a)]
+    b = np.c_[c[0] + r * _cos(a), c[1] + r * _sin(a)]
     v = np.r_[np.c_[b, np.full(n, c[2])], np.c_[b, np.full(n, c[2] + h)], [[c[0], c[1], c[2]], [c[0], c[1], c[2] + h]]]
     i = np.arange(n)
     j = (i + 1) % n
@@ -55,7 +80,7 @@ def cilindro(c, r, h, n):
 def terreno(nx, ny, lado, amp, z0=0.0):
     """Malha regular ondulada de 2*nx*ny triângulos."""
     xs, ys = np.meshgrid(np.arange(nx + 1) * lado, np.arange(ny + 1) * lado)
-    z = z0 + amp * np.sin(xs * 0.37) * np.cos(ys * 0.23)
+    z = z0 + amp * _sin(xs * 0.37) * _cos(ys * 0.23)
     v = np.c_[xs.ravel(), ys.ravel(), z.ravel()]
     i = (np.arange(ny)[:, None] * (nx + 1) + np.arange(nx)[None, :]).ravel()
     t = np.stack([np.c_[i, i + 1, i + nx + 2], np.c_[i, i + nx + 2, i + nx + 1]], 1).reshape(-1, 3)
@@ -156,7 +181,7 @@ def _caixa_xy(x0, x1, y0, y1, z0, z1):
 
 
 def _gira(pecas, th):
-    return [(v @ _rz(th).T, t) for v, t in pecas]
+    return [(_mul(v, _rz(th).T), t) for v, t in pecas]
 
 
 def _matar_m5(var=0):
@@ -244,11 +269,25 @@ def test_invariante_a_ordem_das_pecas_e_deterministico(nome):
         assert all(len(x) == len(y) and all(np.array_equal(p, q) for p, q in zip(_canon(x), _canon(y))) for x, y in zip(r0, r1))
 
 
+def test_a_cena_e_identica_em_toda_plataforma():
+    assert _hash_cena() == HASH_CENA
+
+
+def _hash_cena():
+    h = hashlib.sha256()
+    for nome, f in todas().items():
+        h.update(nome.encode())
+        for v, t in f():
+            h.update(np.ascontiguousarray(v, np.float64).tobytes() + np.ascontiguousarray(t, np.int64).tobytes())
+    return h.hexdigest()
+
+
 def test_a_cena_grande_tem_mais_de_100_mil_triangulos():
     assert sum(len(t) for _, t in _grande()) > 100_000  # garante que os níveis de grade grossos são exercitados
 
 
 if __name__ == "__main__":  # regera o dourado (só com o motor de referência)
+    print("HASH_CENA", _hash_cena())
     out = {}
     for nome, f in todas().items():
         out.update({f"{nome}/{k}": v for k, v in _empacotar(linhas_visiveis_multi(f())).items()})

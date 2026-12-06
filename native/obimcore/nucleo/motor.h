@@ -54,8 +54,8 @@
 namespace obim {
 using Rel = std::chrono::steady_clock;
 double agora_ms();  // motor.cpp
-extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[], QSB_TFRAG[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N, QSB_TFRAG_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
-struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque; };
+extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[], QSB_TFRAG[], QSB_CVERT[], QSB_CFRAG[], QSB_CTFRAG[], QSB_CDVERT[], QSB_LVERT[], QSB_LFRAG[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N, QSB_TFRAG_N, QSB_CVERT_N, QSB_CFRAG_N, QSB_CTFRAG_N, QSB_CDVERT_N, QSB_LVERT_N, QSB_LFRAG_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
+struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque, quadros_com_corte; };
 constexpr size_t ORCAMENTO_BYTES = 2u << 20;  // por quadro (cabe em ~1 ms no software); lote maior é partido em fatias
 constexpr auto ORCAMENTO_TEMPO = std::chrono::milliseconds(4);
 constexpr auto LIMITE_PARAR = std::chrono::seconds(5);  // Espera máxima de Motor::parar() pela thread de desenho (depois, abandono controlado)
@@ -72,8 +72,8 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   std::mutex mc_; Quadro quadro_;
   std::atomic<double> dpr_{1.0}, escala_teste_{0.0};  // dpr_: devicePixelRatio da janela (atualizado na thread da janela); escala_teste_ > 0 o substitui (gancho de teste)
   // N9c: seleção e estilo do destaque (o Python manda; o C++ não tem cópia das constantes). `ms_` é mutex folha. Estilo não definido (esp_ 0): sem destaque.
-  std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0;  // selv_/ocultosv_/transpv_: sobem a cada troca (chave do cache do desenho)
-  std::atomic<int64_t> quadros_dest{0};  // quadros apresentados que rodaram o desenho do destaque
+  std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0; std::array<float, 24> planos_{}; int nplanos_ = 0; uint64_t cortev_ = 0; std::vector<float> linhas_; uint64_t linhasv_ = 0;  // selv_/ocultosv_/transpv_/cortev_/linhasv_: sobem a cada troca (chave do cache do desenho)
+  std::atomic<int64_t> quadros_dest{0}, quadros_corte{0};  // quadros apresentados que rodaram o desenho do destaque e com variante de corte ativa
   DadosCena cena_;  // fila de lotes, cópia compacta, sequência e caixa; o Python entra direto, com mutex próprio
   explicit Motor(bool gl) : gl_(gl) {}
   ~Motor() {  // pode rodar NA thread de desenho (último dono = o shared_ptr dela): aí não há join de si mesma
@@ -116,7 +116,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   Estatisticas estatisticas() {
     std::lock_guard<std::mutex> l(m_);  // Motor::m_ e, dentro de totais(), DadosCena::m_: sempre nesta ordem
     const Totais t = cena_.totais();
-    return {t.bytes, t.lotes, t.triangulos, t.vertices, fatias_.load(), tri_placa.load(), contextos.load(), superficies_soltas.load(), solturas_atrasadas.load(), paradas_atrasadas.load(), t.nao_partidos, t.pecas_maiores_que_c, t.ger, quadros_dest.load()};
+    return {t.bytes, t.lotes, t.triangulos, t.vertices, fatias_.load(), tri_placa.load(), contextos.load(), superficies_soltas.load(), solturas_atrasadas.load(), paradas_atrasadas.load(), t.nao_partidos, t.pecas_maiores_que_c, t.ger, quadros_dest.load(), quadros_corte.load()};
   }
   std::vector<std::tuple<double, int64_t>> relogio() {
     std::vector<std::tuple<double, int64_t>> r; size_t n;
@@ -170,17 +170,18 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   struct Slot { std::shared_ptr<Dados> d; L e; };  // o que está (ou ficou pronto) na placa numa posição da cena
   struct Gpu {  // a ordem importa: o destruidor libera de baixo para cima e a QRhi por último
     std::unique_ptr<QRhi> rhi; std::unique_ptr<QRhiSwapChain> sc; std::unique_ptr<QRhiRenderBuffer> ds;
-    std::unique_ptr<QRhiRenderPassDescriptor> rp; std::unique_ptr<QRhiBuffer> ub; std::unique_ptr<QRhiShaderResourceBindings> srb;
-    std::unique_ptr<QRhiGraphicsPipeline> pipe; bool pronta = false;
-    struct Sel { const L* e; uint32_t pi, ni; };  // peça selecionada que já está na placa (cache; ponteiros valem enquanto `pos` não muda)
-    std::vector<Sel> dsel; std::vector<const Dados*> sel_pos; uint64_t sel_v = ~0ull, sel_oc_v = ~0ull; bool sel_vazia = true;
+    std::unique_ptr<QRhiRenderPassDescriptor> rp; std::unique_ptr<QRhiBuffer> ub, ubc; std::unique_ptr<QRhiShaderResourceBindings> srb;
+    std::unique_ptr<QRhiGraphicsPipeline> pipe, pipe_c; bool pronta = false;
+    struct Sel { const L* e; uint32_t pi, ni; float alfa; };  // peça selecionada que já está na placa (cache; ponteiros valem enquanto `pos` não muda)
+    std::vector<Sel> dsel; std::vector<const Dados*> sel_pos; uint64_t sel_v = ~0ull, sel_oc_v = ~0ull, sel_tr_v = ~0ull; bool sel_vazia = true, sel_tem_opaca = false, sel_tem_transp = false;
     struct Faixa { uint32_t pi, ni; };  // faixas de índices visíveis quando há peças ocultas ou transparentes
     std::vector<std::vector<Faixa>> docultos; std::vector<const Dados*> oc_pos; uint64_t oc_v = ~0ull, oc_tv = ~0ull; bool tem_ocultos = false;
     struct Transp { const L* e; uint32_t pi, ni, slot; };
-    std::vector<Transp> dtransp; std::vector<float> alfas_t; std::vector<const Dados*> tr_pos; uint64_t tr_v = ~0ull, tr_oc_v = ~0ull; bool tr_vazia = true;
-    std::unique_ptr<QRhiBuffer> ubt; std::unique_ptr<QRhiShaderResourceBindings> srbt; std::unique_ptr<QRhiGraphicsPipeline> pipe_t; int passo_t = 0;
+    std::vector<Transp> dtransp; std::vector<float> alfas_t; std::vector<const Dados*> tr_pos; uint64_t tr_v = ~0ull, tr_oc_v = ~0ull, tr_sel_v = ~0ull; bool tr_vazia = true, tr_com_esp = false;
+    std::unique_ptr<QRhiBuffer> ubt; std::unique_ptr<QRhiShaderResourceBindings> srbt; std::unique_ptr<QRhiGraphicsPipeline> pipe_t, pipe_t_c; int passo_t = 0;
     std::unique_ptr<QRhiBuffer> ubd; std::unique_ptr<QRhiShaderResourceBindings> srbd; int passo_d = 0;  // destaque: 9 blocos de 112 bytes (offset dinâmico)
-    std::unique_ptr<QRhiGraphicsPipeline> pip_fill, pip_mask, pip_ring;  // preenchimento (com profundidade), máscara de estêncil, contorno fora da máscara
+    std::unique_ptr<QRhiGraphicsPipeline> pip_fill, pip_fill_t, pip_mask, pip_ring, pip_fill_c, pip_fill_t_c, pip_mask_c, pip_ring_c;  // preenchimento (opaco e transparente), máscara de estêncil, contorno fora da máscara (normais e variantes com corte)
+    std::unique_ptr<QRhiGraphicsPipeline> pipe_l; std::unique_ptr<QRhiBuffer> vbl; quint32 nl_ = 0; uint64_t lv_ = ~0ull;  // linhas de sobreposição (1 px, sem profundidade, sem corte)
     // T30b2: a placa é uma visão POR POSIÇÃO do instantâneo da cena. `pos`: o que o desenho usa (completo); `prontos`: versões novas já completas à espera da
     // entrada atômica; `pend`: a que está sendo enviada. Tudo some junto com a placa: a perda de contexto reenvia tudo.
     std::vector<Slot> pos; std::map<size_t, Slot> prontos; Pend pend; int64_t ger = -1;
@@ -216,60 +217,93 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     g.rp.reset(g.sc->newCompatibleRenderPassDescriptor()); g.sc->setRenderPassDescriptor(g.rp.get());
     g.ub.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 80));
     if (!g.ub->create()) return false;
+    g.ubc.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 96));
+    if (!g.ubc->create()) return false;
     g.srb.reset(g.rhi->newShaderResourceBindings());
-    g.srb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, g.ub.get())});
+    g.srb->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, g.ub.get()),
+                        QRhiShaderResourceBinding::uniformBuffer(2, QRhiShaderResourceBinding::FragmentStage, g.ubc.get())});
     if (!g.srb->create()) return false;
     auto sh = [](const unsigned char* b, size_t n) { return QShader::fromSerialized(QByteArray(reinterpret_cast<const char*>(b), qsizetype(n))); };
-    g.pipe.reset(g.rhi->newGraphicsPipeline());
-    g.pipe->setShaderStages({{QRhiShaderStage::Vertex, sh(QSB_VERT, QSB_VERT_N)}, {QRhiShaderStage::Fragment, sh(QSB_FRAG, QSB_FRAG_N)}});
     QRhiVertexInputLayout lay;
     lay.setBindings({QRhiVertexInputBinding(BYTES_VERTICE)});
     lay.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0}, {0, 1, QRhiVertexInputAttribute::Float3, 12},
                        {0, 2, QRhiVertexInputAttribute::UNormByte4, 24}});
-    g.pipe->setVertexInputLayout(lay); g.pipe->setShaderResourceBindings(g.srb.get());
-    g.pipe->setRenderPassDescriptor(g.rp.get());
-    g.pipe->setDepthTest(true); g.pipe->setDepthWrite(true);  // sem descarte de faces de trás, como no viewport Python
-    if (!g.pipe->create()) return false;
+    using P = QRhiGraphicsPipeline;
+    auto criar_opaco = [&](std::unique_ptr<P>& p, const unsigned char* vs, size_t vsn, const unsigned char* fs, size_t fsn) {
+      p.reset(g.rhi->newGraphicsPipeline());
+      p->setShaderStages({{QRhiShaderStage::Vertex, sh(vs, vsn)}, {QRhiShaderStage::Fragment, sh(fs, fsn)}});
+      p->setVertexInputLayout(lay); p->setShaderResourceBindings(g.srb.get());
+      p->setRenderPassDescriptor(g.rp.get());
+      p->setDepthTest(true); p->setDepthWrite(true);  // sem descarte de faces de trás, como no viewport Python
+      return p->create();
+    };
+    if (!criar_opaco(g.pipe, QSB_VERT, QSB_VERT_N, QSB_FRAG, QSB_FRAG_N) ||
+        !criar_opaco(g.pipe_c, QSB_CVERT, QSB_CVERT_N, QSB_CFRAG, QSB_CFRAG_N)) return false;
     // N9c: mesmos 3 passes do viewport qrhi (cubo_rhi._criar_pipelines_destaque); só entram no quadro com seleção.
     g.passo_d = (112 + g.rhi->ubufAlignment() - 1) / g.rhi->ubufAlignment() * g.rhi->ubufAlignment();
     g.ubd.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 9 * g.passo_d));
     if (!g.ubd->create()) return false;
     g.srbd.reset(g.rhi->newShaderResourceBindings());
-    g.srbd->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, QRhiShaderResourceBinding::VertexStage, g.ubd.get(), 112)});
+    g.srbd->setBindings({QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(0, QRhiShaderResourceBinding::VertexStage, g.ubd.get(), 112),
+                         QRhiShaderResourceBinding::uniformBuffer(2, QRhiShaderResourceBinding::FragmentStage, g.ubc.get())});
     if (!g.srbd->create()) return false;
-    using P = QRhiGraphicsPipeline;
-    const QShader dv = sh(QSB_DVERT, QSB_DVERT_N), df = sh(QSB_DFRAG, QSB_DFRAG_N);
-    auto novo = [&](std::unique_ptr<P>& p, bool prof, std::optional<P::CompareOp> est, bool cor) {
-      p.reset(g.rhi->newGraphicsPipeline());
-      p->setShaderStages({{QRhiShaderStage::Vertex, dv}, {QRhiShaderStage::Fragment, df}});
-      p->setVertexInputLayout(lay); p->setShaderResourceBindings(g.srbd.get()); p->setRenderPassDescriptor(g.rp.get());
-      p->setDepthTest(prof); p->setDepthOp(P::LessOrEqual); p->setDepthWrite(false);  // cai sobre os mesmos pixels do desenho normal
-      if (est) {
-        P::StencilOpState op; op.compareOp = *est; op.passOp = *est == P::Always ? P::Replace : P::Keep;
-        p->setStencilTest(true); p->setStencilFront(op); p->setStencilBack(op); p->setStencilReadMask(0xFF); p->setStencilWriteMask(0xFF); p->setFlags(P::UsesStencilRef);
-      }
-      if (!cor) { P::TargetBlend tb; tb.colorWrite = {}; p->setTargetBlends({tb}); }
-      return p->create();
+    auto criar_destaque = [&](const QShader& vs, const QShader& fs, std::unique_ptr<P>& fill, std::unique_ptr<P>& fill_t, std::unique_ptr<P>& mask, std::unique_ptr<P>& ring) {
+      auto novo = [&](std::unique_ptr<P>& p, bool prof, std::optional<P::CompareOp> est, bool cor) {
+        p.reset(g.rhi->newGraphicsPipeline());
+        p->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
+        p->setVertexInputLayout(lay); p->setShaderResourceBindings(g.srbd.get()); p->setRenderPassDescriptor(g.rp.get());
+        p->setDepthTest(prof); p->setDepthOp(P::LessOrEqual); p->setDepthWrite(false);  // cai sobre os mesmos pixels do desenho normal
+        if (est) {
+          P::StencilOpState op; op.compareOp = *est; op.passOp = *est == P::Always ? P::Replace : P::Keep;
+          p->setStencilTest(true); p->setStencilFront(op); p->setStencilBack(op); p->setStencilReadMask(0xFF); p->setStencilWriteMask(0xFF); p->setFlags(P::UsesStencilRef);
+        }
+        if (!cor) { P::TargetBlend tb; tb.colorWrite = {}; p->setTargetBlends({tb}); }
+        return p->create();
+      };
+      if (!novo(fill, true, std::nullopt, true) || !novo(mask, false, P::Always, false) || !novo(ring, false, P::NotEqual, true)) return false;
+      fill_t.reset(g.rhi->newGraphicsPipeline());
+      fill_t->setShaderStages({{QRhiShaderStage::Vertex, vs}, {QRhiShaderStage::Fragment, fs}});
+      fill_t->setVertexInputLayout(lay); fill_t->setShaderResourceBindings(g.srbd.get()); fill_t->setRenderPassDescriptor(g.rp.get());
+      fill_t->setDepthTest(true); fill_t->setDepthOp(P::LessOrEqual); fill_t->setDepthWrite(false);
+      fill_t->setCullMode(P::Back); fill_t->setFlags(P::UsesBlendConstants);
+      P::TargetBlend tb; tb.enable = true;
+      tb.srcColor = P::ConstantAlpha; tb.dstColor = P::OneMinusConstantAlpha; tb.opColor = P::Add;
+      tb.srcAlpha = P::One; tb.dstAlpha = P::OneMinusConstantAlpha; tb.opAlpha = P::Add;
+      fill_t->setTargetBlends({tb});
+      return fill_t->create();
     };
-    if (!novo(g.pip_fill, true, std::nullopt, true) || !novo(g.pip_mask, false, P::Always, false) || !novo(g.pip_ring, false, P::NotEqual, true)) return false;
+    if (!criar_destaque(sh(QSB_DVERT, QSB_DVERT_N), sh(QSB_DFRAG, QSB_DFRAG_N), g.pip_fill, g.pip_fill_t, g.pip_mask, g.pip_ring) ||
+        !criar_destaque(sh(QSB_CDVERT, QSB_CDVERT_N), sh(QSB_CFRAG, QSB_CFRAG_N), g.pip_fill_c, g.pip_fill_t_c, g.pip_mask_c, g.pip_ring_c)) return false;
     g.passo_t = (16 + g.rhi->ubufAlignment() - 1) / g.rhi->ubufAlignment() * g.rhi->ubufAlignment();
     g.ubt.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, quint32(256 * g.passo_t)));
     if (!g.ubt->create()) return false;
     g.srbt.reset(g.rhi->newShaderResourceBindings());
     g.srbt->setBindings({QRhiShaderResourceBinding::uniformBuffer(0, QRhiShaderResourceBinding::VertexStage, g.ub.get()),
-                         QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(1, QRhiShaderResourceBinding::FragmentStage, g.ubt.get(), 16)});
+                         QRhiShaderResourceBinding::uniformBufferWithDynamicOffset(1, QRhiShaderResourceBinding::FragmentStage, g.ubt.get(), 16),
+                         QRhiShaderResourceBinding::uniformBuffer(2, QRhiShaderResourceBinding::FragmentStage, g.ubc.get())});
     if (!g.srbt->create()) return false;
-    g.pipe_t.reset(g.rhi->newGraphicsPipeline());
-    g.pipe_t->setShaderStages({{QRhiShaderStage::Vertex, sh(QSB_VERT, QSB_VERT_N)}, {QRhiShaderStage::Fragment, sh(QSB_TFRAG, QSB_TFRAG_N)}});
-    g.pipe_t->setVertexInputLayout(lay); g.pipe_t->setShaderResourceBindings(g.srbt.get()); g.pipe_t->setRenderPassDescriptor(g.rp.get());
-    g.pipe_t->setDepthTest(true); g.pipe_t->setDepthWrite(false); g.pipe_t->setCullMode(P::Back); // CullMode Back: triangulos de orientacao negativa deixam buracos; decisao do PO pendente (lote Opus 87 item 5)
-    {
+    auto criar_transp = [&](std::unique_ptr<P>& p, const unsigned char* vs, size_t vsn, const unsigned char* fs, size_t fsn) {
+      p.reset(g.rhi->newGraphicsPipeline());
+      p->setShaderStages({{QRhiShaderStage::Vertex, sh(vs, vsn)}, {QRhiShaderStage::Fragment, sh(fs, fsn)}});
+      p->setVertexInputLayout(lay); p->setShaderResourceBindings(g.srbt.get()); p->setRenderPassDescriptor(g.rp.get());
+      p->setDepthTest(true); p->setDepthWrite(false); p->setCullMode(P::Back);  // CullMode Back: triangulos de orientacao negativa deixam buracos; decisao do PO pendente (lote Opus 87 item 5)
       P::TargetBlend tb; tb.enable = true;
       tb.srcColor = P::SrcAlpha; tb.dstColor = P::OneMinusSrcAlpha; tb.opColor = P::Add;
       tb.srcAlpha = P::One; tb.dstAlpha = P::OneMinusSrcAlpha; tb.opAlpha = P::Add;
-      g.pipe_t->setTargetBlends({tb});
-    }
-    if (!g.pipe_t->create()) return false;
+      p->setTargetBlends({tb});
+      return p->create();
+    };
+    if (!criar_transp(g.pipe_t, QSB_VERT, QSB_VERT_N, QSB_TFRAG, QSB_TFRAG_N) ||
+        !criar_transp(g.pipe_t_c, QSB_CVERT, QSB_CVERT_N, QSB_CTFRAG, QSB_CTFRAG_N)) return false;
+    QRhiVertexInputLayout lay_l;
+    lay_l.setBindings({QRhiVertexInputBinding(24)});
+    lay_l.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0}, {0, 1, QRhiVertexInputAttribute::Float3, 12}});
+    g.pipe_l.reset(g.rhi->newGraphicsPipeline());
+    g.pipe_l->setShaderStages({{QRhiShaderStage::Vertex, sh(QSB_LVERT, QSB_LVERT_N)}, {QRhiShaderStage::Fragment, sh(QSB_LFRAG, QSB_LFRAG_N)}});
+    g.pipe_l->setTopology(P::Lines); g.pipe_l->setLineWidth(1.0f);
+    g.pipe_l->setVertexInputLayout(lay_l); g.pipe_l->setShaderResourceBindings(g.srb.get()); g.pipe_l->setRenderPassDescriptor(g.rp.get());
+    g.pipe_l->setDepthTest(false); g.pipe_l->setDepthWrite(false); g.pipe_l->setCullMode(P::None);
+    if (!g.pipe_l->create()) return false;
     ++contextos; tri_placa = 0; seq_placa_ = 0;
     return true;
   }
@@ -358,9 +392,9 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       if (r != QRhi::FrameOpSuccess) continue;
       QRhiResourceUpdateBatch* rub = g.rhi->nextResourceUpdateBatch();
       enviar(g, rub);
-      float cd[3], cc[3]; int esp;
+      float cd[3], cc[3]; int esp; std::array<float, 24> planos{}; int nplanos = 0;
       {  // a varredura dos objetos só roda quando a seleção, os ocultos ou o que está na placa mudou
-        std::lock_guard<std::mutex> l(ms_); esp = esp_; std::copy(cd_, cd_ + 3, cd); std::copy(cc_, cc_ + 3, cc);
+        std::lock_guard<std::mutex> l(ms_); esp = esp_; std::copy(cd_, cd_ + 3, cd); std::copy(cc_, cc_ + 3, cc); planos = planos_; nplanos = nplanos_;
         std::vector<const Dados*> pos; for (auto& sl : g.pos) pos.push_back(sl.d.get());
         const bool sem_oc = ocultos_.empty() && transparentes_.empty();
         if (ocultosv_ != g.oc_v || transpv_ != g.oc_tv || pos != g.oc_pos || sem_oc != !g.tem_ocultos) {
@@ -384,12 +418,13 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
           }
         }
         const bool sem_tr = transparentes_.empty();
-        if (transpv_ != g.tr_v || ocultosv_ != g.tr_oc_v || pos != g.tr_pos || sem_tr != g.tr_vazia) {
-          g.tr_v = transpv_; g.tr_oc_v = ocultosv_; g.tr_pos = pos; g.tr_vazia = sem_tr;
+        const bool com_esp = esp > 0;
+        if (transpv_ != g.tr_v || ocultosv_ != g.tr_oc_v || selv_ != g.tr_sel_v || pos != g.tr_pos || sem_tr != g.tr_vazia || com_esp != g.tr_com_esp) {
+          g.tr_v = transpv_; g.tr_oc_v = ocultosv_; g.tr_sel_v = selv_; g.tr_pos = pos; g.tr_vazia = sem_tr; g.tr_com_esp = com_esp;
           g.dtransp.clear(); g.alfas_t.clear();
           if (!sem_tr) {
             for (auto& sl : g.pos) if (sl.e.n) for (auto& o : sl.d->objs) {
-              if (!o.ni || ocultos_.count(o.guid)) continue;
+              if (!o.ni || ocultos_.count(o.guid) || (com_esp && sel_.count(o.guid))) continue;
               auto it = transparentes_.find(o.guid);
               if (it == transparentes_.end()) continue;
               uint32_t slot = 0;
@@ -399,16 +434,43 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
             }
           }
         }
-        if (selv_ != g.sel_v || ocultosv_ != g.sel_oc_v || pos != g.sel_pos || (sel_.empty() || esp <= 0) != g.sel_vazia) {
-          g.sel_v = selv_; g.sel_oc_v = ocultosv_; g.sel_pos = std::move(pos); g.sel_vazia = sel_.empty() || esp <= 0; g.dsel.clear();
+        if (selv_ != g.sel_v || ocultosv_ != g.sel_oc_v || transpv_ != g.sel_tr_v || pos != g.sel_pos || (sel_.empty() || esp <= 0) != g.sel_vazia) {
+          g.sel_v = selv_; g.sel_oc_v = ocultosv_; g.sel_tr_v = transpv_; g.sel_pos = std::move(pos); g.sel_vazia = sel_.empty() || esp <= 0;
+          g.dsel.clear(); g.sel_tem_opaca = false; g.sel_tem_transp = false;
           if (!g.sel_vazia) for (auto& sl : g.pos) if (sl.e.n) for (auto& o : sl.d->objs)
-            if (o.ni && sel_.count(o.guid) && !ocultos_.count(o.guid)) g.dsel.push_back({&sl.e, o.pi, o.ni});
+            if (o.ni && sel_.count(o.guid) && !ocultos_.count(o.guid)) {
+              auto it = transparentes_.find(o.guid);
+              const float alfa = it != transparentes_.end() ? it->second : 1.0f;
+              if (alfa < 1.0f) g.sel_tem_transp = true; else g.sel_tem_opaca = true;
+              g.dsel.push_back({&sl.e, o.pi, o.ni, alfa});
+            }
+        }
+        if (linhasv_ != g.lv_) {
+          g.lv_ = linhasv_; g.nl_ = quint32(linhas_.size() / 6); g.vbl.reset();
+          if (g.nl_ > 0) {
+            const quint32 bytes = quint32(linhas_.size() * sizeof(float));
+            g.vbl.reset(g.rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, bytes));
+            if (g.vbl->create()) rub->uploadStaticBuffer(g.vbl.get(), 0, bytes, linhas_.data());
+            else { g.vbl.reset(); g.nl_ = 0; g.lv_ = ~0ull; }
+          }
         }
       }
       const std::vector<Gpu::Sel>& dsel = g.dsel;
       bool pedida; double bmin[3], bmax[3];
       { std::lock_guard<std::mutex> l(m_); pedida = cap_pedida_; }
       const bool com_caixa = cena_.caixa(bmin, bmax);
+      bool corte_ativo = false;
+      if (nplanos > 0 && com_caixa) {
+        for (int p = 0; p < nplanos && !corte_ativo; ++p) {
+          const float* pl = planos.data() + size_t(p) * 4;
+          for (int c = 0; c < 8; ++c) {
+            const float x = float(c & 1 ? bmax[0] : bmin[0]);
+            const float y = float(c & 2 ? bmax[1] : bmin[1]);
+            const float z = float(c & 4 ? bmax[2] : bmin[2]);
+            if (pl[0] * x + pl[1] * y + pl[2] * z + pl[3] < 0.0f) { corte_ativo = true; break; }
+          }
+        }
+      }
       const QSize alvo = g.sc->currentPixelSize();  // tamanho real do backbuffer
       const Camera c = cam_.aplicar(alvo.height(), double(alvo.width()) / (std::max)(alvo.height(), 1), com_caixa ? bmin : nullptr, com_caixa ? bmax : nullptr);
       if (!pedida) rb.reset();  // `capturar` desistiu: descarta a leitura pendente
@@ -429,6 +491,14 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       const float luz[4] = {frente.x(), frente.y(), frente.z(), 0.0f};
       rub->updateDynamicBuffer(g.ub.get(), 0, 64, mvp.constData());
       rub->updateDynamicBuffer(g.ub.get(), 64, 16, luz);
+      if (corte_ativo) {
+        std::array<float, 24> ubc{};
+        for (int i = 0; i < 6; ++i) {
+          if (i < nplanos) std::copy_n(planos.data() + size_t(i) * 4, 4, ubc.data() + size_t(i) * 4);
+          else ubc[size_t(i) * 4 + 3] = 1.0f;  // plano inativo: (0, 0, 0, 1) sempre mantém
+        }
+        rub->updateDynamicBuffer(g.ubc.get(), 0, 96, ubc.data());
+      }
       if (!dsel.empty()) {  // bloco 0 = preenchimento; 1..8 = contorno nas 8 direções, `esp` pixels FÍSICOS de afastamento
         std::vector<float> bl(size_t(9 * g.passo_d / 4), 0.0f);
         const float ex = 2.0f * esp / (std::max)(alvo.width(), 1), ey = 2.0f * esp / (std::max)(alvo.height(), 1);
@@ -448,7 +518,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       }
       QRhiCommandBuffer* cb = g.sc->currentFrameCommandBuffer();
       cb->beginPass(g.sc->currentFrameRenderTarget(), QColor(30, 30, 40), {1.0f, 0}, rub);
-      cb->setGraphicsPipeline(g.pipe.get());
+      cb->setGraphicsPipeline(corte_ativo ? g.pipe_c.get() : g.pipe.get());
       cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
       cb->setShaderResources();
       for (size_t idx = 0; idx < g.pos.size(); ++idx) {
@@ -460,7 +530,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         else for (const Gpu::Faixa& f : g.docultos[idx]) cb->drawIndexed(f.ni, 1, f.pi, 0, 0);
       }
       if (!g.dtransp.empty()) {
-        cb->setGraphicsPipeline(g.pipe_t.get());
+        cb->setGraphicsPipeline(corte_ativo ? g.pipe_t_c.get() : g.pipe_t.get());
         cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
         for (const Gpu::Transp& t : g.dtransp) {
           const QRhiCommandBuffer::DynamicOffset off(1, quint32(t.slot * g.passo_t));
@@ -471,19 +541,42 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         }
       }
       if (!dsel.empty()) {
-        struct Passe { QRhiGraphicsPipeline* p; quint32 ref; int b0, b1; };
-        for (const Passe& ps : {Passe{g.pip_fill.get(), 0, 0, 1}, Passe{g.pip_mask.get(), 1, 0, 1}, Passe{g.pip_ring.get(), 1, 1, 9}}) {
+        const QRhiCommandBuffer::DynamicOffset off0(0, 0);
+        auto desenhar = [&](const Gpu::Sel& s) {
+          const QRhiCommandBuffer::VertexInput vi(s.e->vb.get(), 0);
+          cb->setVertexInput(0, 1, &vi, s.e->ib.get(), 0, QRhiCommandBuffer::IndexUInt32);
+          cb->drawIndexed(s.ni, 1, s.pi, 0, 0);
+        };
+        if (g.sel_tem_opaca) {
+          cb->setGraphicsPipeline(corte_ativo ? g.pip_fill_c.get() : g.pip_fill.get()); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
+          cb->setShaderResources(g.srbd.get(), 1, &off0);
+          for (const Gpu::Sel& s : dsel) if (s.alfa >= 1.0f) desenhar(s);
+        }
+        if (g.sel_tem_transp) {
+          cb->setGraphicsPipeline(corte_ativo ? g.pip_fill_t_c.get() : g.pip_fill_t.get()); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
+          cb->setShaderResources(g.srbd.get(), 1, &off0);
+          for (const Gpu::Sel& s : dsel) if (s.alfa < 1.0f) {
+            cb->setBlendConstants(QColor::fromRgbF(s.alfa, s.alfa, s.alfa, s.alfa));  // RGB = alfa tambem: o D3D11 le o fator constante pelo RGB, o OpenGL pelo alfa
+            desenhar(s);
+          }
+        }
+        struct Passe { QRhiGraphicsPipeline* p; int b0, b1; };
+        for (const Passe& ps : {Passe{corte_ativo ? g.pip_mask_c.get() : g.pip_mask.get(), 0, 1}, Passe{corte_ativo ? g.pip_ring_c.get() : g.pip_ring.get(), 1, 9}}) {
           cb->setGraphicsPipeline(ps.p); cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
           for (int b = ps.b0; b < ps.b1; ++b) {  // contorno = 8 cópias da peça deslocadas; só aparecem fora da máscara
             const QRhiCommandBuffer::DynamicOffset off(0, quint32(b * g.passo_d));
-            cb->setShaderResources(g.srbd.get(), 1, &off); cb->setStencilRef(ps.ref);
-            for (const Gpu::Sel& s : dsel) {
-              const QRhiCommandBuffer::VertexInput vi(s.e->vb.get(), 0);
-              cb->setVertexInput(0, 1, &vi, s.e->ib.get(), 0, QRhiCommandBuffer::IndexUInt32);
-              cb->drawIndexed(s.ni, 1, s.pi, 0, 0);
-            }
+            cb->setShaderResources(g.srbd.get(), 1, &off); cb->setStencilRef(1);
+            for (const Gpu::Sel& s : dsel) desenhar(s);
           }
         }
+      }
+      if (g.nl_ > 0 && g.vbl) {
+        cb->setGraphicsPipeline(g.pipe_l.get());
+        cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
+        cb->setShaderResources(g.srb.get());
+        const QRhiCommandBuffer::VertexInput vi(g.vbl.get(), 0);
+        cb->setVertexInput(0, 1, &vi);
+        cb->draw(g.nl_);
       }
       QRhiResourceUpdateBatch* rub2 = nullptr;
       if (pedida && !rb) { rb = std::make_unique<QRhiReadbackResult>(); rub2 = g.rhi->nextResourceUpdateBatch(); rub2->readBackTexture(QRhiReadbackDescription(), rb.get()); }
@@ -492,6 +585,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       if (fim == QRhi::FrameOpDeviceLost) return Fim::Perdido;
       { std::lock_guard<std::mutex> l(mc_); quadro_ = {c, alvo.width(), alvo.height(), perto, true}; }  // Câmera, tamanho e perto do quadro apresentado
       if (!dsel.empty()) ++quadros_dest;
+      if (corte_ativo) ++quadros_corte;
       const double t = agora_ms();  // quadro apresentado (armadilha 6)
       { std::lock_guard<std::mutex> l(mq_); anel_[n_++ % anel_.size()] = {t, seq_placa_}; }
       if (rb && !rb->data.isEmpty()) {
@@ -605,7 +699,52 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   void parar() { m_->parar(); }
   bool viva() { return m_->viva(); }
   int64_t adicionar_lote(const LoteBruto& lote) { return m_->cena_.adicionar_lote(lote); }  // valida/copia sem o mutex do Motor
-  void limpar() { m_->cena_.limpar(); std::lock_guard<std::mutex> l(m_->ms_); m_->sel_.clear(); ++m_->selv_; m_->ocultos_.clear(); ++m_->ocultosv_; m_->transparentes_.clear(); ++m_->transpv_; }  // seleção, ocultos e transparentes não vazam entre cenas
+  void limpar() { m_->cena_.limpar(); std::lock_guard<std::mutex> l(m_->ms_); m_->sel_.clear(); ++m_->selv_; m_->ocultos_.clear(); ++m_->ocultosv_; m_->transparentes_.clear(); ++m_->transpv_; m_->planos_ = {}; m_->nplanos_ = 0; ++m_->cortev_; m_->linhas_.clear(); ++m_->linhasv_; }  // seleção, ocultos, transparentes, corte e linhas não vazam entre cenas
+  void definir_linhas(const float* segs, const float* cores, size_t n) {  // TROCA o conjunto; valida tudo antes (erro = invalid_argument, nada muda)
+    if (n > 4096) throw std::invalid_argument("definir_linhas: máximo de 4096 segmentos");
+    std::vector<float> novo;
+    if (n > 0) {
+      novo.resize(n * 12);
+      for (size_t i = 0; i < n; ++i) {
+        const float* s = segs + i * 6;
+        const float* c = cores + i * 3;
+        float* dst = novo.data() + i * 12;
+        std::copy_n(s, 3, dst); std::copy_n(c, 3, dst + 3);
+        std::copy_n(s + 3, 3, dst + 6); std::copy_n(c, 3, dst + 9);
+        for (int k : {0, 1, 2, 6, 7, 8}) if (!std::isfinite(dst[k])) throw std::invalid_argument("definir_linhas: coordenada com NaN ou infinito");
+        for (int k : {3, 4, 5}) if (!std::isfinite(dst[k]) || dst[k] < 0.0f || dst[k] > 1.0f) throw std::invalid_argument("definir_linhas: cor fora de [0, 1]");
+      }
+    }
+    std::lock_guard<std::mutex> l(m_->ms_);
+    m_->linhas_ = std::move(novo); ++m_->linhasv_;
+  }
+  void definir_corte(const std::vector<std::array<double, 4>>& planos) {  // TROCA o conjunto; valida tudo antes (erro = invalid_argument, nada muda)
+    if (planos.size() > 6) throw std::invalid_argument("definir_corte: máximo de 6 planos");
+    std::array<float, 24> novo{};
+    for (size_t i = 0; i < planos.size(); ++i) {
+      const auto& p = planos[i];
+      for (double v : p) if (!std::isfinite(v)) throw std::invalid_argument("definir_corte: plano com NaN ou infinito");
+      const double comp = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+      if (!(comp >= 1e-9)) throw std::invalid_argument("definir_corte: normal degenerada");
+      for (size_t k = 0; k < 4; ++k) {
+        const float f = float(p[k] / comp);
+        if (!std::isfinite(f)) throw std::invalid_argument("definir_corte: plano com NaN ou infinito após conversão para float32");
+        novo[i * 4 + k] = f;
+      }
+    }
+    std::lock_guard<std::mutex> l(m_->ms_);
+    m_->planos_ = novo; m_->nplanos_ = int(planos.size()); ++m_->cortev_;
+  }
+  std::vector<std::tuple<float, float, float, float>> corte() {
+    std::lock_guard<std::mutex> l(m_->ms_);
+    std::vector<std::tuple<float, float, float, float>> r;
+    r.reserve(size_t(m_->nplanos_));
+    for (int i = 0; i < m_->nplanos_; ++i) {
+      const size_t k = size_t(i) * 4;
+      r.emplace_back(m_->planos_[k], m_->planos_[k + 1], m_->planos_[k + 2], m_->planos_[k + 3]);
+    }
+    return r;
+  }
   void definir_transparencias(const std::map<std::string, double>& itens) {  // TROCA o conjunto; valida tudo antes (erro = invalid_argument, nada muda)
     std::set<std::string> falta;
     std::map<std::string, float> alvo;
@@ -670,13 +809,39 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   // (x, y) em pixels LÓGICOS (os do mouse do Qt); o pixel físico do backbuffer é lógico * devicePixelRatio. Câmera, tamanho e `perto` vêm juntos do último
   // quadro apresentado; trabalha sobre cópia imutável dos dados (nenhum mutex do Motor é pedido).
   std::optional<std::string> selecionar(double x, double y) {
-    Motor::Quadro q; { std::lock_guard<std::mutex> l(m_->mc_); q = m_->quadro_; }
-    double r = m_->escala_teste_.load(); if (!(r > 0)) r = m_->dpr_.load();
-    const double px = x * r, py = y * r;
-    if (!q.ok || !std::isfinite(x) || !std::isfinite(y) || q.larg <= 0 || q.alt <= 0 || x < 0 || y < 0 || px >= q.larg || py >= q.alt) throw std::invalid_argument("selecionar: ponto fora da janela");
-    std::set<std::string> oc;
-    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; }
-    return obim::selecionar(m_->cena_.lotes(), raio_do_pixel(q.c, q.larg, q.alt, px, py, q.perto), oc.empty() ? nullptr : &oc);
+    const Raio r = raio_pixel_(x, y, "selecionar");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::selecionar(m_->cena_.lotes(), r, oc.empty() ? nullptr : &oc, pl.data(), np);
+  }
+  std::tuple<std::tuple<double, double, double>, std::tuple<double, double, double>> raio(double x, double y) {
+    const Raio r = raio_pixel_(x, y, "raio");
+    return {{r.o[0], r.o[1], r.o[2]}, {r.d[0], r.d[1], r.d[2]}};
+  }
+  std::optional<std::array<double, 3>> ponto_em(double x, double y) {
+    const Raio r = raio_pixel_(x, y, "ponto_em");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::ponto_em(m_->cena_.lotes(), r, oc.empty() ? nullptr : &oc, pl.data(), np);
+  }
+  std::vector<std::optional<ResultadoAcerto>> acertos(const double* pixels, size_t n) {
+    Motor::Quadro q; const double r = quadro_atual_(q, "acertos");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::acertos(m_->cena_.lotes(), q.c, q.larg, q.alt, q.perto, r, pixels, n, oc.empty() ? nullptr : &oc, pl.data(), np);
+  }
+  std::vector<bool> visiveis(const double* pontos, size_t n) {
+    Motor::Quadro q; quadro_atual_(q, "visiveis");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::visiveis(m_->cena_.lotes(), q.c, q.perto, pontos, n, oc.empty() ? nullptr : &oc, pl.data(), np);
+  }
+  std::optional<MalhaObjeto> geometria(const std::string& guid, int64_t max_triangulos) {
+    return obim::geometria_objeto(m_->cena_.lotes(), guid, max_triangulos);
+  }
+  std::vector<double> projetar(const double* pontos, size_t n) {
+    Motor::Quadro q; const double r = quadro_atual_(q, "projetar");
+    return obim::projetar_pontos(q.c, q.larg, q.alt, r, pontos, n);
   }
   void definir_escala_teste(double r) {  // gancho de teste: usa r (> 0) no lugar do devicePixelRatio real
     if (!std::isfinite(r) || r <= 0) throw std::invalid_argument("escala deve ser maior que zero");
@@ -691,6 +856,18 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   bool desenho_por_software() { return m_->software(); }  // true quando não há placa de vídeo compatível
   std::string aviso() { return m_->aviso(); }  // texto para mostrar ao usuário; vazio com placa de vídeo
  private:
+  double quadro_atual_(Motor::Quadro& q, const char* quem) {
+    { std::lock_guard<std::mutex> l(m_->mc_); q = m_->quadro_; }
+    if (!q.ok || q.larg <= 0 || q.alt <= 0) throw std::invalid_argument(std::string(quem) + ": sem quadro apresentado");
+    double r = m_->escala_teste_.load(); return r > 0 ? r : m_->dpr_.load();
+  }
+  Raio raio_pixel_(double x, double y, const char* quem) {
+    Motor::Quadro q; const double r = quadro_atual_(q, quem);
+    const double px = x * r, py = y * r;
+    if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || y < 0 || px >= q.larg || py >= q.alt)
+      throw std::invalid_argument(std::string(quem) + ": ponto fora da janela");
+    return raio_do_pixel(q.c, q.larg, q.alt, px, py, q.perto);
+  }
   std::shared_ptr<Motor> m_; QPointer<QWidget> cont_;
 };
 }  // namespace obim
