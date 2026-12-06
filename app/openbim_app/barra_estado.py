@@ -26,14 +26,16 @@ class BarraEstadoStudio(QObject):
         mono = QFont("JetBrains Mono")
         mono.setStyleHint(QFont.StyleHint.Monospace)  # fallback monoespacado
         self._dica_lbl = QLabel()
+        self._medida = QLabel()
         self._unidade = QLabel("Unidade: m")
         self._fps = QLabel(formatar_fps(None))
         self._voo = QLabel()
         self._eco = QLabel()
-        for rot in (self._fps, self._eco):
+        for rot in (self._medida, self._fps, self._eco):
             rot.setFont(mono)
-        for rot in (self._dica_lbl, self._eco, self._voo, self._fps, self._unidade):
+        for rot in (self._dica_lbl, self._medida, self._eco, self._voo, self._fps, self._unidade):
             barra.addPermanentWidget(rot)
+        self._medida.hide()
         self._voo.hide()
         self._eco.hide()
         self._dica_lbl.hide()
@@ -63,3 +65,7 @@ class BarraEstadoStudio(QObject):
 
     def definir_unidade(self, unidade: str) -> None:
         self._unidade.setText(f"Unidade: {unidade}")
+
+    def definir_medida(self, texto: str) -> None:
+        self._medida.setText(texto)
+        self._medida.setVisible(bool(texto))
