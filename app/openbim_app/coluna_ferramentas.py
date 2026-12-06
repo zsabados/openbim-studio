@@ -27,7 +27,7 @@ QToolBar#ColunaFerramentas QToolButton:disabled { color: #C2C2C2; background: tr
 
 
 class _Alca(QWidget):
-    """Alca na borda direita: arrastar e soltar manda a largura (em px da borda esquerda da coluna) a `definir_largura`."""
+    """Alca na borda direita: durante o arrasto (botao esquerdo) manda a largura (em px da borda esquerda da coluna) a `definir_largura`."""
 
     def __init__(self, coluna):
         super().__init__(coluna)
@@ -39,7 +39,9 @@ class _Alca(QWidget):
         self._arrastando = e.button() == Qt.LeftButton
 
     def mouseMoveEvent(self, e):
-        if self._arrastando and (e.buttons() & Qt.LeftButton):
+        if not (e.buttons() & Qt.LeftButton):
+            self._arrastando = False  # soltou fora da alca ou perdeu o foco: nao deixa o arrasto preso
+        elif self._arrastando:
             pai = self.parentWidget()
             pai.definir_largura(round(pai.mapFromGlobal(e.globalPosition()).x()))
 
