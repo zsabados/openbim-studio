@@ -57,3 +57,12 @@ runs:
           if diff <(grep -v '^#' "environment.win-64.lock" | tr -d '\r') <(grep -v '^#' "out/environment.win-64.lock" | tr -d '\r') >/dev/null; then r="igual à do repositório"; else r="DIFERENTE da do repositório (atualizar)"; fi
         else r="ainda não existe no repositório (trazer o artefato)"; fi
         echo "::notice title=trava win-64::${r}"
+    - name: Fontes conhecidas para o Qt offscreen (F1-CI-FONTES)
+      shell: bash -el {0}
+      run: |
+        # No Windows offscreen sem QT_QPA_FONTDIR o Qt cai em fonte fallback larga (~12 px/char); usa Ubuntu do proprio conda.
+        mkdir -p "$RUNNER_TEMP/qt_fonts"
+        for f in Ubuntu-R.ttf Ubuntu-B.ttf UbuntuMono-R.ttf UbuntuMono-B.ttf; do
+          cp "${CONDA}/envs/openbim/fonts/$f" "$RUNNER_TEMP/qt_fonts/"
+        done
+        echo "QT_QPA_FONTDIR=$(cygpath -w "$RUNNER_TEMP/qt_fonts")" >> "$GITHUB_ENV"

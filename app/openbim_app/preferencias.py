@@ -16,7 +16,7 @@ from openbim_app.registro import log
 
 ATALHOS_FABRICA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
                    "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
-                   "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD"}
+                   "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME"}
 
 
 @dataclass
@@ -25,6 +25,7 @@ class Preferencias:
     atalhos: dict = field(default_factory=lambda: dict(ATALHOS_FABRICA))
     velocidade_voo: float = 5.0
     vista_inicial: tuple[float, float] = (-45.0, 30.0)
+    largura_coluna: int = 148
 
 
 def arquivo_preferencias() -> Path:
@@ -57,6 +58,8 @@ def _validar(campo, valor):
     if (campo == "vista_inicial" and isinstance(valor, (list, tuple)) and len(valor) == 2
             and all(map(_num, valor)) and -89.0 <= float(valor[1]) <= 89.0):
         return (float(valor[0]), float(valor[1]))
+    if campo == "largura_coluna" and type(valor) is int and valor in (44, 76, 148):
+        return valor
     if campo == "atalhos" and isinstance(valor, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in valor.items()):
         for v in valor.values():
             validar_codigo_duas_letras(v)
@@ -81,7 +84,7 @@ def carregar_preferencias() -> Preferencias:
     if not isinstance(dados, dict):
         log.warning("Preferencias em %s nao sao um objeto JSON, usando o padrao", arq)
         return pref
-    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial"):
+    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial", "largura_coluna"):
         if campo in dados:
             try:
                 setattr(pref, campo, _validar(campo, dados[campo]))
@@ -93,7 +96,7 @@ def carregar_preferencias() -> Preferencias:
 def salvar_preferencias(pref: Preferencias) -> Path:
     """Grava atomicamente (levanta ErroCaminho ou FalhaGravacao); so toca `preferencias.json` e seu `.bak`."""
     texto = json.dumps({"modo_mouse": pref.modo_mouse, "atalhos": pref.atalhos, "velocidade_voo": pref.velocidade_voo,
-                        "vista_inicial": list(pref.vista_inicial)}, indent=2, ensure_ascii=False, allow_nan=False)
+                        "vista_inicial": list(pref.vista_inicial), "largura_coluna": pref.largura_coluna}, indent=2, ensure_ascii=False, allow_nan=False)
     destino = arquivo_preferencias()
     caminhos.garantir(destino.parent)
     gravar_atomico(destino, lambda tmp: Path(tmp).write_text(texto, "utf-8"),

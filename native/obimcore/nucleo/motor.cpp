@@ -18,5 +18,23 @@ const unsigned char QSB_DFRAG[] = {
 const unsigned char QSB_TFRAG[] = {
 #include "transp_frag.inc"
 };
-const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG, QSB_DVERT_N = sizeof QSB_DVERT, QSB_DFRAG_N = sizeof QSB_DFRAG, QSB_TFRAG_N = sizeof QSB_TFRAG;
+const unsigned char QSB_CVERT[] = {
+#include "corte_vert.inc"
+};
+const unsigned char QSB_CFRAG[] = {
+#include "corte_frag.inc"
+};
+const unsigned char QSB_CTFRAG[] = {
+#include "corte_transp_frag.inc"
+};
+const unsigned char QSB_CDVERT[] = {
+#include "corte_dest_vert.inc"
+};
+const unsigned char QSB_LVERT[] = {
+#include "linha_vert.inc"
+};
+const unsigned char QSB_LFRAG[] = {
+#include "linha_frag.inc"
+};
+const size_t QSB_VERT_N = sizeof QSB_VERT, QSB_FRAG_N = sizeof QSB_FRAG, QSB_DVERT_N = sizeof QSB_DVERT, QSB_DFRAG_N = sizeof QSB_DFRAG, QSB_TFRAG_N = sizeof QSB_TFRAG, QSB_CVERT_N = sizeof QSB_CVERT, QSB_CFRAG_N = sizeof QSB_CFRAG, QSB_CTFRAG_N = sizeof QSB_CTFRAG, QSB_CDVERT_N = sizeof QSB_CDVERT, QSB_LVERT_N = sizeof QSB_LVERT, QSB_LFRAG_N = sizeof QSB_LFRAG;
 }  // namespace obim

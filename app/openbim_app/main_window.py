@@ -7,9 +7,10 @@ from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
 from openbim_app import registro
-from openbim_app.arvore_painel import PainelModelo
+from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio
+from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.caminhos import ErroCaminho
@@ -19,6 +20,7 @@ from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_prefer
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.viewport.painel_3d import PainelViewport3D
+from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
 
 def _ifc_paths(mime):
@@ -43,6 +45,13 @@ class MainWindow(QMainWindow):
 
         self.viewport_3d = PainelViewport3D(self)
         self.setCentralWidget(self.viewport_3d)
+        # Fora do widget central: a janela nativa do 3D nao a cobre.
+        self.coluna_ferramentas = ColunaFerramentas(self)
+        self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, self.coluna_ferramentas)
+        self.coluna_ferramentas.definir_medir_disponivel(self.viewport_3d.motor_ativo() == "obimcore")
+        self.coluna_ferramentas.ferramenta_escolhida.connect(self._ferramenta_escolhida)
+        if hasattr(self.viewport_3d, "ferramenta_mudou"):
+            self.viewport_3d.ferramenta_mudou.connect(self.coluna_ferramentas.definir_ferramenta)
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
         self.painel_propriedades.setMinimumWidth(240)
@@ -53,17 +62,27 @@ class MainWindow(QMainWindow):
         self.resizeDocks([self.painel_propriedades, self.painel_modelo], [264, 264], Qt.Orientation.Horizontal)
         self.resizeDocks([self.painel_propriedades, self.painel_modelo], [460, 300], Qt.Orientation.Vertical)
         self._ctrl_propriedades = ControladorPropriedades(self.painel_propriedades, self)
+        self.controle_visibilidade = ControladorVisibilidade(self.painel_modelo, self.viewport_3d)
+        self._vp_pronto = False
+        self._arvore_pronta = False
+        self._modelo_ifc = None
         self.viewport_3d.carga_terminou.connect(self._carga_terminou)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.dica_mudou.connect(self.barra_estado.definir_dica)
+        if hasattr(v, "medida_mudou"):
+            v.medida_mudou.connect(self.barra_estado.definir_medida)
         v.voo_mudou.connect(self._voo_mudou)
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
+        v.menu_contexto_pedido.connect(self.controle_visibilidade.pedir_menu)
+        v.camadas_pedido.connect(lambda: self.controle_visibilidade.abrir_camadas(v.botao_camadas))
         self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
+        self.painel_modelo.modelo_ifc_pronto.connect(self._ao_receber_modelo_ifc)
+        self.painel_modelo.arvore_pronta.connect(self._ao_ficar_arvore_pronta)
         self.painel_modelo.selecao_pedida.connect(v.definir_selecao)
         self.painel_modelo.foco_pedido.connect(self._enquadrar_selecao)
         self._timer_fps = QTimer(self)
@@ -82,6 +101,8 @@ class MainWindow(QMainWindow):
         v.navegacao.definir_modo(p.modo_mouse or "A")
         v.navegacao.definir_velocidade_voo(p.velocidade_voo)
         v.cubo_vistas.definir_vista_inicial(*p.vista_inicial)
+        self.coluna_ferramentas.definir_largura(p.largura_coluna)
+        self.coluna_ferramentas.largura_mudou.connect(self._salvar_largura)
         v.velocidade_voo_mudou.connect(self._salvar_velocidade)
         v.velocidade_voo_mudou.connect(self._sincronizar_janela_cfg)
         self._janela_cfg = None
@@ -106,7 +127,23 @@ class MainWindow(QMainWindow):
             bloqueado=self.viewport_3d.navegacao.em_voo()
             or self.viewport_3d.navegacao.botao_direito_pressionado())
 
+    def createPopupMenu(self):
+        menu = super().createPopupMenu()
+        if menu is not None:
+            menu.removeAction(self.coluna_ferramentas.toggleViewAction())
+        return menu
+
+    def _ferramenta_escolhida(self, nome):
+        if nome == "medir" and hasattr(self.viewport_3d, "definir_modo_medicao"):
+            modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
+            self.viewport_3d.definir_modo_medicao(modo)
+        if hasattr(self.viewport_3d, "definir_ferramenta"):  # nasce na N6a
+            self.viewport_3d.definir_ferramenta(nome)
+
     def _acionar_comando(self, comando):
+        if comando == "medir":
+            self.coluna_ferramentas.escolher_ferramenta("medir")
+            return
         if comando == "enquadrar_tudo":
             self.viewport_3d.enquadrar_tudo()
         elif comando == "enquadrar_selecao":
@@ -160,6 +197,10 @@ class MainWindow(QMainWindow):
 
     def _salvar_velocidade(self, v):
         self.preferencias.velocidade_voo = float(v)
+        self._salvar()
+
+    def _salvar_largura(self, largura):
+        self.preferencias.largura_coluna = int(largura)
         self._salvar()
 
     def _salvar_vista(self, az, el):
@@ -274,13 +315,54 @@ class MainWindow(QMainWindow):
                 box.open()
                 self._error_box = box
         else:
+            self._vp_pronto = False
+            self._arvore_pronta = False
+            self._modelo_ifc = None
+            self.controle_visibilidade.limpar()
             self._caminho_ifc = str(path)
             self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
         return error
 
     def _carga_terminou(self, resumo):
-        if getattr(resumo, "estado", None) == "concluido" and self._caminho_ifc:
-            self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+        if getattr(resumo, "estado", None) == "concluido":
+            self._vp_pronto = True
+            if self._caminho_ifc:
+                self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+            self._tentar_iniciar_visibilidade()
+
+    def _ao_ficar_arvore_pronta(self):
+        self._arvore_pronta = True
+        self._tentar_iniciar_visibilidade()
+
+    def _ao_receber_modelo_ifc(self, modelo):
+        self._modelo_ifc = modelo
+        if modelo is not None:
+            self._aplicar_unidade(modelo)
+            self._tentar_iniciar_visibilidade()
+
+    def _aplicar_unidade(self, modelo):
+        """Le a unidade de comprimento do projeto e repassa ao 3D e a barra de estado; sem unidade, nao mexe."""
+        try:
+            import ifcopenshell.util.unit as u
+            unidade = u.get_project_unit(modelo, "LENGTHUNIT")
+            simbolo, escala = u.get_unit_symbol(unidade), u.calculate_unit_scale(modelo)  # None: AttributeError, cai no except
+        except Exception as e:  # modelo sem unidade ou de outra forma: a barra mantem o padrao
+            registro.log.warning("Unidade de comprimento ilegivel: %s", e)
+            return
+        if hasattr(self.viewport_3d, "definir_unidade_comprimento"):  # nasce na N6a
+            self.viewport_3d.definir_unidade_comprimento(simbolo, escala)
+        self.barra_estado.definir_unidade(simbolo)
+
+    def _tentar_iniciar_visibilidade(self):
+        if not (self._vp_pronto and self._arvore_pronta and self._modelo_ifc is not None):
+            return
+        raiz = self.painel_modelo._raiz_original
+        if raiz is None:
+            return
+        elementos = mapa_elementos(raiz)
+        com_desenho = set(getattr(self.viewport_3d, "_caixas", ()))
+        partes = mapa_partes(self._modelo_ifc, set(elementos))
+        self.controle_visibilidade.definir_modelo(elementos, com_desenho, partes=partes)
 
     def ifc_error_text(self, path):
         """Lê o arquivo (resumo vai ao painel) e devolve a mensagem de erro, ou None se ok."""
@@ -315,6 +397,10 @@ class MainWindow(QMainWindow):
         if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
             self._janela_cfg.close()
         self._timer_fps.stop()
+        self._vp_pronto = False
+        self._arvore_pronta = False
+        self._modelo_ifc = None
+        self.controle_visibilidade.limpar()
         self.painel_modelo.limpar()
         self.viewport_3d.fechar()
         super().closeEvent(event)

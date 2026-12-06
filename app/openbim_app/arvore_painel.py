@@ -11,10 +11,11 @@ import ifcopenshell
 from PySide6.QtCore import (
     QAbstractItemModel, QByteArray, QItemSelection, QItemSelectionModel, QMimeData, QModelIndex, Qt, Signal,
 )
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QPushButton, QSplitter, QStackedWidget, QStyle, QToolButton, QTreeView, QVBoxLayout, QWidget,
+    QMenu, QPushButton, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QTreeView, QVBoxLayout,
+    QWidget,
 )
 
 from openbim_app import registro
@@ -24,6 +25,7 @@ from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
 
 CLASSE_CONEXAO = "IfcDistributionPort"
+MARCADOR_OCULTO = " [Oculto]"
 
 
 def _normalizar(texto: str) -> str:
@@ -43,17 +45,22 @@ def _contar_classes(raiz: No) -> dict[str, int]:
     return cont
 
 
-def _mapa_nomes(raiz: No) -> dict[str, str]:
-    nomes: dict[str, str] = {}
+def mapa_elementos(raiz: No) -> dict[str, tuple[str, str]]:
+    """Mapeia guid -> (nome, classe) para todos os elementos da arvore."""
+    elementos: dict[str, tuple[str, str]] = {}
 
     def anda(n: No) -> None:
         if n.tipo == "elemento" and n.guid:
-            nomes[n.guid] = n.nome
+            elementos[n.guid] = (n.nome, n.classe or "")
         for f in n.filhos:
             anda(f)
 
     anda(raiz)
-    return nomes
+    return elementos
+
+
+def _mapa_nomes(raiz: No) -> dict[str, str]:
+    return {guid: nome for guid, (nome, _) in mapa_elementos(raiz).items()}
 
 
 def _filtrar_busca(no: No, termo_norm: str) -> No | None:
@@ -83,7 +90,19 @@ class ModeloArvore(QAbstractItemModel):
         self._por_guid: dict[str, list[No]] = {}
         self._caminhos: dict[int, str] = {}
         self._busca_ativa = False
+        self._vis = None
+        self._ocultos: frozenset[str] = frozenset()
         self._icones = _criar_icones(QApplication.style())
+
+    def definir_visibilidade(self, vis) -> None:
+        """Define o motor de visibilidade da arvore (ou None para limpar)."""
+        self._vis = vis
+        self.atualizar_visibilidade()
+
+    def atualizar_visibilidade(self) -> None:
+        """Atualiza o cache de ocultos e notifica a visao sobre mudancas visuais."""
+        self._ocultos = self._vis.ocultos() if self._vis is not None else frozenset()
+        self.layoutChanged.emit()
 
     def definir_raiz(self, raiz: No | None, busca_ativa: bool = False) -> None:
         self.beginResetModel()
@@ -156,14 +175,27 @@ class ModeloArvore(QAbstractItemModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if no.tipo == "elemento":
                 cam = self._caminhos.get(id(no), "") if self._busca_ativa else ""
-                return f"{no.nome} ({cam})" if cam else no.nome
+                base = f"{no.nome} ({cam})" if cam else no.nome
+                return f"{base}{MARCADOR_OCULTO}" if (no.guid and no.guid in self._ocultos) else base
             nome = nome_classe_pt(no.classe) if no.tipo == "categoria" else no.nome
             return f"{nome} ({no.contagem})"
+        if role == Qt.ItemDataRole.ForegroundRole and no.tipo == "elemento":
+            if no.guid and no.guid in self._ocultos:
+                return QBrush(QColor("#8C8C8C"))
+            return None
         if role == Qt.ItemDataRole.DecorationRole:
             return self._icones.get(no.tipo)
         if role == Qt.ItemDataRole.ToolTipRole and no.tipo == "elemento":
             cam = self._caminhos.get(id(no), "")
-            return f"{nome_classe_pt(no.classe)}: {no.nome}" + (f" — {cam}" if cam else "")
+            base = f"{nome_classe_pt(no.classe)}: {no.nome}" + (f" — {cam}" if cam else "")
+            if self._vis is not None and no.guid:
+                try:
+                    motivos = " ".join(m.texto for m in self._vis.motivos(no.guid))
+                except KeyError:
+                    motivos = ""
+                if motivos:
+                    return f"{base}\n{motivos}"
+            return base
         return no if role == Qt.ItemDataRole.UserRole else None
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:
@@ -194,6 +226,30 @@ class ModeloArvore(QAbstractItemModel):
         return mime
 
 
+class DelegateArvore(QStyledItemDelegate):
+    """Delegate da arvore que preserva o marcador ` [Oculto]` ao cortar nomes longos."""
+
+    def initStyleOption(self, option, index) -> None:
+        super().initStyleOption(option, index)
+        if not option.text.endswith(MARCADOR_OCULTO) or option.rect.width() <= 0:
+            return
+        estilo = option.widget.style() if option.widget is not None else QApplication.style()
+        rect_texto = estilo.subElementRect(QStyle.SubElement.SE_ItemViewItemText, option, option.widget)
+        margem_h = estilo.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, option, option.widget) + 1
+        largura_bruta = rect_texto.width() if rect_texto.isValid() and rect_texto.width() > 0 else option.rect.width()
+        largura = max(0, largura_bruta - 2 * margem_h)
+        fm = option.fontMetrics
+        if fm.horizontalAdvance(option.text) <= largura:
+            return
+        base = option.text[: -len(MARCADOR_OCULTO)]
+        largura_base = max(0, largura - fm.horizontalAdvance(MARCADOR_OCULTO))
+        base_cortada = fm.elidedText(base, Qt.TextElideMode.ElideRight, largura_base)
+        while largura_base > 0 and fm.horizontalAdvance(f"{base_cortada}{MARCADOR_OCULTO}") > largura:
+            largura_base -= 1
+            base_cortada = fm.elidedText(base, Qt.TextElideMode.ElideRight, largura_base)
+        option.text = f"{base_cortada}{MARCADOR_OCULTO}"
+
+
 class PainelModelo(QDockWidget):
     """Painel lateral esquerdo 'Modelo' com filtro por classe, busca e arvore virtual."""
 
@@ -201,6 +257,7 @@ class PainelModelo(QDockWidget):
     modelo_ifc_pronto = Signal(object)
     selecao_pedida = Signal(tuple)
     foco_pedido = Signal()
+    menu_contexto_pedido = Signal(tuple, object)
     _carga_concluida = Signal(int, object, object)
 
     def __init__(self, parent=None):
@@ -253,6 +310,7 @@ class PainelModelo(QDockWidget):
         self.arvore_view = QTreeView(self._pilha)
         self._modelo = ModeloArvore(self.arvore_view)
         self.arvore_view.setModel(self._modelo)
+        self.arvore_view.setItemDelegate(DelegateArvore(self.arvore_view))
         self.arvore_view.setHeaderHidden(True)
         self.arvore_view.setUniformRowHeights(True)
         self.arvore_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -261,7 +319,8 @@ class PainelModelo(QDockWidget):
         self.arvore_view.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
         self.arvore_view.setDefaultDropAction(Qt.DropAction.CopyAction)
         self.arvore_view.setAcceptDrops(False)
-        self.arvore_view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        self.arvore_view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.arvore_view.customContextMenuRequested.connect(self._ao_pedir_menu_contexto)
         self.arvore_view.selectionModel().selectionChanged.connect(self._ao_mudar_selecao)
         self.arvore_view.activated.connect(self._ao_ativar)
         self._pilha.addWidget(self.lbl_vazio)
@@ -334,6 +393,30 @@ class PainelModelo(QDockWidget):
     def _ao_ativar(self, index: QModelIndex) -> None:
         if index.isValid() and self._raiz_original is not None:
             self.foco_pedido.emit()
+
+    def _ao_pedir_menu_contexto(self, ponto) -> None:
+        if self._raiz_original is None:
+            return
+        idx = self.arvore_view.indexAt(ponto)
+        if not idx.isValid():
+            return
+        sm = self.arvore_view.selectionModel()
+        if sm is None:
+            return
+        if not sm.isSelected(idx):
+            sm.select(
+                idx,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        vistos: dict[str, None] = {}
+        for sel in sm.selectedRows():
+            no: No | None = sel.internalPointer()
+            if no is not None:
+                for g in guids_do_no(no):
+                    vistos.setdefault(g, None)
+        guids = tuple(vistos)
+        if guids:
+            self.menu_contexto_pedido.emit(guids, self.arvore_view.viewport().mapToGlobal(ponto))
 
     def marcar_guids(self, guids: tuple) -> None:
         """Marca as linhas correspondentes aos GUIDs na arvore sem emitir selecao_pedida."""

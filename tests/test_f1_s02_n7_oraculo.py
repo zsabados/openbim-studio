@@ -25,7 +25,7 @@ from openbim_app.localidade import criar_aplicacao
 
 TABELA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
           "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
-          "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD"}
+          "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME"}
 SEM = Qt.KeyboardModifier.NoModifier
 
 
@@ -64,8 +64,8 @@ def test_conflito_imutavel_e_igual():
         c.codigo = "XX"
 
 
-def test_tabela_fabrica_14_sem_duplicata():
-    assert len(TABELA) == 14 and len(set(TABELA.values())) == 14
+def test_tabela_fabrica_15_sem_duplicata():
+    assert len(TABELA) == 15 and len(set(TABELA.values())) == 15
     assert all(validar_codigo_duas_letras(v) == v for v in TABELA.values())
 
 
@@ -100,7 +100,7 @@ def test_atribuir_trocar_permuta():
     novo, conf = atribuir_atalho(m, "enquadrar_tudo", "ZS", trocar_em_conflito=True)
     assert conf is None
     assert novo["enquadrar_tudo"] == "ZS" and novo["enquadrar_selecao"] == "ZE"
-    assert len(set(novo.values())) == 14 and m == TABELA
+    assert len(set(novo.values())) == 15 and m == TABELA
 
 
 @pytest.mark.parametrize("ruim", ["Z", "1A", "zt", "ZEE", ""])

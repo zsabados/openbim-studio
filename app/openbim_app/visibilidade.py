@@ -33,6 +33,7 @@ class Visibilidade:
         self._categorias_ocultas: set[str] = set()
         self._isolados: frozenset[str] | None = None
         self._transparentes: dict[str, float] = {}
+        self._fora_do_corte: frozenset[str] = frozenset()
         self._versao: int = 0
 
     @property
@@ -134,6 +135,13 @@ class Visibilidade:
         if mudou:
             self._versao += 1
 
+    def definir_fora_do_corte(self, guids: Iterable[str]) -> None:
+        """Define o conjunto de GUIDs inteiramente fora do corte 3D."""
+        novo = frozenset(self._validar_guids(guids))
+        if self._fora_do_corte != novo:
+            self._fora_do_corte = novo
+            self._versao += 1
+
     def redefinir(self) -> None:
         """Restaura visibilidade, isolamento e transparencia ao estado inicial."""
         if not self.alterada():
@@ -191,6 +199,10 @@ class Visibilidade:
                     "isolamento",
                     "O elemento está oculto por isolamento de outros elementos.",
                 )
+            )
+        if guid in self._fora_do_corte:
+            resultado.append(
+                Motivo("fora_do_corte", "O elemento está fora do corte 3D.")
             )
         if resultado:
             return resultado

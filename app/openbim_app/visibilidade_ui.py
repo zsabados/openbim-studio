@@ -5,11 +5,11 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QAbstractItemModel, QEvent, QModelIndex, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QPushButton, QVBoxLayout, QWidget,
+    QMenu, QPushButton, QStyleOptionViewItem, QStyledItemDelegate, QVBoxLayout, QWidget,
 )
 
 from openbim_app.nomes_classes import nome_classe_pt
@@ -20,8 +20,6 @@ _ESTILO_V4 = """
 QFrame#PopoverCamadas { background-color: #FFFFFF; border: 1px solid #DCDCDC; border-radius: 6px; color: #1E1E1E; }
 QLabel { color: #1E1E1E; background: transparent; }
 QLabel#TituloPainel { font-weight: 600; font-size: 13px; }
-QLabel#SeloContagem { color: #757575; font-size: 11px; padding: 1px 6px; }
-QLabel#SeloContagem[oculta="true"] { color: #595959; border: 1px dashed #8C8C8C; border-radius: 5px; }
 QLineEdit { background-color: #F5F5F5; border: 1px solid #DCDCDC; border-radius: 5px; padding: 5px 8px; color: #1E1E1E; }
 QListWidget { background-color: #FFFFFF; border: none; color: #1E1E1E; }
 QListWidget::item { padding: 4px 2px; }
@@ -36,11 +34,59 @@ QMenu#MenuContextoVisibilidade::item:disabled { color: #C2C2C2; }
 """
 
 
-def _reaplicar_estilo(widget: QWidget) -> None:
-    """Reaplica o stylesheet apos mudanca de propriedade dinamica."""
-    estilo = widget.style()
-    estilo.unpolish(widget)
-    estilo.polish(widget)
+_ROLE_SELO = Qt.ItemDataRole.UserRole + 1
+_ROLE_OCULTA = Qt.ItemDataRole.UserRole + 2
+
+
+class _DelegateCamada(QStyledItemDelegate):
+    """Pinta o selo de contagem a direita e alterna a caixa ao clicar na linha."""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex) -> None:
+        super().paint(painter, option, index)
+        texto = index.data(_ROLE_SELO)
+        if not texto:
+            return
+        oculta = bool(index.data(_ROLE_OCULTA))
+        painter.save()
+        fonte = QFont(option.font)
+        fonte.setPixelSize(11)
+        painter.setFont(fonte)
+        fm = QFontMetrics(fonte)
+        largura = fm.horizontalAdvance(texto) + 12
+        altura = fm.height() + 4
+        ret = option.rect
+        topo = ret.top() + (ret.height() - altura) // 2
+        selo_rect = ret.adjusted(ret.width() - largura - 4, topo - ret.top(), -4, topo + altura - ret.bottom() - 1)
+        if oculta:
+            painter.setPen(QPen(QColor("#8C8C8C"), 1, Qt.PenStyle.DashLine))
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.drawRoundedRect(selo_rect, 5, 5)
+            painter.setPen(QColor("#595959"))
+        else:
+            painter.setPen(QColor("#757575"))
+        painter.drawText(selo_rect, Qt.AlignmentFlag.AlignCenter, texto)
+        painter.restore()
+
+    def editorEvent(
+        self,
+        event: QEvent,
+        model: QAbstractItemModel,
+        option: QStyleOptionViewItem,
+        index: QModelIndex,
+    ) -> bool:
+        flags = model.flags(index)
+        if not (flags & Qt.ItemFlag.ItemIsUserCheckable) or not (flags & Qt.ItemFlag.ItemIsEnabled):
+            return False
+        if (
+            event.type() == QEvent.Type.MouseButtonRelease
+            and getattr(event, "button", lambda: None)() == Qt.MouseButton.LeftButton
+            and option.rect.contains(event.position().toPoint())
+        ):
+            atual = index.data(Qt.ItemDataRole.CheckStateRole)
+            marcado = atual == Qt.CheckState.Checked or atual == Qt.CheckState.Checked.value
+            novo = Qt.CheckState.Unchecked if marcado else Qt.CheckState.Checked
+            return model.setData(index, novo, Qt.ItemDataRole.CheckStateRole)
+        return super().editorEvent(event, model, option, index)
 
 
 class PopoverCamadas(QFrame):
@@ -57,13 +103,12 @@ class PopoverCamadas(QFrame):
         self._exemplo_guid: dict[str, str] = {}
         for guid, (_, classe) in elementos.items():
             self._exemplo_guid.setdefault(classe, guid)
-        self._selos: dict[str, QLabel] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        titulo = QLabel(self.tr("O que aparece nesta vista (Camadas)"), self)
+        titulo = QLabel(self.tr("Camadas"), self)
         titulo.setObjectName("TituloPainel")
         layout.addWidget(titulo)
 
@@ -73,6 +118,7 @@ class PopoverCamadas(QFrame):
         layout.addWidget(self.campo_busca)
 
         self.lista = QListWidget(self)
+        self.lista.setItemDelegate(_DelegateCamada(self.lista))
         self.lista.itemChanged.connect(self._ao_alternar_item)
         layout.addWidget(self.lista)
 
@@ -104,23 +150,11 @@ class PopoverCamadas(QFrame):
         self.lista.blockSignals(True)
         try:
             self.lista.clear()
-            self._selos.clear()
             for classe in classes:
                 item = QListWidgetItem(nome_classe_pt(classe))
                 item.setData(Qt.ItemDataRole.UserRole, classe)
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 self.lista.addItem(item)
-
-                linha_w = QWidget(self.lista)
-                linha_w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-                hl = QHBoxLayout(linha_w)
-                hl.setContentsMargins(0, 0, 4, 0)
-                hl.addStretch(1)
-                selo = QLabel(linha_w)
-                selo.setObjectName("SeloContagem")
-                hl.addWidget(selo)
-                self.lista.setItemWidget(item, linha_w)
-                self._selos[classe] = selo
         finally:
             self.lista.blockSignals(False)
 
@@ -139,10 +173,8 @@ class PopoverCamadas(QFrame):
                 classe = item.data(Qt.ItemDataRole.UserRole)
                 oculta = self._categoria_oculta(classe)
                 item.setCheckState(Qt.CheckState.Unchecked if oculta else Qt.CheckState.Checked)
-                selo = self._selos[classe]
-                selo.setText(self.rotulo_contagem(classe))
-                selo.setProperty("oculta", oculta)
-                _reaplicar_estilo(selo)
+                item.setData(_ROLE_SELO, self.rotulo_contagem(classe))
+                item.setData(_ROLE_OCULTA, oculta)
         finally:
             self.lista.blockSignals(False)
 

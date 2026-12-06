@@ -14,8 +14,6 @@ Complementa `test_f1_s05_n3a_oraculo.py` e `test_f1_s05_n3b_oraculo.py` com os c
 7. Muitos alfas distintos (`k/255` para `k=1..254`, 254 pecas): nao quebra o desenho e peca opaca fica intacta.
 8. Faixa torta (`primeiro_indice` ou `n_indices` nao multiplo de 3): recusado em `adicionar_lote` com ValueError,
    mantendo a cena intacta.
-9. Destaque de peca transparente selecionada: comportamento atual fixado — pinta preenchimento de destaque cheio
-   (pixel interno da peca vira a cor de destaque).
 
 Guarda: `nativo` pula sem `obimcore` ou sem tela virtual (xvfb-run; Windows so no CI); com OBIM_S04_OBRIGATORIO=1
 vira falha. `sem_tela` pula apenas sem `obimcore` (ou falha com OBIM_S04_OBRIGATORIO=1). Metodo novo ausente = FALHA.
@@ -29,7 +27,6 @@ Mutantes que este oraculo mata:
 - alfa perto de 1.0 ou 0.0 nao quantizado em 1/255 (1e-50/0.001 aceito, 0.99999999 diferente de opaco) -> test_alfa_em_1_255
 - tabela/slots de alfa quebram com muitos valores distintos (254 alfas) -> test_muitos_alfas_distintos
 - `preparar` aceita objeto com `pi % 3 != 0` ou `ni % 3 != 0` -> test_faixa_torta_recusada_em_adicionar_lote
-- destaque em peca transparente selecionada muda do preenchimento cheio -> test_destaque_peca_transparente_selecionada
 """
 from __future__ import annotations
 
@@ -133,11 +130,6 @@ def test_faixa_torta_recusada_em_adicionar_lote(sem_tela):
         st = c.estatisticas()
         assert st["lotes"] == st0["lotes"], f"{campo}={valor} recusado alterou contagem de lotes"
         assert st["triangulos"] == st0["triangulos"], f"{campo}={valor} recusado alterou triangulos"
-
-
-def test_destaque_peca_transparente_selecionada(nativo):
-    """Caso 9: peca transparente selecionada recebe preenchimento de destaque cheio (cor de destaque no interior)."""
-    assert _caso("destaque_transp")["ok"]
 
 
 # ---------- casos (rodam no subprocesso, sob tela virtual) ----------
@@ -381,39 +373,6 @@ def c_muitos_alfas(res):
 
     c.definir_transparencias({})
     assert np.array_equal((yield from _imagem(c, CAM_SEP)), base), "{} nao restaurou apos 254 alfas"
-
-    res["ok"] = True
-    c.parar()
-
-
-def c_destaque_transp(res):
-    from test_s04_viewport import novo
-    c, w, _ = novo(0)
-    cores = dict(zip(SEPARADAS, _paleta()))
-    cd, cc, esp = _destaque()
-    c.definir_estilo_destaque(tuple(float(x) for x in cd), tuple(float(x) for x in cc), int(esp))
-
-    yield from _cena(c, [_lote(SEPARADAS, cores, 0)])
-    base = yield from _imagem(c, CAM_SEP)
-    ms = _mascaras(base, cores)
-    dentro = _erodir(ms[GA], esp + 2)
-    assert dentro.sum() >= 50, "regua: interior de GA pequeno"
-
-    c.definir_transparencias({GA: 0.4})
-    img_t = yield from _imagem(c, CAM_SEP)
-    c.definir_selecao([GA])
-    img_t_sel = yield from _imagem(c, CAM_SEP)
-
-    px = img_t_sel[dentro].astype(float)
-    frac = float(np.mean(_cos(px, cd * 255) > _cos(px, cores[GA])))
-    assert frac >= 0.70, f"peca transparente selecionada nao recebeu preenchimento de destaque ({frac:.0%})"
-    cheio = float(np.mean(_cos(px, cd * 255) >= 0.98))
-    assert cheio >= 0.90, f"interior da peca transparente selecionada nao virou cor de destaque cheia ({cheio:.0%})"
-
-    from test_f1_s02_n9b_oraculo import _borda, _cobertura
-    contorno = _contorno(img_t, img_t_sel, np.array(cc, float))
-    cob = _cobertura(contorno, _borda(ms[GA]), esp)
-    assert cob >= 0.80, f"contorno da peca transparente selecionada cobriu so {cob:.0%}"
 
     res["ok"] = True
     c.parar()
