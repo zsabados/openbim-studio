@@ -13,6 +13,7 @@ from openbim_app.viewport.captura_geometria import GeometriaCaptura
 
 RAIO_CAPTURA_PX: int = 10
 TOL_INTERSECAO: float = 1e-4
+MAX_PROJETAR: int = 4096
 
 _TOL_DEDUP: float = 1e-4
 _TOL_INTERIOR: float = 1e-6
@@ -47,9 +48,17 @@ def _tupla3(p: np.ndarray) -> tuple[float, float, float]:
 def _projetar_seguro(
     pontos: np.ndarray, projetar: Callable[[np.ndarray], np.ndarray]
 ) -> np.ndarray:
-    if len(pontos) == 0:
+    """Projeta `pontos` em lotes de ate `MAX_PROJETAR` pontos, preservando a ordem."""
+    n = len(pontos)
+    if n == 0:
         return np.empty((0, 2), dtype=np.float64)
-    return np.asarray(projetar(pontos), dtype=np.float64).reshape(-1, 2)
+    if n <= MAX_PROJETAR:
+        return np.asarray(projetar(pontos), dtype=np.float64).reshape(-1, 2)
+    lotes = [
+        np.asarray(projetar(pontos[i : i + MAX_PROJETAR]), dtype=np.float64).reshape(-1, 2)
+        for i in range(0, n, MAX_PROJETAR)
+    ]
+    return np.vstack(lotes)
 
 
 def _dist_seg_2d(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
