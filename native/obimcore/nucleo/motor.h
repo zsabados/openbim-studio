@@ -824,6 +824,25 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
     { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
     return obim::ponto_em(m_->cena_.lotes(), r, oc.empty() ? nullptr : &oc, pl.data(), np);
   }
+  std::vector<std::optional<ResultadoAcerto>> acertos(const double* pixels, size_t n) {
+    Motor::Quadro q; const double r = quadro_atual_(q, "acertos");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::acertos(m_->cena_.lotes(), q.c, q.larg, q.alt, q.perto, r, pixels, n, oc.empty() ? nullptr : &oc, pl.data(), np);
+  }
+  std::vector<bool> visiveis(const double* pontos, size_t n) {
+    Motor::Quadro q; quadro_atual_(q, "visiveis");
+    std::set<std::string> oc; std::array<float, 24> pl{}; int np = 0;
+    { std::lock_guard<std::mutex> l(m_->ms_); oc = m_->ocultos_; pl = m_->planos_; np = m_->nplanos_; }
+    return obim::visiveis(m_->cena_.lotes(), q.c, q.perto, pontos, n, oc.empty() ? nullptr : &oc, pl.data(), np);
+  }
+  std::optional<MalhaObjeto> geometria(const std::string& guid, int64_t max_triangulos) {
+    return obim::geometria_objeto(m_->cena_.lotes(), guid, max_triangulos);
+  }
+  std::vector<double> projetar(const double* pontos, size_t n) {
+    Motor::Quadro q; const double r = quadro_atual_(q, "projetar");
+    return obim::projetar_pontos(q.c, q.larg, q.alt, r, pontos, n);
+  }
   void definir_escala_teste(double r) {  // gancho de teste: usa r (> 0) no lugar do devicePixelRatio real
     if (!std::isfinite(r) || r <= 0) throw std::invalid_argument("escala deve ser maior que zero");
     m_->escala_teste_ = r;
@@ -837,11 +856,15 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   bool desenho_por_software() { return m_->software(); }  // true quando não há placa de vídeo compatível
   std::string aviso() { return m_->aviso(); }  // texto para mostrar ao usuário; vazio com placa de vídeo
  private:
+  double quadro_atual_(Motor::Quadro& q, const char* quem) {
+    { std::lock_guard<std::mutex> l(m_->mc_); q = m_->quadro_; }
+    if (!q.ok || q.larg <= 0 || q.alt <= 0) throw std::invalid_argument(std::string(quem) + ": sem quadro apresentado");
+    double r = m_->escala_teste_.load(); return r > 0 ? r : m_->dpr_.load();
+  }
   Raio raio_pixel_(double x, double y, const char* quem) {
-    Motor::Quadro q; { std::lock_guard<std::mutex> l(m_->mc_); q = m_->quadro_; }
-    double r = m_->escala_teste_.load(); if (!(r > 0)) r = m_->dpr_.load();
+    Motor::Quadro q; const double r = quadro_atual_(q, quem);
     const double px = x * r, py = y * r;
-    if (!q.ok || !std::isfinite(x) || !std::isfinite(y) || q.larg <= 0 || q.alt <= 0 || x < 0 || y < 0 || px >= q.larg || py >= q.alt)
+    if (!std::isfinite(x) || !std::isfinite(y) || x < 0 || y < 0 || px >= q.larg || py >= q.alt)
       throw std::invalid_argument(std::string(quem) + ": ponto fora da janela");
     return raio_do_pixel(q.c, q.larg, q.alt, px, py, q.perto);
   }
