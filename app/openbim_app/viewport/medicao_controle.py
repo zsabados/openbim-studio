@@ -5,14 +5,16 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Qt
-from PySide6.QtGui import QMouseEvent
+import numpy as np
+import shiboken6
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QTimer, Qt
+from PySide6.QtGui import QFont, QMouseEvent
+from PySide6.QtWidgets import QLabel
 
 from openbim_app.navegacao_3d import LIMITE_ARRASTO
 from openbim_app.viewport import medicao, medicao_captura
 
 if TYPE_CHECKING:
-    import numpy as np
     from openbim_app.viewport.painel_3d import PainelViewport3D
 
 _INSTRUCOES = {
@@ -20,6 +22,32 @@ _INSTRUCOES = {
     medicao.UM_PONTO: "Clique o segundo ponto (Shift trava eixo, Tab troca a captura)",
     medicao.CAMINHO: "Clique o próximo ponto (Enter conclui)",
 }
+_NOMES_CAPTURA = {
+    "vertice": "Vértice",
+    "intersecao": "Interseção",
+    "meio": "Meio",
+    "centro": "Centro",
+    "aresta": "Aresta",
+    "face": "Face",
+}
+_FLAGS_FLUTUANTE = (
+    Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
+)
+_ESTILO_FLUTUANTE = (
+    "QLabel { background-color: #FFFFFF; color: #1E1E1E; border: 1px solid #DCDCDC;"
+    " border-radius: 4px; padding: %s; }"
+)
+
+
+def _criar_flutuante(painel: PainelViewport3D, fonte: QFont, padding: str) -> QLabel:
+    lbl = QLabel(painel)
+    lbl.setWindowFlags(_FLAGS_FLUTUANTE)
+    lbl.setAttribute(Qt.WA_ShowWithoutActivating)
+    lbl.setFocusPolicy(Qt.NoFocus)
+    lbl.setFont(fonte)
+    lbl.setStyleSheet(_ESTILO_FLUTUANTE % padding)
+    lbl.hide()
+    return lbl
 
 
 class ControladorMedicao(QObject):
@@ -39,6 +67,15 @@ class ControladorMedicao(QObject):
         self._arrastando_nav = self._duplo_clique_ativo = False
         self._timer_hover = self._novo_timer(0)
         self._timer_cam = self._novo_timer(16)
+        self._texto_cartao = ""
+        fonte_mono = QFont("JetBrains Mono")
+        fonte_mono.setStyleHint(QFont.StyleHint.Monospace)
+        fonte_mono.setPixelSize(11)
+        fonte_mono.setWeight(QFont.Weight.Medium)
+        fonte_sans = QFont("Inter")
+        fonte_sans.setPixelSize(11)
+        self.cartao = _criar_flutuante(painel, fonte_mono, "3px 6px")
+        self.nome_captura = _criar_flutuante(painel, fonte_sans, "2px 5px")
 
     def _novo_timer(self, intervalo_ms: int) -> QTimer:
         t = QTimer(self)
@@ -73,7 +110,8 @@ class ControladorMedicao(QObject):
             if self._ferramenta != "medir":
                 self._limpar_interacao()
                 self._med = medicao.Medicao(self._med.modo)
-                self._painel.medida_mudou.emit("")
+                self._emitir_medida("")
+                self.esconder_flutuantes()
             self._ferramenta = "medir"
             if (txt := _INSTRUCOES.get(self._med.estado)) is not None:
                 self._painel.aviso_estado.emit(txt, 0)
@@ -82,10 +120,11 @@ class ControladorMedicao(QObject):
             self._ferramenta = "selecionar"
             self._limpar_interacao(parar_timers=True)
             self._med = medicao.Medicao(self._med.modo)
+            self.esconder_flutuantes()
             if not estava:
                 return
             self._painel.aviso_estado.emit("", 0)
-            self._painel.medida_mudou.emit("")
+            self._emitir_medida("")
         self._painel._sincronizar_mouse_tracking()
         self._painel._atualizar_linhas()
 
@@ -107,8 +146,9 @@ class ControladorMedicao(QObject):
         self._cap.limpar_cache()
         self._limpar_interacao(parar_timers=True)
         self._med = medicao.Medicao(self._med.modo)
+        self.esconder_flutuantes()
         if self._ferramenta == "medir":
-            self._painel.medida_mudou.emit("")
+            self._emitir_medida("")
             self._painel._atualizar_linhas()
 
     def invalidar_lote(self, lote) -> None:
@@ -116,11 +156,73 @@ class ControladorMedicao(QObject):
 
     def notificar_camera_mudou(self) -> None:
         """Agenda reprocessamento da ultima posicao apos mudanca de camera."""
-        if self.ativo() and self._cap.marcar_camera_suja():
+        if self.ativo() and (self._cap.marcar_camera_suja() or len(self._med.pontos) >= 2):
             self._timer_cam.start()
 
     def fechar(self) -> None:
         self._limpar_interacao(parar_timers=True)
+        self.esconder_flutuantes()
+
+    def esconder_flutuantes(self) -> None:
+        """Esconde os rotulos flutuantes de medida e nome da captura."""
+        for w in (self.cartao, self.nome_captura):
+            if shiboken6.isValid(w):
+                w.hide()
+
+    def reposicionar_flutuantes(self) -> None:
+        """Atualiza texto e posicao global do cartao de medida e do nome da captura."""
+        if not self.ativo() or not self._painel.isVisible() or not getattr(self._painel, "_aberto", True):
+            return self.esconder_flutuantes()
+        if not self._painel._superficies:
+            return self.esconder_flutuantes()
+        self._atualizar_cartao()
+        self._atualizar_nome_captura()
+
+    def _mostrar_flutuante(self, w: QLabel, pos: QPoint) -> None:
+        w.move(pos)
+        w.show()
+        topo = self._painel.window()
+        if w.windowHandle() is not None and topo is not None and topo.windowHandle() is not None:
+            w.windowHandle().setTransientParent(topo.windowHandle())
+
+    def _trecho_atual(self) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+        if (p0 := self._p0_atual()) is not None and self._cap.ponto_em_curso is not None:
+            return p0, self._cap.ponto_em_curso
+        if len(self._med.pontos) >= 2:
+            return self._med.pontos[-2], self._med.pontos[-1]
+        return None
+
+    def _atualizar_cartao(self) -> None:
+        if not self._texto_cartao or (trecho := self._trecho_atual()) is None:
+            return self.cartao.hide()
+        a, b = trecho
+        meio = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5)
+        proj = np.asarray(self._painel._cena.projetar(np.asarray([meio], dtype=float)), dtype=float)
+        if proj.shape[0] < 1 or not (math.isfinite(proj[0, 0]) and math.isfinite(proj[0, 1])):
+            return self.cartao.hide()
+        self.cartao.setText(self._texto_cartao)
+        self.cartao.adjustSize()
+        g = self._painel._superficies[0].mapToGlobal(QPoint(round(float(proj[0, 0])), round(float(proj[0, 1]))))
+        area = QRect(self._painel.mapToGlobal(QPoint(0, 0)), self._painel.size())
+        x = max(area.left(), min(g.x() + 12, area.left() + area.width() - self.cartao.width()))
+        y = max(area.top(), min(g.y() + 12, area.top() + area.height() - self.cartao.height()))
+        self._mostrar_flutuante(self.cartao, QPoint(x, y))
+
+    def _atualizar_nome_captura(self) -> None:
+        cap = self._cap.captura_atual()
+        pos = self._cap.ultima_pos_px
+        if cap is None or pos is None:
+            return self.nome_captura.hide()
+        nome = _NOMES_CAPTURA.get(cap.tipo, cap.tipo)
+        eixo = self._cap._eixo_travado
+        self.nome_captura.setText(f"Eixo {'XYZ'[eixo]} · {nome}" if eixo is not None else nome)
+        self.nome_captura.adjustSize()
+        g = self._painel._superficies[0].mapToGlobal(QPoint(round(pos[0]), round(pos[1])))
+        self._mostrar_flutuante(self.nome_captura, QPoint(g.x() + 14, g.y() + 14))
+
+    def _emitir_medida(self, texto: str) -> None:
+        self._texto_cartao = texto
+        self._painel.medida_mudou.emit(texto)
 
     def _p0_atual(self) -> tuple[float, float, float] | None:
         return self._med.pontos[-1] if self._med.estado in (medicao.UM_PONTO, medicao.CAMINHO) else None
@@ -133,19 +235,24 @@ class ControladorMedicao(QObject):
         if instrucao and (txt := _INSTRUCOES.get(self._med.estado)) is not None:
             self._painel.aviso_estado.emit(txt, 0)
         if limpar_barra:
-            self._painel.medida_mudou.emit("")
+            self._emitir_medida("")
         else:
             previa = self._cap.ponto_em_curso if self._p0_atual() is not None else None
             res = medicao.resultado(self._med.pontos, previa, self._med.modo)
-            self._painel.medida_mudou.emit(medicao.texto_barra(res, self._unidade_simbolo, self._metros_por_unidade))
+            self._emitir_medida(medicao.texto_barra(res, self._unidade_simbolo, self._metros_por_unidade))
+        self.reposicionar_flutuantes()
         if atualizar_linhas:
             self._painel._atualizar_linhas()
 
     def _reprocessar_ultimo(self) -> None:
-        if self.ativo() and not self._painel.navegacao.em_voo() and self._cap.ultima_pos_px is not None:
+        if not self.ativo() or self._painel.navegacao.em_voo():
+            return
+        if self._cap.ultima_pos_px is not None:
             shift = bool(self._ultimo_mods & Qt.KeyboardModifier.ShiftModifier)
             self._cap.processar_posicao(self._painel._cena, self._cap.ultima_pos_px, self._p0_atual(), shift)
             self._sincronizar_ui()
+        elif len(self._med.pontos) >= 2:
+            self.reposicionar_flutuantes()
 
     def _executar_acao(self, pos_px: tuple[float, float], mods, duplo: bool) -> None:
         ponto = (0.0, 0.0, 0.0)
