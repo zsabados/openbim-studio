@@ -129,6 +129,16 @@ void conectar_furo(std::vector<V2>& ext, const std::vector<V2>& furo) {
     }
   }
 
+  const V2 P = ext[iv];
+  const V2 d = M - P;
+  for (size_t k = 0; k < n; ++k) {
+    if (dist2(ext[k], P) > 1e-24) continue;
+    V2 va = ext[(k + 1) % n] - ext[k], vb = ext[(k + n - 1) % n] - ext[k];
+    bool dentro = (cross2(va, vb) >= 0.0) ? (cross2(va, d) > 0.0 && cross2(d, vb) > 0.0)
+                                          : (cross2(va, d) > 0.0 || cross2(d, vb) > 0.0);
+    if (dentro) { iv = k; break; }
+  }
+
   std::vector<V2> novo;
   novo.reserve(n + furo.size() + 2);
   for (size_t i = 0; i <= iv; ++i) novo.push_back(ext[i]);
