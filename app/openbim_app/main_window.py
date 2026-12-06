@@ -10,6 +10,7 @@ from openbim_app import registro
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio
+from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.caminhos import ErroCaminho
@@ -44,6 +45,13 @@ class MainWindow(QMainWindow):
 
         self.viewport_3d = PainelViewport3D(self)
         self.setCentralWidget(self.viewport_3d)
+        # Fora do widget central: a janela nativa do 3D nao a cobre.
+        self.coluna_ferramentas = ColunaFerramentas(self)
+        self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, self.coluna_ferramentas)
+        self.coluna_ferramentas.definir_medir_disponivel(self.viewport_3d.motor_ativo() == "obimcore")
+        self.coluna_ferramentas.ferramenta_escolhida.connect(self._ferramenta_escolhida)
+        if hasattr(self.viewport_3d, "ferramenta_mudou"):
+            self.viewport_3d.ferramenta_mudou.connect(self.coluna_ferramentas.definir_ferramenta)
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
         self.painel_propriedades.setMinimumWidth(240)
@@ -115,7 +123,20 @@ class MainWindow(QMainWindow):
             bloqueado=self.viewport_3d.navegacao.em_voo()
             or self.viewport_3d.navegacao.botao_direito_pressionado())
 
+    def createPopupMenu(self):
+        menu = super().createPopupMenu()
+        if menu is not None:
+            menu.removeAction(self.coluna_ferramentas.toggleViewAction())
+        return menu
+
+    def _ferramenta_escolhida(self, nome):
+        if hasattr(self.viewport_3d, "definir_ferramenta"):  # nasce na N6a
+            self.viewport_3d.definir_ferramenta(nome)
+
     def _acionar_comando(self, comando):
+        if comando == "medir":
+            self.coluna_ferramentas.escolher_ferramenta("medir")
+            return
         if comando == "enquadrar_tudo":
             self.viewport_3d.enquadrar_tudo()
         elif comando == "enquadrar_selecao":
@@ -305,7 +326,21 @@ class MainWindow(QMainWindow):
     def _ao_receber_modelo_ifc(self, modelo):
         self._modelo_ifc = modelo
         if modelo is not None:
+            self._aplicar_unidade(modelo)
             self._tentar_iniciar_visibilidade()
+
+    def _aplicar_unidade(self, modelo):
+        """Le a unidade de comprimento do projeto e repassa ao 3D e a barra de estado; sem unidade, nao mexe."""
+        try:
+            import ifcopenshell.util.unit as u
+            unidade = u.get_project_unit(modelo, "LENGTHUNIT")
+            simbolo, escala = u.get_unit_symbol(unidade), u.calculate_unit_scale(modelo)  # None: AttributeError, cai no except
+        except Exception as e:  # modelo sem unidade ou de outra forma: a barra mantem o padrao
+            registro.log.warning("Unidade de comprimento ilegivel: %s", e)
+            return
+        if hasattr(self.viewport_3d, "definir_unidade_comprimento"):  # nasce na N6a
+            self.viewport_3d.definir_unidade_comprimento(simbolo, escala)
+        self.barra_estado.definir_unidade(simbolo)
 
     def _tentar_iniciar_visibilidade(self):
         if not (self._vp_pronto and self._arvore_pronta and self._modelo_ifc is not None):
