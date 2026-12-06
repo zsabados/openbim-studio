@@ -61,6 +61,29 @@ Emprestado emprestar_lote(nb::handle lote) {  // LoteMalha (Python) -> LoteBruto
 }
 
 std::optional<double> numero(nb::handle o) { return o.is_none() ? std::nullopt : std::optional<double>(nb::cast<double>(o)); }
+
+// Valida matriz float64 contígua (N, cols) com N <= max_n e todos os elementos finitos; mantém o array vivo via `dono`.
+const double* matriz_f64(nb::handle obj, nb::object& dono, size_t cols, size_t max_n, size_t& n_out, const char* quem) {
+  nb::object np = nb::module_::import_("numpy");
+  try {
+    dono = np.attr("ascontiguousarray")(obj, "float64");
+  } catch (const nb::python_error&) {
+    throw std::invalid_argument(std::string(quem) + ": esperado array numérico");
+  }
+  if (nb::cast<int>(dono.attr("ndim")) != 2)
+    throw std::invalid_argument(std::string(quem) + ": forma deve ser (N, " + std::to_string(cols) + ")");
+  auto sh = nb::cast<std::vector<size_t>>(dono.attr("shape"));
+  if (sh[1] != cols)
+    throw std::invalid_argument(std::string(quem) + ": forma deve ser (N, " + std::to_string(cols) + ")");
+  if (sh[0] > max_n)
+    throw std::invalid_argument(std::string(quem) + ": máximo de " + std::to_string(max_n) + " itens");
+  n_out = sh[0];
+  if (n_out == 0) return nullptr;
+  const double* p = reinterpret_cast<const double*>(nb::cast<uintptr_t>(dono.attr("ctypes").attr("data")));
+  for (size_t i = 0; i < n_out * cols; ++i)
+    if (!std::isfinite(p[i])) throw std::invalid_argument(std::string(quem) + ": coordenada com NaN ou infinito");
+  return p;
+}
 }  // namespace
 
 void registrar_viewport(nb::module_& m) {
@@ -133,6 +156,37 @@ void registrar_viewport(nb::module_& m) {
         std::optional<std::array<double, 3>> r; { nb::gil_scoped_release lib; r = v.ponto_em(x, y); }
         return r ? nb::object(nb::make_tuple((*r)[0], (*r)[1], (*r)[2])) : nb::none();
       }, nb::arg("x"), nb::arg("y"))
+      .def("acertos", [](Viewport& v, nb::object pixels) {
+        nb::object dono; size_t n = 0;
+        const double* p = matriz_f64(pixels, dono, 2, 64, n, "acertos");
+        std::vector<std::optional<ResultadoAcerto>> res;
+        { nb::gil_scoped_release lib; res = v.acertos(p, n); }
+        nb::list out;
+        for (const auto& r : res) {
+          if (!r) out.append(nb::none());
+          else out.append(nb::make_tuple(nb::str(r->guid.c_str()), nb::make_tuple(r->ponto[0], r->ponto[1], r->ponto[2])));
+        }
+        return out;
+      }, nb::arg("pixels"))
+      .def("visiveis", [](Viewport& v, nb::object pontos) {
+        nb::object dono; size_t n = 0;
+        const double* p = matriz_f64(pontos, dono, 3, 256, n, "visiveis");
+        nb::gil_scoped_release lib;
+        return v.visiveis(p, n);
+      }, nb::arg("pontos"))
+      .def("geometria", [](Viewport& v, const std::string& guid, int64_t max_triangulos) -> nb::object {
+        std::optional<MalhaObjeto> m;
+        { nb::gil_scoped_release lib; m = v.geometria(guid, max_triangulos); }
+        if (!m) return nb::none();
+        return nb::make_tuple(numpy_de(std::move(m->pontos), 3), numpy_de(std::move(m->triangulos), 3));
+      }, nb::arg("guid"), nb::arg("max_triangulos"))
+      .def("projetar", [](Viewport& v, nb::object pontos) {
+        nb::object dono; size_t n = 0;
+        const double* p = matriz_f64(pontos, dono, 3, 4096, n, "projetar");
+        std::vector<double> res;
+        { nb::gil_scoped_release lib; res = v.projetar(p, n); }
+        return numpy_de(std::move(res), 2);
+      }, nb::arg("pontos"))
       .def("definir_selecao", [](Viewport& v, nb::object guids) {  // troca o conjunto destacado; [] limpa; GUID fora da cena = ValueError e nada muda
         if (!nb::isinstance<nb::list>(guids) && !nb::isinstance<nb::tuple>(guids)) throw nb::type_error("guids: esperada uma lista de textos");
         std::vector<std::string> g;
