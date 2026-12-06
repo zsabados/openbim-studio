@@ -341,6 +341,8 @@ class PainelViewport3D(QWidget):
             y_bc = max(0, min(m, self.height() - bc.height()))
             cabe_bc = cabe_btn and x_bc >= 0 and self.height() >= bc.height()
             self._posicionar_sobreposto(bc, QPoint(x_bc, y_bc), cabe_bc and visivel, topo)
+        if hasattr(self, "_medicao_ctrl"):
+            self._medicao_ctrl.reposicionar_flutuantes()
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -357,6 +359,7 @@ class PainelViewport3D(QWidget):
     def hideEvent(self, ev):
         super().hideEvent(ev)
         self._posicionar_cubo()
+        self._medicao_ctrl.esconder_flutuantes()
 
     def ir_para_orientacao(self, az: float, el: float) -> None:
         self.transicionar_camera(dataclasses.replace(self._cam, azimute=az, elevacao=el))
