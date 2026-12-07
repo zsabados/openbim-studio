@@ -9,6 +9,8 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 #include "nucleo/motor.h"
+#include "nucleo/tampa.h"
+#include <cstring>
 namespace nb = nanobind;
 using namespace obim;
 
@@ -32,15 +34,21 @@ template <class T> nb::object numpy_de(std::vector<T>&& v, size_t cols) {  // co
 
 struct Emprestado { nb::object va, ia, oo; LoteBruto b; };  // referências próprias: os arrays não morrem durante a chamada (nem sem o bloqueio)
 
-Emprestado emprestar_lote(nb::handle lote) {  // LoteMalha (Python) -> LoteBruto (C++ puro); a validação de dtype/contiguidade é toda daqui
-  for (const char* c : {"vertices", "indices"})
-    if (!nb::hasattr(lote, c)) throw nb::type_error("lote sem vertices/indices (esperado LoteMalha)");
-  struct Tipos { nb::object vert, ind, obj; };  // montados UMA vez (achado 10); vazam de propósito (nunca destruídos depois do Python)
+struct Tipos { nb::object vert, ind, obj; };  // montados UMA vez (achado 10); vazam de propósito (nunca destruídos depois do Python)
+
+const Tipos* tipos_numpy() {
   static const Tipos* t = [] {
     nb::object dt = nb::module_::import_("numpy").attr("dtype");
     return new Tipos{dt(nb::eval("[('pos','<f4',(3,)),('normal','<f4',(3,)),('cor','u1',(4,))]")), dt("<u4"),
                      dt(nb::eval("[('id_step','<i4'),('guid','S22'),('primeiro_indice','<u4'),('n_indices','<u4'),('primeiro_vertice','<u4'),('n_vertices','<u4'),('caixa_min','<f4',(3,)),('caixa_max','<f4',(3,))]"))};
   }();
+  return t;
+}
+
+Emprestado emprestar_lote(nb::handle lote) {  // LoteMalha (Python) -> LoteBruto (C++ puro); a validação de dtype/contiguidade é toda daqui
+  for (const char* c : {"vertices", "indices"})
+    if (!nb::hasattr(lote, c)) throw nb::type_error("lote sem vertices/indices (esperado LoteMalha)");
+  const Tipos* t = tipos_numpy();
   Emprestado e;
   e.va = lote.attr("vertices"); e.ia = lote.attr("indices");
   e.b.v = vetor(e.va, t->vert, "vertices");
@@ -272,4 +280,28 @@ void registrar_viewport(nb::module_& m) {
       .def("travar_desenho_teste", &Viewport::travar_desenho_teste, nb::arg("ms"))
       .def("perder_contexto", &Viewport::perder_contexto).def("info", &Viewport::info)
       .def("desenho_por_software", &Viewport::desenho_por_software).def("aviso", &Viewport::aviso);
+
+  m.def("secao_malha", [](nb::handle vertices, nb::handle indices, nb::handle planos) {
+    const Tipos* t = tipos_numpy();
+    Vista vv = vetor(vertices, t->vert, "vertices");
+    Vista vi = vetor(indices, t->ind, "indices");
+    nb::object dono_pl;
+    size_t n_pl = 0;
+    const double* ppl = matriz_f64(planos, dono_pl, 4, 6, n_pl, "planos");
+    std::vector<std::array<double, 4>> ps(n_pl);
+    for (size_t i = 0; i < n_pl; ++i)
+      ps[i] = {ppl[i * 4], ppl[i * 4 + 1], ppl[i * 4 + 2], ppl[i * 4 + 3]};
+    ResultadoTampa res;
+    {
+      nb::gil_scoped_release lib;
+      res = secao_malha(reinterpret_cast<const VerticeTampa*>(vv.p), vv.n,
+                        reinterpret_cast<const uint32_t*>(vi.p), vi.n, ps);
+    }
+    nb::object vt = nb::module_::import_("numpy").attr("empty")(res.vertices.size(), nb::arg("dtype") = t->vert);
+    if (!res.vertices.empty()) {
+      void* dst = reinterpret_cast<void*>(nb::cast<uintptr_t>(vt.attr("ctypes").attr("data")));
+      std::memcpy(dst, res.vertices.data(), res.vertices.size() * sizeof(VerticeTampa));
+    }
+    return nb::make_tuple(vt, numpy_de<uint32_t>(std::move(res.indices), 0), res.cascas_descartadas);
+  }, nb::arg("vertices"), nb::arg("indices"), nb::arg("planos"));
 }
