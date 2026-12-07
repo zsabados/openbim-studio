@@ -73,7 +73,7 @@ class JanelaConfiguracoes(QDialog):
         self._velocidade.setSingleStep(0.5)
         self._velocidade.valueChanged.connect(self.velocidade_voo_escolhida)
         lay.addWidget(self._velocidade)
-        self._tampa_corte = QCheckBox(self.tr("Preencher secao de corte (tampa)"))
+        self._tampa_corte = QCheckBox(self.tr("Preencher seção de corte (tampa)"))
         self._tampa_corte.toggled.connect(self.tampa_corte_alterada)
         lay.addWidget(self._tampa_corte)
         lay.addStretch(1)
