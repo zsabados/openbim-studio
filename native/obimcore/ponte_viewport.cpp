@@ -247,6 +247,13 @@ void registrar_viewport(nb::module_& m) {
         v.definir_corte(ps);
       }, nb::arg("planos"))
       .def("corte", &Viewport::corte)
+      .def("definir_tampa_corte", [](Viewport& v, nb::object ativa) {
+        if (!nb::isinstance<nb::bool_>(ativa)) throw nb::type_error("ativa: esperado bool");
+        const bool a = nb::cast<bool>(ativa);
+        nb::gil_scoped_release lib;
+        v.definir_tampa_corte(a);
+      }, nb::arg("ativa"))
+      .def("tampa_corte", &Viewport::tampa_corte)
       .def("definir_linhas", [](Viewport& v, nb::object segmentos, nb::object cores) {
         nb::object np = nb::module_::import_("numpy");
         nb::object sa, ca;
@@ -275,6 +282,7 @@ void registrar_viewport(nb::module_& m) {
         r["bytes_copia"] = s.bytes_copia; r["lotes"] = s.lotes; r["triangulos"] = s.triangulos; r["vertices"] = s.vertices; r["fatias_enviadas"] = s.fatias_enviadas;
         r["triangulos_na_placa"] = s.triangulos_na_placa; r["contextos"] = s.contextos;
         r["quadros_destaque"] = s.quadros_destaque; r["quadros_com_corte"] = s.quadros_com_corte; r["superficies_soltas"] = s.superficies_soltas; r["solturas_atrasadas"] = s.solturas_atrasadas; r["paradas_atrasadas"] = s.paradas_atrasadas; r["nao_partidos"] = s.nao_partidos; r["pecas_maiores_que_c"] = s.pecas_maiores_que_c; r["geracao"] = s.geracao;
+        r["triangulos_tampa"] = s.triangulos_tampa; r["cascas_tampa_descartadas"] = s.cascas_tampa_descartadas; r["ultimo_tempo_tampa_ms"] = s.ultimo_tempo_tampa_ms; r["tampa_versao"] = s.tampa_versao; r["versao_corte"] = s.versao_corte;
         return r;
       })
       .def("travar_desenho_teste", &Viewport::travar_desenho_teste, nb::arg("ms"))
