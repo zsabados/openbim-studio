@@ -47,7 +47,7 @@ foreach(sh malha_vert malha_frag destaque_vert destaque_frag transp_frag corte_v
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${sh}.inc" "${hex}")
 endforeach()
 # Camada C++ PURA: sem nanobind e sem Python; um executável Qt liga esta biblioteca. Posição independente (entra no módulo, que é .so/.pyd).
-add_library(obimcore_nucleo STATIC nucleo/malha.cpp nucleo/cena.cpp nucleo/camera.cpp nucleo/selecao.cpp nucleo/motor.cpp)
+add_library(obimcore_nucleo STATIC nucleo/malha.cpp nucleo/cena.cpp nucleo/camera.cpp nucleo/selecao.cpp nucleo/motor.cpp nucleo/tampa.cpp)
 set_target_properties(obimcore_nucleo PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(obimcore_nucleo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/nucleo" PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" ${OpenCASCADE_INCLUDE_DIR})
 target_compile_definitions(obimcore_nucleo PUBLIC OBIM_IFC_VERSAO="${IFC_VERSAO}" OBIM_IFC_BUILD="${IFC_BUILD}")
