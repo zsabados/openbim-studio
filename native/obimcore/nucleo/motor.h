@@ -41,6 +41,7 @@
 #include <mutex>
 #include <optional>
 #include "selecao.h"
+#include "tampa.h"
 #include <stdexcept>
 #include <thread>
 #include <tuple>
@@ -55,10 +56,53 @@ namespace obim {
 using Rel = std::chrono::steady_clock;
 double agora_ms();  // motor.cpp
 extern const unsigned char QSB_VERT[], QSB_FRAG[], QSB_DVERT[], QSB_DFRAG[], QSB_TFRAG[], QSB_CVERT[], QSB_CFRAG[], QSB_CTFRAG[], QSB_CDVERT[], QSB_LVERT[], QSB_LFRAG[]; extern const size_t QSB_VERT_N, QSB_FRAG_N, QSB_DVERT_N, QSB_DFRAG_N, QSB_TFRAG_N, QSB_CVERT_N, QSB_CFRAG_N, QSB_CTFRAG_N, QSB_CDVERT_N, QSB_LVERT_N, QSB_LFRAG_N;  // motor.cpp (QSB de viewport_qrhi/shaders, embutidos pelo CMake)
-struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque, quadros_com_corte; };
+struct Estatisticas { size_t bytes_copia, lotes, triangulos, vertices; int64_t fatias_enviadas; int triangulos_na_placa, contextos, superficies_soltas, solturas_atrasadas, paradas_atrasadas; size_t nao_partidos, pecas_maiores_que_c; int64_t geracao, quadros_destaque, quadros_com_corte; int triangulos_tampa; int64_t cascas_tampa_descartadas; double ultimo_tempo_tampa_ms; uint64_t tampa_versao, versao_corte; };
 constexpr size_t ORCAMENTO_BYTES = 2u << 20;  // por quadro (cabe em ~1 ms no software); lote maior é partido em fatias
 constexpr auto ORCAMENTO_TEMPO = std::chrono::milliseconds(4);
 constexpr auto LIMITE_PARAR = std::chrono::seconds(5);  // Espera máxima de Motor::parar() pela thread de desenho (depois, abandono controlado)
+
+struct ChaveTampa {
+  uint64_t cortev = 0;
+  std::vector<std::shared_ptr<Dados>> pos;
+  bool operator==(const ChaveTampa& o) const {
+    if (cortev != o.cortev || pos.size() != o.pos.size()) return false;
+    for (size_t i = 0; i < pos.size(); ++i) if (pos[i].get() != o.pos[i].get()) return false;
+    return true;
+  }
+  bool operator!=(const ChaveTampa& o) const { return !(*this == o); }
+};
+struct FaixaTampa { std::string guid; uint32_t pi = 0, ni = 0; };
+struct DadosTampaLote {
+  std::vector<VerticeTampa> vertices;
+  std::vector<uint32_t> indices;
+  std::vector<FaixaTampa> objs;
+  int64_t cascas_descartadas = 0;
+};
+struct PedidoTampa {
+  ChaveTampa chave;
+  std::vector<std::array<double, 4>> planos;
+  uint64_t seq = 0;
+};
+struct ResultadoTampaMotor {
+  ChaveTampa chave;
+  std::vector<std::shared_ptr<DadosTampaLote>> lotes;
+  int triangulos = 0;
+  int64_t cascas_descartadas = 0;
+  double tempo_ms = 0.0;
+  uint64_t cortev = 0;
+  bool valido = false;
+};
+struct EstadoTampa {
+  std::mutex mt;  // mutex folha da tampa: nunca segurado junto com m_, ms_, mc_ ou DadosCena::m_
+  std::condition_variable cv;
+  bool sair = false, tem_pedido = false;
+  std::atomic<bool> cancelar{false};
+  std::atomic<uint64_t> seq_enviada{0};
+  PedidoTampa pedido;
+  ResultadoTampaMotor resultado;
+  uint64_t cache_cortev = ~0ull;
+  std::vector<std::pair<std::shared_ptr<Dados>, std::shared_ptr<DadosTampaLote>>> cache;
+};
 
 class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desenho guarda um shared_ptr do Motor: o abandono não deixa ponteiro solto
  public:
@@ -72,11 +116,13 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   std::mutex mc_; Quadro quadro_;
   std::atomic<double> dpr_{1.0}, escala_teste_{0.0};  // dpr_: devicePixelRatio da janela (atualizado na thread da janela); escala_teste_ > 0 o substitui (gancho de teste)
   // N9c: seleção e estilo do destaque (o Python manda; o C++ não tem cópia das constantes). `ms_` é mutex folha. Estilo não definido (esp_ 0): sem destaque.
-  std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0; std::array<float, 24> planos_{}; int nplanos_ = 0; uint64_t cortev_ = 0; std::vector<float> linhas_; uint64_t linhasv_ = 0;  // selv_/ocultosv_/transpv_/cortev_/linhasv_: sobem a cada troca (chave do cache do desenho)
+  std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0; std::array<float, 24> planos_{}; int nplanos_ = 0; uint64_t cortev_ = 0; Rel::time_point t_corte_mudou_{}; bool tampa_ativa_ = false; uint64_t tampav_ = 0; std::vector<float> linhas_; uint64_t linhasv_ = 0;  // selv_/ocultosv_/transpv_/cortev_/tampav_/linhasv_: sobem a cada troca (chave do cache do desenho)
   std::atomic<int64_t> quadros_dest{0}, quadros_corte{0};  // quadros apresentados que rodaram o desenho do destaque e com variante de corte ativa
   DadosCena cena_;  // fila de lotes, cópia compacta, sequência e caixa; o Python entra direto, com mutex próprio
   explicit Motor(bool gl) : gl_(gl) {}
+  std::shared_ptr<EstadoTampa> et_ = std::make_shared<EstadoTampa>();
   ~Motor() {  // pode rodar NA thread de desenho (último dono = o shared_ptr dela): aí não há join de si mesma
+    parar_tampa();
     if (th_.get_id() == std::this_thread::get_id()) th_.detach(); else parar();
   }
   void ligar(QWindow* w, QOffscreenSurface* fb) { std::lock_guard<std::mutex> l(m_); win_ = w; fb_ = fb; fmt_ = w->format(); }
@@ -90,7 +136,24 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     { std::lock_guard<std::mutex> l(m_); rodando_ = true; }
     th_ = std::thread([self = shared_from_this()] { self->laco(); });
   }
+  void parar_tampa() {
+    et_->cancelar = true;
+    ++et_->seq_enviada;
+    {
+      std::lock_guard<std::mutex> l(et_->mt);
+      et_->sair = true; et_->tem_pedido = false; et_->cv.notify_all();
+    }
+    {
+      std::lock_guard<std::mutex> lt(th_t_m_);
+      if (th_tampa_.joinable()) th_tampa_.join();
+    }
+    {
+      std::lock_guard<std::mutex> l(et_->mt);
+      et_->sair = false; et_->cancelar = false;
+    }
+  }
   void parar() {  // espera a thread; idempotente; qualquer thread. Bombeia mensagens até `terminou_`; só então faz o join.
+    parar_tampa();
     parar_ = true;
     if (abandonada_) return;  // thread já abandonada (e ainda presa): nada a esperar, nem a contar de novo
     const auto fim = Rel::now() + LIMITE_PARAR;
@@ -114,9 +177,26 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   // --- cena (thread da janela / Python) ---
   ControleCamera cam_;  // entradas da thread da janela só enfileiram; a thread de desenho aplica (camera.h)
   Estatisticas estatisticas() {
-    std::lock_guard<std::mutex> l(m_);  // Motor::m_ e, dentro de totais(), DadosCena::m_: sempre nesta ordem
-    const Totais t = cena_.totais();
-    return {t.bytes, t.lotes, t.triangulos, t.vertices, fatias_.load(), tri_placa.load(), contextos.load(), superficies_soltas.load(), solturas_atrasadas.load(), paradas_atrasadas.load(), t.nao_partidos, t.pecas_maiores_que_c, t.ger, quadros_dest.load(), quadros_corte.load()};
+    Totais t; int64_t fat, qd, qc; int tp, cx, ss, sa, pa;
+    {
+      std::lock_guard<std::mutex> l(m_);  // Motor::m_ e, dentro de totais(), DadosCena::m_: sempre nesta ordem
+      t = cena_.totais();
+      fat = fatias_.load(); tp = tri_placa.load(); cx = contextos.load(); ss = superficies_soltas.load();
+      sa = solturas_atrasadas.load(); pa = paradas_atrasadas.load(); qd = quadros_dest.load(); qc = quadros_corte.load();
+    }
+    uint64_t vc = 0; bool ta = false;
+    { std::lock_guard<std::mutex> l(ms_); vc = cortev_; ta = tampa_ativa_; }
+    int tt = 0; int64_t ctd = 0; double tms = 0.0; uint64_t tv = vc;
+    if (ta) {
+      std::lock_guard<std::mutex> l(et_->mt);
+      if (et_->resultado.valido) {
+        tt = et_->resultado.triangulos; ctd = et_->resultado.cascas_descartadas;
+        tms = et_->resultado.tempo_ms; tv = et_->resultado.cortev;
+      } else {
+        tv = 0;
+      }
+    }
+    return {t.bytes, t.lotes, t.triangulos, t.vertices, fat, tp, cx, ss, sa, pa, t.nao_partidos, t.pecas_maiores_que_c, t.ger, qd, qc, tt, ctd, tms, tv, vc};
   }
   std::vector<std::tuple<double, int64_t>> relogio() {
     std::vector<std::tuple<double, int64_t>> r; size_t n;
@@ -142,6 +222,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
 
  private:
   void abandonar() {  // A thread de desenho não saiu em LIMITE_PARAR (no Windows com WARP, `~QRhi` pode parar para sempre): solta a thread, conta uma vez
+    parar_tampa();
     bool ja;
     { std::lock_guard<std::mutex> lt(th_m_); if (th_.joinable()) th_.detach(); ja = abandonada_.exchange(true); }  // juntos: `iniciar` nunca vê th_ solta com abandonada_ falso
     if (ja) return;
@@ -185,6 +266,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     // T30b2: a placa é uma visão POR POSIÇÃO do instantâneo da cena. `pos`: o que o desenho usa (completo); `prontos`: versões novas já completas à espera da
     // entrada atômica; `pend`: a que está sendo enviada. Tudo some junto com a placa: a perda de contexto reenvia tudo.
     std::vector<Slot> pos; std::map<size_t, Slot> prontos; Pend pend; int64_t ger = -1;
+    ChaveTampa tampa_chave_pedida; uint64_t tampav_pedida = 0, tampa_cortev_visto = 0; bool tampa_ativa = false;
   };
   bool criar(Gpu& g) {
     QRhi::Flags fl;  // renderizador por software só com a variável do Qt (o CI a liga no WARP)
@@ -393,9 +475,14 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       QRhiResourceUpdateBatch* rub = g.rhi->nextResourceUpdateBatch();
       enviar(g, rub);
       float cd[3], cc[3]; int esp; std::array<float, 24> planos{}; int nplanos = 0;
+      uint64_t cortev = 0, tampav = 0; bool tampa_ativa = false; Rel::time_point t_corte_mudou{};
+      std::vector<std::shared_ptr<Dados>> pos_tampa;
       {  // a varredura dos objetos só roda quando a seleção, os ocultos ou o que está na placa mudou
         std::lock_guard<std::mutex> l(ms_); esp = esp_; std::copy(cd_, cd_ + 3, cd); std::copy(cc_, cc_ + 3, cc); planos = planos_; nplanos = nplanos_;
-        std::vector<const Dados*> pos; for (auto& sl : g.pos) pos.push_back(sl.d.get());
+        cortev = cortev_; tampav = tampav_; tampa_ativa = tampa_ativa_; t_corte_mudou = t_corte_mudou_;
+        std::vector<const Dados*> pos;
+        pos.reserve(g.pos.size()); pos_tampa.reserve(g.pos.size());
+        for (auto& sl : g.pos) { pos.push_back(sl.d.get()); pos_tampa.push_back(sl.d); }
         const bool sem_oc = ocultos_.empty() && transparentes_.empty();
         if (ocultosv_ != g.oc_v || transpv_ != g.oc_tv || pos != g.oc_pos || sem_oc != !g.tem_ocultos) {
           g.oc_v = ocultosv_; g.oc_tv = transpv_; g.oc_pos = pos; g.tem_ocultos = !sem_oc; g.docultos.clear();
@@ -453,6 +540,35 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
             if (g.vbl->create()) rub->uploadStaticBuffer(g.vbl.get(), 0, bytes, linhas_.data());
             else { g.vbl.reset(); g.nl_ = 0; g.lv_ = ~0ull; }
           }
+        }
+      }
+      if (!tampa_ativa) {
+        if (g.tampa_ativa) {
+          g.tampa_ativa = false; g.tampa_chave_pedida = {};
+          ++et_->seq_enviada;
+          std::lock_guard<std::mutex> lt(et_->mt);
+          et_->tem_pedido = false; et_->resultado.valido = false;
+        }
+      } else {
+        if (cortev != g.tampa_cortev_visto) {
+          g.tampa_cortev_visto = cortev;
+          ++et_->seq_enviada;
+          std::lock_guard<std::mutex> lt(et_->mt);
+          et_->tem_pedido = false;
+        }
+        ChaveTampa chave_atual{cortev, std::move(pos_tampa)};
+        const bool mudou = !g.tampa_ativa || tampav != g.tampav_pedida || chave_atual != g.tampa_chave_pedida;
+        if (mudou && Rel::now() - t_corte_mudou >= std::chrono::milliseconds(200)) {
+          std::vector<std::array<double, 4>> ps;
+          ps.reserve(size_t(nplanos));
+          for (int i = 0; i < nplanos; ++i) {
+            const size_t k = size_t(i) * 4;
+            ps.push_back({planos[k], planos[k + 1], planos[k + 2], planos[k + 3]});
+          }
+          pedir_tampa(chave_atual, std::move(ps));
+          g.tampa_chave_pedida = std::move(chave_atual);
+          g.tampav_pedida = tampav;
+          g.tampa_ativa = true;
         }
       }
       const std::vector<Gpu::Sel>& dsel = g.dsel;
@@ -643,9 +759,92 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     { std::lock_guard<std::mutex> l(m_); rodando_ = false; cv_.notify_all(); }
     terminou_ = true;  // ÚLTIMA coisa: depois disto a thread da janela pode fazer o join
   }
+  void pedir_tampa(const ChaveTampa& chave, std::vector<std::array<double, 4>> planos) {
+    {
+      std::lock_guard<std::mutex> lt(th_t_m_);
+      if (!th_tampa_.joinable()) th_tampa_ = std::thread([et = et_] { laco_tampa(et); });
+    }
+    const uint64_t s = ++et_->seq_enviada;
+    std::lock_guard<std::mutex> l(et_->mt);
+    et_->pedido = {chave, std::move(planos), s};
+    et_->tem_pedido = true;
+    et_->cancelar = false;
+    et_->cv.notify_one();
+  }
+  static void laco_tampa(std::shared_ptr<EstadoTampa> et) {
+    for (;;) {
+      PedidoTampa ped;
+      std::vector<std::pair<std::shared_ptr<Dados>, std::shared_ptr<DadosTampaLote>>> cache_local;
+      {
+        std::unique_lock<std::mutex> l(et->mt);
+        et->cv.wait(l, [&] { return et->sair || et->tem_pedido; });
+        if (et->sair) break;
+        ped = std::move(et->pedido);
+        et->tem_pedido = false;
+        if (et->cache_cortev != ped.chave.cortev) { et->cache.clear(); et->cache_cortev = ped.chave.cortev; }
+        cache_local = et->cache;
+      }
+      const auto t0 = Rel::now();
+      std::vector<std::shared_ptr<DadosTampaLote>> res_lotes;
+      res_lotes.reserve(ped.chave.pos.size());
+      int total_tri = 0; int64_t total_cascas = 0; bool abortado = false;
+      auto cancelado = [&] { return et->cancelar.load() || et->seq_enviada.load() != ped.seq; };
+      for (const auto& d : ped.chave.pos) {
+        if (cancelado()) { abortado = true; break; }
+        std::shared_ptr<DadosTampaLote> dl;
+        for (const auto& par : cache_local) if (par.first.get() == d.get()) { dl = par.second; break; }
+        if (!dl) {
+          dl = std::make_shared<DadosTampaLote>();
+          if (!ped.planos.empty() && !d->objs.empty()) {
+            for (const auto& o : d->objs) {
+              if (cancelado()) { abortado = true; break; }
+              if (o.ni == 0 || o.nv == 0) continue;
+              std::vector<uint32_t> loc(o.ni); bool ok = true;
+              for (uint32_t k = 0; k < o.ni; ++k) {
+                const uint32_t x = d->i[o.pi + k];
+                if (x < o.pv || x - o.pv >= o.nv) { ok = false; break; }
+                loc[k] = x - o.pv;
+              }
+              ResultadoTampa rt = ok
+                ? secao_malha(reinterpret_cast<const VerticeTampa*>(d->v.data()) + o.pv, o.nv, loc.data(), o.ni, ped.planos)
+                : secao_malha(reinterpret_cast<const VerticeTampa*>(d->v.data()), d->v.size() / BYTES_VERTICE, d->i.data() + o.pi, o.ni, ped.planos);
+              dl->cascas_descartadas += int64_t(rt.cascas_descartadas);
+              if (!rt.indices.empty()) {
+                const uint32_t bv = uint32_t(dl->vertices.size()), bi = uint32_t(dl->indices.size());
+                dl->vertices.insert(dl->vertices.end(), rt.vertices.begin(), rt.vertices.end());
+                dl->indices.reserve(dl->indices.size() + rt.indices.size());
+                for (uint32_t idx : rt.indices) dl->indices.push_back(bv + idx);
+                dl->objs.push_back({o.guid, bi, uint32_t(rt.indices.size())});
+              }
+            }
+          }
+          if (abortado) break;
+        }
+        total_tri += int(dl->indices.size() / 3);
+        total_cascas += dl->cascas_descartadas;
+        res_lotes.push_back(std::move(dl));
+      }
+      if (!abortado) {
+        const double ms = std::chrono::duration<double, std::milli>(Rel::now() - t0).count();
+        std::lock_guard<std::mutex> l(et->mt);
+        if (!et->sair && !cancelado()) {
+          et->cache.clear();
+          for (size_t i = 0; i < ped.chave.pos.size(); ++i) et->cache.emplace_back(ped.chave.pos[i], res_lotes[i]);
+          et->cache_cortev = ped.chave.cortev;
+          et->resultado.chave = std::move(ped.chave);
+          et->resultado.lotes = std::move(res_lotes);
+          et->resultado.triangulos = total_tri;
+          et->resultado.cascas_descartadas = total_cascas;
+          et->resultado.tempo_ms = ms;
+          et->resultado.cortev = et->resultado.chave.cortev;
+          et->resultado.valido = true;
+        }
+      }
+    }
+  }
   bool gl_;
   std::atomic<bool> software_{false};
-  std::mutex m_, mq_, th_m_; std::condition_variable cv_; std::thread th_;
+  std::mutex m_, mq_, th_m_, th_t_m_; std::condition_variable cv_; std::thread th_, th_tampa_;
   QWindow* win_ = nullptr; QOffscreenSurface* fb_ = nullptr; QSurfaceFormat fmt_;
   bool rodando_ = false, solto_ = false, cap_pedida_ = false, cap_pronta_ = false;
   int64_t seq_placa_ = 0;  // só a thread de desenho toca
@@ -699,7 +898,19 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   void parar() { m_->parar(); }
   bool viva() { return m_->viva(); }
   int64_t adicionar_lote(const LoteBruto& lote) { return m_->cena_.adicionar_lote(lote); }  // valida/copia sem o mutex do Motor
-  void limpar() { m_->cena_.limpar(); std::lock_guard<std::mutex> l(m_->ms_); m_->sel_.clear(); ++m_->selv_; m_->ocultos_.clear(); ++m_->ocultosv_; m_->transparentes_.clear(); ++m_->transpv_; m_->planos_ = {}; m_->nplanos_ = 0; ++m_->cortev_; m_->linhas_.clear(); ++m_->linhasv_; }  // seleção, ocultos, transparentes, corte e linhas não vazam entre cenas
+  void limpar() {
+    m_->cena_.limpar();
+    {
+      std::lock_guard<std::mutex> l(m_->ms_);
+      m_->sel_.clear(); ++m_->selv_; m_->ocultos_.clear(); ++m_->ocultosv_;
+      m_->transparentes_.clear(); ++m_->transpv_;
+      m_->planos_ = {}; m_->nplanos_ = 0; ++m_->cortev_; m_->t_corte_mudou_ = Rel::now();
+      m_->linhas_.clear(); ++m_->linhasv_;
+    }
+    ++m_->et_->seq_enviada;
+    std::lock_guard<std::mutex> l(m_->et_->mt);
+    m_->et_->tem_pedido = false; m_->et_->cache.clear(); m_->et_->cache_cortev = ~0ull; m_->et_->resultado = {};
+  }  // seleção, ocultos, transparentes, corte e linhas não vazam entre cenas; mantém tampa_ativa_
   void definir_linhas(const float* segs, const float* cores, size_t n) {  // TROCA o conjunto; valida tudo antes (erro = invalid_argument, nada muda)
     if (n > 4096) throw std::invalid_argument("definir_linhas: máximo de 4096 segmentos");
     std::vector<float> novo;
@@ -733,8 +944,21 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       }
     }
     std::lock_guard<std::mutex> l(m_->ms_);
-    m_->planos_ = novo; m_->nplanos_ = int(planos.size()); ++m_->cortev_;
+    m_->planos_ = novo; m_->nplanos_ = int(planos.size()); ++m_->cortev_; m_->t_corte_mudou_ = Rel::now();
   }
+  void definir_tampa_corte(bool ativa) {
+    bool mudou = false;
+    {
+      std::lock_guard<std::mutex> l(m_->ms_);
+      if (m_->tampa_ativa_ != ativa) { m_->tampa_ativa_ = ativa; ++m_->tampav_; mudou = true; }
+    }
+    if (mudou) {
+      ++m_->et_->seq_enviada;
+      std::lock_guard<std::mutex> l(m_->et_->mt);
+      m_->et_->tem_pedido = false; m_->et_->resultado.valido = false;
+    }
+  }
+  bool tampa_corte() { std::lock_guard<std::mutex> l(m_->ms_); return m_->tampa_ativa_; }
   std::vector<std::tuple<float, float, float, float>> corte() {
     std::lock_guard<std::mutex> l(m_->ms_);
     std::vector<std::tuple<float, float, float, float>> r;
