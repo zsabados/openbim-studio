@@ -1,0 +1,218 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Serializacao pura do estado do projeto (sem Qt, sem I/O de disco)."""
+from __future__ import annotations
+
+import math
+import re
+from typing import Any
+
+from openbim_app.camera_3d import EstadoCamera
+from openbim_app.visibilidade import Visibilidade
+
+_RE_GUID = re.compile(r"[0-9A-Za-z_$]{22}")
+_RE_ID = re.compile(r"[0-9A-Za-z_-]{22}")
+
+
+class EstadoProjetoInvalido(ValueError):
+    """Dado de estado do projeto malformado ou fora do formato esperado."""
+
+
+def _numero_finito(valor: Any, nome: str) -> float:
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        raise EstadoProjetoInvalido(f"{nome} deve ser numero finito")
+    num = float(valor)
+    if not math.isfinite(num):
+        raise EstadoProjetoInvalido(f"{nome} deve ser finito")
+    return num
+
+
+def _lista_textos(valor: Any, nome: str) -> list[str]:
+    if not isinstance(valor, list) or not all(isinstance(x, str) for x in valor):
+        raise EstadoProjetoInvalido(f"{nome} deve ser lista de textos")
+    return list(valor)
+
+
+def codificar_guid_id(guid: str) -> str:
+    """Codifica um GlobalId IFC (22 chars) em id seguro para o Lateral."""
+    if not isinstance(guid, str) or _RE_GUID.fullmatch(guid) is None:
+        raise EstadoProjetoInvalido(f"GlobalId invalido: {guid!r}")
+    return guid.replace("$", "-")
+
+
+def decodificar_guid_id(ident: str) -> str:
+    """Decodifica um id do Lateral (22 chars, sem '$') de volta para GlobalId IFC."""
+    if not isinstance(ident, str) or _RE_ID.fullmatch(ident) is None:
+        raise EstadoProjetoInvalido(f"Id de GUID invalido: {ident!r}")
+    return ident.replace("-", "$")
+
+
+def _obter_preservado(vis: Visibilidade) -> dict[str, Any]:
+    preservado = getattr(vis, "_estado_preservado", None)
+    if preservado is None:
+        return {
+            "ocultos": set(),
+            "categorias_ocultas": set(),
+            "isolados": None,
+            "transparentes": {},
+        }
+    return preservado
+
+
+def capturar_visibilidade(vis: Visibilidade) -> dict[str, Any]:
+    """Captura o estado de visibilidade (incluindo itens ausentes preservados) como JSON puro."""
+    preservado = _obter_preservado(vis)
+    ocultos = sorted(set(vis._elementos_ocultos) | preservado["ocultos"])
+    categorias_ocultas = sorted(
+        set(vis._categorias_ocultas) | preservado["categorias_ocultas"]
+    )
+
+    if vis._isolados is not None or preservado["isolados"] is not None:
+        isolados: list[str] | None = sorted(
+            set(vis._isolados or ()) | set(preservado["isolados"] or ())
+        )
+    else:
+        isolados = None
+
+    transp_combinado = {**preservado["transparentes"], **vis._transparentes}
+    transparentes = {
+        guid: float(transp_combinado[guid]) for guid in sorted(transp_combinado)
+    }
+
+    return {
+        "versao": 1,
+        "ocultos": ocultos,
+        "categorias_ocultas": categorias_ocultas,
+        "isolados": isolados,
+        "transparentes": transparentes,
+    }
+
+
+def _validar_dados_visibilidade(
+    dados: Any,
+) -> tuple[list[str], list[str], list[str] | None, dict[str, float]]:
+    if not isinstance(dados, dict):
+        raise EstadoProjetoInvalido("dados de visibilidade devem ser dict")
+
+    versao = dados.get("versao")
+    if isinstance(versao, bool) or not isinstance(versao, int) or versao != 1:
+        raise EstadoProjetoInvalido(f"versao de visibilidade invalida: {versao!r}")
+
+    ocultos = _lista_textos(dados.get("ocultos"), "ocultos")
+    categorias = _lista_textos(dados.get("categorias_ocultas"), "categorias_ocultas")
+
+    iso_bruto = dados.get("isolados")
+    isolados = None if iso_bruto is None else _lista_textos(iso_bruto, "isolados")
+
+    transp_bruto = dados.get("transparentes")
+    if not isinstance(transp_bruto, dict):
+        raise EstadoProjetoInvalido("transparentes deve ser dict")
+    transparentes: dict[str, float] = {}
+    for guid, alfa in transp_bruto.items():
+        if not isinstance(guid, str):
+            raise EstadoProjetoInvalido("chave de transparentes deve ser str")
+        valor = _numero_finito(alfa, f"transparencia[{guid}]")
+        if not (0.0 < valor <= 1.0):
+            raise EstadoProjetoInvalido(f"alfa fora de (0, 1]: {alfa!r}")
+        transparentes[guid] = valor
+
+    return ocultos, categorias, isolados, transparentes
+
+
+def aplicar_visibilidade(vis: Visibilidade, dados: dict[str, Any]) -> list[str]:
+    """Substitui o estado de `vis` a partir de `dados`, preservando itens ausentes e retornando avisos."""
+    ocultos, categorias, isolados, transparentes = _validar_dados_visibilidade(dados)
+
+    vis.redefinir()
+    avisos: list[str] = []
+
+    presentes_ocultos = [g for g in ocultos if g in vis._elementos]
+    ausentes_ocultos = sorted({g for g in ocultos if g not in vis._elementos})
+    if presentes_ocultos:
+        vis.ocultar_elementos(presentes_ocultos)
+    for guid in ausentes_ocultos:
+        avisos.append(f"Elemento ausente no modelo (oculto): {guid}")
+
+    ausentes_categorias: set[str] = set()
+    for classe in sorted(set(categorias)):
+        if classe in vis._classes:
+            vis.ocultar_categoria(classe)
+        else:
+            ausentes_categorias.add(classe)
+            avisos.append(f"Categoria ausente no modelo (oculta): {classe}")
+
+    ausentes_isolados: set[str] | None = None
+    if isolados is not None:
+        presentes_isolados = [g for g in isolados if g in vis._elementos]
+        ausentes_iso_set = {g for g in isolados if g not in vis._elementos}
+        if not isolados or presentes_isolados:
+            vis.isolar(presentes_isolados)
+        if ausentes_iso_set:
+            ausentes_isolados = ausentes_iso_set
+            for guid in sorted(ausentes_iso_set):
+                avisos.append(f"Elemento ausente no modelo (isolado): {guid}")
+
+    ausentes_transparentes: dict[str, float] = {}
+    for guid in sorted(transparentes):
+        alfa = transparentes[guid]
+        if guid in vis._elementos:
+            vis.definir_transparencia([guid], alfa)
+        else:
+            ausentes_transparentes[guid] = alfa
+            avisos.append(f"Elemento ausente no modelo (transparente): {guid}")
+
+    vis._estado_preservado = {  # type: ignore[attr-defined]
+        "ocultos": set(ausentes_ocultos),
+        "categorias_ocultas": ausentes_categorias,
+        "isolados": ausentes_isolados,
+        "transparentes": ausentes_transparentes,
+    }
+    return avisos
+
+
+def capturar_camera(estado: EstadoCamera) -> dict[str, Any]:
+    """Captura `EstadoCamera` como dict JSON puro (6 casas decimais, sem `proporcao`)."""
+    if not isinstance(estado, EstadoCamera):
+        raise EstadoProjetoInvalido("estado deve ser EstadoCamera")
+    if len(estado.alvo) != 3:
+        raise EstadoProjetoInvalido("alvo deve ter 3 coordenadas")
+
+    alvo = [round(_numero_finito(c, "alvo"), 6) for c in estado.alvo]
+    return {
+        "versao": 1,
+        "alvo": alvo,
+        "distancia": round(_numero_finito(estado.distancia, "distancia"), 6),
+        "azimute": round(_numero_finito(estado.azimute, "azimute"), 6),
+        "elevacao": round(_numero_finito(estado.elevacao, "elevacao"), 6),
+        "fov": round(_numero_finito(estado.fov, "fov"), 6),
+    }
+
+
+def restaurar_camera(dados: dict[str, Any]) -> EstadoCamera:
+    """Restaura `EstadoCamera` a partir de dict JSON puro."""
+    if not isinstance(dados, dict):
+        raise EstadoProjetoInvalido("dados de camera devem ser dict")
+
+    versao = dados.get("versao")
+    if isinstance(versao, bool) or not isinstance(versao, int) or versao != 1:
+        raise EstadoProjetoInvalido(f"versao de camera invalida: {versao!r}")
+
+    alvo_bruto = dados.get("alvo")
+    if not isinstance(alvo_bruto, list) or len(alvo_bruto) != 3:
+        raise EstadoProjetoInvalido("alvo deve ser lista de 3 numeros")
+    alvo = (
+        _numero_finito(alvo_bruto[0], "alvo[0]"),
+        _numero_finito(alvo_bruto[1], "alvo[1]"),
+        _numero_finito(alvo_bruto[2], "alvo[2]"),
+    )
+
+    for campo in ("distancia", "azimute", "elevacao", "fov"):
+        if campo not in dados:
+            raise EstadoProjetoInvalido(f"campo obrigatorio ausente: {campo}")
+
+    return EstadoCamera(
+        alvo=alvo,
+        distancia=_numero_finito(dados["distancia"], "distancia"),
+        azimute=_numero_finito(dados["azimute"], "azimute"),
+        elevacao=_numero_finito(dados["elevacao"], "elevacao"),
+        fov=_numero_finito(dados["fov"], "fov"),
+    )
