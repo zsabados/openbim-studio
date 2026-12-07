@@ -7,9 +7,13 @@ import re
 from typing import Any
 
 from openbim_app.camera_3d import EstadoCamera
+from openbim_app.visibilidade import Visibilidade
 
 _RE_GUID = re.compile(r"[0-9A-Za-z_$]{22}")
 _RE_ID = re.compile(r"[0-9A-Za-z_-]{22}")
+_CHAVES_VISIBILIDADE = frozenset(
+    {"versao", "ocultos", "categorias_ocultas", "isolados", "transparentes"}
+)
 _CHAVES_CAMERA = frozenset(
     {"versao", "alvo", "distancia", "azimute", "elevacao", "fov"}
 )
@@ -28,6 +32,12 @@ def _numero_finito(valor: Any, nome: str) -> float:
     return num
 
 
+def _lista_textos(valor: Any, nome: str) -> list[str]:
+    if not isinstance(valor, list) or not all(isinstance(x, str) for x in valor):
+        raise EstadoProjetoInvalido(f"{nome} deve ser lista de textos")
+    return list(valor)
+
+
 def codificar_guid_id(guid: str) -> str:
     """Codifica um GlobalId IFC (22 chars) em id seguro para o Lateral."""
     if not isinstance(guid, str) or _RE_GUID.fullmatch(guid) is None:
@@ -40,6 +50,137 @@ def decodificar_guid_id(ident: str) -> str:
     if not isinstance(ident, str) or _RE_ID.fullmatch(ident) is None:
         raise EstadoProjetoInvalido(f"Id de GUID invalido: {ident!r}")
     return ident.replace("-", "$")
+
+
+def _obter_preservado(vis: Visibilidade) -> dict[str, Any]:
+    preservado = getattr(vis, "_estado_preservado", None)
+    if preservado is None:
+        return {
+            "ocultos": set(),
+            "categorias_ocultas": set(),
+            "isolados": None,
+            "transparentes": {},
+        }
+    return preservado
+
+
+def capturar_visibilidade(vis: Visibilidade) -> dict[str, Any]:
+    """Captura o estado de visibilidade (incluindo itens ausentes preservados) como JSON puro."""
+    preservado = _obter_preservado(vis)
+    ocultos = sorted(set(vis._elementos_ocultos) | preservado["ocultos"])
+    categorias_ocultas = sorted(
+        set(vis._categorias_ocultas) | preservado["categorias_ocultas"]
+    )
+
+    if vis._isolados is not None or preservado["isolados"] is not None:
+        isolados: list[str] | None = sorted(
+            set(vis._isolados or ()) | set(preservado["isolados"] or ())
+        )
+    else:
+        isolados = None
+
+    transp_combinado = {**preservado["transparentes"], **vis._transparentes}
+    transparentes = {
+        guid: float(transp_combinado[guid]) for guid in sorted(transp_combinado)
+    }
+
+    return {
+        "versao": 1,
+        "ocultos": ocultos,
+        "categorias_ocultas": categorias_ocultas,
+        "isolados": isolados,
+        "transparentes": transparentes,
+    }
+
+
+def _validar_dados_visibilidade(
+    dados: Any,
+) -> tuple[list[str], list[str], list[str] | None, dict[str, float]]:
+    if not isinstance(dados, dict):
+        raise EstadoProjetoInvalido("dados de visibilidade devem ser dict")
+
+    chaves = set(dados.keys())
+    if chaves != _CHAVES_VISIBILIDADE:
+        faltantes = sorted(_CHAVES_VISIBILIDADE - chaves)
+        extras = sorted(chaves - _CHAVES_VISIBILIDADE)
+        raise EstadoProjetoInvalido(
+            f"chaves de visibilidade invalidas (faltantes={faltantes}, extras={extras})"
+        )
+
+    versao = dados["versao"]
+    if isinstance(versao, bool) or not isinstance(versao, int) or versao != 1:
+        raise EstadoProjetoInvalido(f"versao de visibilidade invalida: {versao!r}")
+
+    ocultos = _lista_textos(dados.get("ocultos"), "ocultos")
+    categorias = _lista_textos(dados.get("categorias_ocultas"), "categorias_ocultas")
+
+    iso_bruto = dados.get("isolados")
+    isolados = None if iso_bruto is None else _lista_textos(iso_bruto, "isolados")
+
+    transp_bruto = dados.get("transparentes")
+    if not isinstance(transp_bruto, dict):
+        raise EstadoProjetoInvalido("transparentes deve ser dict")
+    transparentes: dict[str, float] = {}
+    for guid, alfa in transp_bruto.items():
+        if not isinstance(guid, str):
+            raise EstadoProjetoInvalido("chave de transparentes deve ser str")
+        valor = _numero_finito(alfa, f"transparencia[{guid}]")
+        if not (0.0 < valor <= 1.0):
+            raise EstadoProjetoInvalido(f"alfa fora de (0, 1]: {alfa!r}")
+        transparentes[guid] = valor
+
+    return ocultos, categorias, isolados, transparentes
+
+
+def aplicar_visibilidade(vis: Visibilidade, dados: dict[str, Any]) -> list[str]:
+    """Substitui o estado de `vis` a partir de `dados`, preservando itens ausentes e retornando avisos."""
+    ocultos, categorias, isolados, transparentes = _validar_dados_visibilidade(dados)
+
+    vis.redefinir()
+    avisos: list[str] = []
+
+    presentes_ocultos = [g for g in ocultos if g in vis._elementos]
+    ausentes_ocultos = sorted({g for g in ocultos if g not in vis._elementos})
+    if presentes_ocultos:
+        vis.ocultar_elementos(presentes_ocultos)
+    for guid in ausentes_ocultos:
+        avisos.append(f"Elemento ausente no modelo (oculto): {guid}")
+
+    ausentes_categorias: set[str] = set()
+    for classe in sorted(set(categorias)):
+        if classe in vis._classes:
+            vis.ocultar_categoria(classe)
+        else:
+            ausentes_categorias.add(classe)
+            avisos.append(f"Categoria ausente no modelo (oculta): {classe}")
+
+    ausentes_isolados: set[str] | None = None
+    if isolados is not None:
+        presentes_isolados = [g for g in isolados if g in vis._elementos]
+        ausentes_iso_set = {g for g in isolados if g not in vis._elementos}
+        if not isolados or presentes_isolados:
+            vis.isolar(presentes_isolados)
+        if ausentes_iso_set:
+            ausentes_isolados = ausentes_iso_set
+            for guid in sorted(ausentes_iso_set):
+                avisos.append(f"Elemento ausente no modelo (isolado): {guid}")
+
+    ausentes_transparentes: dict[str, float] = {}
+    for guid in sorted(transparentes):
+        alfa = transparentes[guid]
+        if guid in vis._elementos:
+            vis.definir_transparencia([guid], alfa)
+        elif alfa < 1.0:
+            ausentes_transparentes[guid] = alfa
+            avisos.append(f"Elemento ausente no modelo (transparente): {guid}")
+
+    vis._estado_preservado = {  # type: ignore[attr-defined]
+        "ocultos": set(ausentes_ocultos),
+        "categorias_ocultas": ausentes_categorias,
+        "isolados": ausentes_isolados,
+        "transparentes": ausentes_transparentes,
+    }
+    return avisos
 
 
 def _arredondar_camera(valor: Any, nome: str) -> float:
