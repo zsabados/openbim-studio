@@ -359,3 +359,49 @@ def test_isolamento_vazio_de_proposito_continua_escondendo_tudo():
     dados["isolados"] = []
     ep.aplicar_visibilidade(vis, dados)
     assert vis.ocultos() == frozenset([guid])
+
+
+# ----------------------------------------------------------------- revisao Neon
+
+_VIS_OK = {"versao": 1, "ocultos": [], "categorias_ocultas": [], "isolados": None, "transparentes": {}}
+
+
+@pytest.mark.parametrize("ruim", [
+    *({k: v for k, v in _VIS_OK.items() if k != falta} for falta in _VIS_OK),
+    {**_VIS_OK, "isolado": []}, {**_VIS_OK, "versao": 2}, {**_VIS_OK, "ocultos": [1]},
+    *({**_VIS_OK, "transparentes": {"A" * 22: a}} for a in (0.0, -0.5, 1.5, float("nan"), True)),
+])
+def test_dict_de_visibilidade_malformado_levanta_sem_alterar(ruim):
+    v = Visibilidade({"A" * 22: "IfcWall"}, ["A" * 22])
+    v.isolar([])
+    antes = ep.capturar_visibilidade(v)
+    with pytest.raises(ep.EstadoProjetoInvalido):
+        ep.aplicar_visibilidade(v, ruim)
+    assert ep.capturar_visibilidade(v) == antes
+
+
+def test_alfa_opaco_some_tambem_para_guid_ausente():
+    v = Visibilidade({"A" * 22: "IfcWall"}, ["A" * 22])
+    ep.aplicar_visibilidade(v, {**_VIS_OK, "transparentes": {"A" * 22: 1.0, "B" * 22: 1.0}})
+    assert ep.capturar_visibilidade(v)["transparentes"] == {}
+
+
+def test_segunda_aplicacao_substitui_o_preservado():
+    v = Visibilidade({"A" * 22: "IfcWall"}, ["A" * 22])
+    ep.aplicar_visibilidade(v, {**_VIS_OK, "ocultos": ["B" * 22]})
+    ep.aplicar_visibilidade(v, _VIS_OK)
+    assert ep.capturar_visibilidade(v) == _VIS_OK
+
+
+def test_camera_nao_grava_zero_negativo():
+    d = ep.capturar_camera(dataclasses.replace(CAM, alvo=(-1e-9, -0.0, 1.0), azimute=-1e-9))
+    assert "-0.0" not in json.dumps(d)
+
+
+@pytest.mark.parametrize("campo,valor", [
+    ("distancia", 0.0), ("distancia", -5.0), ("fov", 0.0), ("fov", 180.0),
+    ("elevacao", 90.0), ("elevacao", -90.0), ("proporcao", 1.5),
+])
+def test_camera_impossivel_ou_chave_estranha_levanta(campo, valor):
+    with pytest.raises(ep.EstadoProjetoInvalido):
+        ep.restaurar_camera({**ep.capturar_camera(CAM), campo: valor})
