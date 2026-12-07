@@ -118,6 +118,7 @@ class PainelViewport3D(QWidget):
         self._corte_plano_previa = None
         self._corte_alca_hover = None
         self._corte_arrasto = None
+        self._tampa_corte = True
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -144,6 +145,8 @@ class PainelViewport3D(QWidget):
                                if shiboken6.getCppPointer(w)[0] not in antes and w.parent() is not None), None)
                 if hasattr(cena, "definir_estilo_destaque"):  # módulo sem destaque (antigo) ou dublê de teste: segue sem
                     cena.definir_estilo_destaque(destaque.COR_DESTAQUE, destaque.COR_CONTORNO, destaque.ESPESSURA_CONTORNO_PX)  # o C++ não guarda cópia das constantes
+                if hasattr(cena, "definir_tampa_corte"):
+                    cena.definir_tampa_corte(self._tampa_corte)
                 cena.iniciar()
                 self._cena = cena
                 self._superficies = [conteiner] + ([janela] if janela is not None else [])
@@ -1053,6 +1056,16 @@ class PainelViewport3D(QWidget):
             return False
         planos = self._planos_corte_atuais()
         return bool(planos) and corte_3d.fora_do_corte(caixa, planos)
+
+    def definir_tampa_corte(self, ativa: bool) -> None:
+        if type(ativa) is not bool:
+            raise TypeError("tampa_corte deve ser bool")
+        self._tampa_corte = ativa
+        if self._cena is not None and hasattr(self._cena, "definir_tampa_corte"):
+            self._cena.definir_tampa_corte(ativa)
+
+    def tampa_corte(self) -> bool:
+        return self._tampa_corte
 
     def guids_selecionados(self) -> tuple:
         return self._guids_sel

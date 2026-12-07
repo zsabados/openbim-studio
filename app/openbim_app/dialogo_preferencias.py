@@ -3,8 +3,8 @@
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton,
-    QRadioButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QPushButton, QRadioButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from openbim_app.atalhos import atribuir_atalho
@@ -18,7 +18,7 @@ QListWidget { background: #efeeea; border: none; color: #222; }
 QListWidget::item { padding: 8px 12px; }
 QListWidget::item:selected { background: #dcdad2; color: #111; }
 #selo { background: #e3efe3; color: #245c2a; border-radius: 9px; padding: 2px 10px; }
-QLabel, QRadioButton { color: #222; }
+QLabel, QRadioButton, QCheckBox { color: #222; }
 """
 
 
@@ -26,6 +26,7 @@ class JanelaConfiguracoes(QDialog):
     modo_mouse_escolhido = Signal(str)
     velocidade_voo_escolhida = Signal(float)
     atalhos_alterados = Signal(dict)
+    tampa_corte_alterada = Signal(bool)
 
     def __init__(self, preferencias, parent=None):
         super().__init__(parent)
@@ -72,6 +73,9 @@ class JanelaConfiguracoes(QDialog):
         self._velocidade.setSingleStep(0.5)
         self._velocidade.valueChanged.connect(self.velocidade_voo_escolhida)
         lay.addWidget(self._velocidade)
+        self._tampa_corte = QCheckBox(self.tr("Preencher seção de corte (tampa)"))
+        self._tampa_corte.toggled.connect(self.tampa_corte_alterada)
+        lay.addWidget(self._tampa_corte)
         lay.addStretch(1)
         pilha = QStackedWidget()
         pilha.addWidget(mouse)
@@ -187,6 +191,9 @@ class JanelaConfiguracoes(QDialog):
             f()
             w.blockSignals(False)
         self.sincronizar_velocidade(pref.velocidade_voo)
+        self._tampa_corte.blockSignals(True)
+        self._tampa_corte.setChecked(bool(pref.tampa_corte))
+        self._tampa_corte.blockSignals(False)
 
     def _modo_alterado(self, marcado):
         if marcado:
