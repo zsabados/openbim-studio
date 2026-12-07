@@ -339,3 +339,23 @@ def test_camera_captura_recusa_estado_nao_finito():
         with pytest.raises((ep.EstadoProjetoInvalido, ObjetoInvalido, ValueError)):
             _canon(ep.capturar_camera(ruim))
     assert math.isfinite(ep.capturar_camera(CAM)["distancia"])
+
+
+def test_isolamento_so_com_guids_ausentes_nao_esconde_o_modelo():
+    guid, fantasma = "A" * 22, "B" * 22
+    vis = Visibilidade({guid: "IfcWall"}, [guid])
+    dados = ep.capturar_visibilidade(vis)
+    dados["isolados"] = [fantasma]
+    avisos = ep.aplicar_visibilidade(vis, dados)
+    assert vis.ocultos() == frozenset()
+    assert any(fantasma in a for a in avisos)
+    assert ep.capturar_visibilidade(vis)["isolados"] == [fantasma]
+
+
+def test_isolamento_vazio_de_proposito_continua_escondendo_tudo():
+    guid = "A" * 22
+    vis = Visibilidade({guid: "IfcWall"}, [guid])
+    dados = ep.capturar_visibilidade(vis)
+    dados["isolados"] = []
+    ep.aplicar_visibilidade(vis, dados)
+    assert vis.ocultos() == frozenset([guid])
