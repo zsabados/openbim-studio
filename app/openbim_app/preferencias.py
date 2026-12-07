@@ -26,6 +26,7 @@ class Preferencias:
     velocidade_voo: float = 5.0
     vista_inicial: tuple[float, float] = (-45.0, 30.0)
     largura_coluna: int = 148
+    tampa_corte: bool = True
 
 
 def arquivo_preferencias() -> Path:
@@ -60,6 +61,8 @@ def _validar(campo, valor):
         return (float(valor[0]), float(valor[1]))
     if campo == "largura_coluna" and type(valor) is int and valor in (44, 76, 148):
         return valor
+    if campo == "tampa_corte" and type(valor) is bool:
+        return valor
     if campo == "atalhos" and isinstance(valor, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in valor.items()):
         for v in valor.values():
             validar_codigo_duas_letras(v)
@@ -84,7 +87,7 @@ def carregar_preferencias() -> Preferencias:
     if not isinstance(dados, dict):
         log.warning("Preferencias em %s nao sao um objeto JSON, usando o padrao", arq)
         return pref
-    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial", "largura_coluna"):
+    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial", "largura_coluna", "tampa_corte"):
         if campo in dados:
             try:
                 setattr(pref, campo, _validar(campo, dados[campo]))
@@ -96,7 +99,8 @@ def carregar_preferencias() -> Preferencias:
 def salvar_preferencias(pref: Preferencias) -> Path:
     """Grava atomicamente (levanta ErroCaminho ou FalhaGravacao); so toca `preferencias.json` e seu `.bak`."""
     texto = json.dumps({"modo_mouse": pref.modo_mouse, "atalhos": pref.atalhos, "velocidade_voo": pref.velocidade_voo,
-                        "vista_inicial": list(pref.vista_inicial), "largura_coluna": pref.largura_coluna}, indent=2, ensure_ascii=False, allow_nan=False)
+                        "vista_inicial": list(pref.vista_inicial), "largura_coluna": pref.largura_coluna,
+                        "tampa_corte": pref.tampa_corte}, indent=2, ensure_ascii=False, allow_nan=False)
     destino = arquivo_preferencias()
     caminhos.garantir(destino.parent)
     gravar_atomico(destino, lambda tmp: Path(tmp).write_text(texto, "utf-8"),
