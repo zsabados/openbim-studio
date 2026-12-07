@@ -138,20 +138,17 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     th_ = std::thread([self = shared_from_this()] { self->laco(); });
   }
   void parar_tampa() {
+    // Regra de mutex: th_t_m_ sempre antes de et_->mt; et_->mt nao e segurado no join() (o worker precisa dele para sair e nunca pega th_t_m_).
+    std::lock_guard<std::mutex> lt(th_t_m_);
     et_->cancelar = true;
     ++et_->seq_enviada;
     {
       std::lock_guard<std::mutex> l(et_->mt);
       et_->sair = true; et_->tem_pedido = false; et_->cv.notify_all();
     }
-    {
-      std::lock_guard<std::mutex> lt(th_t_m_);
-      if (th_tampa_.joinable()) th_tampa_.join();
-    }
-    {
-      std::lock_guard<std::mutex> l(et_->mt);
-      et_->sair = false; et_->cancelar = false;
-    }
+    if (th_tampa_.joinable()) th_tampa_.join();
+    std::lock_guard<std::mutex> l(et_->mt);
+    et_->sair = false; et_->cancelar = false;
   }
   void parar() {  // espera a thread; idempotente; qualquer thread. Bombeia mensagens até `terminou_`; só então faz o join.
     parar_tampa();
@@ -163,6 +160,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       bombear(); std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     { std::lock_guard<std::mutex> lt(th_m_); if (th_.joinable()) th_.join(); }
+    parar_tampa();
     std::lock_guard<std::mutex> l(m_); rodando_ = false;
   }
   bool viva() { std::lock_guard<std::mutex> l(m_); return rodando_; }
