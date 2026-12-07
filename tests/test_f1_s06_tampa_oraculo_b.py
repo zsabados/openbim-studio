@@ -241,23 +241,28 @@ def c_dinamica_ciclo(res):
     c.definir_tampa_corte(True)
 
     # 1) Mover plano: tampa velha some de imediato, nova entra apos debounce ~200 ms
+    # Ponto de prova na tampa x=1 cujo raio da camera sai abaixo de y=0 antes de x=3 (y(x=3) ~ -0.84):
+    # mostra cor_a com corte em x=1 e FUNDO puro com corte em x=3 (fora do cubo restante [3,4]x[0,4]^2),
+    # detectando qualquer tampa velha (cor_a ~ (121,61,30) vs FUNDO (30,30,40), tol=2) que fique ou volte.
+    pt_velho = (1.0, 0.8, 2.0)
     c.definir_corte([(1.0, 0.0, 0.0, -1.0)])
     img1 = yield from _imagem_tampa(c, cam)
     cor_a = _cor_tampa(COR_PADRAO, (1, 0, 0), cam)
     _checar_bloco_cor(c, img1, (1.0, 2.0, 2.0), cor_a, tol=4.0, ctx="tampa inicial x=1")
+    _checar_bloco_cor(c, img1, pt_velho, cor_a, tol=4.0, ctx="tampa inicial x=1 (ponto de prova)")
 
     t0 = time.perf_counter()
     c.definir_corte([(1.0, 0.0, 0.0, -3.0)])
     yield from _apresentar(c, n=2)
     img_meio = captura(c)[..., :3].copy()
-    _checar_bloco_cor(c, img_meio, (1.0, 2.0, 2.0), FUNDO, tol=2.0, ctx="tampa velha devia sumir de imediato")
+    _checar_bloco_cor(c, img_meio, pt_velho, FUNDO, tol=2.0, ctx="tampa velha devia sumir de imediato")
 
     yield from _esperar_tampa(c)
     dt_ms = (time.perf_counter() - t0) * 1000.0
     assert dt_ms >= 150.0, f"debounce curto demais ({dt_ms:.1f} ms; esperado ~200 ms)"
     img2 = captura(c)[..., :3].copy()
     _checar_bloco_cor(c, img2, (3.0, 2.0, 2.0), cor_a, tol=4.0, ctx="tampa nova x=3")
-    _checar_bloco_cor(c, img2, (1.0, 2.0, 2.0), FUNDO, tol=2.0, ctx="chave velha x=1 reapareceu")
+    _checar_bloco_cor(c, img2, pt_velho, FUNDO, tol=2.0, ctx="chave velha x=1 reapareceu")
 
     # 2) limpar() com calculo em andamento: sem tampa velha e mantem tampa_corte()
     c.definir_corte([(1.0, 0.0, 0.0, -1.5)])
