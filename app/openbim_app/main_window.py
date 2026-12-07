@@ -101,6 +101,7 @@ class MainWindow(QMainWindow):
         v.navegacao.definir_modo(p.modo_mouse or "A")
         v.navegacao.definir_velocidade_voo(p.velocidade_voo)
         v.cubo_vistas.definir_vista_inicial(*p.vista_inicial)
+        v.definir_tampa_corte(p.tampa_corte)
         self.coluna_ferramentas.definir_largura(p.largura_coluna)
         self.coluna_ferramentas.largura_mudou.connect(self._salvar_largura)
         v.velocidade_voo_mudou.connect(self._salvar_velocidade)
@@ -160,6 +161,11 @@ class MainWindow(QMainWindow):
         self.despachante_atalhos.definir_mapa(mapa)
         self._salvar()
 
+    def _tampa_corte_alterada(self, ativa):
+        self.viewport_3d.definir_tampa_corte(ativa)
+        self.preferencias.tampa_corte = bool(ativa)
+        self._salvar()
+
     def showEvent(self, event):
         super().showEvent(event)
         if self._dialogo_mouse is None and self.preferencias.modo_mouse is None and self.show_error_dialogs:
@@ -182,6 +188,7 @@ class MainWindow(QMainWindow):
             d.modo_mouse_escolhido.connect(self._modo_escolhido)
             d.velocidade_voo_escolhida.connect(self.viewport_3d.navegacao.definir_velocidade_voo)
             d.atalhos_alterados.connect(self._atalhos_alterados)
+            d.tampa_corte_alterada.connect(self._tampa_corte_alterada)
             d.destroyed.connect(lambda _=None, alvo=d: self._cfg_destruida(alvo))
         d.sincronizar_preferencias(self.preferencias)
         d.selecionar_secao(secao)
