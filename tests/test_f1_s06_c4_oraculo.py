@@ -4,7 +4,7 @@
 Contrato:
 1. `Preferencias.tampa_corte: bool = True`; `_validar` aceita so `type(v) is bool`; salvo/carregado no JSON
    (ida e volta); JSON antigo sem o campo = True; valor nao-bool no JSON cai no padrao True.
-2. `JanelaConfiguracoes`: QCheckBox "Preencher secao de corte (tampa)" na secao "Mouse e 3D"; sinal
+2. `JanelaConfiguracoes`: QCheckBox "Preencher seção de corte (tampa)" na secao "Mouse e 3D"; sinal
    `tampa_corte_alterada(bool)` ao marcar/desmarcar; `sincronizar_preferencias` reflete sem emitir.
 3. `PainelViewport3D`: `_tampa_corte = True`, `definir_tampa_corte(bool)` (bool estrito), `tampa_corte()`;
    repassa a `_cena.definir_tampa_corte` se existir; ao criar a Cena aplica o valor (so se a Cena tem o metodo).
@@ -32,7 +32,7 @@ from openbim_app.main_window import MainWindow
 from openbim_app.preferencias import Preferencias, carregar_preferencias, salvar_preferencias
 from openbim_app.viewport import painel_3d
 
-TEXTO = "Preencher secao de corte (tampa)"
+TEXTO = "Preencher seção de corte (tampa)"
 
 
 @pytest.fixture
