@@ -118,6 +118,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   // N9c: seleção e estilo do destaque (o Python manda; o C++ não tem cópia das constantes). `ms_` é mutex folha. Estilo não definido (esp_ 0): sem destaque.
   std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0; std::array<float, 24> planos_{}; int nplanos_ = 0; uint64_t cortev_ = 0; Rel::time_point t_corte_mudou_{}; bool tampa_ativa_ = false; uint64_t tampav_ = 0; std::vector<float> linhas_; uint64_t linhasv_ = 0;  // selv_/ocultosv_/transpv_/cortev_/tampav_/linhasv_: sobem a cada troca (chave do cache do desenho)
   std::atomic<int64_t> quadros_dest{0}, quadros_corte{0};  // quadros apresentados que rodaram o desenho do destaque e com variante de corte ativa
+  std::atomic<uint64_t> tampa_versao_placa_{0};
   DadosCena cena_;  // fila de lotes, cópia compacta, sequência e caixa; o Python entra direto, com mutex próprio
   explicit Motor(bool gl) : gl_(gl) {}
   std::shared_ptr<EstadoTampa> et_ = std::make_shared<EstadoTampa>();
@@ -188,13 +189,14 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     { std::lock_guard<std::mutex> l(ms_); vc = cortev_; ta = tampa_ativa_; }
     int tt = 0; int64_t ctd = 0; double tms = 0.0; uint64_t tv = vc;
     if (ta) {
-      std::lock_guard<std::mutex> l(et_->mt);
-      if (et_->resultado.valido) {
-        tt = et_->resultado.triangulos; ctd = et_->resultado.cascas_descartadas;
-        tms = et_->resultado.tempo_ms; tv = et_->resultado.cortev;
-      } else {
-        tv = 0;
+      {
+        std::lock_guard<std::mutex> l(et_->mt);
+        if (et_->resultado.valido) {
+          tt = et_->resultado.triangulos; ctd = et_->resultado.cascas_descartadas;
+          tms = et_->resultado.tempo_ms;
+        }
       }
+      tv = tampa_versao_placa_.load();
     }
     return {t.bytes, t.lotes, t.triangulos, t.vertices, fat, tp, cx, ss, sa, pa, t.nao_partidos, t.pecas_maiores_que_c, t.ger, qd, qc, tt, ctd, tms, tv, vc};
   }
@@ -252,7 +254,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   struct Gpu {  // a ordem importa: o destruidor libera de baixo para cima e a QRhi por último
     std::unique_ptr<QRhi> rhi; std::unique_ptr<QRhiSwapChain> sc; std::unique_ptr<QRhiRenderBuffer> ds;
     std::unique_ptr<QRhiRenderPassDescriptor> rp; std::unique_ptr<QRhiBuffer> ub, ubc; std::unique_ptr<QRhiShaderResourceBindings> srb;
-    std::unique_ptr<QRhiGraphicsPipeline> pipe, pipe_c; bool pronta = false;
+    std::unique_ptr<QRhiGraphicsPipeline> pipe, pipe_c, pipe_tampa; bool pronta = false;
     struct Sel { const L* e; uint32_t pi, ni; float alfa; };  // peça selecionada que já está na placa (cache; ponteiros valem enquanto `pos` não muda)
     std::vector<Sel> dsel; std::vector<const Dados*> sel_pos; uint64_t sel_v = ~0ull, sel_oc_v = ~0ull, sel_tr_v = ~0ull; bool sel_vazia = true, sel_tem_opaca = false, sel_tem_transp = false;
     struct Faixa { uint32_t pi, ni; };  // faixas de índices visíveis quando há peças ocultas ou transparentes
@@ -267,6 +269,17 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     // entrada atômica; `pend`: a que está sendo enviada. Tudo some junto com a placa: a perda de contexto reenvia tudo.
     std::vector<Slot> pos; std::map<size_t, Slot> prontos; Pend pend; int64_t ger = -1;
     ChaveTampa tampa_chave_pedida; uint64_t tampav_pedida = 0, tampa_cortev_visto = 0; bool tampa_ativa = false;
+    struct TampaGpu {
+      std::unique_ptr<QRhiBuffer> vb, ib; quint32 n = 0;
+      ChaveTampa chave; std::vector<std::vector<FaixaTampa>> objs;
+    } tampa;
+    struct PendTampa {
+      bool ativa = false; ChaveTampa chave; std::vector<VerticeTampa> v; std::vector<uint32_t> i;
+      std::vector<std::vector<FaixaTampa>> objs; std::unique_ptr<QRhiBuffer> vb, ib;
+      quint32 n = 0; size_t voff = 0, ioff = 0;
+    } pend_tampa;
+    bool tampa_ok = false; uint64_t tampa_seq = 0, tampa_cache_seq = ~0ull, tampa_oc_v = ~0ull;
+    std::vector<const Dados*> tampa_oc_pos; std::vector<Faixa> tampa_opacas;
   };
   bool criar(Gpu& g) {
     QRhi::Flags fl;  // renderizador por software só com a variável do Qt (o CI a liga no WARP)
@@ -311,16 +324,18 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     lay.setAttributes({{0, 0, QRhiVertexInputAttribute::Float3, 0}, {0, 1, QRhiVertexInputAttribute::Float3, 12},
                        {0, 2, QRhiVertexInputAttribute::UNormByte4, 24}});
     using P = QRhiGraphicsPipeline;
-    auto criar_opaco = [&](std::unique_ptr<P>& p, const unsigned char* vs, size_t vsn, const unsigned char* fs, size_t fsn) {
+    auto criar_opaco = [&](std::unique_ptr<P>& p, const unsigned char* vs, size_t vsn, const unsigned char* fs, size_t fsn, bool bias) {
       p.reset(g.rhi->newGraphicsPipeline());
       p->setShaderStages({{QRhiShaderStage::Vertex, sh(vs, vsn)}, {QRhiShaderStage::Fragment, sh(fs, fsn)}});
       p->setVertexInputLayout(lay); p->setShaderResourceBindings(g.srb.get());
       p->setRenderPassDescriptor(g.rp.get());
       p->setDepthTest(true); p->setDepthWrite(true);  // sem descarte de faces de trás, como no viewport Python
+      if (bias) { p->setDepthBias(-1); p->setSlopeScaledDepthBias(-1.0f); }
       return p->create();
     };
-    if (!criar_opaco(g.pipe, QSB_VERT, QSB_VERT_N, QSB_FRAG, QSB_FRAG_N) ||
-        !criar_opaco(g.pipe_c, QSB_CVERT, QSB_CVERT_N, QSB_CFRAG, QSB_CFRAG_N)) return false;
+    if (!criar_opaco(g.pipe, QSB_VERT, QSB_VERT_N, QSB_FRAG, QSB_FRAG_N, false) ||
+        !criar_opaco(g.pipe_c, QSB_CVERT, QSB_CVERT_N, QSB_CFRAG, QSB_CFRAG_N, false) ||
+        !criar_opaco(g.pipe_tampa, QSB_VERT, QSB_VERT_N, QSB_FRAG, QSB_FRAG_N, true)) return false;
     // N9c: mesmos 3 passes do viewport qrhi (cubo_rhi._criar_pipelines_destaque); só entram no quadro com seleção.
     g.passo_d = (112 + g.rhi->ubufAlignment() - 1) / g.rhi->ubufAlignment() * g.rhi->ubufAlignment();
     g.ubd.reset(g.rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 9 * g.passo_d));
@@ -392,10 +407,11 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   // T30b2: compara o instantâneo da cena com a placa, por posição. Lote novo (posição além da placa) e sub-lote trocado (mesma posição, ponteiro diferente) são
   // reenviados; os demais não. Fila: novos antes dos trocados. Sem trocado no plano, cada novo entra ao completar (prefixo contínuo, como antes). Com trocado, o
   // lote novo e os trocados entram JUNTOS, no quadro em que o último completa, e só então a sequência da placa avança (nunca duas paredes nem nenhuma).
-  void enviar(Gpu& g, QRhiResourceUpdateBatch* rub) {  // orçamento por quadro; sempre da cópia compacta; só lotes COMPLETOS entram no desenho
+  void enviar(Gpu& g, QRhiResourceUpdateBatch* rub, size_t& gasto, Rel::time_point t0) {  // orçamento por quadro; sempre da cópia compacta; só lotes COMPLETOS entram no desenho
     const Instantaneo s = cena_.instantaneo();  // uma chamada só, sem segurar Motor::m_ (ordem Motor::m_ → DadosCena::m_ → mc_ intocada)
     if (s.ger != g.ger || s.lotes.size() < g.pos.size()) {  // limpar() (ou perda de contexto): a placa volta a zero e tudo é reenviado
       g.pos.clear(); g.prontos.clear(); g.pend = {}; g.ger = s.ger; tri_placa = 0; seq_placa_ = 0;
+      g.tampa = {}; g.pend_tampa = {}; g.tampa_ok = false; ++g.tampa_seq; g.tampa_opacas.clear(); tampa_versao_placa_ = 0;
     }
     const size_t n = s.lotes.size();
     auto vigente = [&](size_t q, const auto& d) { return q < n && s.lotes[q] == d; };  // falso = troca repetida: a versão preparada ficou velha
@@ -405,7 +421,6 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     auto falta = [&](size_t p) { return !g.prontos.count(p) && !(g.pend.d && g.pend.pos == p); };
     for (size_t p = g.pos.size(); p < n; ++p) if (falta(p)) fila.push_back(p);
     for (size_t p = 0; p < g.pos.size(); ++p) if (s.lotes[p] != g.pos[p].d) { trocado = true; if (falta(p)) fila.push_back(p); }
-    size_t gasto = 0; const auto t0 = Rel::now();
     auto prox = fila.begin();
     while (gasto < ORCAMENTO_BYTES && Rel::now() - t0 < ORCAMENTO_TEMPO) {
       Pend& p = g.pend;
@@ -443,8 +458,72 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       for (auto it = g.prontos.find(g.pos.size()); it != g.prontos.end(); it = g.prontos.find(g.pos.size())) { entrar(std::move(it->second), it->first); g.prontos.erase(it); }
     }
   }
+  void enviar_tampa(Gpu& g, QRhiResourceUpdateBatch* rub, size_t& gasto, Rel::time_point t0, const ChaveTampa& chave_atual) {
+    ResultadoTampaMotor res;
+    {
+      std::lock_guard<std::mutex> l(et_->mt);
+      if (!et_->resultado.valido || et_->resultado.cortev != chave_atual.cortev) return;
+      res = et_->resultado;
+    }
+    if (g.tampa_ok && g.tampa.chave == res.chave) {
+      g.pend_tampa = {};
+      tampa_versao_placa_ = (res.chave == chave_atual) ? res.cortev : 0;
+      return;
+    }
+    if (!g.pend_tampa.ativa || g.pend_tampa.chave != res.chave) {
+      g.pend_tampa = {};
+      g.pend_tampa.ativa = true;
+      g.pend_tampa.chave = res.chave;
+      g.pend_tampa.objs.resize(res.lotes.size());
+      size_t nv = 0, ni = 0;
+      for (const auto& dl : res.lotes) if (dl) { nv += dl->vertices.size(); ni += dl->indices.size(); }
+      g.pend_tampa.v.reserve(nv);
+      g.pend_tampa.i.reserve(ni);
+      for (size_t idx = 0; idx < res.lotes.size(); ++idx) {
+        const auto& dl = res.lotes[idx];
+        if (!dl || dl->indices.empty()) continue;
+        const uint32_t bv = uint32_t(g.pend_tampa.v.size()), bi = uint32_t(g.pend_tampa.i.size());
+        g.pend_tampa.v.insert(g.pend_tampa.v.end(), dl->vertices.begin(), dl->vertices.end());
+        for (uint32_t x : dl->indices) g.pend_tampa.i.push_back(bv + x);
+        for (const auto& f : dl->objs) g.pend_tampa.objs[idx].push_back({f.guid, bi + f.pi, f.ni});
+      }
+      if (g.pend_tampa.i.empty()) {
+        g.tampa.vb.reset(); g.tampa.ib.reset(); g.tampa.n = 0;
+        g.tampa.chave = std::move(g.pend_tampa.chave); g.tampa.objs = std::move(g.pend_tampa.objs);
+        g.tampa_ok = true; ++g.tampa_seq; g.pend_tampa = {};
+        tampa_versao_placa_ = (g.tampa.chave == chave_atual) ? g.tampa.chave.cortev : 0;
+        return;
+      }
+      g.pend_tampa.n = quint32(g.pend_tampa.i.size());
+      g.pend_tampa.vb.reset(g.rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, quint32(g.pend_tampa.v.size() * sizeof(VerticeTampa))));
+      g.pend_tampa.ib.reset(g.rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, quint32(g.pend_tampa.i.size() * 4)));
+      if (!g.pend_tampa.vb->create() || !g.pend_tampa.ib->create()) {
+        g.pend_tampa = {};
+        { std::lock_guard<std::mutex> l(m_); info_ = "AVISO: create() de buffer da tampa falhou; repetindo no quadro seguinte"; }
+        return;
+      }
+    }
+    auto& p = g.pend_tampa;
+    const size_t vb_total = p.v.size() * sizeof(VerticeTampa), ib_total = p.i.size() * 4;
+    while (gasto < ORCAMENTO_BYTES && Rel::now() - t0 < ORCAMENTO_TEMPO && (p.voff < vb_total || p.ioff < ib_total)) {
+      const bool vert = p.voff < vb_total;
+      const size_t total = vert ? vb_total : ib_total, off = vert ? p.voff : p.ioff, un = vert ? sizeof(VerticeTampa) : 4;
+      const size_t m = (std::min)(total - off, (ORCAMENTO_BYTES - gasto) / un * un);
+      if (!m) break;
+      const unsigned char* dados = vert ? reinterpret_cast<const unsigned char*>(p.v.data()) : reinterpret_cast<const unsigned char*>(p.i.data());
+      rub->uploadStaticBuffer(vert ? p.vb.get() : p.ib.get(), quint32(off), quint32(m), dados + off);
+      (vert ? p.voff : p.ioff) += m; gasto += m; ++fatias_;
+    }
+    if (p.voff == vb_total && p.ioff == ib_total) {
+      g.tampa.vb = std::move(p.vb); g.tampa.ib = std::move(p.ib); g.tampa.n = p.n;
+      g.tampa.chave = std::move(p.chave); g.tampa.objs = std::move(p.objs);
+      g.tampa_ok = true; ++g.tampa_seq; p = {};
+      tampa_versao_placa_ = (g.tampa.chave == chave_atual) ? g.tampa.chave.cortev : 0;
+    }
+  }
   enum class Fim { Parar, Perdido };
   Fim quadros(Gpu& g) {
+    tampa_versao_placa_ = 0;
     auto prox = Rel::now();
     std::unique_ptr<QRhiReadbackResult> rb;  // captura em andamento (o resultado chega depois do fim do quadro)
     while (!parar_) {
@@ -473,7 +552,8 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       if (r == QRhi::FrameOpDeviceLost) return Fim::Perdido;
       if (r != QRhi::FrameOpSuccess) continue;
       QRhiResourceUpdateBatch* rub = g.rhi->nextResourceUpdateBatch();
-      enviar(g, rub);
+      size_t gasto = 0; const auto t0 = Rel::now();
+      enviar(g, rub, gasto, t0);
       float cd[3], cc[3]; int esp; std::array<float, 24> planos{}; int nplanos = 0;
       uint64_t cortev = 0, tampav = 0; bool tampa_ativa = false; Rel::time_point t_corte_mudou{};
       std::vector<std::shared_ptr<Dados>> pos_tampa;
@@ -543,8 +623,10 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         }
       }
       if (!tampa_ativa) {
-        if (g.tampa_ativa) {
+        if (g.tampa_ativa || g.tampa_ok || g.pend_tampa.ativa) {
           g.tampa_ativa = false; g.tampa_chave_pedida = {};
+          g.tampa = {}; g.pend_tampa = {}; g.tampa_ok = false; ++g.tampa_seq; g.tampa_opacas.clear();
+          tampa_versao_placa_ = 0;
           ++et_->seq_enviada;
           std::lock_guard<std::mutex> lt(et_->mt);
           et_->tem_pedido = false; et_->resultado.valido = false;
@@ -552,6 +634,8 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       } else {
         if (cortev != g.tampa_cortev_visto) {
           g.tampa_cortev_visto = cortev;
+          g.pend_tampa = {};
+          tampa_versao_placa_ = 0;
           ++et_->seq_enviada;
           std::lock_guard<std::mutex> lt(et_->mt);
           et_->tem_pedido = false;
@@ -566,9 +650,27 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
             ps.push_back({planos[k], planos[k + 1], planos[k + 2], planos[k + 3]});
           }
           pedir_tampa(chave_atual, std::move(ps));
-          g.tampa_chave_pedida = std::move(chave_atual);
+          g.tampa_chave_pedida = chave_atual;
           g.tampav_pedida = tampav;
           g.tampa_ativa = true;
+        }
+        enviar_tampa(g, rub, gasto, t0, chave_atual);
+        if (g.tampa_ok && g.tampa.chave.cortev == cortev && g.tampa.n > 0) {
+          if (g.tampa_seq != g.tampa_cache_seq || g.tampa_oc_v != g.oc_v || g.tampa_oc_pos != g.oc_pos) {
+            std::lock_guard<std::mutex> l(ms_);
+            g.tampa_cache_seq = g.tampa_seq; g.tampa_oc_v = g.oc_v; g.tampa_oc_pos = g.oc_pos;
+            g.tampa_opacas.clear();
+            const size_t nl = (std::min)(g.pos.size(), g.tampa.chave.pos.size());
+            for (size_t idx = 0; idx < nl; ++idx) {
+              if (g.pos[idx].d.get() != g.tampa.chave.pos[idx].get()) continue;
+              for (const FaixaTampa& f : g.tampa.objs[idx]) {
+                if (!f.ni || ocultos_.count(f.guid)) continue;
+                if (!g.tampa_opacas.empty() && g.tampa_opacas.back().pi + g.tampa_opacas.back().ni == f.pi)
+                  g.tampa_opacas.back().ni += f.ni;
+                else g.tampa_opacas.push_back({f.pi, f.ni});
+              }
+            }
+          }
         }
       }
       const std::vector<Gpu::Sel>& dsel = g.dsel;
@@ -644,6 +746,14 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         cb->setVertexInput(0, 1, &vi, e.ib.get(), 0, QRhiCommandBuffer::IndexUInt32);
         if (!g.tem_ocultos) cb->drawIndexed(e.n);
         else for (const Gpu::Faixa& f : g.docultos[idx]) cb->drawIndexed(f.ni, 1, f.pi, 0, 0);
+      }
+      if (corte_ativo && tampa_ativa && g.tampa_ok && g.tampa.chave.cortev == cortev && g.tampa.n > 0 && !g.tampa_opacas.empty()) {
+        cb->setGraphicsPipeline(g.pipe_tampa.get());
+        cb->setViewport({0, 0, float(alvo.width()), float(alvo.height())});
+        cb->setShaderResources();
+        const QRhiCommandBuffer::VertexInput vi(g.tampa.vb.get(), 0);
+        cb->setVertexInput(0, 1, &vi, g.tampa.ib.get(), 0, QRhiCommandBuffer::IndexUInt32);
+        for (const Gpu::Faixa& f : g.tampa_opacas) cb->drawIndexed(f.ni, 1, f.pi, 0, 0);
       }
       if (!g.dtransp.empty()) {
         cb->setGraphicsPipeline(corte_ativo ? g.pipe_t_c.get() : g.pipe_t.get());
@@ -907,6 +1017,7 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       m_->planos_ = {}; m_->nplanos_ = 0; ++m_->cortev_; m_->t_corte_mudou_ = Rel::now();
       m_->linhas_.clear(); ++m_->linhasv_;
     }
+    m_->tampa_versao_placa_ = 0;
     ++m_->et_->seq_enviada;
     std::lock_guard<std::mutex> l(m_->et_->mt);
     m_->et_->tem_pedido = false; m_->et_->cache.clear(); m_->et_->cache_cortev = ~0ull; m_->et_->resultado = {};
@@ -953,6 +1064,7 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       if (m_->tampa_ativa_ != ativa) { m_->tampa_ativa_ = ativa; ++m_->tampav_; mudou = true; }
     }
     if (mudou) {
+      m_->tampa_versao_placa_ = 0;
       ++m_->et_->seq_enviada;
       std::lock_guard<std::mutex> l(m_->et_->mt);
       m_->et_->tem_pedido = false; m_->et_->resultado.valido = false;
