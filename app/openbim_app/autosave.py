@@ -20,6 +20,7 @@ from .gravacao_par import gravar_par, resolver_gravacao_pendente
 from .lateral import Lateral
 from .sessao_modelo import ModeloOcupado, ReentradaProibida, SessaoModelo
 from .transacao import Historico
+from .trava import TravaProjeto
 
 INTERVALO_AUTOSAVE_S = 300
 
@@ -69,6 +70,11 @@ def _obim_manifesto(caminho):
     return None
 
 
+def _pasta_base_padrao() -> Path:
+    from . import caminhos
+    return caminhos.pasta_recuperacao()
+
+
 def _proximo_autosave_descartado(pasta_proj: Path) -> Path:
     cand = pasta_proj / "autosave-descartado"
     n = 1
@@ -99,13 +105,15 @@ class Projeto:
     lateral: Lateral
     sessao: SessaoModelo
     historico: Historico
-    diario: Diario
+    diario: Diario | None
     autosave: Any
     recuperado: bool
     avisos: list[str]
     pendencia: str
     divergencia: object = None
     lateral_alheio: Any = None
+    trava: Any = None
+    somente_leitura: bool = False
 
     def escolher_lateral(self, opcao: str) -> None:
         if self.lateral_alheio is None:
@@ -424,16 +432,98 @@ class Autosave:
             raise err
 
 
-def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
+def _meta_ifc(ifc_path: Path, arq_disco, ifc_sha_disco: str) -> tuple[dict, str]:
+    projs = arq_disco.by_type("IfcProject")
+    globalid = projs[0].GlobalId if projs else None
+    chave = chave_local(ifc_path, globalid)
+    meta = {
+        "ifc_name": ifc_path.name,
+        "ifc_sha256": ifc_sha_disco,
+        "ifc_size": os.stat(ifc_path).st_size,
+        "ifc_project_globalid": globalid,
+    }
+    return meta, chave
+
+
+def _abrir_somente_leitura(ifc_path, obim_path, arq_disco, lado_id, divergencia) -> Projeto:
+    avisos = []
+    lateral_alheio = None
+    classificacao = None
+    erro_div = None
+    if obim_path.exists():
+        try:
+            classificacao = _divergencia.classificar(ifc_path)
+            if classificacao.caso == "D5":
+                lateral_alheio = obim_path
+        except _divergencia.LateralIncompativel:
+            raise
+        except ValueError as e:
+            erro_div = e
+    lateral_disco = Lateral() if lateral_alheio is not None else (
+        Lateral(_ler_obim(obim_path)) if obim_path.exists() else Lateral()
+    )
+    sessao = SessaoModelo(arq_disco)
+    historico = Historico(sessao, lateral_disco, codificar=codificar_ifc)
+    resultado_div = None
+    if divergencia:
+        if erro_div is not None:
+            historico.encerrar()
+            raise erro_div
+        resultado_div = classificacao if classificacao is not None else _divergencia.classificar(ifc_path)
+        if resultado_div is not None and resultado_div.aviso:
+            avisos.append(resultado_div.aviso)
+    return Projeto(
+        caminho=ifc_path,
+        lado_id=lado_id,
+        arquivo=arq_disco,
+        lateral=lateral_disco,
+        sessao=sessao,
+        historico=historico,
+        diario=None,
+        autosave=None,
+        recuperado=False,
+        avisos=avisos,
+        pendencia="somente_leitura",
+        divergencia=resultado_div,
+        lateral_alheio=lateral_alheio,
+        trava=None,
+        somente_leitura=True,
+    )
+
+
+def abrir_projeto(ifc_caminho, perguntar, divergencia=False, *, pasta_base=None, somente_leitura=False) -> Projeto:
     ifc_path = Path(ifc_caminho).resolve()
     obim_path = ifc_path.with_suffix(".obim")
-    avisos = []
-    recuperado = False
-
     arq_disco = ifcopenshell.open(str(ifc_path))
     ifc_sha_disco = _sha256(ifc_path)
     lado_id = lado_id_de(arq_disco, ifc_sha_disco)
-    pasta_proj = pasta_projeto(lado_id)
+    ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
+    base_resolvida = Path(pasta_base) if pasta_base is not None else _pasta_base_padrao()
+    pasta_proj = pasta_projeto(chave, pasta_base=base_resolvida)
+
+    if somente_leitura:
+        return _abrir_somente_leitura(ifc_path, obim_path, arq_disco, lado_id, divergencia)
+
+    trava = TravaProjeto.adquirir(pasta_proj, ifc_caminho=ifc_path)
+    try:
+        pr = _abrir_projeto_interno(
+            ifc_path, perguntar, divergencia,
+            pasta_base=base_resolvida, chave=chave, ifc_meta=ifc_meta,
+            pasta_proj=pasta_proj, arq_disco=arq_disco, ifc_sha_disco=ifc_sha_disco, lado_id=lado_id,
+        )
+        pr.trava = trava
+        return pr
+    except BaseException:
+        trava.soltar()
+        raise
+
+
+def _abrir_projeto_interno(
+    ifc_path, perguntar, divergencia=False, *, pasta_base, chave, ifc_meta, pasta_proj, arq_disco, ifc_sha_disco, lado_id
+) -> Projeto:
+    obim_path = ifc_path.with_suffix(".obim")
+    avisos = []
+    recuperado = False
 
     # 1) Resolver gravação pendente do par do usuário em pasta_projeto(lado_id)
     def ao_concluir_usuario(seq):
@@ -454,7 +544,7 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
                         raise
                     except ValueError:
                         lat_sha = hashlib.sha256(Lateral(_ler_obim(obim_path)).canonico()).hexdigest()
-                d = Diario.continuar(diario_caminho, lado_id, regs_c[0], regs_c[-1]["seq"])
+                d = Diario.continuar(diario_caminho, chave, regs_c[0], regs_c[-1]["seq"])
                 try:
                     d.zerar(seq, ifc_caminho=ifc_path, obim_sha256=lat_sha)
                 finally:
@@ -467,6 +557,7 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
     # Refresh disco após resolver pendência do par
     ifc_sha_disco = _sha256(ifc_path)
     arq_disco = ifcopenshell.open(str(ifc_path))
+    ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
 
     lateral_alheio = None
     classificacao = None
@@ -502,7 +593,7 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
         regs_c, _av = ler_diario(str(diario_caminho))
         if not regs_c or seq > regs_c[-1]["seq"]:
             return
-        d = Diario.continuar(diario_caminho, lado_id, regs_c[0], regs_c[-1]["seq"])
+        d = Diario.continuar(diario_caminho, chave, regs_c[0], regs_c[-1]["seq"])
         try:
             lat_sha = hashlib.sha256(Lateral(_ler_obim(auto_obim)).canonico()).hexdigest()
             d.zerar(seq, ifc_caminho=auto_ifc, obim_sha256=lat_sha)
@@ -513,10 +604,7 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
         res_auto = resolver_gravacao_pendente(pasta_auto, auto_ifc, ao_concluir=ao_concluir_autosave)
         if res_auto not in ("sem_pendencia", "concluido", "desfeito"):
             avisos.append(f"gravação pendente do autosave não pôde ser resolvida ({res_auto}); autosave descartado")
-            pasta_desc = pasta_proj / "autosave-descartado"
-            if pasta_desc.exists():
-                shutil.rmtree(pasta_desc)
-            shutil.move(str(pasta_auto), str(pasta_desc))
+            _mover_para_descarte(pasta_auto, pasta_proj)
 
     # 3) O diário
     diario_caminho = pasta_proj / "diario" / "diario.obimlog"
@@ -541,31 +629,35 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
             candidato_ifc = ifc_path
             candidato_lat = lateral_disco
 
-        # Candidato 2: autosave
-        if base_que_casa is None and auto_ifc.exists() and auto_obim.exists():
+        # Candidato 2: autosave (.obim somente ou par legado .ifc + .obim)
+        if base_que_casa is None and auto_obim.exists():
             man = _obim_manifesto(auto_obim)
             if man and man.get("origem_ifc_sha256") == ifc_sha_disco:
                 lat_auto = Lateral(_ler_obim(auto_obim))
-                if base_ifc_sha == _sha256(auto_ifc) and _casa_lateral(base_obim_sha, lat_auto):
+                ifc_cand = auto_ifc if auto_ifc.exists() else ifc_path
+                sha_cand = _sha256(auto_ifc) if auto_ifc.exists() else ifc_sha_disco
+                if base_ifc_sha == sha_cand and _casa_lateral(base_obim_sha, lat_auto):
                     base_que_casa = "autosave"
-                    candidato_ifc = auto_ifc
+                    candidato_ifc = ifc_cand
                     candidato_lat = lat_auto
 
         # Candidato 3: .bak do autosave
         auto_ifc_bak = auto_ifc.with_name(auto_ifc.name + ".bak")
         auto_obim_bak = auto_obim.with_name(auto_obim.name + ".bak")
-        if base_que_casa is None and auto_ifc_bak.exists() and auto_obim_bak.exists():
+        if base_que_casa is None and auto_obim_bak.exists():
             man_bak = _obim_manifesto(auto_obim_bak)
             if man_bak and man_bak.get("origem_ifc_sha256") == ifc_sha_disco:
                 lat_bak = Lateral(_ler_obim(auto_obim_bak))
-                if base_ifc_sha == _sha256(auto_ifc_bak) and _casa_lateral(base_obim_sha, lat_bak):
+                ifc_cand = auto_ifc_bak if auto_ifc_bak.exists() else ifc_path
+                sha_cand = _sha256(auto_ifc_bak) if auto_ifc_bak.exists() else ifc_sha_disco
+                if base_ifc_sha == sha_cand and _casa_lateral(base_obim_sha, lat_bak):
                     base_que_casa = "autosave_bak"
-                    candidato_ifc = auto_ifc_bak
+                    candidato_ifc = ifc_cand
                     candidato_lat = lat_bak
 
     if regs and base_que_casa is None:
         avisos.append("base do diário não confere com o modelo atual; diário descartado")
-        d = Diario.abrir(lado_id, ifc_path, obim_sha256=lat_sha_disco)
+        d = Diario.abrir(chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base)
         arquivo_final = arq_disco
         lateral_final = lateral_disco
         recuperado = False
@@ -580,25 +672,21 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
                 if av_rec:
                     avisos.extend(av_rec)
                 recuperado = True
-                diario_obj = Diario.continuar(diario_caminho, lado_id, regs[0], regs[-1]["seq"])
+                diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             else:
-                if pasta_auto.exists():
-                    pasta_desc = pasta_proj / "autosave-descartado"
-                    if pasta_desc.exists():
-                        shutil.rmtree(pasta_desc)
-                    shutil.move(str(pasta_auto), str(pasta_desc))
-                d = Diario.abrir(lado_id, ifc_path, obim_sha256=lat_sha_disco)
+                _mover_para_descarte(pasta_auto, pasta_proj)
+                d = Diario.abrir(chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base)
                 arquivo_final = arq_disco
                 lateral_final = lateral_disco
                 recuperado = False
                 diario_obj = d
         else:
-            diario_obj = Diario.continuar(diario_caminho, lado_id, regs[0], regs[-1]["seq"])
+            diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             arquivo_final = arq_disco
             lateral_final = lateral_disco
             recuperado = False
     else:
-        d = Diario.abrir(lado_id, ifc_path, obim_sha256=lat_sha_disco)
+        d = Diario.abrir(chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base)
         arquivo_final = arq_disco
         lateral_final = lateral_disco
         recuperado = False
@@ -625,6 +713,9 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False) -> Projeto:
         lado_id=lado_id,
         ifc_origem=ifc_path,
         lateral_alheio=_obter_alheio,
+        pasta_base=pasta_base,
+        ifc_meta=ifc_meta,
+        chave_pasta=chave,
     )
     auto_ref.append(autosave)
 
