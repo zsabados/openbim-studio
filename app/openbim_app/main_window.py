@@ -444,8 +444,7 @@ class MainWindow(QMainWindow):
         pr = self.projeto
         if pr is None:
             return
-        with pr.sessao.escrever(espera=1.0):
-            estado = ep.ler_estado_do_lateral(pr.lateral)
+        estado = ep.ler_estado_do_lateral(pr.lateral)
         avisar = lambda msg: self.viewport_3d.aviso_estado.emit(msg, 4000)
         self._sincronizando_pastas = True
         try:
@@ -455,6 +454,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.restaurar_corte(estado.corte)
         self.viewport_3d.vincular_corte(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
         self.controle_visibilidade.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+        self.statusBar().clearMessage()
 
     def _fechar_projeto_atual(self):
         pr = self.projeto
@@ -515,6 +515,7 @@ class MainWindow(QMainWindow):
             self._preparar_carga_3d(ifc_path)
         elif self.projeto is not None:
             self._desvincular_paineis_projeto(limpar_visibilidade=False)
+            self.statusBar().showMessage(self.tr("Alterações pausadas enquanto outro projeto abre..."))
 
         self._ponte_abertura.iniciar(
             geracao,
