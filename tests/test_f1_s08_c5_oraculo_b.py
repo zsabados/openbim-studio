@@ -12,8 +12,9 @@ Contrato exigido para F1-S08-C5 (spec secoes 1, 2, 3 e 6):
      no `Lateral` via `sessao.escrever(espera=0.2)` + `historico.transacao(esc)` sempre que o
      corte mudar de forma consolidada (ligar, desligar, redefinir, plano definido, e UMA unica
      vez ao soltar o mouse no arraste de alca — nunca durante `MouseMove`).
-   - Em `ModeloOcupado`, nao trava a tela, nao corrompe o `Lateral` e envia
-     `"Modelo ocupado, tente novamente"` em `aviso_estado` (e `avisar` se informado).
+   - Em `ModeloOcupado`, nao trava a tela, nao corrompe o `Lateral`, reverte o corte no painel
+     para o estado do `Lateral` e envia `"Modelo ocupado, tente novamente"` em `aviso_estado`
+     (e `avisar` se informado).
    - Movimentos de camera (`aplicar_camera`, `ir_para_orientacao`, `_orbitar_pelo_cubo`) ficam
      FORA do `Historico`, fora do diario e NAO marcam modificado (`*`).
 2. `openbim_app.autosave.Autosave`:
@@ -187,6 +188,8 @@ def test_06_corte_espera_limitada_sessao_ocupada_avisa_modelo_ocupado(tmp_path):
             assert any("Modelo ocupado, tente novamente" in m for m in avisos)
             assert lat.obter("corte", "atual") is None
             assert not hist.pode_desfazer
+            assert painel.estado_corte()["ativo"] is False
+            assert painel.estado_corte()["planos"] == []
         finally:
             soltar.set()
             t.join(timeout=5.0)
