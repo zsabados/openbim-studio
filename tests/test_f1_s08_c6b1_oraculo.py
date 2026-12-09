@@ -218,8 +218,11 @@ def test_02d_regra_confere_olha_disco_atual_se_obim_apagado_ou_trocado(tmp_path,
         assert [p.nome for p in pastas_projeto.carregar_pastas(obim_zip.ler(obim).lateral)] == ["PastaDisco"]
 
         # 2) .obim substituido no disco por outro valido com estado diferente
-        lat_outro = Lateral()
-        pastas_projeto.criar_pasta(lat_outro, "PastaExterna")
+        lat_outro = Lateral({
+            pastas_projeto.COLECAO: {
+                "pasta_externa": {"nome": "PastaExterna", "ordem": 0, "ifc_guids": []},
+            }
+        })
         obim_zip.escrever(obim, lat_outro, lido_orig.manifesto)
         with _sem_dialogo():
             w.salvar_projeto()
