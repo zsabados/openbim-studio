@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import threading
+import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 import ifcopenshell
 
 from . import divergencia as _divergencia
+from . import gravacao_atomica as _gravacao_atomica
 from . import gravacao_par as _gravacao_par
 from . import obim_zip as _obim_zip
 from .diario import Diario, _aplicar_lado, chave_local, codificar_ifc, lado_id_de, ler_diario, pasta_projeto, recuperar
@@ -140,6 +142,7 @@ class Projeto:
     lateral_alheio: Any = None
     trava: Any = None
     somente_leitura: bool = False
+    extras: dict[str, bytes] | None = None
 
     def escolher_lateral(self, opcao: str) -> None:
         if self.lateral_alheio is None:
@@ -448,6 +451,103 @@ class Autosave:
                 )
             self.apos_gravacao_normal(seq_val)
             return gravado
+
+    def salvar_como(self, destino_ifc, preparar_lateral=None):
+        """Executa o fluxo completo de Salvar como: trava nova, cópia atômica do IFC, .obim novo e troca de diário."""
+        destino_ifc = Path(destino_ifc)
+        with self._salvar_lock:
+            meta_origem = self._obter_ifc_meta()
+            gid = meta_origem.get("ifc_project_globalid")
+            if not gid:
+                raise ValueError("Projeto sem identificador para calcular a pasta de trabalho.")
+            chave_nova = chave_local(destino_ifc, gid)
+            pasta_nova = pasta_projeto(chave_nova, pasta_base=self._pasta_base)
+            trava_nova = TravaProjeto.adquirir(pasta_nova, ifc_caminho=destino_ifc)
+            try:
+                if preparar_lateral is not None:
+                    preparar_lateral()
+                rev = self._obter_revisao()
+                origem_ifc = self._ifc_origem
+                sha_esperado = meta_origem["ifc_sha256"]
+                tam_esperado = meta_origem["ifc_size"]
+
+                destino_ifc.parent.mkdir(parents=True, exist_ok=True)
+
+                def _copiar_ifc(tmp_path):
+                    with open(origem_ifc, "rb") as f_in, open(tmp_path, "wb") as f_out:
+                        shutil.copyfileobj(f_in, f_out, length=1 << 20)
+
+                def _conferir_copia(tmp_path):
+                    _gravacao_atomica.conferir_ifc(tmp_path)
+                    sha_tmp = _sha256(tmp_path)
+                    tam_tmp = os.stat(tmp_path).st_size
+                    if sha_tmp != sha_esperado or tam_tmp != tam_esperado:
+                        raise ValueError(f"A cópia de {destino_ifc.name} não confere com o arquivo original.")
+
+                _gravacao_atomica.gravar_atomico(destino_ifc, _copiar_ifc, conferir=_conferir_copia)
+
+                obim_origem = origem_ifc.with_suffix(".obim")
+                extras_orig = {}
+                if obim_origem.exists():
+                    try:
+                        extras_orig = dict(_obim_zip.ler(obim_origem).extras)
+                    except Exception:
+                        extras_orig = {}
+
+                novo_side_id = str(uuid.uuid4())
+                meta_novo = {**meta_origem, "ifc_name": destino_ifc.name}
+                with self._sessao.ler():
+                    sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
+                    _gravacao_par.gravar_somente_obim(
+                        destino_ifc,
+                        self._lateral,
+                        novo_side_id,
+                        ifc_meta=meta_novo,
+                        revisao=rev,
+                        autosave=False,
+                        extras=extras_orig,
+                        forcar_lado_id=True,
+                    )
+
+                pasta_antiga = self._pasta_projeto()
+                diario_antigo = self._diario
+                if diario_antigo is not None:
+                    diario_antigo.zerar(diario_antigo.ultimo_seq)
+                    diario_antigo.fechar()
+                pasta_auto_antiga = pasta_antiga / "autosave"
+                if pasta_auto_antiga.exists():
+                    for item in list(pasta_auto_antiga.iterdir()):
+                        if item.is_dir() and not item.is_symlink():
+                            shutil.rmtree(item)
+                        else:
+                            item.unlink()
+
+                diario_novo = Diario.abrir(
+                    chave_nova,
+                    destino_ifc,
+                    obim_sha256=sha_lat,
+                    pasta_base=self._pasta_base,
+                    ifc_sha256=meta_novo["ifc_sha256"],
+                    ifc_tamanho=meta_novo["ifc_size"],
+                )
+
+                self._ifc_origem = destino_ifc
+                self._chave_pasta = chave_nova
+                self._diario = diario_novo
+                self._lado_id = novo_side_id
+                self._ifc_meta = meta_novo
+                self._lateral_alheio = None
+                st = os.stat(destino_ifc)
+                self._origem_ifc_size = st.st_size
+                self._origem_ifc_mtime_ns = st.st_mtime_ns
+                with self._sujo_lock:
+                    self._seq_salvo = diario_novo.ultimo_seq
+                    self._max_anotado_seq = diario_novo.ultimo_seq
+                    self._modificado = False
+            except BaseException:
+                trava_nova.soltar()
+                raise
+            return trava_nova, diario_novo, novo_side_id, extras_orig
 
     def apos_gravacao_normal(self, seq=None):
         with self._salvar_lock:

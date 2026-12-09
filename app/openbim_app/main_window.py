@@ -278,6 +278,10 @@ class MainWindow(QMainWindow):
         self.action_save.setShortcut(QKeySequence.StandardKey.Save)
         self.action_save.triggered.connect(lambda _checked=False: self.salvar_projeto())
         self.addAction(self.action_save)
+        self.action_save_as = QAction(self.tr("Salvar projeto como…"), self)
+        self.action_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.action_save_as.triggered.connect(lambda _checked=False: self.salvar_projeto_como())
+        self.addAction(self.action_save_as)
         self.action_quit = QAction(self.tr("Sair"), self)
         self.action_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.action_quit.triggered.connect(self.close)
@@ -414,6 +418,75 @@ class MainWindow(QMainWindow):
         pr.divergencia = None
         self._atualizar_titulo()
         self._aviso_barra(self.tr("Projeto salvo."))
+        return True
+
+    def salvar_projeto_como(self) -> bool:
+        """Salva uma cópia do projeto (.ifc e .obim) em novo destino de forma síncrona."""
+        pr = self.projeto
+        if pr is None or pr.autosave is None:
+            return False
+
+        caminho, _ = QFileDialog.getSaveFileName(
+            self,
+            self.tr("Salvar projeto como"),
+            str(pr.caminho),
+            self.tr("Arquivos IFC (*.ifc)"),
+        )
+        if not caminho:
+            return False
+
+        destino_ifc = Path(caminho)
+        if destino_ifc.suffix.lower() != ".ifc":
+            destino_ifc = destino_ifc.with_suffix(".ifc")
+
+        if destino_ifc.resolve() == Path(pr.caminho).resolve():
+            return self.salvar_projeto()
+
+        def _preparar_camera():
+            cam_dados = ep.capturar_camera(self.viewport_3d.estado_camera())
+            with pr.sessao.escrever():
+                cam_atual = pr.lateral.obter("camera", "atual")
+                if cam_atual is None:
+                    pr.lateral._criar("camera", "atual", cam_dados)
+                elif cam_atual != cam_dados:
+                    pr.lateral._alterar("camera", "atual", cam_dados)
+
+        trava_antiga = pr.trava
+        try:
+            trava_nova, diario_novo, novo_side_id, extras_orig = pr.autosave.salvar_como(
+                destino_ifc,
+                preparar_lateral=_preparar_camera,
+            )
+        except ProjetoJaAberto:
+            self._registrar_erro_abertura(
+                self.tr("O projeto de destino já está aberto em outra janela. Escolha outro nome ou pasta."),
+                titulo=self.tr("Erro ao salvar projeto"),
+            )
+            return False
+        except Exception as exc:
+            self._registrar_erro_abertura(
+                self._mensagem_erro_usuario(exc),
+                titulo=self.tr("Erro ao salvar projeto"),
+            )
+            return False
+
+        if trava_antiga is not None:
+            try:
+                trava_antiga.soltar()
+            except Exception as exc:
+                registro.log.warning("Erro ao soltar trava antiga: %s", exc)
+
+        pr.caminho = destino_ifc
+        pr.lado_id = novo_side_id
+        pr.diario = diario_novo
+        pr.trava = trava_nova
+        pr.recuperado = False
+        pr.divergencia = None
+        pr.lateral_alheio = None
+        pr.extras = extras_orig
+        self._caminho_ifc = str(destino_ifc)
+        self._atualizar_titulo()
+        self._aviso_barra(self.tr("Projeto salvo como %1.").replace("%1", destino_ifc.name))
         return True
 
     def _atualizar_titulo(self):

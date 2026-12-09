@@ -343,6 +343,7 @@ def gravar_somente_obim(
     extras=None,
     ao_concluir=None,
     seq=0,
+    forcar_lado_id=False,
 ):
     """Grava apenas o `.obim` de forma atômica, sem abrir ou modificar o `.ifc`."""
     destino = Path(ifc_caminho)
@@ -353,12 +354,16 @@ def gravar_somente_obim(
         raise ValueError("origem_ifc_sha256 é obrigatório quando autosave=True.")
     obim_zip.validar(lateral)
     obim = _obim(destino)
-    base_man, extras_existentes = _ler_existente(obim)
-    lado_existente = base_man.get("SideId")
-    novo_lado = lado_existente if isinstance(lado_existente, str) and lado_existente else lado_id
-    extras_finais = dict(extras_existentes)
-    if extras:
-        extras_finais.update(extras)
+    if forcar_lado_id:
+        base_man, extras_finais = {}, dict(extras or {})
+        novo_lado = lado_id
+    else:
+        base_man, extras_existentes = _ler_existente(obim)
+        lado_existente = base_man.get("SideId")
+        novo_lado = lado_existente if isinstance(lado_existente, str) and lado_existente else lado_id
+        extras_finais = dict(extras_existentes)
+        if extras:
+            extras_finais.update(extras)
     manifesto = _manifesto(
         destino.with_name(ifc_name),
         SimpleNamespace(sha256=sha, tamanho=tamanho),
