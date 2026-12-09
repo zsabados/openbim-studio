@@ -2,16 +2,21 @@
 """Serializacao pura do estado do projeto (sem Qt, sem I/O de disco)."""
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass
 import math
 import re
 from typing import Any
 
 from openbim_app.camera_3d import EstadoCamera
+from openbim_app.lateral import Lateral
 from openbim_app.visibilidade import Visibilidade
 
 _RE_GUID = re.compile(r"[0-9A-Za-z_$]{22}")
 _RE_ID = re.compile(r"[0-9A-Za-z_-]{22}")
+_RE_CLASSE = re.compile(r"[A-Za-z0-9_-]{1,60}")
 _RE_ATALHO = re.compile(r"[A-Z]{2}")
+_COLECOES_ESTADO = frozenset({"visibilidade", "camera", "corte", "preferencias_projeto"})
 _CHAVES_VISIBILIDADE = frozenset(
     {"versao", "ocultos", "categorias_ocultas", "isolados", "transparentes"}
 )
@@ -408,3 +413,202 @@ def validar_preferencias_projeto(
             )
         vistos.add(cod)
     return norm
+
+
+@dataclass(frozen=True)
+class EstadoProjeto:
+    """Snapshot serializavel e imutavel do estado do projeto."""
+
+    visibilidade: dict[str, Any]
+    camera: dict[str, Any] | None
+    corte: dict[str, Any] | None
+    preferencias: dict[str, Any] | None
+    guids_fora_modelo: tuple[str, ...] = ()
+    avisos: tuple[str, ...] = ()
+
+
+def _validar_preferencias_estrutural(dados: Any) -> dict[str, Any]:
+    _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
+    return _normalizar_preferencias_projeto(
+        dados["unidade_comprimento"], dados["atalhos"]
+    )
+
+
+def _validar_classe_lateral(classe: Any) -> str:
+    if not isinstance(classe, str) or _RE_CLASSE.fullmatch(classe) is None:
+        raise EstadoProjetoInvalido(f"Classe IFC invalida para id do Lateral: {classe!r}")
+    return classe
+
+
+def _montar_colecao_visibilidade(vis: dict[str, Any]) -> dict[str, Any]:
+    ocultos, categorias, isolados, transparentes = _validar_dados_visibilidade(vis)
+    colecao: dict[str, Any] = {}
+    for guid in sorted(set(ocultos)):
+        colecao[f"elem_{codificar_guid_id(guid)}"] = {"guid": guid}
+    for classe in sorted(set(categorias)):
+        _validar_classe_lateral(classe)
+        colecao[f"cat_{classe}"] = {"classe": classe}
+    for guid in sorted(transparentes):
+        colecao[f"transp_{codificar_guid_id(guid)}"] = {
+            "guid": guid,
+            "alfa": transparentes[guid],
+        }
+    if isolados is not None:
+        guids_iso = sorted(set(isolados))
+        for guid in guids_iso:
+            codificar_guid_id(guid)
+        colecao["isolamento"] = {"guids": guids_iso}
+    return colecao
+
+
+def gravar_estado_no_lateral(lateral: Lateral, estado: EstadoProjeto) -> Lateral:
+    """Valida `estado` e devolve um novo `Lateral` com as colecoes de estado substituidas."""
+    if not isinstance(lateral, Lateral):
+        raise EstadoProjetoInvalido("lateral deve ser instancia de Lateral")
+    if not isinstance(estado, EstadoProjeto):
+        raise EstadoProjetoInvalido("estado deve ser instancia de EstadoProjeto")
+
+    vis_col = _montar_colecao_visibilidade(estado.visibilidade)
+    camera_norm = (
+        None
+        if estado.camera is None
+        else capturar_camera(restaurar_camera(estado.camera))
+    )
+    corte_norm = None if estado.corte is None else validar_corte(estado.corte)
+    prefs_norm = (
+        None
+        if estado.preferencias is None
+        else _validar_preferencias_estrutural(estado.preferencias)
+    )
+
+    objetos: dict[str, dict[str, Any]] = {}
+    for col in lateral.colecoes():
+        if col in _COLECOES_ESTADO:
+            continue
+        objetos[col] = {
+            ident: lateral.obter(col, ident) for ident in lateral.ids(col)
+        }
+
+    if vis_col:
+        objetos["visibilidade"] = vis_col
+    if camera_norm is not None:
+        objetos["camera"] = {"atual": camera_norm}
+    if corte_norm is not None:
+        objetos["corte"] = {"atual": corte_norm}
+    if prefs_norm is not None:
+        objetos["preferencias_projeto"] = {"atual": prefs_norm}
+
+    return Lateral(objetos)
+
+
+def _exigir_chaves_exatas(
+    corpo: Any, esperadas: frozenset[str], contexto: str
+) -> dict[str, Any]:
+    if not isinstance(corpo, dict) or set(corpo.keys()) != esperadas:
+        raise EstadoProjetoInvalido(f"entrada malformada em {contexto}")
+    return corpo
+
+
+def _ler_visibilidade_do_lateral(
+    lateral: Lateral,
+) -> tuple[dict[str, Any], set[str]]:
+    ocultos: list[str] = []
+    categorias: list[str] = []
+    isolados: list[str] | None = None
+    transparentes: dict[str, float] = {}
+    guids_vis: set[str] = set()
+
+    for ident in lateral.ids("visibilidade"):
+        corpo = lateral.obter("visibilidade", ident)
+        if ident.startswith("elem_"):
+            obj = _exigir_chaves_exatas(corpo, frozenset({"guid"}), ident)
+            guid = obj["guid"]
+            if ident != f"elem_{codificar_guid_id(guid)}":
+                raise EstadoProjetoInvalido(f"id {ident!r} nao bate com guid {guid!r}")
+            ocultos.append(guid)
+            guids_vis.add(guid)
+        elif ident.startswith("cat_"):
+            obj = _exigir_chaves_exatas(corpo, frozenset({"classe"}), ident)
+            classe = _validar_classe_lateral(obj["classe"])
+            if ident != f"cat_{classe}":
+                raise EstadoProjetoInvalido(f"id {ident!r} nao bate com classe {classe!r}")
+            categorias.append(classe)
+        elif ident.startswith("transp_"):
+            obj = _exigir_chaves_exatas(corpo, frozenset({"guid", "alfa"}), ident)
+            guid = obj["guid"]
+            if ident != f"transp_{codificar_guid_id(guid)}":
+                raise EstadoProjetoInvalido(f"id {ident!r} nao bate com guid {guid!r}")
+            alfa = _numero_finito(obj["alfa"], f"{ident}.alfa")
+            if not (0.0 < alfa <= 1.0):
+                raise EstadoProjetoInvalido(f"alfa fora de (0, 1]: {alfa!r}")
+            transparentes[guid] = alfa
+            guids_vis.add(guid)
+        elif ident == "isolamento":
+            obj = _exigir_chaves_exatas(corpo, frozenset({"guids"}), ident)
+            guids_iso = _lista_textos(obj["guids"], "isolamento.guids")
+            for guid in guids_iso:
+                codificar_guid_id(guid)
+            isolados = sorted(set(guids_iso))
+            guids_vis.update(isolados)
+        else:
+            raise EstadoProjetoInvalido(f"entrada desconhecida em visibilidade: {ident!r}")
+
+    visibilidade = {
+        "versao": 1,
+        "ocultos": sorted(ocultos),
+        "categorias_ocultas": sorted(categorias),
+        "isolados": isolados,
+        "transparentes": {g: transparentes[g] for g in sorted(transparentes)},
+    }
+    return visibilidade, guids_vis
+
+
+def _ler_bloco_atual(lateral: Lateral, colecao: str) -> dict[str, Any] | None:
+    ids = lateral.ids(colecao)
+    if not ids:
+        return None
+    if ids != ["atual"]:
+        raise EstadoProjetoInvalido(f"colecao {colecao!r} deve conter apenas id 'atual'")
+    return lateral.obter(colecao, "atual")
+
+
+def ler_estado_do_lateral(
+    lateral: Lateral, guids_modelo: Iterable[str] | None = None
+) -> EstadoProjeto:
+    """Le e valida o estado do projeto a partir de `lateral`, sinalizando GUIDs ausentes."""
+    if not isinstance(lateral, Lateral):
+        raise EstadoProjetoInvalido("lateral deve ser instancia de Lateral")
+
+    visibilidade, guids_vis = _ler_visibilidade_do_lateral(lateral)
+
+    cam_bruto = _ler_bloco_atual(lateral, "camera")
+    camera = (
+        None
+        if cam_bruto is None
+        else capturar_camera(restaurar_camera(cam_bruto))
+    )
+
+    corte_bruto = _ler_bloco_atual(lateral, "corte")
+    corte = None if corte_bruto is None else validar_corte(corte_bruto)
+
+    prefs_bruto = _ler_bloco_atual(lateral, "preferencias_projeto")
+    preferencias = (
+        None if prefs_bruto is None else _validar_preferencias_estrutural(prefs_bruto)
+    )
+
+    if guids_modelo is None:
+        guids_fora: tuple[str, ...] = ()
+        avisos: tuple[str, ...] = ()
+    else:
+        modelo_set = set(guids_modelo)
+        guids_fora = tuple(sorted(g for g in guids_vis if g not in modelo_set))
+        avisos = tuple(f"Elemento ausente no modelo: {g}" for g in guids_fora)
+
+    return EstadoProjeto(
+        visibilidade=visibilidade,
+        camera=camera,
+        corte=corte,
+        preferencias=preferencias,
+        guids_fora_modelo=guids_fora,
+        avisos=avisos,
+    )
