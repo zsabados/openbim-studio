@@ -55,6 +55,7 @@ class ControladorVisibilidade:
         self._historico = None
         self._lateral = None
         self._avisar: Callable[[str], None] | None = None
+        self._ultimo_estado_vis: dict | None = None
         self._painel.menu_contexto_pedido.connect(self._ao_pedir_menu)
         corte_mudou = getattr(self._viewport, "corte_mudou", None)
         if corte_mudou is not None:
@@ -84,7 +85,11 @@ class ControladorVisibilidade:
         classes_por_guid = {guid: classe for guid, (_, classe) in self._elementos.items()}
         self._vis = Visibilidade(classes_por_guid, com_desenho=desenhados)
         self._painel.modelo_arvore().definir_visibilidade(self._vis)
-        self._sincronizar_visao()
+        if self._lateral is not None:
+            self.aplicar_estado_salvo()
+        else:
+            self._ultimo_estado_vis = ep.capturar_visibilidade(self._vis)
+            self._sincronizar_visao()
 
     def vincular(
         self,
@@ -99,6 +104,8 @@ class ControladorVisibilidade:
         self._historico = historico
         self._lateral = lateral
         self._avisar = avisar
+        if self._vis is not None:
+            self.aplicar_estado_salvo()
 
     def _emitir_aviso(self, mensagem: str) -> None:
         if self._avisar is not None:
@@ -122,24 +129,27 @@ class ControladorVisibilidade:
         if self._vis is None or self._sessao is None or self._historico is None or self._lateral is None:
             return True
         desejado = ep._montar_colecao_visibilidade(ep.capturar_visibilidade(self._vis))
-        atuais = {ident: self._lateral.obter("visibilidade", ident) for ident in self._lateral.ids("visibilidade")}
-        apagar = [ident for ident, corpo in atuais.items() if ident not in desejado and self._eh_entrada_do_modelo(ident, corpo)]
-        criar = [(ident, corpo) for ident, corpo in desejado.items() if ident not in atuais]
-        alterar = [(ident, corpo) for ident, corpo in desejado.items() if ident in atuais and atuais[ident] != corpo]
-        if not apagar and not criar and not alterar:
-            return True
         try:
-            with self._sessao.escrever(espera=0.2) as esc, self._historico.transacao(esc) as t:
-                for ident in apagar:
-                    t.lado.apagar("visibilidade", ident)
-                for ident, corpo in criar:
-                    t.lado.criar("visibilidade", ident, corpo)
-                for ident, corpo in alterar:
-                    t.lado.alterar("visibilidade", ident, corpo)
+            with self._sessao.escrever(espera=0.2) as esc:
+                atuais = {ident: self._lateral.obter("visibilidade", ident) for ident in self._lateral.ids("visibilidade")}
+                apagar = [ident for ident, corpo in atuais.items() if ident not in desejado and self._eh_entrada_do_modelo(ident, corpo)]
+                criar = [(ident, corpo) for ident, corpo in desejado.items() if ident not in atuais]
+                alterar = [(ident, corpo) for ident, corpo in desejado.items() if ident in atuais and atuais[ident] != corpo]
+                if apagar or criar or alterar:
+                    with self._historico.transacao(esc) as t:
+                        for ident in apagar:
+                            t.lado.apagar("visibilidade", ident)
+                        for ident, corpo in criar:
+                            t.lado.criar("visibilidade", ident, corpo)
+                        for ident, corpo in alterar:
+                            t.lado.alterar("visibilidade", ident, corpo)
         except ModeloOcupado:
-            self.aplicar_estado_salvo()
+            if self._ultimo_estado_vis is not None:
+                ep.aplicar_visibilidade(self._vis, self._ultimo_estado_vis)
+                self._sincronizar_visao()
             self._emitir_aviso("Modelo ocupado, tente novamente")
             return False
+        self._ultimo_estado_vis = ep.capturar_visibilidade(self._vis)
         return True
 
     def aplicar_estado_salvo(self, lateral=None) -> list[str]:
@@ -149,6 +159,7 @@ class ControladorVisibilidade:
             return []
         estado = ep.ler_estado_do_lateral(lat, self._elementos)
         avisos = ep.aplicar_visibilidade(self._vis, estado.visibilidade)
+        self._ultimo_estado_vis = ep.capturar_visibilidade(self._vis)
         self._sincronizar_visao()
         return avisos
 
@@ -215,6 +226,7 @@ class ControladorVisibilidade:
         self._historico = None
         self._lateral = None
         self._avisar = None
+        self._ultimo_estado_vis = None
         self._viewport.definir_ocultos([])
         self._viewport.definir_transparencias({})
         self._painel.modelo_arvore().definir_visibilidade(None)
