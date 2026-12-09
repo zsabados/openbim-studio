@@ -64,7 +64,7 @@ def dialogo_projeto_travado(parent: QWidget, ifc_nome: str) -> bool:
     box = QMessageBox(
         QMessageBox.Icon.Warning,
         parent.tr("Projeto em uso"),
-        parent.tr("O projeto %1 já aberto em outra janela.").replace("%1", ifc_nome),
+        parent.tr("O projeto %1 está já aberto em outra janela.").replace("%1", ifc_nome),
         parent=parent,
     )
     box.setInformativeText(
@@ -139,6 +139,8 @@ class PonteDialogosAbertura(QObject):
         box.open()
 
     def _mostrar_recuperacao(self, mensagem: str, pedido: _PedidoDialogo) -> None:
+        if pedido.evento.is_set():
+            return
         box = QMessageBox(
             QMessageBox.Icon.Question, self._parent.tr("Recuperar trabalho"), mensagem, parent=self._parent
         )
@@ -149,15 +151,17 @@ class PonteDialogosAbertura(QObject):
         self._abrir_caixa(box, pedido, {btn_sim: True, btn_nao: False})
 
     def _mostrar_divergencia(self, classificacao: object, pedido: _PedidoDialogo) -> None:
+        if pedido.evento.is_set():
+            return
         ifc_raw = getattr(classificacao, "ifc", None)
         ifc_path = Path(ifc_raw) if ifc_raw is not None else None
         ifc_nome = ifc_path.name if ifc_path is not None else self._parent.tr("modelo")
         tam_txt = ""
         if ifc_path is not None and ifc_path.exists():
             tam = os.stat(ifc_path).st_size
-            tam_txt = f"{tam / 1024.0:.1f} KB ({tam} bytes)" if tam >= 1024 else f"{tam} bytes"
+            tam_txt = f"{tam / 1024.0:.1f}".replace(".", ",") + " KB" if tam >= 1024 else f"{tam} bytes"
         texto = (
-            self._parent.tr("O arquivo %1 (%2) foi alterado fora do programa.")
+            self._parent.tr("O arquivo %1, %2, foi alterado fora do programa.")
             .replace("%1", ifc_nome)
             .replace("%2", tam_txt)
             if tam_txt
