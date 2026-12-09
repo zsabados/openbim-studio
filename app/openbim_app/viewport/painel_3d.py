@@ -17,11 +17,12 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QGuiApplicati
                            QMouseEvent, QPainter, QPen, QPixmap, QPolygonF, QWheelEvent, QWindow)
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QToolButton, QVBoxLayout, QWidget
 
-from openbim_app import registro
+from openbim_app import estado_projeto as ep, registro
 from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
                                    interpolar_camera, orbitar_em_pivo)
 from openbim_app.cubo_vistas import CuboDeVistas
 from openbim_app.navegacao_3d import ControladorNavegacao3D
+from openbim_app.sessao_modelo import ModeloOcupado
 
 from . import corte_3d
 from .medicao_controle import ControladorMedicao
@@ -119,6 +120,10 @@ class PainelViewport3D(QWidget):
         self._corte_alca_hover = None
         self._corte_arrasto = None
         self._tampa_corte = True
+        self._corte_sessao = None
+        self._corte_historico = None
+        self._corte_lateral = None
+        self._corte_avisar = None
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -505,6 +510,7 @@ class PainelViewport3D(QWidget):
                 self._atualizar_linhas_corte()
                 if estava_arrastando:
                     self.corte_mudou.emit()
+                    self._persistir_corte()
             for s in self._superficies:
                 if isinstance(s, QWidget) and shiboken6.isValid(s):
                     s.setFocus()
@@ -725,6 +731,7 @@ class PainelViewport3D(QWidget):
             self._corte_modo = modo
             self._aplicar_corte()
             self.corte_mudou.emit()
+            self._persistir_corte()
 
     def _planos_corte_atuais(self) -> list:
         if not self._corte_ativo:
@@ -797,6 +804,7 @@ class PainelViewport3D(QWidget):
         self._aplicar_corte()
         self.aviso_estado.emit("", 0)
         self.corte_mudou.emit()
+        self._persistir_corte()
 
     def _processar_evento_plano(self, ev) -> bool:
         if not (self._aguardando_pontos_plano() and self._cena is not None):
@@ -884,6 +892,7 @@ class PainelViewport3D(QWidget):
         self._aplicar_cursor(Qt.CursorShape.OpenHandCursor if face is not None else None)
         self._atualizar_linhas_corte()
         self.corte_mudou.emit()
+        self._persistir_corte()
 
     def _processar_evento_alca(self, ev) -> bool:
         if not (
@@ -904,6 +913,7 @@ class PainelViewport3D(QWidget):
                 self._atualizar_linhas_corte()
                 if estava_arrastando:
                     self.corte_mudou.emit()
+                    self._persistir_corte()
             return False
         if tipo == QEvent.Leave:
             if self._corte_arrasto is None and self._corte_alca_hover is not None:
@@ -1011,6 +1021,7 @@ class PainelViewport3D(QWidget):
             self.aviso_estado.emit(self.tr("O corte 3D precisa do desenho acelerado."), 4000)
         self._aplicar_corte()
         self.corte_mudou.emit()
+        self._persistir_corte()
         if self._cena is not None and self._aguardando_pontos_plano():
             self._avisar_passo_plano()
         elif estava_aguardando and not self._aguardando_pontos_plano():
@@ -1025,6 +1036,7 @@ class PainelViewport3D(QWidget):
         if estava_aguardando:
             self.aviso_estado.emit("", 0)
         self.corte_mudou.emit()
+        self._persistir_corte()
 
     def redefinir_corte(self) -> None:
         """Redefine a caixa para a caixa inicial do modelo ou limpa o plano de corte."""
@@ -1036,8 +1048,88 @@ class PainelViewport3D(QWidget):
             self._corte_plano = None
         self._aplicar_corte()
         self.corte_mudou.emit()
+        self._persistir_corte()
         if self._cena is not None and self._aguardando_pontos_plano():
             self._avisar_passo_plano()
+
+    def vincular_corte(self, sessao, historico, lateral, *, avisar=None) -> None:
+        """Liga o corte 3D ao projeto real (SessaoModelo, Historico, Lateral)."""
+        self._corte_sessao = sessao
+        self._corte_historico = historico
+        self._corte_lateral = lateral
+        self._corte_avisar = avisar
+
+    def _persistir_corte(self) -> None:
+        if self._corte_sessao is None or self._corte_historico is None or self._corte_lateral is None:
+            return
+        estado = self.estado_corte_completo()
+        if estado["modo"] == "caixa" and estado["caixa"] is None:
+            return
+        if estado["modo"] == "plano" and estado["plano"] is None:
+            return
+        atual = self._corte_lateral.obter("corte", "atual")
+        if atual == estado:
+            return
+        try:
+            with self._corte_sessao.escrever(espera=0.2) as esc, self._corte_historico.transacao(esc) as t:
+                if atual is None:
+                    t.lado.criar("corte", "atual", estado)
+                else:
+                    t.lado.alterar("corte", "atual", estado)
+        except ModeloOcupado:
+            self.restaurar_corte(atual)
+            self.aviso_estado.emit("Modelo ocupado, tente novamente", 4000)
+            if self._corte_avisar is not None:
+                self._corte_avisar("Modelo ocupado, tente novamente")
+
+    def estado_corte_completo(self) -> dict:
+        """Retorna o estado completo do corte no formato de `corte/atual.json`."""
+        caixa = (
+            None
+            if self._corte_caixa is None
+            else {
+                "min": [round(float(v), 6) + 0.0 for v in self._corte_caixa[0]],
+                "max": [round(float(v), 6) + 0.0 for v in self._corte_caixa[1]],
+            }
+        )
+        plano = (
+            None
+            if self._corte_plano is None
+            else [round(float(v), 6) + 0.0 for v in self._corte_plano]
+        )
+        return {
+            "versao": 1,
+            "ativo": bool(self._corte_ativo),
+            "modo": self._corte_modo,
+            "caixa": caixa,
+            "plano": plano,
+        }
+
+    def restaurar_corte(self, dados: dict | None) -> None:
+        """Restaura o corte a partir de `corte/atual.json` (ou neutro se None) sem gravar no Historico."""
+        self._limpar_interacao_corte()
+        if dados is None:
+            self._corte_ativo = False
+            self._corte_modo = "caixa"
+            self._corte_caixa = None
+            self._corte_plano = None
+        else:
+            norm = ep.validar_corte(dados)
+            self._corte_ativo = bool(norm["ativo"])
+            self._corte_modo = norm["modo"]
+            caixa = norm["caixa"]
+            self._corte_caixa = (
+                None
+                if caixa is None
+                else (
+                    tuple(float(v) for v in caixa["min"]),
+                    tuple(float(v) for v in caixa["max"]),
+                )
+            )
+            plano = norm["plano"]
+            self._corte_plano = None if plano is None else tuple(float(v) for v in plano)
+        self._aplicar_corte()
+        self.corte_mudou.emit()
 
     def estado_corte(self) -> dict:
         """Retorna o estado atual do corte: ``{'ativo', 'modo', 'planos'}``."""

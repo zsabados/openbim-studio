@@ -105,15 +105,21 @@ class _ViewportFake(QObject):
 
 
 def _acao_por_texto(menu, prefixo: str):
-    for act in menu.actions():
-        if act.text().startswith(prefixo):
-            return act
-        sub = act.menu()
-        if sub is not None:
-            achada = _acao_por_texto(sub, prefixo)
-            if achada is not None:
-                return achada
-    raise AssertionError(f"Acao {prefixo!r} nao encontrada no menu")
+    def _buscar(m):
+        for act in m.actions():
+            if act.text().startswith(prefixo):
+                return act
+            sub = act.menu()
+            if sub is not None:
+                achada = _buscar(sub)
+                if achada is not None:
+                    return achada
+        return None
+
+    achada = _buscar(menu)
+    if achada is None:
+        raise AssertionError(f"Acao {prefixo!r} nao encontrada no menu")
+    return achada
 
 
 def _controlador_vis():
