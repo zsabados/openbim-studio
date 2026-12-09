@@ -1063,11 +1063,15 @@ class PainelViewport3D(QWidget):
         if self._corte_sessao is None or self._corte_historico is None or self._corte_lateral is None:
             return
         estado = self.estado_corte_completo()
-        if estado["modo"] == "caixa" and estado["caixa"] is None:
-            return
-        if estado["modo"] == "plano" and estado["plano"] is None:
-            return
         atual = self._corte_lateral.obter("corte", "atual")
+        incompleto = (
+            (estado["modo"] == "caixa" and estado["caixa"] is None)
+            or (estado["modo"] == "plano" and estado["plano"] is None)
+        )
+        if incompleto:
+            if atual is None or atual.get("ativo") == estado["ativo"]:
+                return
+            estado = {**atual, "ativo": estado["ativo"]}
         if atual == estado:
             return
         try:
