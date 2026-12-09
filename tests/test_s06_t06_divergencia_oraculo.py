@@ -258,6 +258,7 @@ def test_abrir_projeto_com_d1_nao_acrescenta_aviso_e_sem_parametro_fica_none(p):
     dv()
     com = S.abrir_projeto(ifc, lambda t: True, divergencia=True)
     assert com.divergencia.caso == "D1" and com.avisos == []
+    com.trava.soltar()
     sem = S.abrir_projeto(ifc, lambda t: True)
     assert sem.divergencia is None and sem.avisos == []
 

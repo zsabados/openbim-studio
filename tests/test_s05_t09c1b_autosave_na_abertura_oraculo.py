@@ -8,8 +8,8 @@ import pytest, openbim_app.gravacao_atomica as GA, openbim_app.gravacao_par as G
 from s05_conteudo_aux import _limpa, base_ifc  # noqa: F401
 from s05_t05_aux import igual, sha
 from test_s05_t05_diario_oraculo import local  # noqa: F401
-from test_s05_t09b_autosave_oraculo import fabrica  # noqa: F401
-from test_s05_t09c_abrir_projeto_oraculo import _Morte, _avisou, _disco, _foto, _morrer, _outro_casa, _pasta, _texto, _tx, abre  # noqa: F401
+# fabrica vem do T09c (cena na pasta chave_local), via import abaixo
+from test_s05_t09c_abrir_projeto_oraculo import _Morte, _avisou, _disco, _foto, _morrer, _outro_casa, _pasta, _texto, _tx, abre, fabrica  # noqa: F401
 
 
 
