@@ -14,7 +14,8 @@ from typing import Any
 import ifcopenshell
 
 from . import divergencia as _divergencia
-from .diario import Diario, codificar_ifc, lado_id_de, ler_diario, pasta_projeto, recuperar
+from . import gravacao_par as _gravacao_par
+from .diario import Diario, chave_local, codificar_ifc, lado_id_de, ler_diario, pasta_projeto, recuperar
 from .gravacao_par import gravar_par, resolver_gravacao_pendente
 from .lateral import Lateral
 from .sessao_modelo import ModeloOcupado, ReentradaProibida, SessaoModelo
@@ -68,6 +69,21 @@ def _obim_manifesto(caminho):
     return None
 
 
+def _proximo_autosave_descartado(pasta_proj: Path) -> Path:
+    cand = pasta_proj / "autosave-descartado"
+    n = 1
+    while cand.exists():
+        cand = pasta_proj / f"autosave-descartado-{n}"
+        n += 1
+    return cand
+
+
+def _mover_para_descarte(pasta_auto: Path, pasta_proj: Path) -> None:
+    if not pasta_auto.exists():
+        return
+    os.replace(str(pasta_auto), str(_proximo_autosave_descartado(pasta_proj)))
+
+
 def _casa_lateral(base_obim_sha, lat):
     lat_sha = hashlib.sha256(lat.canonico()).hexdigest() if lat is not None else None
     if base_obim_sha is not None:
@@ -107,7 +123,21 @@ class Projeto:
 
 
 class Autosave:
-    def __init__(self, sessao, historico, lateral, diario, lado_id, ifc_origem, intervalo_s=INTERVALO_AUTOSAVE_S, lateral_alheio=None):
+    def __init__(
+        self,
+        sessao,
+        historico,
+        lateral,
+        diario,
+        lado_id,
+        ifc_origem,
+        intervalo_s=INTERVALO_AUTOSAVE_S,
+        lateral_alheio=None,
+        *,
+        pasta_base=None,
+        ifc_meta=None,
+        chave_pasta=None,
+    ):
         self._sessao = sessao
         self._historico = historico
         self._lateral = lateral
@@ -116,6 +146,9 @@ class Autosave:
         self._ifc_origem = Path(ifc_origem)
         self._intervalo_s = intervalo_s
         self._lateral_alheio = lateral_alheio
+        self._pasta_base = Path(pasta_base) if pasta_base is not None else None
+        self._ifc_meta = dict(ifc_meta) if ifc_meta is not None else None
+        self._chave_pasta = chave_pasta
 
         self._sujo_lock = threading.Lock()
         self._max_anotado_seq = 0
@@ -126,6 +159,29 @@ class Autosave:
         self._thread_lock = threading.Lock()
         self._parar_ev = None
         self._erro_thread = None
+
+    def _chave_efetiva(self) -> str:
+        if self._chave_pasta is not None:
+            return self._chave_pasta
+        if self._ifc_meta is not None and self._ifc_meta.get("ifc_project_globalid"):
+            return chave_local(self._ifc_origem, self._ifc_meta["ifc_project_globalid"])
+        return self._lado_id
+
+    def _pasta_projeto(self) -> Path:
+        return pasta_projeto(self._chave_efetiva(), pasta_base=self._pasta_base)
+
+    def _obter_ifc_meta(self) -> dict:
+        if self._ifc_meta is not None:
+            return self._ifc_meta
+        with self._sessao.ler() as arq:
+            gid = arq.by_type("IfcProject")[0].GlobalId
+        base = self._diario._base
+        return {
+            "ifc_name": self._ifc_origem.name,
+            "ifc_sha256": base["ifc_sha256"],
+            "ifc_size": base["ifc_tamanho"],
+            "ifc_project_globalid": gid,
+        }
 
     def _obter_lateral_alheio(self):
         if callable(self._lateral_alheio):
@@ -149,7 +205,7 @@ class Autosave:
             with self._sujo_lock:
                 if self._max_anotado_seq <= self._seq_salvo:
                     return False
-            pasta_auto = pasta_projeto(self._lado_id) / "autosave"
+            pasta_auto = self._pasta_projeto() / "autosave"
             destino_auto = pasta_auto / self._ifc_origem.name
             pasta_auto.mkdir(parents=True, exist_ok=True)
 
@@ -222,7 +278,7 @@ class Autosave:
                 historico=self._historico,
                 lateral=self._lateral,
                 destino=self._ifc_origem,
-                pasta_projeto=pasta_projeto(self._lado_id),
+                pasta_projeto=self._pasta_projeto(),
                 lado_id=self._lado_id,
                 seq=obter_seq,
                 carimbo=True,
@@ -232,6 +288,80 @@ class Autosave:
             self.apos_gravacao_normal(seq_salvo[0])
             return g_ifc, g_obim
 
+    def salvar_somente_obim(self) -> bool:
+        with self._thread_lock:
+            fora_da_thread = threading.current_thread() is not self._thread
+            err = self._erro_thread if fora_da_thread else None
+            if fora_da_thread:
+                self._erro_thread = None
+        if err is not None:
+            raise err
+        with self._salvar_lock:
+            with self._sujo_lock:
+                if self._max_anotado_seq <= self._seq_salvo:
+                    return False
+            pasta_auto = self._pasta_projeto() / "autosave"
+            destino_auto = pasta_auto / self._ifc_origem.name
+            pasta_auto.mkdir(parents=True, exist_ok=True)
+            with self._sessao.ler():
+                meta = self._obter_ifc_meta()
+                sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
+                seq_val = self._diario.ultimo_seq
+
+                def ao_concluir(seq_final):
+                    self._diario.zerar(
+                        seq_final,
+                        ifc_caminho=self._ifc_origem,
+                        obim_sha256=sha_lat,
+                        ifc_meta=meta,
+                    )
+                    with self._sujo_lock:
+                        self._seq_salvo = max(self._seq_salvo, seq_final)
+
+                _gravacao_par.gravar_somente_obim(
+                    destino_auto,
+                    self._lateral,
+                    self._lado_id,
+                    ifc_meta=meta,
+                    revisao=0,
+                    autosave=True,
+                    origem_ifc_sha256=meta["ifc_sha256"],
+                    ao_concluir=ao_concluir,
+                    seq=seq_val,
+                )
+            return True
+
+    def gravar_normal_somente_obim(self):
+        with self._salvar_lock:
+            alheio = self._obter_lateral_alheio()
+            if alheio is not None:
+                raise LateralAlheio(alheio)
+            with self._sessao.ler():
+                meta = self._obter_ifc_meta()
+                sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
+                seq_val = self._diario.ultimo_seq
+
+                def ao_concluir(seq_final):
+                    self._diario.zerar(
+                        seq_final,
+                        ifc_caminho=self._ifc_origem,
+                        obim_sha256=sha_lat,
+                        ifc_meta=meta,
+                    )
+
+                gravado = _gravacao_par.gravar_somente_obim(
+                    self._ifc_origem,
+                    self._lateral,
+                    self._lado_id,
+                    ifc_meta=meta,
+                    revisao=0,
+                    autosave=False,
+                    ao_concluir=ao_concluir,
+                    seq=seq_val,
+                )
+            self.apos_gravacao_normal(seq_val)
+            return gravado
+
     def apos_gravacao_normal(self, seq=None):
         with self._salvar_lock:
             with self._sujo_lock:
@@ -239,7 +369,7 @@ class Autosave:
                     self._seq_salvo = max(self._seq_salvo, seq)
                 else:
                     self._seq_salvo = max(self._seq_salvo, self._diario.ultimo_seq, self._max_anotado_seq)
-            pasta_auto = pasta_projeto(self._lado_id) / "autosave"
+            pasta_auto = self._pasta_projeto() / "autosave"
             if pasta_auto.exists():
                 for item in list(pasta_auto.iterdir()):
                     if item.is_dir() and not item.is_symlink():
