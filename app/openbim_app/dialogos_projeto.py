@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -22,7 +23,13 @@ class _PedidoDialogo:
     cancelado: bool = False
 
 
-def confirmar_alteracoes_nao_salvas(parent: QWidget, nome_arquivo: str) -> str:
+def _formatar_tamanho_bytes(tam: int) -> str:
+    return f"{tam / 1024.0:.1f}".replace(".", ",") + " KB" if tam >= 1024 else f"{tam} bytes"
+
+
+def confirmar_alteracoes_nao_salvas(
+    parent: QWidget, nome_arquivo: str, *, pergunta: str | None = None
+) -> str:
     """Pergunta se deseja salvar, descartar ou cancelar antes de fechar o projeto atual."""
     box = QMessageBox(
         QMessageBox.Icon.Warning,
@@ -30,7 +37,7 @@ def confirmar_alteracoes_nao_salvas(parent: QWidget, nome_arquivo: str) -> str:
         parent.tr("O projeto %1 tem alterações não salvas.").replace("%1", nome_arquivo),
         parent=parent,
     )
-    box.setInformativeText(parent.tr("Deseja salvar antes de abrir outro projeto?"))
+    box.setInformativeText(pergunta or parent.tr("Deseja salvar antes de abrir outro projeto?"))
     btn_salvar = box.addButton(parent.tr("Salvar"), QMessageBox.ButtonRole.AcceptRole)
     btn_descartar = box.addButton(parent.tr("Descartar"), QMessageBox.ButtonRole.DestructiveRole)
     box.addButton(parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
@@ -40,6 +47,70 @@ def confirmar_alteracoes_nao_salvas(parent: QWidget, nome_arquivo: str) -> str:
     if clicado is btn_salvar:
         return "salvar"
     return "descartar" if clicado is btn_descartar else "cancelar"
+
+
+def confirmar_substituir_obim_antigo(parent: QWidget, obim_nome: str) -> str:
+    """Confirma substituicao do .obim antigo apos abrir sem ele, oferecendo Salvar como."""
+    box = QMessageBox(
+        QMessageBox.Icon.Warning,
+        parent.tr("Substituir documentação antiga"),
+        parent.tr("O arquivo %1 já existe com a documentação da versão anterior do modelo.").replace("%1", obim_nome),
+        parent=parent,
+    )
+    box.setInformativeText(
+        parent.tr("Ao substituir, o arquivo atual será guardado em %1.").replace("%1", f"{obim_nome}.bak")
+    )
+    btn_sub = box.addButton(parent.tr("Substituir"), QMessageBox.ButtonRole.AcceptRole)
+    btn_como = box.addButton(parent.tr("Salvar como..."), QMessageBox.ButtonRole.ActionRole)
+    box.addButton(parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(btn_sub)
+    box.exec()
+    clicado = box.clickedButton()
+    if clicado is btn_sub:
+        return "substituir"
+    return "salvar_como" if clicado is btn_como else "cancelar"
+
+
+def dialogo_erro_salvar(parent: QWidget, mensagem: str) -> bool:
+    """Exibe erro claro ao salvar e oferece Salvar como."""
+    box = QMessageBox(
+        QMessageBox.Icon.Warning,
+        parent.tr("Erro ao salvar projeto"),
+        mensagem,
+        parent=parent,
+    )
+    btn_como = box.addButton(parent.tr("Salvar como..."), QMessageBox.ButtonRole.AcceptRole)
+    box.addButton(parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(btn_como)
+    box.exec()
+    return box.clickedButton() is btn_como
+
+
+def dialogo_ifc_alterado_na_sessao(
+    parent: QWidget, ifc_nome: str, tamanho: int, mtime_ns: int
+) -> str:
+    """Informa que o IFC mudou durante a sessao e oferece Salvar no IFC novo, Salvar como ou Cancelar."""
+    data_txt = datetime.fromtimestamp(mtime_ns / 1e9).strftime("%d/%m/%Y %H:%M")
+    tam_txt = _formatar_tamanho_bytes(tamanho)
+    box = QMessageBox(
+        QMessageBox.Icon.Warning,
+        parent.tr("Modelo alterado fora do programa"),
+        parent.tr("O arquivo %1 (%2, modificado em %3) foi alterado fora do programa durante esta sessão.")
+        .replace("%1", ifc_nome)
+        .replace("%2", tam_txt)
+        .replace("%3", data_txt),
+        parent=parent,
+    )
+    box.setInformativeText(parent.tr("Escolha como deseja salvar suas alterações."))
+    btn_novo = box.addButton(parent.tr("Salvar no IFC novo"), QMessageBox.ButtonRole.AcceptRole)
+    btn_como = box.addButton(parent.tr("Salvar como..."), QMessageBox.ButtonRole.ActionRole)
+    box.addButton(parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(btn_novo)
+    box.exec()
+    clicado = box.clickedButton()
+    if clicado is btn_novo:
+        return "salvar_ifc_novo"
+    return "salvar_como" if clicado is btn_como else "cancelar"
 
 
 def dialogo_d6_orfao(parent: QWidget, ifc_nome: str, obim_nome: str) -> bool:
@@ -156,10 +227,7 @@ class PonteDialogosAbertura(QObject):
         ifc_raw = getattr(classificacao, "ifc", None)
         ifc_path = Path(ifc_raw) if ifc_raw is not None else None
         ifc_nome = ifc_path.name if ifc_path is not None else self._parent.tr("modelo")
-        tam_txt = ""
-        if ifc_path is not None and ifc_path.exists():
-            tam = os.stat(ifc_path).st_size
-            tam_txt = f"{tam / 1024.0:.1f}".replace(".", ",") + " KB" if tam >= 1024 else f"{tam} bytes"
+        tam_txt = _formatar_tamanho_bytes(os.stat(ifc_path).st_size) if ifc_path is not None and ifc_path.exists() else ""
         texto = (
             self._parent.tr("O arquivo %1, %2, foi alterado fora do programa.")
             .replace("%1", ifc_nome)
