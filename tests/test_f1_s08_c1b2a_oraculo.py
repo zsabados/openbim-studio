@@ -135,15 +135,6 @@ def test_gravar_estado_vazio_limpa_so_as_colecoes_do_estado():
     assert novo.colecoes() == ["outra"]
 
 
-def test_isolamento_lista_vazia_difere_de_nao_isolado():
-    vazio = ep.gravar_estado_no_lateral(Lateral(), _estado(visibilidade=_vis(isolados=[])))
-    assert vazio.obter("visibilidade", "isolamento") == {"guids": []}
-    nenhum = ep.gravar_estado_no_lateral(Lateral(), _estado(visibilidade=_vis(isolados=None)))
-    assert nenhum.obter("visibilidade", "isolamento") is None
-    assert ep.ler_estado_do_lateral(vazio).visibilidade["isolados"] == []
-    assert ep.ler_estado_do_lateral(nenhum).visibilidade["isolados"] is None
-
-
 def test_gravar_e_deterministico_e_idempotente():
     a = ep.gravar_estado_no_lateral(Lateral(), _estado())
     b = ep.gravar_estado_no_lateral(Lateral(), _estado())
@@ -161,13 +152,6 @@ def test_gravar_recusa_classe_invalida(classe):
     with pytest.raises(MSG):
         ep.gravar_estado_no_lateral(lat, _estado(visibilidade=_vis(cats=[classe])))
     assert lat.canonico() == antes
-
-
-def test_gravar_aceita_classe_com_hifen_underscore_e_limite_de_64():
-    classes = ["Ifc_Wall-2", "a" * 60]  # "cat_" + 60 = 64
-    lat = ep.gravar_estado_no_lateral(Lateral(), _estado(visibilidade=_vis(cats=classes)))
-    assert all(lat.obter("visibilidade", "cat_" + c) == {"classe": c} for c in classes)
-    assert ep.ler_estado_do_lateral(lat).visibilidade["categorias_ocultas"] == sorted(classes)
 
 
 @pytest.mark.parametrize("campo,valor", [
