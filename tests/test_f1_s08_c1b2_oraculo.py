@@ -381,3 +381,34 @@ def test_fora_do_modelo_e_reproduzivel_na_ida_e_volta():
     e = ep.ler_estado_do_lateral(lat, {G2})
     lat2 = ep.gravar_estado_no_lateral(Lateral(), e)
     assert lat2.canonico() == lat.canonico()  # avisos e fora-do-modelo nao vao para o disco
+
+
+# ----------------------------------------------------------------- revisao Neon
+
+@pytest.mark.parametrize("mud", [{"distancia": 1e-7}, {"fov": 1e-7}, {"fov": 179.9999999}, {"elevacao": 89.9999999}])
+def test_camera_que_vira_invalida_ao_arredondar_nao_grava_estado_que_nao_le(mud):
+    lat = Lateral({})
+    try:
+        novo = ep.gravar_estado_no_lateral(lat, _estado(camera={**CAMERA, **mud}))
+    except MSG:
+        return
+    ep.ler_estado_do_lateral(novo)  # se gravou, tem de ler
+
+
+def test_atalhos_com_codigo_repetido_entre_si_sao_recusados_ao_gravar_e_ao_ler():
+    prefs = {**PREFS, "atalhos": {"cortar": "QQ", "ocultar": "QQ"}}
+    with pytest.raises(MSG):
+        ep.gravar_estado_no_lateral(Lateral({}), _estado(preferencias=prefs))
+    with pytest.raises(MSG):
+        ep.ler_estado_do_lateral(Lateral({"preferencias_projeto": {"atual": prefs}}))
+
+
+@pytest.mark.parametrize("colecoes", [
+    {"visibilidade": {"lixo": {"x": 1}}},
+    {"camera": {"atual": CAMERA, "extra": CAMERA}},
+    {"corte": {"outro": CORTE}},
+    {"preferencias_projeto": {"atual": PREFS, "extra": PREFS}},
+])
+def test_ler_recusa_id_desconhecido_ou_extra(colecoes):
+    with pytest.raises(MSG):
+        ep.ler_estado_do_lateral(Lateral(colecoes))
