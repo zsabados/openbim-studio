@@ -23,6 +23,7 @@ from test_f1_s08_c6a2_oraculo_a import (
     _aguardar,
     _botao_contendo,
     _criar_ifc_com_parede,
+    _descartar_ao_fechar,
     _janela_isolada,
     _patch_abrir_projeto,
     _responder_dialogo,
@@ -112,6 +113,8 @@ def test_08_dialogo_recuperacao_sim_restaura_sem_gravar_disco(tmp_path, monkeypa
         assert "*" in w.windowTitle()
         assert not obim_path.exists(), "recuperacao nunca grava Casa.obim sozinha"
         assert casa.read_bytes() == ifc_bytes_antes and os.stat(casa).st_mtime_ns == ifc_mtime_antes
+        with _descartar_ao_fechar():
+            w.close()
 
 
 def test_09_dialogo_d2_usar_obim_e_abrir_sem_obim(tmp_path, monkeypatch):
