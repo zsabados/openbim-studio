@@ -34,6 +34,9 @@ def esperar_ate(cond, onde, prazo=10.0):  # espera por condição (não por temp
     while not cond():
         assert time.monotonic() < fim, f"prazo estourado esperando: {onde}"; time.sleep(0.001)  # noqa: E702
 
+def _chave(ifc):  # pasta de recuperação do projeto: chave_local (caminho do IFC + GlobalId), não o lado_id
+    return D.chave_local(ifc, R.ifcopenshell.open(str(ifc)).by_type("IfcProject")[0].GlobalId)
+
 class CenaAuto:
     def __init__(s, tmp, base, com_obim=True, com_pset=True, criar_auto=True, intervalo_s=None):
         s.casa, objs_ini = Path(tmp) / "proj" / "Casa.ifc", ({"notas": {"n0": {"texto": "inicial"}}} if com_obim else {})
@@ -43,14 +46,14 @@ class CenaAuto:
             s.casa.parent.mkdir(parents=True)
             X7.escrever_par_falso(s.casa, base, objs_ini, revisao=1, lado_id=LADO) if com_pset else R.ifcopenshell.open(base).write(str(s.casa))
         s.obim, s.f = s.casa.with_suffix(".obim"), R.ifcopenshell.open(str(s.casa))
-        s.sessao, s.lat, s.lado_id = SessaoModelo(s.f), Lateral(objs_ini), LADO
-        s.diario, s.auto = D.Diario.abrir(s.lado_id, str(s.casa), obim_sha256=s.sha_lat() if com_obim else None), None
+        s.sessao, s.lat, s.lado_id, s.chave = SessaoModelo(s.f), Lateral(objs_ini), LADO, _chave(s.casa)
+        s.diario, s.auto = D.Diario.abrir(s.chave, str(s.casa), obim_sha256=s.sha_lat() if com_obim else None), None
         s.h = Historico(s.sessao, s.lat, codificar=D.codificar_ifc,
                         anotar=(lambda tipo, ifc, lado: s.auto.anotar(tipo, ifc, lado)) if criar_auto else s.diario.anotar)
         if criar_auto:
-            kw = dict(sessao=s.sessao, historico=s.h, lateral=s.lat, diario=s.diario, lado_id=s.lado_id, ifc_origem=s.casa)
+            kw = dict(sessao=s.sessao, historico=s.h, lateral=s.lat, diario=s.diario, lado_id=s.lado_id, ifc_origem=s.casa, chave_pasta=s.chave)
             s.auto = mod().Autosave(**kw, **({} if intervalo_s is None else {"intervalo_s": intervalo_s}))
-    pasta_proj = property(lambda s: D.pasta_projeto(s.lado_id))
+    pasta_proj = property(lambda s: D.pasta_projeto(s.chave))
     pasta_auto = property(lambda s: s.pasta_proj / "autosave")
     auto_ifc = property(lambda s: s.pasta_auto / s.casa.name)
     auto_obim = property(lambda s: s.auto_ifc.with_suffix(".obim"))
@@ -164,8 +167,8 @@ cfg = json.loads(sys.argv[1]); sys.path[:0] = [cfg["app"], cfg["tests"]]; os.env
 import ifcopenshell, s05_t07_aux as X7, openbim_app.autosave as A, openbim_app.diario as D
 from openbim_app.lateral import Lateral; from openbim_app.sessao_modelo import SessaoModelo; from openbim_app.transacao import Historico
 casa = Path(cfg["casa"]); f = ifcopenshell.open(str(casa)); s, lat = SessaoModelo(f), Lateral(X7.ler_obim(casa.with_suffix(".obim"))[1])
-d = D.Diario.abrir(cfg["lado"], str(casa), obim_sha256=cfg["obim_sha"]); auto = None
-h = Historico(s, lat, codificar=D.codificar_ifc, anotar=lambda t, i, l: auto.anotar(t, i, l)); auto = A.Autosave(s, h, lat, d, cfg["lado"], casa)
+d = D.Diario.abrir(cfg["chave"], str(casa), obim_sha256=cfg["obim_sha"]); auto = None
+h = Historico(s, lat, codificar=D.codificar_ifc, anotar=lambda t, i, l: auto.anotar(t, i, l)); auto = A.Autosave(s, h, lat, d, cfg["lado"], casa, chave_pasta=cfg["chave"])
 with s.escrever() as esc, h.transacao(esc) as t: X7.mudar(t.ifc, t.lado.criar, 1)
 assert auto.salvar() is True
 with s.escrever() as esc, h.transacao(esc) as t: X7.mudar(t.ifc, t.lado.criar, 2)
@@ -176,22 +179,22 @@ os.environ["OBIM_S05_MORRER_EM"] = cfg["ponto"]; auto.salvar()
 def test_06_morte_no_meio_do_autosave_preserva_anterior_e_recupera(tmp_path, base_ifc, local, ponto):  # noqa: F811
     # M: gravar direto no destino (sem .tmp); pendência herdada resolvida com o ao_concluir da sessão nova (B: seq órfão vai ao diário novo)
     A, c = mod(), CenaAuto(tmp_path / "obra", base_ifc, criar_auto=False)  # fotos esperadas no MESMO par do usuário (o pset tem GlobalId próprio)
-    obim_sha, casa = c.sha_lat(), c.casa
+    obim_sha, casa, chave = c.sha_lat(), c.casa, c.chave
     c.tx(1); f1 = c.foto(); c.tx(2); f2 = c.foto(); c.fechar()  # noqa: E702
-    cfg = {"app": str(X5.RAIZ / "app"), "tests": str(X5.AQUI), "local": str(local), "casa": str(casa), "lado": LADO, "obim_sha": obim_sha, "ponto": ponto}
+    cfg = {"app": str(X5.RAIZ / "app"), "tests": str(X5.AQUI), "local": str(local), "casa": str(casa), "lado": LADO, "chave": chave, "obim_sha": obim_sha, "ponto": ponto}
     env = {k: v for k, v in os.environ.items() if k not in ("OBIM_S05_FALHA_EM", "OBIM_S05_MORRER_EM")}
     r = subprocess.run([sys.executable, "-c", FILHO_MORTE_AUTOSAVE, json.dumps(cfg)], capture_output=True, text=True, timeout=120, env=env)
     assert r.returncode == 86, f"filho morreu com {r.returncode}: {r.stderr[-2000:]}"
-    pasta_auto = D.pasta_projeto(LADO) / "autosave"
-    auto_ifc, auto_obim, cam_diario = pasta_auto / "Casa.ifc", pasta_auto / "Casa.obim", D.pasta_projeto(LADO) / "diario" / "diario.obimlog"
+    pasta_auto = D.pasta_projeto(chave) / "autosave"
+    auto_ifc, auto_obim, cam_diario = pasta_auto / "Casa.ifc", pasta_auto / "Casa.obim", D.pasta_projeto(chave) / "diario" / "diario.obimlog"
     igual(_foto_auto(auto_ifc, auto_obim), f1, "Caso 6: autosave anterior (auto_1) preservado")
     regs, av = D.ler_diario(str(cam_diario))
     assert av == [] and [x["seq"] for x in regs] == [1, 2] and regs[0]["ifc_sha256"] == sha(auto_ifc)
     foto_rec, av_rec, arq_rec, lat_rec = X5.recuperar(auto_ifc, cam_diario, lateral=Lateral(X7.ler_obim(auto_obim)[1]))
     assert av_rec == [] and (ponto != "bak" or (pasta_auto / "gravacao.json").exists())
     igual(foto_rec, f2, "Caso 6: recuperar auto_1 + diário após morte no 2º autosave")
-    s2, d2, auto2 = SessaoModelo(arq_rec), D.Diario.abrir(LADO, str(casa), obim_sha256=obim_sha), None  # sessão nova, diário novo (seq 0)
-    h2 = Historico(s2, lat_rec, codificar=D.codificar_ifc, anotar=lambda t, i, l: auto2.anotar(t, i, l)); auto2 = A.Autosave(s2, h2, lat_rec, d2, LADO, casa)  # noqa: E702
+    s2, d2, auto2 = SessaoModelo(arq_rec), D.Diario.abrir(chave, str(casa), obim_sha256=obim_sha), None  # sessão nova, diário novo (seq 0)
+    h2 = Historico(s2, lat_rec, codificar=D.codificar_ifc, anotar=lambda t, i, l: auto2.anotar(t, i, l)); auto2 = A.Autosave(s2, h2, lat_rec, d2, LADO, casa, chave_pasta=chave)  # noqa: E702
     try:
         with s2.escrever() as esc, h2.transacao(esc) as t: X7.mudar(t.ifc, t.lado.criar, 3)  # noqa: E701
         f3 = R.foto(arq_rec, lat_rec)

@@ -21,8 +21,8 @@ import pytest, openbim_app.diario as D, openbim_app.gravacao_atomica as GA  # no
 from s05_conteudo_aux import _limpa, base_ifc  # noqa: F401
 from s05_t05_aux import igual, sha
 from test_s05_t05_diario_oraculo import local  # noqa: F401
-from test_s05_t09b_autosave_oraculo import _base, fabrica  # noqa: F401
-from test_s05_t09c_abrir_projeto_oraculo import _avisou, _cair, _foto, _morrer, _outro_casa, _tx, abre  # noqa: F401
+from test_s05_t09b_autosave_oraculo import _base  # noqa: F401
+from test_s05_t09c_abrir_projeto_oraculo import _avisou, _cair, _foto, _morrer, _outro_casa, _tx, abre, fabrica  # noqa: F401
 
 HORA = r"Recuperar o trabalho de \d\d:\d\d\?"
 
