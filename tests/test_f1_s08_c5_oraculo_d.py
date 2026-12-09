@@ -38,7 +38,8 @@ def test_01_desligar_corte_apos_trocar_para_plano_sem_pontos_persiste_e_desfaz(t
         esperado_desligado = {**estado_caixa, "ativo": False}
         assert lat.obter("corte", "atual") == esperado_desligado
         assert ep.validar_corte(lat.obter("corte", "atual")) == esperado_desligado
-        assert hist.revisao == rev_antes + 1
+        # Historico._aberto incrementa revisao em +1 ao abrir e +1 ao fechar a transacao.
+        assert hist.revisao == rev_antes + 2
 
         # Salvar e conferir no .obim que reabrir traz corte desligado
         auto.gravar_normal_somente_obim()
@@ -81,7 +82,8 @@ def test_02_redefinir_corte_em_modo_plano_e_desligar_persiste_e_desfaz(tmp_path)
         esperado_desligado = {**estado_plano, "ativo": False}
         assert lat.obter("corte", "atual") == esperado_desligado
         assert ep.validar_corte(lat.obter("corte", "atual")) == esperado_desligado
-        assert hist.revisao == rev_antes + 1
+        # Historico._aberto incrementa revisao em +1 ao abrir e +1 ao fechar a transacao.
+        assert hist.revisao == rev_antes + 2
 
         # Desfazer no Historico volta ativo para True com o plano preservado
         with sessao.escrever() as esc:
