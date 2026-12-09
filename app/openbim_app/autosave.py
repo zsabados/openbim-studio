@@ -456,7 +456,8 @@ class Autosave:
                     self._seq_salvo = max(self._seq_salvo, seq)
                 else:
                     self._seq_salvo = max(self._seq_salvo, self._diario.ultimo_seq, self._max_anotado_seq)
-                self._modificado = False
+                seq_atual = max(getattr(self._diario, "ultimo_seq", 0), self._max_anotado_seq)
+                self._modificado = seq_atual > self._seq_salvo
             pasta_auto = self._pasta_projeto() / "autosave"
             if pasta_auto.exists():
                 for item in list(pasta_auto.iterdir()):

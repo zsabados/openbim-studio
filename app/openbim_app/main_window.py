@@ -8,7 +8,7 @@ from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
-from openbim_app import autosave, estado_projeto as ep, registro
+from openbim_app import autosave, estado_projeto as ep, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
@@ -274,6 +274,10 @@ class MainWindow(QMainWindow):
         self.action_open = QAction(self.tr("Abrir projeto…"), self)
         self.action_open.setShortcut(QKeySequence.StandardKey.Open)
         self.action_open.triggered.connect(self._choose_and_open)
+        self.action_save = QAction(self.tr("Salvar projeto"), self)
+        self.action_save.setShortcut(QKeySequence.StandardKey.Save)
+        self.action_save.triggered.connect(lambda _checked=False: self.salvar_projeto())
+        self.addAction(self.action_save)
         self.action_quit = QAction(self.tr("Sair"), self)
         self.action_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.action_quit.triggered.connect(self.close)
@@ -342,6 +346,75 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.abrir_projeto_ui(path)
+
+    def _aviso_barra(self, texto: str, tempo_ms: int = 4000) -> None:
+        self.statusBar().showMessage(texto, tempo_ms)
+        self.viewport_3d.aviso_estado.emit(texto, tempo_ms)
+
+    def _obim_confere_com_disco(self, pr, canonico_atual: bytes) -> bool:
+        if pr.recuperado:
+            return False
+        if getattr(getattr(pr, "divergencia", None), "caso", None) == "D2":
+            return False
+        obim_path = Path(pr.caminho).with_suffix(".obim")
+        if not obim_path.exists():
+            return False
+        try:
+            lido = obim_zip.ler(obim_path)
+        except Exception:
+            return False
+        if lido.somente_leitura:
+            return False
+        meta = pr.autosave._obter_ifc_meta()
+        extras_esperados = getattr(pr, "extras", None)
+        extras_ok = lido.extras == (extras_esperados if extras_esperados is not None else {})
+        return (
+            lido.manifesto.get("ifc_sha256") == meta.get("ifc_sha256")
+            and lido.lateral.canonico() == canonico_atual
+            and extras_ok
+        )
+
+    def salvar_projeto(self) -> bool:
+        """Salva o estado do projeto no .obim de forma sincrona."""
+        pr = self.projeto
+        if pr is None:
+            return False
+        if pr.somente_leitura:
+            self._aviso_barra(self.tr("Este projeto está em modo somente leitura e não pode ser salvo."))
+            return False
+        if pr.autosave is None:
+            return False
+
+        cam_dados = ep.capturar_camera(self.viewport_3d.estado_camera())
+        with pr.sessao.escrever():
+            cam_atual = pr.lateral.obter("camera", "atual")
+            if cam_atual is None:
+                pr.lateral._criar("camera", "atual", cam_dados)
+            elif cam_atual != cam_dados:
+                pr.lateral._alterar("camera", "atual", cam_dados)
+            canonico_atual = pr.lateral.canonico()
+            seq_atual = pr.diario.ultimo_seq if pr.diario is not None else 0
+
+        if self._obim_confere_com_disco(pr, canonico_atual):
+            pr.autosave.apos_gravacao_normal(seq_atual)
+            self._atualizar_titulo()
+            self._aviso_barra(self.tr("Nenhuma alteração para salvar."))
+            return True
+
+        try:
+            pr.autosave.gravar_normal_somente_obim()
+        except Exception as exc:
+            self._registrar_erro_abertura(
+                self._mensagem_erro_usuario(exc),
+                titulo=self.tr("Erro ao salvar projeto"),
+            )
+            return False
+
+        pr.recuperado = False
+        pr.divergencia = None
+        self._atualizar_titulo()
+        self._aviso_barra(self.tr("Projeto salvo."))
+        return True
 
     def _atualizar_titulo(self):
         base = self.tr("OpenBIM Studio")
