@@ -22,7 +22,10 @@ from openbim_app.dialogos_projeto import (
     AberturaCancelada,
     PonteDialogosAbertura,
     confirmar_alteracoes_nao_salvas,
+    confirmar_substituir_obim_antigo,
     dialogo_d6_orfao,
+    dialogo_erro_salvar,
+    dialogo_ifc_alterado_na_sessao,
     dialogo_projeto_travado,
 )
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
@@ -379,6 +382,14 @@ class MainWindow(QMainWindow):
             and extras_ok
         )
 
+    def _tratar_erro_escrita_salvar(self, exc: Exception) -> bool:
+        msg = self._mensagem_erro_usuario(exc)
+        self.last_error = msg
+        self._aviso_barra(msg)
+        if self.show_error_dialogs and dialogo_erro_salvar(self, msg):
+            return self.salvar_projeto_como()
+        return False
+
     def salvar_projeto(self) -> bool:
         """Salva o estado do projeto no .obim de forma sincrona."""
         pr = self.projeto
@@ -406,8 +417,37 @@ class MainWindow(QMainWindow):
             self._aviso_barra(self.tr("Nenhuma alteração para salvar."))
             return True
 
+        obim_path = Path(pr.caminho).with_suffix(".obim")
+        if getattr(pr, "abriu_sem_obim", False) and obim_path.exists():
+            escolha_d2 = confirmar_substituir_obim_antigo(self, obim_path.name)
+            if escolha_d2 == "salvar_como":
+                return self.salvar_projeto_como()
+            if escolha_d2 != "substituir":
+                return False
+
         try:
             pr.autosave.gravar_normal_somente_obim()
+        except autosave.IfcAlteradoNaSessao as exc:
+            if not self.show_error_dialogs:
+                return self._tratar_erro_escrita_salvar(exc)
+            escolha_ifc = dialogo_ifc_alterado_na_sessao(self, exc.caminho.name, exc.tamanho, exc.mtime_ns)
+            if escolha_ifc == "salvar_como":
+                return self.salvar_projeto_como()
+            if escolha_ifc != "salvar_ifc_novo":
+                return False
+            pr.autosave.aceitar_ifc_atual()
+            try:
+                pr.autosave.gravar_normal_somente_obim()
+            except (FalhaGravacao, ErroCaminho, OSError) as exc2:
+                return self._tratar_erro_escrita_salvar(exc2)
+            except Exception as exc2:
+                self._registrar_erro_abertura(
+                    self._mensagem_erro_usuario(exc2),
+                    titulo=self.tr("Erro ao salvar projeto"),
+                )
+                return False
+        except (FalhaGravacao, ErroCaminho, OSError) as exc:
+            return self._tratar_erro_escrita_salvar(exc)
         except Exception as exc:
             self._registrar_erro_abertura(
                 self._mensagem_erro_usuario(exc),
@@ -417,6 +457,7 @@ class MainWindow(QMainWindow):
 
         pr.recuperado = False
         pr.divergencia = None
+        pr.abriu_sem_obim = False
         self._atualizar_titulo()
         self._aviso_barra(self.tr("Projeto salvo."))
         return True
@@ -483,6 +524,7 @@ class MainWindow(QMainWindow):
         pr.trava = trava_nova
         pr.recuperado = False
         pr.divergencia = None
+        pr.abriu_sem_obim = False
         pr.lateral_alheio = None
         pr.extras = extras_orig
         self._caminho_ifc = str(destino_ifc)
@@ -697,13 +739,7 @@ class MainWindow(QMainWindow):
             if acao == "cancelar":
                 return None
             if acao == "salvar":
-                try:
-                    self.projeto.autosave.gravar_normal_somente_obim()
-                except Exception as exc:
-                    self._registrar_erro_abertura(
-                        self._mensagem_erro_usuario(exc),
-                        titulo=self.tr("Erro ao salvar projeto"),
-                    )
+                if not self.salvar_projeto():
                     return None
 
         if obim_path is not None and obim_path.exists() and not ifc_path.exists():
@@ -803,6 +839,7 @@ class MainWindow(QMainWindow):
             if pr.autosave is not None and not pr.somente_leitura:
                 pr.autosave.iniciar()
             self._atualizar_titulo()
+            self.statusBar().clearMessage()
             avisos = [str(a).strip() for a in (getattr(pr, "avisos", ()) or ()) if str(a).strip()]
             if avisos:
                 texto_aviso = " | ".join(avisos)
@@ -945,6 +982,31 @@ class MainWindow(QMainWindow):
             self._error_box = box
 
     def closeEvent(self, event):
+        pr = self.projeto
+        if (
+            pr is not None
+            and pr.autosave is not None
+            and bool(pr.autosave.modificado)
+            and not pr.somente_leitura
+        ):
+            acao = confirmar_alteracoes_nao_salvas(
+                self,
+                Path(pr.caminho).name,
+                pergunta=self.tr("Deseja salvar antes de fechar?"),
+            )
+            if acao == "cancelar":
+                event.ignore()
+                return
+            if acao == "salvar":
+                try:
+                    pr.autosave.parar()
+                except Exception as exc:
+                    registro.log.warning("Erro ao parar autosave: %s", exc)
+                if not self.salvar_projeto():
+                    if self.projeto is pr and not pr.somente_leitura:
+                        pr.autosave.iniciar()
+                    event.ignore()
+                    return
         if self._filtro_atalhos is not None:
             self._filtro_atalhos.removeEventFilter(self)
             self._filtro_atalhos = None
