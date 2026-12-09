@@ -173,6 +173,7 @@ class Autosave:
         somente_obim: bool = False,
         revisao: int | None = None,
         origem_ifc_stat: tuple[int, int] | None = None,
+        recuperado: bool = False,
     ):
         self._sessao = sessao
         self._historico = historico
@@ -201,6 +202,7 @@ class Autosave:
         self._sujo_lock = threading.Lock()
         self._max_anotado_seq = 0
         self._seq_salvo = 0
+        self._modificado = bool(recuperado)
 
         self._salvar_lock = threading.RLock()
         self._thread = None
@@ -255,10 +257,17 @@ class Autosave:
             return self._lateral_alheio()
         return self._lateral_alheio
 
+    @property
+    def modificado(self) -> bool:
+        """Indica se ha alteracoes nao salvas no disco do projeto."""
+        with self._sujo_lock:
+            return self._modificado
+
     def anotar(self, tipo, ifc, lado):
         self._diario.anotar(tipo, ifc, lado)
         with self._sujo_lock:
             self._max_anotado_seq = self._diario.ultimo_seq
+            self._modificado = True
 
     def salvar(self) -> bool:
         with self._thread_lock:
@@ -446,6 +455,7 @@ class Autosave:
                     self._seq_salvo = max(self._seq_salvo, seq)
                 else:
                     self._seq_salvo = max(self._seq_salvo, self._diario.ultimo_seq, self._max_anotado_seq)
+                self._modificado = False
             pasta_auto = self._pasta_projeto() / "autosave"
             if pasta_auto.exists():
                 for item in list(pasta_auto.iterdir()):
@@ -988,6 +998,7 @@ def _abrir_projeto_interno(
         somente_obim=True,
         revisao=_revisao_pset(arquivo_final),
         origem_ifc_stat=origem_ifc_stat,
+        recuperado=recuperado,
     )
     auto_ref.append(autosave)
 

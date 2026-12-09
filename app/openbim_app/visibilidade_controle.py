@@ -2,12 +2,14 @@
 """Controlador de visibilidade que integra Visibilidade, arvore, menu, Camadas e viewport 3D."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QMenu, QWidget
 import shiboken6
 
+from openbim_app import estado_projeto as ep
+from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_ui import PopoverCamadas, menu_contexto
 
@@ -49,6 +51,10 @@ class ControladorVisibilidade:
         self._filhos_por_pai: dict[str, list[str]] = {}
         self._vis: Visibilidade | None = None
         self._popover: PopoverCamadas | None = None
+        self._sessao = None
+        self._historico = None
+        self._lateral = None
+        self._avisar: Callable[[str], None] | None = None
         self._painel.menu_contexto_pedido.connect(self._ao_pedir_menu)
         corte_mudou = getattr(self._viewport, "corte_mudou", None)
         if corte_mudou is not None:
@@ -78,7 +84,73 @@ class ControladorVisibilidade:
         classes_por_guid = {guid: classe for guid, (_, classe) in self._elementos.items()}
         self._vis = Visibilidade(classes_por_guid, com_desenho=desenhados)
         self._painel.modelo_arvore().definir_visibilidade(self._vis)
-        self.aplicar()
+        self._sincronizar_visao()
+
+    def vincular(
+        self,
+        sessao,
+        historico,
+        lateral,
+        *,
+        avisar: Callable[[str], None] | None = None,
+    ) -> None:
+        """Liga o controlador de visibilidade ao projeto real (SessaoModelo, Historico, Lateral)."""
+        self._sessao = sessao
+        self._historico = historico
+        self._lateral = lateral
+        self._avisar = avisar
+
+    def _emitir_aviso(self, mensagem: str) -> None:
+        if self._avisar is not None:
+            self._avisar(mensagem)
+        aviso_estado = getattr(self._viewport, "aviso_estado", None)
+        if aviso_estado is not None:
+            aviso_estado.emit(mensagem, 4000)
+
+    def _eh_entrada_do_modelo(self, ident: str, corpo) -> bool:
+        if ident == "isolamento":
+            return True
+        if ident.startswith("cat_"):
+            classe = corpo.get("classe") if isinstance(corpo, dict) else ident[4:]
+            return self._vis is not None and classe in self._vis._classes
+        if ident.startswith(("elem_", "transp_")):
+            guid = corpo.get("guid") if isinstance(corpo, dict) else None
+            return guid in self._elementos
+        return False
+
+    def _gravar_delta_visibilidade(self) -> bool:
+        if self._vis is None or self._sessao is None or self._historico is None or self._lateral is None:
+            return True
+        desejado = ep._montar_colecao_visibilidade(ep.capturar_visibilidade(self._vis))
+        atuais = {ident: self._lateral.obter("visibilidade", ident) for ident in self._lateral.ids("visibilidade")}
+        apagar = [ident for ident, corpo in atuais.items() if ident not in desejado and self._eh_entrada_do_modelo(ident, corpo)]
+        criar = [(ident, corpo) for ident, corpo in desejado.items() if ident not in atuais]
+        alterar = [(ident, corpo) for ident, corpo in desejado.items() if ident in atuais and atuais[ident] != corpo]
+        if not apagar and not criar and not alterar:
+            return True
+        try:
+            with self._sessao.escrever(espera=0.2) as esc, self._historico.transacao(esc) as t:
+                for ident in apagar:
+                    t.lado.apagar("visibilidade", ident)
+                for ident, corpo in criar:
+                    t.lado.criar("visibilidade", ident, corpo)
+                for ident, corpo in alterar:
+                    t.lado.alterar("visibilidade", ident, corpo)
+        except ModeloOcupado:
+            self.aplicar_estado_salvo()
+            self._emitir_aviso("Modelo ocupado, tente novamente")
+            return False
+        return True
+
+    def aplicar_estado_salvo(self, lateral=None) -> list[str]:
+        """Restaura Visibilidade, viewport e arvore a partir do Lateral sem gravar nova transacao."""
+        lat = self._lateral if lateral is None else lateral
+        if self._vis is None or lat is None:
+            return []
+        estado = ep.ler_estado_do_lateral(lat, self._elementos)
+        avisos = ep.aplicar_visibilidade(self._vis, estado.visibilidade)
+        self._sincronizar_visao()
+        return avisos
 
     def _resolver_guids(self, guids: Iterable[str]) -> list[str]:
         vistos: dict[str, None] = {}
@@ -105,7 +177,7 @@ class ControladorVisibilidade:
         pop.mudou.connect(self.aplicar)
         return pop
 
-    def aplicar(self) -> None:
+    def _sincronizar_visao(self) -> None:
         """Propaga ocultos e transparencias ao viewport e atualiza a arvore."""
         if self._vis is None:
             return
@@ -119,6 +191,16 @@ class ControladorVisibilidade:
                 transp[parte] = valor
         self._viewport.definir_transparencias(transp)
         self._painel.modelo_arvore().atualizar_visibilidade()
+        if self._popover is not None and shiboken6.isValid(self._popover):
+            self._popover.atualizar()
+
+    def aplicar(self) -> None:
+        """Persiste delta de visibilidade (se vinculado) e propaga ao viewport e arvore."""
+        if self._vis is None:
+            return
+        if not self._gravar_delta_visibilidade():
+            return
+        self._sincronizar_visao()
 
     def limpar(self) -> None:
         """Remove o modelo atual e restaura viewport e arvore ao estado neutro."""
@@ -129,6 +211,10 @@ class ControladorVisibilidade:
         self._elementos = {}
         self._partes = {}
         self._filhos_por_pai = {}
+        self._sessao = None
+        self._historico = None
+        self._lateral = None
+        self._avisar = None
         self._viewport.definir_ocultos([])
         self._viewport.definir_transparencias({})
         self._painel.modelo_arvore().definir_visibilidade(None)
