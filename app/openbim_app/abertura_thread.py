@@ -23,15 +23,21 @@ class PonteAberturaProjeto(QObject):
         fn_abrir: Callable[..., object],
         obim_caminho: Path | None = None,
         perguntar: Callable[[str], bool] | None = None,
+        escolher_divergencia: Callable[[object], str] | None = None,
+        somente_leitura: bool = False,
     ) -> threading.Thread:
         """Dispara thread daemon para abrir o projeto sem travar a interface."""
         fn_perguntar = perguntar if perguntar is not None else (lambda _msg: False)
 
         def _executar() -> None:
             try:
-                kwargs = {}
+                kwargs: dict[str, object] = {}
                 if obim_caminho is not None:
                     kwargs["obim_caminho"] = obim_caminho
+                if escolher_divergencia is not None:
+                    kwargs["escolher_divergencia"] = escolher_divergencia
+                if somente_leitura:
+                    kwargs["somente_leitura"] = True
                 projeto = fn_abrir(ifc_caminho, fn_perguntar, **kwargs)
             except BaseException as exc:
                 self.falhou.emit(geracao, exc)
