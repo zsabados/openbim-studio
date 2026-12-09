@@ -106,6 +106,27 @@ def test_01_autosave_sem_ifc_meta_nao_da_reentrada_e_nao_grava_sem_meta(tmp_path
         assert man_norm.get("ifc_project_globalid") == meta["ifc_project_globalid"]
 
 
+def test_01b_gravar_normal_somente_obim_primeira_chamada_sem_ifc_meta(tmp_path):
+    base = tmp_path / "rec"
+    with _recursos(tmp_path, base) as (casa, meta, _chave, sessao, lat, diario, hist, ref, tx):
+        try:
+            auto = A.Autosave(sessao, hist, lat, diario, "lado-estavel-1", casa, pasta_base=base)
+        except ValueError:
+            return
+        ref.append(auto)
+
+        tx("n1", "ctrl_s")
+        try:
+            gravado = auto.gravar_normal_somente_obim()
+        except ReentradaProibida as exc:
+            pytest.fail(f"gravar_normal_somente_obim levantou ReentradaProibida: {exc}")
+        assert gravado.caminho == casa.with_suffix(".obim")
+        man_norm = obim_zip.ler(gravado.caminho).manifesto
+        assert man_norm.get("ifc_sha256") == meta["ifc_sha256"]
+        assert man_norm.get("ifc_size") == meta["ifc_size"]
+        assert man_norm.get("ifc_project_globalid") == meta["ifc_project_globalid"]
+
+
 def test_02_chave_efetiva_nunca_cai_para_lado_id(tmp_path):
     base = tmp_path / "rec"
     lado_id = "lado-estavel-1"
