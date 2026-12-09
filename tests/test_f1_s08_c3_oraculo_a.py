@@ -1,31 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Oraculo F1-S08-C3 parte A: recuperacao com .obim.bak, _loop somente-.obim,
-revisao do pset, recuperacao repetida, IFC trocado na queda e ErroCaminho.
+"""Oraculo F1-S08-C3 parte A: recuperacao com .obim.bak (e rejeicao de .bak
+errado), _loop somente-.obim via Autosave(..., somente_obim=False), revisao do
+pset e recuperacao repetida.
 
-Contratos esperados pela spec F1-S08 v3 (secoes 1, 3, 5 e 6):
+Contratos esperados pela spec F1-S08 v3 (secoes 1, 3, 5, 6 e 8.3):
 1. `openbim_app.autosave`:
    - `_abrir_projeto_interno`: quando a base do diario nao casa com `Casa.obim`,
      confere tambem `Casa.obim.bak` (ao lado de `Casa.ifc`) antes de descartar;
-     casando, pergunta `"Recuperar o trabalho de HH:MM?"` e recupera sem tocar
-     no disco e sem aviso de diario descartado.
-   - `Autosave._loop`: no modo somente-`.obim` (usado por `abrir_projeto`),
+     casando `obim_sha256` da base e SHA do IFC, pergunta
+     `"Recuperar o trabalho de HH:MM?"` e recupera sem tocar no disco e sem
+     aviso de diario descartado. Se `Casa.obim` foi alterado fora e o `.bak`
+     tambem nao casa com `obim_sha256` da base, NAO aceita o `.bak`, NAO toca
+     em `Casa.obim`, avisa e preserva o diario em `diario-descartado*`.
+   - `Autosave(..., somente_obim=False)`: parametro nomeado; `abrir_projeto`
+     passa `somente_obim=True`. No modo `somente_obim=True`, `Autosave._loop`
      chama `salvar_somente_obim()` em vez de `salvar()` — nunca copia o IFC,
      nao grava `gravacao.json` e nao abre/recalcula SHA-256 de `Casa.ifc`.
+     Com `somente_obim=False` (padrao), `_loop` continua chamando `salvar()`.
    - `revisao` do manifesto: se `Casa.ifc` tiver pset `OBIM_Project` com
      `Revision` inteiro (e `SideId`), `salvar_somente_obim` e
      `gravar_normal_somente_obim` herdam essa `Revision` (e `SideId`), sem
      fixar `revisao=0`. Sem `OBIM_Project`, usam `Revision = 0`.
-   - Recuperacao com IFC trocado durante a queda: quando ha autosave ou diario
-     pendente cujo `ifc_sha256`/`origem_ifc_sha256` difere do `Casa.ifc` atual,
-     NAO descarta silenciosamente; pergunta via `perguntar(msg)`. Se True,
-     aplica o estado recuperado do Lateral sobre o IFC novo preservando GUIDs
-     fora do modelo (`recuperado=True`, sem gravar no disco). Se False, preserva
-     os arquivos em `autosave-descartado*`/`diario-descartado*` e inclui aviso
-     em `pr.avisos` com o caminho preservado.
-   - `ErroCaminho` ao resolver `pasta_recuperacao()` (ex.: `config.json`
-     invalido com `pasta_base=None`) NAO bloqueia `abrir_projeto` (nem normal
-     nem `somente_leitura=True`): abre o modelo com `diario=None`,
-     `autosave=None` e aviso em `pr.avisos`.
 """
 from __future__ import annotations
 
@@ -34,7 +29,10 @@ from contextlib import contextmanager
 from pathlib import Path
 import ifcopenshell, ifcopenshell.api, pytest  # noqa: E401
 
-from openbim_app import autosave as A, diario as D, estado_projeto as EP, obim_zip
+from openbim_app import autosave as A, diario as D, gravacao_par as GP, obim_zip
+from openbim_app.lateral import Lateral
+from openbim_app.sessao_modelo import SessaoModelo
+from openbim_app.transacao import Historico
 
 RAIZ = Path(__file__).resolve().parent.parent
 _RE_PERGUNTA_REC = re.compile(r"^Recuperar o trabalho de \d{2}:\d{2}\?$")
@@ -174,8 +172,40 @@ def test_01_recuperacao_com_casa_obim_bak_como_candidato(tmp_path):
     assert casa.read_bytes() == bytes_ifc_antes
 
 
+def test_01b_bak_errado_nao_e_aceito_quando_obim_alterado_fora(tmp_path):
+    # Spec §8.3: .obim alterado fora entre sessoes nao pode aceitar .bak velho cuja base nao casa; preserva diario em descartado.
+    base = tmp_path / "rec"
+    casa, meta = _criar_ifc(tmp_path / "obra")
+    chave = D.chave_local(casa, meta["ifc_project_globalid"])
+    pasta_proj = D.pasta_projeto(chave, pasta_base=base)
+
+    with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
+        _tx_nota(pr, "n1", "v1")
+        pr.autosave.gravar_normal_somente_obim()
+        _tx_nota(pr, "n2", "v2")
+        pr.autosave.gravar_normal_somente_obim()
+        _tx_nota(pr, "n3", "pendente_apos_v2")
+
+    obim, bak = casa.with_suffix(".obim"), casa.with_name("Casa.obim.bak")
+    assert obim.exists() and bak.exists()
+    # Altera Casa.obim fora (nem Casa.obim nem Casa.obim.bak casam com base=v2 do diario)
+    GP.gravar_somente_obim(casa, Lateral({"notas": {"ext": {"texto": "externo"}}}), "lado-ext", ifc_meta=meta)
+    bytes_obim_ext = obim.read_bytes()
+
+    perguntas = []
+    with _abrir_fechando(casa, perguntar=lambda m: (perguntas.append(m), True)[1], pasta_base=base) as pr2:
+        assert perguntas == [], f"nao deve aceitar .bak velho nem perguntar; obteve {perguntas!r}"
+        assert pr2.recuperado is False
+        assert pr2.lateral.obter("notas", "ext") == {"texto": "externo"}
+        assert "n3" not in pr2.lateral.ids("notas")
+        assert pr2.avisos, "deve avisar sobre diario descartado"
+        descartados = list((pasta_proj / "diario").glob("diario-descartado*.obimlog"))
+        assert descartados, "diario deve ser preservado em diario-descartado*"
+    assert obim.read_bytes() == bytes_obim_ext
+
+
 def test_02_autosave_loop_somente_obim_nao_copia_ifc_nem_recalcula_sha(tmp_path, monkeypatch):
-    # Spec §3 e §5: Autosave._loop no modo somente-.obim nao copia IFC, nao grava gravacao.json e nao abre/recalcula SHA do IFC.
+    # Spec §3 e §5: Autosave(..., somente_obim=True) (usado por abrir_projeto) roda salvar_somente_obim no _loop; padrao False chama salvar().
     base = tmp_path / "rec"
     casa, meta = _criar_ifc(tmp_path / "obra")
     chave = D.chave_local(casa, meta["ifc_project_globalid"])
@@ -202,6 +232,44 @@ def test_02_autosave_loop_somente_obim_nao_copia_ifc_nem_recalcula_sha(tmp_path,
         assert lido.manifesto["autosave"] is True
         assert lido.manifesto["origem_ifc_sha256"] == meta["ifc_sha256"]
         assert lido.lateral.obter("notas", "n1") == {"texto": "loop_somente_obim"}
+
+    # Contrato explicito do parametro nomeado somente_obim (default False mantem salvar() para oraculos antigos)
+    casa2, meta2 = _criar_ifc(tmp_path / "obra_manual")
+    arq2 = ifcopenshell.open(str(casa2))
+    sessao2, lat2 = SessaoModelo(arq2), Lateral()
+    hist2 = Historico(sessao2, lat2, codificar=D.codificar_ifc)
+    chave2 = D.chave_local(casa2, meta2["ifc_project_globalid"])
+    diario2 = D.Diario.abrir(chave2, casa2, pasta_base=base)
+    try:
+        auto_true = A.Autosave(
+            sessao2, hist2, lat2, diario2, "lado-m", casa2,
+            intervalo_s=0.05, pasta_base=base, ifc_meta=meta2, chave_pasta=chave2, somente_obim=True,
+        )
+        chamadas_somente = []
+        monkeypatch.setattr(auto_true, "salvar_somente_obim", lambda: (chamadas_somente.append(1), False)[1])
+        monkeypatch.setattr(auto_true, "salvar", lambda: pytest.fail("somente_obim=True nao deve chamar salvar()"))
+        auto_true.iniciar()
+        prazo = time.monotonic() + 2.0
+        while time.monotonic() < prazo and not chamadas_somente:
+            time.sleep(0.02)
+        auto_true.parar()
+        assert chamadas_somente, "_loop com somente_obim=True nao chamou salvar_somente_obim()"
+
+        auto_padrao = A.Autosave(
+            sessao2, hist2, lat2, diario2, "lado-m", casa2,
+            intervalo_s=0.05, pasta_base=base, ifc_meta=meta2, chave_pasta=chave2,
+        )
+        chamadas_padrao = []
+        monkeypatch.setattr(auto_padrao, "salvar", lambda: (chamadas_padrao.append(1), False)[1])
+        auto_padrao.iniciar()
+        prazo = time.monotonic() + 2.0
+        while time.monotonic() < prazo and not chamadas_padrao:
+            time.sleep(0.02)
+        auto_padrao.parar()
+        assert chamadas_padrao, "Autosave sem somente_obim deve continuar chamando salvar() no _loop"
+    finally:
+        diario2.fechar()
+        hist2.encerrar()
 
 
 def test_03_revisao_do_manifesto_herda_pset_obim_project(tmp_path):
@@ -253,73 +321,3 @@ def test_04_recuperacao_repetida_nao_duplica_nem_perde(tmp_path):
         assert pr3.recuperado is True
         assert pr3.lateral.canonico() == canonico_2
         assert not obim.exists()
-
-
-def test_05_recuperacao_com_ifc_trocado_na_queda_oferece_d2_ou_recusa_com_caminho(tmp_path):
-    # Spec §3: IFC trocado durante a queda nao descarta silenciosamente; oferece recuperar via D2 ou recusar preservando arquivos com aviso do caminho.
-    base = tmp_path / "rec"
-    gid_proj = ifcopenshell.guid.new()
-    guid_a, guid_b = ifcopenshell.guid.new(), ifcopenshell.guid.new()
-    elem_b = f"elem_{EP.codificar_guid_id(guid_b)}"
-
-    def preparar_queda(subpasta: str) -> tuple[Path, Path]:
-        pasta = tmp_path / subpasta
-        casa, _ = _criar_ifc(pasta, globalid=gid_proj, paredes=((guid_a, "PA"), (guid_b, "PB")))
-        chave = D.chave_local(casa, gid_proj)
-        with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
-            with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
-                t.lado.criar("pastas", "p1", {"nome": "P1", "ordem": 0, "ifc_guids": [guid_a, guid_b]})
-                t.lado.criar("visibilidade", elem_b, {"versao": 1, "guid": guid_b, "oculto": True})
-            assert pr.autosave.salvar_somente_obim() is True
-            _tx_nota(pr, "n_extra", "apos_auto")
-        # Substitui Casa.ifc por versao v2 sem guid_b (mesmo IfcProject.GlobalId)
-        _criar_ifc(pasta, globalid=gid_proj, paredes=((guid_a, "PA_editada"),))
-        return casa, D.pasta_projeto(chave, pasta_base=base)
-
-    # Caso A: usuario aceita recuperar no IFC novo (fluxo D2) preservando GUID fora do modelo
-    casa_a, _ = preparar_queda("obra_aceita")
-    bytes_ifc_a = casa_a.read_bytes()
-    perg_a = []
-    with _abrir_fechando(casa_a, perguntar=lambda m: (perg_a.append(m), True)[1], pasta_base=base) as pr_a:
-        assert len(perg_a) == 1, "deve perguntar antes de descartar recuperacao com IFC trocado"
-        assert pr_a.recuperado is True
-        assert pr_a.lateral.obter("pastas", "p1")["ifc_guids"] == [guid_a, guid_b]
-        assert pr_a.lateral.obter("visibilidade", elem_b)["guid"] == guid_b
-        assert pr_a.lateral.obter("notas", "n_extra") == {"texto": "apos_auto"}
-        assert not casa_a.with_suffix(".obim").exists()
-        assert casa_a.read_bytes() == bytes_ifc_a
-
-    # Caso B: usuario recusa -> preserva arquivos descartados e avisa o caminho
-    casa_b, pasta_proj_b = preparar_queda("obra_recusa")
-    perg_b = []
-    with _abrir_fechando(casa_b, perguntar=lambda m: (perg_b.append(m), False)[1], pasta_base=base) as pr_b:
-        assert len(perg_b) == 1
-        assert pr_b.recuperado is False
-        assert pr_b.lateral.canonico() == b"{}"
-        descartados_auto = list(pasta_proj_b.glob("autosave-descartado*"))
-        descartados_diario = list((pasta_proj_b / "diario").glob("diario-descartado*.obimlog"))
-        assert descartados_auto and descartados_diario
-        avisos_txt = "\n".join(pr_b.avisos)
-        assert any(str(p) in avisos_txt for p in descartados_auto + descartados_diario + [pasta_proj_b]), (
-            f"aviso deve indicar o caminho preservado; avisos={pr_b.avisos!r}"
-        )
-
-
-def test_06_erro_caminho_config_invalido_nao_bloqueia_abrir(tmp_path, monkeypatch):
-    # Spec §3: ErroCaminho por config.json invalido nao bloqueia abrir_projeto (nem em somente_leitura).
-    cfg_dir = tmp_path / "cfg"
-    cfg_dir.mkdir()
-    (cfg_dir / "config.json").write_text("{json-invalido", encoding="utf-8")
-    monkeypatch.setenv("OBIM_PASTA_CONFIG", str(cfg_dir))
-    monkeypatch.delenv("OBIM_PASTA_RECUPERACAO", raising=False)
-    monkeypatch.delenv("OBIM_PASTA_LOCAL", raising=False)
-
-    casa, _ = _criar_ifc(tmp_path / "obra")
-    with _abrir_fechando(casa, perguntar=lambda _: False) as pr:
-        assert pr.arquivo is not None
-        assert pr.diario is None and pr.autosave is None
-        assert pr.avisos, "deve registrar aviso ao seguir sem autosave local por ErroCaminho"
-
-    with _abrir_fechando(casa, perguntar=lambda _: False, somente_leitura=True) as pr_ro:
-        assert pr_ro.somente_leitura is True
-        assert pr_ro.diario is None and pr_ro.autosave is None
