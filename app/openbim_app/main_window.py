@@ -626,6 +626,9 @@ class MainWindow(QMainWindow):
             self._dialogo_mouse.close()
         if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
             self._janela_cfg.close()
+        if self._error_box is not None and shiboken6.isValid(self._error_box):
+            self._error_box.close()
+            self._error_box = None
         self._timer_fps.stop()
         self._geracao_abertura += 1
         self._abertura_em_curso = None
