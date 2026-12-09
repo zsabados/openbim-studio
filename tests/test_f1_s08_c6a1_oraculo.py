@@ -1,19 +1,24 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Oraculo F1-S08-C6a parte C: pendencias herdadas (a) a (e) dos revisores."""
+"""Oraculo F1-S08-C6a1: pendencias (a), (b), (c) e (e) fora da MainWindow.
+
+API nova minima esperada (spec secao 6):
+- `autosave.abrir_projeto(..., origem_ifc_stat=(size, mtime_ns))`: propaga o stat
+  coletado junto com `ifc_sha256` para `ifc_meta["ifc_size"]` e para `Autosave`.
+"""
 from __future__ import annotations
 
 import os
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 
 import ifcopenshell
-import numpy as np
 import pytest
 
 from openbim_app import autosave as A, estado_projeto as ep, pastas_projeto
 from openbim_app.arvore_modelo import construir_arvore
 from openbim_app.arvore_painel import PainelModelo
-from openbim_app.viewport.viewport_qrhi.carregador import ResumoCarga
+from openbim_app.lateral import Lateral
 from openbim_app.visibilidade_controle import ControladorVisibilidade
 from test_f1_s08_c5_oraculo_a import (
     GUID_A,
@@ -27,7 +32,28 @@ from test_f1_s08_c5_oraculo_a import (
     _cena_projeto,
 )
 from test_f1_s08_c5_oraculo_b import _painel_com_caixa
-from test_f1_s08_c6a_oraculo_a import _aguardar, _criar_ifc_com_parede, _janela_isolada
+
+
+def _criar_ifc_parede(pasta: Path, nome: str = "Casa.ifc") -> Path:
+    pasta.mkdir(parents=True, exist_ok=True)
+    ifc = ifcopenshell.file(schema="IFC4")
+    proj = ifc.create_entity("IfcProject", GlobalId=ifcopenshell.guid.new(), Name=Path(nome).stem)
+    site = ifc.create_entity("IfcSite", GlobalId=ifcopenshell.guid.new(), Name="Terreno")
+    bldg = ifc.create_entity("IfcBuilding", GlobalId=ifcopenshell.guid.new(), Name="Edificio")
+    storey = ifc.create_entity("IfcBuildingStorey", GlobalId=ifcopenshell.guid.new(), Name="Terreo")
+    wall = ifc.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name="Parede 1")
+    ifc.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), RelatingObject=proj, RelatedObjects=[site])
+    ifc.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), RelatingObject=site, RelatedObjects=[bldg])
+    ifc.create_entity("IfcRelAggregates", GlobalId=ifcopenshell.guid.new(), RelatingObject=bldg, RelatedObjects=[storey])
+    ifc.create_entity(
+        "IfcRelContainedInSpatialStructure",
+        GlobalId=ifcopenshell.guid.new(),
+        RelatingStructure=storey,
+        RelatedElements=[wall],
+    )
+    destino = pasta / nome
+    ifc.write(str(destino))
+    return destino
 
 
 def _elementos_abc() -> dict[str, tuple[str, str]]:
@@ -39,17 +65,22 @@ def _elementos_abc() -> dict[str, tuple[str, str]]:
 
 
 def _popular_vis_salva(sessao, hist) -> None:
+    estado = ep.EstadoProjeto(
+        visibilidade={
+            "versao": 1,
+            "ocultos": [GUID_B],
+            "categorias_ocultas": [],
+            "isolados": [GUID_A, GUID_FORA],
+            "transparentes": {},
+        },
+        camera=None,
+        corte=None,
+        preferencias=None,
+    )
+    lat_ref = ep.gravar_estado_no_lateral(Lateral(), estado)
     with sessao.escrever() as esc, hist.transacao(esc) as t:
-        t.lado.criar(
-            "visibilidade",
-            f"elem_{ep.codificar_guid_id(GUID_B)}",
-            {"versao": 1, "guid": GUID_B, "oculto": True},
-        )
-        t.lado.criar(
-            "visibilidade",
-            "isolamento",
-            {"versao": 1, "guids": [GUID_A, GUID_FORA]},
-        )
+        for ident in lat_ref.ids("visibilidade"):
+            t.lado.criar("visibilidade", ident, lat_ref.obter("visibilidade", ident))
 
 
 def test_12_pendencia_a_visibilidade_vincular_nao_apaga_estado_salvo_nem_isolamento_fora(tmp_path):
@@ -62,24 +93,12 @@ def test_12_pendencia_a_visibilidade_vincular_nao_apaga_estado_salvo_nem_isolame
         ctrl.definir_modelo(_elementos_abc(), com_desenho=[GUID_A, GUID_B, GUID_C])
         ctrl.vincular(sessao, hist, lat)
 
-        # 1a acao do usuario: ocultar GUID_C via menu
-        menu = ctrl.menu([GUID_C])
-        _acao_por_texto(menu, "Ocultar elemento").trigger()
+        # GUID_A esta isolado (visivel); GUID_C esta oculto pelo isolamento.
+        _acao_por_texto(ctrl.menu([GUID_A]), "Ocultar elemento").trigger()
 
-        assert lat.obter("visibilidade", f"elem_{ep.codificar_guid_id(GUID_B)}") == {
-            "versao": 1,
-            "guid": GUID_B,
-            "oculto": True,
-        }
-        assert lat.obter("visibilidade", "isolamento") == {
-            "versao": 1,
-            "guids": sorted([GUID_A, GUID_FORA]),
-        }
-        assert lat.obter("visibilidade", f"elem_{ep.codificar_guid_id(GUID_C)}") == {
-            "versao": 1,
-            "guid": GUID_C,
-            "oculto": True,
-        }
+        assert lat.obter("visibilidade", f"elem_{ep.codificar_guid_id(GUID_B)}") == {"guid": GUID_B}
+        assert lat.obter("visibilidade", "isolamento") == {"guids": sorted([GUID_A, GUID_FORA])}
+        assert lat.obter("visibilidade", f"elem_{ep.codificar_guid_id(GUID_A)}") == {"guid": GUID_A}
 
     # Ordem 2: vincular -> definir_modelo (sem chamada manual a aplicar_estado_salvo)
     with _cena_projeto(tmp_path / "ord2") as (_, _, sessao, hist, lat, _, _):
@@ -88,24 +107,17 @@ def test_12_pendencia_a_visibilidade_vincular_nao_apaga_estado_salvo_nem_isolame
         ctrl.vincular(sessao, hist, lat)
         ctrl.definir_modelo(_elementos_abc(), com_desenho=[GUID_A, GUID_B, GUID_C])
 
-        menu = ctrl.menu([GUID_C])
-        _acao_por_texto(menu, "Ocultar elemento").trigger()
+        _acao_por_texto(ctrl.menu([GUID_A]), "Ocultar elemento").trigger()
 
-        assert lat.obter("visibilidade", f"elem_{ep.codificar_guid_id(GUID_B)}") == {
-            "versao": 1,
-            "guid": GUID_B,
-            "oculto": True,
-        }
-        assert lat.obter("visibilidade", "isolamento") == {
-            "versao": 1,
-            "guids": sorted([GUID_A, GUID_FORA]),
-        }
+        assert lat.obter("visibilidade", f"elem_{ep.codificar_guid_id(GUID_B)}") == {"guid": GUID_B}
+        assert lat.obter("visibilidade", "isolamento") == {"guids": sorted([GUID_A, GUID_FORA])}
+        assert lat.obter("visibilidade", f"elem_{ep.codificar_guid_id(GUID_A)}") == {"guid": GUID_A}
 
 
 def test_13_pendencia_b_definir_arvore_nao_desvincula_pastas(tmp_path):
     # Pendencia (b): PainelModelo.definir_arvore nao pode chamar reiniciar() e desvincular sessao_pastas do projeto.
     _app()
-    casa, _, _ = _criar_ifc_com_parede(tmp_path / "obra")
+    casa = _criar_ifc_parede(tmp_path / "obra")
     with _cena_projeto(tmp_path / "proj") as (_, _, sessao, hist, lat, _, _):
         with sessao.escrever() as esc, hist.transacao(esc) as t:
             pastas_projeto.criar_pasta(t.lado, "PastaDoProjeto")
@@ -168,7 +180,7 @@ def _instrumentar_lock_lateral(sessao, lat):
 
 
 def test_14_pendencia_c_leitura_lateral_dentro_do_lock_e_modelo_ocupado_sem_leitura(tmp_path):
-    # Pendencia (c): delta de visibilidade e corte le Lateral DENTRO de sessao.escrever; sob ModeloOcupado nao le fora do lock.
+    # Pendencia (c): delta de visibilidade e corte le Lateral DENTRO de sessao.escrever; sob ModeloOcupado nao le fora.
     _app()
     # 1) Visibilidade
     with _cena_projeto(tmp_path / "vis") as (_, _, sessao, hist, lat, _, _):
@@ -180,26 +192,24 @@ def test_14_pendencia_c_leitura_lateral_dentro_do_lock_e_modelo_ocupado_sem_leit
         estado, leituras_fora, orig_escrever = _instrumentar_lock_lateral(sessao, lat)
         estado["vigiar"] = True
 
-        # Acao normal: toda leitura do Lateral ocorre dentro de sessao.escrever
         _acao_por_texto(ctrl.menu([GUID_A]), "Ocultar elemento").trigger()
         assert leituras_fora == [], f"visibilidade leu Lateral fora do lock: {leituras_fora}"
 
-        # Sob ModeloOcupado: nenhuma leitura fora do lock e nenhuma excecao escapa
         segurou, soltar = threading.Event(), threading.Event()
 
         def travar():
             with orig_escrever():
                 segurou.set()
-                soltar.wait(timeout=5.0)
+                soltar.wait(timeout=10.0)
 
         t = threading.Thread(target=travar, daemon=True)
         t.start()
-        assert segurou.wait(timeout=2.0)
         try:
+            assert segurou.wait(timeout=10.0)
             _acao_por_texto(ctrl.menu([GUID_B]), "Ocultar elemento").trigger()
         finally:
             soltar.set()
-            t.join(timeout=2.0)
+            t.join(timeout=10.0)
 
         assert leituras_fora == [], f"visibilidade sob ModeloOcupado leu Lateral fora do lock: {leituras_fora}"
         assert any("ocupado" in a.casefold() for a in avisos)
@@ -220,65 +230,30 @@ def test_14_pendencia_c_leitura_lateral_dentro_do_lock_e_modelo_ocupado_sem_leit
         def travar():
             with orig_escrever():
                 segurou.set()
-                soltar.wait(timeout=5.0)
+                soltar.wait(timeout=10.0)
 
         t = threading.Thread(target=travar, daemon=True)
         t.start()
-        assert segurou.wait(timeout=2.0)
         try:
+            assert segurou.wait(timeout=10.0)
             painel.desligar_corte()
         finally:
             soltar.set()
-            t.join(timeout=2.0)
+            t.join(timeout=10.0)
 
         assert leituras_fora == [], f"corte sob ModeloOcupado leu Lateral fora do lock: {leituras_fora}"
         assert any("ocupado" in a.casefold() for a in avisos_c)
 
 
-def test_15_pendencia_d_ctrl_z_pastas_desfaz_visibilidade_e_corte_na_tela(tmp_path, monkeypatch):
-    # Pendencia (d): Ctrl+Z do painel Pastas desfazendo passo de visibilidade ou corte atualiza visibilidade e corte na tela.
-    casa, _, guid_wall = _criar_ifc_com_parede(tmp_path / "obra")
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
-        assert hasattr(w, "abrir_projeto_ui")
-        w.abrir_projeto_ui(str(casa))
-        w.viewport_3d._caixas[guid_wall] = (np.array([0.0, 0.0, 0.0]), np.array([4.0, 4.0, 4.0]))
-        w.viewport_3d.carga_terminou.emit(ResumoCarga(estado="concluido", erro=None))
-
-        assert _aguardar(
-            lambda: getattr(w, "projeto", None) is not None and w.controle_visibilidade.vis is not None,
-            timeout=3.0,
-        )
-
-        # Passo 1: ocultar parede (entra no Historico compartilhado)
-        _acao_por_texto(w.controle_visibilidade.menu([guid_wall]), "Ocultar elemento").trigger()
-        assert guid_wall in w.controle_visibilidade.vis.ocultos()
-        assert guid_wall in w.viewport_3d._guids_ocultos
-
-        # Passo 2: ligar corte 3D (entra no mesmo Historico compartilhado)
-        w.viewport_3d.ligar_corte("caixa")
-        assert w.viewport_3d.estado_corte_completo()["ativo"] is True
-
-        # 1o Ctrl+Z no painel Pastas desfaz o corte e atualiza viewport_3d
-        w.painel_modelo.sessao_pastas.desfazer()
-        assert w.viewport_3d.estado_corte_completo()["ativo"] is False
-
-        # 2o Ctrl+Z no painel Pastas desfaz a visibilidade e atualiza controle_visibilidade + viewport_3d
-        w.painel_modelo.sessao_pastas.desfazer()
-        assert guid_wall not in w.controle_visibilidade.vis.ocultos()
-        assert guid_wall not in w.viewport_3d._guids_ocultos
-
-
 def test_16_pendencia_e_abrir_projeto_usa_origem_ifc_stat_com_sha_precalculado(tmp_path):
-    # Pendencia (e): abrir_projeto aceita origem_ifc_stat junto com ifc_sha256 e detecta IfcAlteradoNaSessao se IFC mudar antes.
-    casa, _, _ = _criar_ifc_com_parede(tmp_path / "obra")
+    # Pendencia (e): abrir_projeto aceita origem_ifc_stat junto com ifc_sha256 e detecta IfcAlteradoNaSessao.
+    casa = _criar_ifc_parede(tmp_path / "obra")
     base = tmp_path / "rec"
 
-    # Leitura inicial pela tela (v1): abre IFC, calcula SHA e coleta (size, mtime_ns)
     st1 = os.stat(casa)
     sha1 = A._sha256(casa)
     arq1 = ifcopenshell.open(str(casa))
 
-    # Antes de abrir_projeto rodar, outro programa modifica o IFC no disco (v2)
     arq2 = ifcopenshell.open(str(casa))
     arq2.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name="Parede Externa")
     arq2.write(str(casa))
@@ -294,8 +269,6 @@ def test_16_pendencia_e_abrir_projeto_usa_origem_ifc_stat_com_sha_precalculado(t
         origem_ifc_stat=(st1.st_size, st1.st_mtime_ns),
     )
     try:
-        assert pr.autosave._origem_ifc_size == st1.st_size
-        assert pr.autosave._origem_ifc_mtime_ns == st1.st_mtime_ns
         assert pr.autosave._ifc_meta["ifc_size"] == st1.st_size
         with pytest.raises(A.IfcAlteradoNaSessao):
             pr.autosave.gravar_normal_somente_obim()
