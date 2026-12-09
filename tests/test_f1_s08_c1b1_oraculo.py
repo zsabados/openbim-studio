@@ -372,3 +372,24 @@ def test_capturar_preferencias_nao_muda_argumento_e_canonico_estavel():
     assert _canon(d1) == _canon(d2)
     d1["atalhos"]["cortar"] = "ZZ"
     assert atalhos["cortar"] == "QQ"
+
+
+# ----------------------------------------------------------------- revisao Neon
+
+def test_inteiro_gigante_vira_erro_do_estado_e_nao_overflow():
+    d = ep.capturar_corte(True, "plano", None, (0, 0, 1, 10))
+    d["plano"][3] = 10 ** 400
+    with pytest.raises(ep.EstadoProjetoInvalido):
+        ep.validar_corte(d)
+    with pytest.raises(ep.EstadoProjetoInvalido):
+        ep.capturar_corte(True, "plano", None, (0, 0, 1, 10 ** 400))
+    with pytest.raises(ep.EstadoProjetoInvalido):
+        ep.capturar_camera(ep.restaurar_camera.__globals__["EstadoCamera"]((0, 0, 0), 10 ** 400, 0.0, 0.0, 45.0))
+
+
+def test_chave_extra_de_tipo_misto_levanta_erro_do_estado():
+    d = ep.capturar_corte(True, "plano", None, (0, 0, 1, 10))
+    d[1] = "a"
+    d["extra"] = "b"
+    with pytest.raises(ep.EstadoProjetoInvalido):
+        ep.validar_corte(d)
