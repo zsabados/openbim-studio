@@ -2,21 +2,32 @@
 """Serializacao pura do estado do projeto (sem Qt, sem I/O de disco)."""
 from __future__ import annotations
 
+from collections.abc import Iterable
+from dataclasses import dataclass
 import math
 import re
 from typing import Any
 
 from openbim_app.camera_3d import EstadoCamera
+from openbim_app.lateral import Lateral
 from openbim_app.visibilidade import Visibilidade
 
 _RE_GUID = re.compile(r"[0-9A-Za-z_$]{22}")
 _RE_ID = re.compile(r"[0-9A-Za-z_-]{22}")
+_RE_CLASSE = re.compile(r"[A-Za-z0-9_-]{1,60}")
+_RE_ATALHO = re.compile(r"[A-Z]{2}")
+_COLECOES_ESTADO = frozenset({"visibilidade", "camera", "corte", "preferencias_projeto"})
 _CHAVES_VISIBILIDADE = frozenset(
     {"versao", "ocultos", "categorias_ocultas", "isolados", "transparentes"}
 )
 _CHAVES_CAMERA = frozenset(
     {"versao", "alvo", "distancia", "azimute", "elevacao", "fov"}
 )
+_CHAVES_CORTE = frozenset({"versao", "ativo", "modo", "caixa", "plano"})
+_CHAVES_CAIXA = frozenset({"min", "max"})
+_MODOS_CORTE = frozenset({"caixa", "plano"})
+_CHAVES_PREFERENCIAS = frozenset({"versao", "unidade_comprimento", "atalhos"})
+_UNIDADES_COMPRIMENTO = frozenset({"mm", "cm", "dm", "m", "km"})
 
 
 class EstadoProjetoInvalido(ValueError):
@@ -26,7 +37,10 @@ class EstadoProjetoInvalido(ValueError):
 def _numero_finito(valor: Any, nome: str) -> float:
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
         raise EstadoProjetoInvalido(f"{nome} deve ser numero finito")
-    num = float(valor)
+    try:
+        num = float(valor)
+    except OverflowError as exc:
+        raise EstadoProjetoInvalido(f"{nome} deve ser finito") from exc
     if not math.isfinite(num):
         raise EstadoProjetoInvalido(f"{nome} deve ser finito")
     return num
@@ -102,7 +116,7 @@ def _validar_dados_visibilidade(
     chaves = set(dados.keys())
     if chaves != _CHAVES_VISIBILIDADE:
         faltantes = sorted(_CHAVES_VISIBILIDADE - chaves)
-        extras = sorted(chaves - _CHAVES_VISIBILIDADE)
+        extras = sorted(chaves - _CHAVES_VISIBILIDADE, key=repr)
         raise EstadoProjetoInvalido(
             f"chaves de visibilidade invalidas (faltantes={faltantes}, extras={extras})"
         )
@@ -213,7 +227,7 @@ def restaurar_camera(dados: dict[str, Any]) -> EstadoCamera:
     chaves = set(dados.keys())
     if chaves != _CHAVES_CAMERA:
         faltantes = sorted(_CHAVES_CAMERA - chaves)
-        extras = sorted(chaves - _CHAVES_CAMERA)
+        extras = sorted(chaves - _CHAVES_CAMERA, key=repr)
         raise EstadoProjetoInvalido(
             f"chaves de camera invalidas (faltantes={faltantes}, extras={extras})"
         )
@@ -252,3 +266,242 @@ def restaurar_camera(dados: dict[str, Any]) -> EstadoCamera:
         elevacao=elevacao,
         fov=fov,
     )
+
+
+def _validar_versao_e_chaves(
+    dados: Any, chaves_esperadas: frozenset[str], contexto: str
+) -> None:
+    if not isinstance(dados, dict):
+        raise EstadoProjetoInvalido(f"dados de {contexto} devem ser dict")
+    chaves = set(dados.keys())
+    if chaves != chaves_esperadas:
+        faltantes = sorted(chaves_esperadas - chaves)
+        extras = sorted(chaves - chaves_esperadas, key=repr)
+        raise EstadoProjetoInvalido(
+            f"chaves de {contexto} invalidas (faltantes={faltantes}, extras={extras})"
+        )
+    versao = dados["versao"]
+    if isinstance(versao, bool) or not isinstance(versao, int) or versao != 1:
+        raise EstadoProjetoInvalido(f"versao de {contexto} invalida: {versao!r}")
+
+
+def _validar_caixa_corte(caixa: Any) -> dict[str, list[float]] | None:
+    if caixa is None:
+        return None
+    if not isinstance(caixa, dict) or set(caixa.keys()) != _CHAVES_CAIXA:
+        raise EstadoProjetoInvalido("caixa de corte deve ser dict com chaves min e max")
+    resultado: dict[str, list[float]] = {}
+    for chave in ("min", "max"):
+        vetor = caixa[chave]
+        if not isinstance(vetor, list) or len(vetor) != 3:
+            raise EstadoProjetoInvalido(f"caixa[{chave}] deve ser lista de 3 numeros")
+        resultado[chave] = [
+            _arredondar_camera(v, f"caixa[{chave}][{i}]") for i, v in enumerate(vetor)
+        ]
+    for i, (vmin, vmax) in enumerate(zip(resultado["min"], resultado["max"])):
+        if not (vmin < vmax):
+            raise EstadoProjetoInvalido(
+                f"caixa min[{i}]={vmin} deve ser menor que max[{i}]={vmax}"
+            )
+    return resultado
+
+
+def _validar_plano_corte(plano: Any) -> list[float] | None:
+    if plano is None:
+        return None
+    if not isinstance(plano, (list, tuple)) or len(plano) != 4:
+        raise EstadoProjetoInvalido("plano de corte deve ser lista de 4 numeros")
+    valores = [_arredondar_camera(v, f"plano[{i}]") for i, v in enumerate(plano)]
+    if valores[0] == 0.0 and valores[1] == 0.0 and valores[2] == 0.0:
+        raise EstadoProjetoInvalido("normal do plano de corte nao pode ser nula")
+    return valores
+
+
+def _normalizar_corte(
+    ativo: Any, modo: Any, caixa: Any, plano: Any
+) -> dict[str, Any]:
+    if not isinstance(ativo, bool):
+        raise EstadoProjetoInvalido(f"ativo deve ser bool: {ativo!r}")
+    if not isinstance(modo, str) or modo not in _MODOS_CORTE:
+        raise EstadoProjetoInvalido(f"modo de corte invalido: {modo!r}")
+    caixa_norm = _validar_caixa_corte(caixa)
+    plano_norm = _validar_plano_corte(plano)
+    if modo == "caixa" and caixa_norm is None:
+        raise EstadoProjetoInvalido("modo 'caixa' exige bloco caixa nao nulo")
+    if modo == "plano" and plano_norm is None:
+        raise EstadoProjetoInvalido("modo 'plano' exige bloco plano nao nulo")
+    return {
+        "versao": 1,
+        "ativo": ativo,
+        "modo": modo,
+        "caixa": caixa_norm,
+        "plano": plano_norm,
+    }
+
+
+def capturar_corte(
+    ativo: bool,
+    modo: str,
+    caixa: dict[str, list[float]] | None = None,
+    plano: list[float] | None = None,
+) -> dict[str, Any]:
+    """Captura o estado de corte como dict JSON puro."""
+    return _normalizar_corte(ativo, modo, caixa, plano)
+
+
+def validar_corte(dados: dict[str, Any]) -> dict[str, Any]:
+    """Valida e normaliza um dict de estado de corte."""
+    _validar_versao_e_chaves(dados, _CHAVES_CORTE, "corte")
+    return _normalizar_corte(
+        dados["ativo"], dados["modo"], dados["caixa"], dados["plano"]
+    )
+
+
+def _normalizar_preferencias_projeto(
+    unidade_comprimento: Any, atalhos: Any
+) -> dict[str, Any]:
+    if unidade_comprimento is not None and (
+        not isinstance(unidade_comprimento, str)
+        or unidade_comprimento not in _UNIDADES_COMPRIMENTO
+    ):
+        raise EstadoProjetoInvalido(
+            f"unidade_comprimento invalida: {unidade_comprimento!r}"
+        )
+    if not isinstance(atalhos, dict):
+        raise EstadoProjetoInvalido("atalhos deve ser dict")
+    for cmd, cod in atalhos.items():
+        if not isinstance(cmd, str):
+            raise EstadoProjetoInvalido(f"comando de atalho deve ser str: {cmd!r}")
+        if not isinstance(cod, str) or _RE_ATALHO.fullmatch(cod) is None:
+            raise EstadoProjetoInvalido(f"codigo de atalho invalido: {cod!r}")
+    atalhos_norm = {cmd: atalhos[cmd] for cmd in sorted(atalhos)}
+    return {
+        "versao": 1,
+        "unidade_comprimento": unidade_comprimento,
+        "atalhos": atalhos_norm,
+    }
+
+
+def capturar_preferencias_projeto(
+    unidade_comprimento: str | None, atalhos: dict[str, str]
+) -> dict[str, Any]:
+    """Captura as preferencias do projeto como dict JSON puro."""
+    return _normalizar_preferencias_projeto(unidade_comprimento, atalhos)
+
+
+def validar_preferencias_projeto(
+    dados: dict[str, Any], *, globais: dict[str, str]
+) -> dict[str, Any]:
+    """Valida preferencias do projeto contra o mapa de atalhos globais."""
+    _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
+    norm = _normalizar_preferencias_projeto(
+        dados["unidade_comprimento"], dados["atalhos"]
+    )
+    if not isinstance(globais, dict):
+        raise EstadoProjetoInvalido("globais deve ser dict")
+    for cmd in norm["atalhos"]:
+        if cmd not in globais:
+            raise EstadoProjetoInvalido(
+                f"comando inexistente nos atalhos globais: {cmd!r}"
+            )
+    efetivos = {**globais, **norm["atalhos"]}
+    vistos: set[str] = set()
+    for cod in efetivos.values():
+        if cod in vistos:
+            raise EstadoProjetoInvalido(
+                f"conflito de codigo de atalho nos efetivos: {cod!r}"
+            )
+        vistos.add(cod)
+    return norm
+
+
+@dataclass(frozen=True)
+class EstadoProjeto:
+    """Snapshot serializavel e imutavel do estado do projeto."""
+
+    visibilidade: dict[str, Any]
+    camera: dict[str, Any] | None
+    corte: dict[str, Any] | None
+    preferencias: dict[str, Any] | None
+    guids_fora_modelo: tuple[str, ...] = ()
+    avisos: tuple[str, ...] = ()
+
+
+def _validar_preferencias_estrutural(dados: Any) -> dict[str, Any]:
+    _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
+    norm = _normalizar_preferencias_projeto(
+        dados["unidade_comprimento"], dados["atalhos"]
+    )
+    vistos: set[str] = set()
+    for cod in norm["atalhos"].values():
+        if cod in vistos:
+            raise EstadoProjetoInvalido(f"conflito de codigo de atalho: {cod!r}")
+        vistos.add(cod)
+    return norm
+
+
+def _validar_classe_lateral(classe: Any) -> str:
+    if not isinstance(classe, str) or _RE_CLASSE.fullmatch(classe) is None:
+        raise EstadoProjetoInvalido(f"Classe IFC invalida para id do Lateral: {classe!r}")
+    return classe
+
+
+def _montar_colecao_visibilidade(vis: dict[str, Any]) -> dict[str, Any]:
+    ocultos, categorias, isolados, transparentes = _validar_dados_visibilidade(vis)
+    colecao: dict[str, Any] = {}
+    for guid in sorted(set(ocultos)):
+        colecao[f"elem_{codificar_guid_id(guid)}"] = {"guid": guid}
+    for classe in sorted(set(categorias)):
+        _validar_classe_lateral(classe)
+        colecao[f"cat_{classe}"] = {"classe": classe}
+    for guid in sorted(transparentes):
+        colecao[f"transp_{codificar_guid_id(guid)}"] = {
+            "guid": guid,
+            "alfa": transparentes[guid],
+        }
+    if isolados is not None:
+        guids_iso = sorted(set(isolados))
+        for guid in guids_iso:
+            codificar_guid_id(guid)
+        colecao["isolamento"] = {"guids": guids_iso}
+    return colecao
+
+
+def gravar_estado_no_lateral(lateral: Lateral, estado: EstadoProjeto) -> Lateral:
+    """Valida `estado` e devolve um novo `Lateral` com as colecoes de estado substituidas."""
+    if not isinstance(lateral, Lateral):
+        raise EstadoProjetoInvalido("lateral deve ser instancia de Lateral")
+    if not isinstance(estado, EstadoProjeto):
+        raise EstadoProjetoInvalido("estado deve ser instancia de EstadoProjeto")
+
+    vis_col = _montar_colecao_visibilidade(estado.visibilidade)
+    if estado.camera is None:
+        camera_norm = None
+    else:
+        camera_norm = capturar_camera(restaurar_camera(estado.camera))
+        restaurar_camera(camera_norm)
+    corte_norm = None if estado.corte is None else validar_corte(estado.corte)
+    prefs_norm = (
+        None
+        if estado.preferencias is None
+        else _validar_preferencias_estrutural(estado.preferencias)
+    )
+
+    objetos: dict[str, dict[str, Any]] = {}
+    for col in lateral.colecoes():
+        if col in _COLECOES_ESTADO:
+            continue
+        objetos[col] = {
+            ident: lateral.obter(col, ident) for ident in lateral.ids(col)
+        }
+
+    if vis_col:
+        objetos["visibilidade"] = vis_col
+    if camera_norm is not None:
+        objetos["camera"] = {"atual": camera_norm}
+    if corte_norm is not None:
+        objetos["corte"] = {"atual": corte_norm}
+    if prefs_norm is not None:
+        objetos["preferencias_projeto"] = {"atual": prefs_norm}
+
+    return Lateral(objetos)
