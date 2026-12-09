@@ -172,6 +172,7 @@ class Autosave:
         chave_pasta=None,
         somente_obim: bool = False,
         revisao: int | None = None,
+        origem_ifc_stat: tuple[int, int] | None = None,
     ):
         self._sessao = sessao
         self._historico = historico
@@ -186,13 +187,16 @@ class Autosave:
         self._chave_pasta = chave_pasta
         self._somente_obim = bool(somente_obim)
         self._revisao = revisao
-        try:
-            st = os.stat(self._ifc_origem)
-            self._origem_ifc_size = st.st_size
-            self._origem_ifc_mtime_ns = st.st_mtime_ns
-        except OSError:
-            self._origem_ifc_size = None
-            self._origem_ifc_mtime_ns = None
+        if origem_ifc_stat is not None:
+            self._origem_ifc_size, self._origem_ifc_mtime_ns = origem_ifc_stat
+        else:
+            try:
+                st = os.stat(self._ifc_origem)
+                self._origem_ifc_size = st.st_size
+                self._origem_ifc_mtime_ns = st.st_mtime_ns
+            except OSError:
+                self._origem_ifc_size = None
+                self._origem_ifc_mtime_ns = None
 
         self._sujo_lock = threading.Lock()
         self._max_anotado_seq = 0
@@ -617,6 +621,8 @@ def abrir_projeto(
     ifc_path = Path(ifc_caminho).resolve()
     obim_path = Path(obim_caminho).resolve() if obim_caminho is not None else ifc_path.with_suffix(".obim")
     arq_disco = arquivo_ifc if arquivo_ifc is not None else ifcopenshell.open(str(ifc_path))
+    st_ifc = os.stat(ifc_path)
+    origem_ifc_stat = (st_ifc.st_size, st_ifc.st_mtime_ns)
     ifc_sha_disco = ifc_sha256 if ifc_sha256 is not None else _sha256(ifc_path)
     lado_id = lado_id_de(arq_disco, ifc_sha_disco)
 
@@ -656,6 +662,7 @@ def abrir_projeto(
             obim_path=obim_path, pasta_base=base_resolvida, chave=chave, ifc_meta=ifc_meta,
             pasta_proj=pasta_proj, arq_disco=arq_disco, ifc_sha_disco=ifc_sha_disco,
             lado_id=lado_id, escolher_divergencia=escolher_divergencia,
+            origem_ifc_stat=origem_ifc_stat,
         )
         pr.trava = trava
         return pr
@@ -689,6 +696,7 @@ def _abrir_projeto_interno(
     ifc_sha_disco,
     lado_id,
     escolher_divergencia=None,
+    origem_ifc_stat=None,
 ) -> Projeto:
     obim_path = obim_path if obim_path is not None else ifc_path.with_suffix(".obim")
     avisos = []
@@ -724,6 +732,8 @@ def _abrir_projeto_interno(
         avisos.append(f"gravação pendente do par não pôde ser resolvida ({pendencia})")
 
     if pendencia in ("concluido", "desfeito"):
+        st_ifc = os.stat(ifc_path)
+        origem_ifc_stat = (st_ifc.st_size, st_ifc.st_mtime_ns)
         ifc_sha_disco = _sha256(ifc_path)
         arq_disco = ifcopenshell.open(str(ifc_path))
         ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
@@ -835,6 +845,14 @@ def _abrir_projeto_interno(
                     candidato_ifc = ifc_cand
                     candidato_lat = lat_bak
 
+        # Candidato 4: base vazia (ex.: D2 "abrir_sem_obim") com o mesmo IFC
+        if base_que_casa is None and base_ifc_sha == ifc_sha_disco and base_obim_sha is not None:
+            lat_vazio = Lateral()
+            if _casa_lateral(base_obim_sha, lat_vazio):
+                base_que_casa = "sem_obim"
+                candidato_ifc = ifc_path
+                candidato_lat = lat_vazio
+
     if regs and base_que_casa is None:
         # Verificar se ha trabalho recuperavel de um IFC anterior trocado na queda (D2 na recuperacao)
         base_reg = regs[0]
@@ -910,10 +928,10 @@ def _abrir_projeto_interno(
                 recuperado = True
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             else:
-                _mover_para_descarte(pasta_auto, pasta_proj)
                 lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
                     classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
                 )
+                _mover_para_descarte(pasta_auto, pasta_proj)
                 d = Diario.abrir(
                     chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base,
                     ifc_sha256=ifc_sha_disco, ifc_tamanho=ifc_meta["ifc_size"],
@@ -969,6 +987,7 @@ def _abrir_projeto_interno(
         chave_pasta=chave,
         somente_obim=True,
         revisao=_revisao_pset(arquivo_final),
+        origem_ifc_stat=origem_ifc_stat,
     )
     auto_ref.append(autosave)
 
