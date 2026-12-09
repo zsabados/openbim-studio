@@ -14,6 +14,7 @@ from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio
 from openbim_app.caminhos import ErroCaminho
+from openbim_app.camera_3d import EstadoCamera
 from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
@@ -62,6 +63,7 @@ class MainWindow(QMainWindow):
         self._estado_inicial_pendente = None
         self._titulo_modificado = False
         self._sincronizando_pastas = False
+        self._resguardo_troca = None
         self._dialogos_abertura = PonteDialogosAbertura(self)
         self._ponte_abertura = PonteAberturaProjeto(self)
         self._ponte_abertura.concluida.connect(self._ao_concluir_abertura)
@@ -403,21 +405,92 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 registro.log.warning("Erro ao soltar trava: %s", exc)
 
+    def _resetar_camera_inicial(self):
+        az, el = self.viewport_3d.cubo_vistas.vista_inicial()
+        self.viewport_3d.aplicar_camera(
+            EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=az, elevacao=el)
+        )
+
+    def _capturar_resguardo_troca(self):
+        return {
+            "projeto": self.projeto,
+            "caminho_ifc": self._caminho_ifc,
+            "resumo": self._resumo,
+            "vp_pronto": self._vp_pronto,
+            "arvore_pronta": self._arvore_pronta,
+            "modelo_ifc": self._modelo_ifc,
+            "estado_pendente": self._estado_inicial_pendente,
+            "raiz_arvore": self.painel_modelo._raiz_original,
+            "caixas": dict(getattr(self.viewport_3d, "_caixas", {})),
+            "corte": self.viewport_3d.estado_corte_completo(),
+            "camera": self.viewport_3d.estado_camera(),
+            "selecao": self.viewport_3d.guids_selecionados(),
+        }
+
+    def _restaurar_resguardo_troca(self, snap):
+        pr = snap["projeto"]
+        self.projeto = pr
+        self._caminho_ifc = snap["caminho_ifc"]
+        self._resumo = snap["resumo"]
+        self._vp_pronto = snap["vp_pronto"]
+        self._arvore_pronta = snap["arvore_pronta"]
+        self._modelo_ifc = snap["modelo_ifc"]
+        self._estado_inicial_pendente = snap["estado_pendente"]
+        self.viewport_3d._caixas.clear()
+        self.viewport_3d._caixas.update(snap["caixas"])
+        self.viewport_3d.aplicar_camera(snap["camera"])
+        self.viewport_3d.restaurar_corte(snap["corte"])
+        avisar = lambda msg: self.viewport_3d.aviso_estado.emit(msg, 4000)
+        self._sincronizando_pastas = True
+        try:
+            self.painel_modelo.sessao_pastas.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+            if snap["raiz_arvore"] is not None:
+                self.painel_modelo.definir_arvore(snap["raiz_arvore"])
+        finally:
+            self._sincronizando_pastas = False
+        if snap["modelo_ifc"] is not None:
+            self._ctrl_propriedades.definir_modelo(snap["modelo_ifc"])
+            self._aplicar_unidade(snap["modelo_ifc"])
+        self.viewport_3d.vincular_corte(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+        self.controle_visibilidade.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+        self._tentar_iniciar_visibilidade()
+        self.viewport_3d.definir_selecao(snap["selecao"])
+        self._atualizar_titulo()
+
+    def _restaurar_ou_limpar_apos_falha(self):
+        snap = self._resguardo_troca
+        self._resguardo_troca = None
+        if snap is not None and snap["projeto"] is self.projeto:
+            self._restaurar_resguardo_troca(snap)
+            return
+        if self.projeto is not None:
+            self._fechar_projeto_atual()
+        self._limpar_interface_projeto()
+
     def _limpar_interface_projeto(self):
         self._vp_pronto = False
         self._arvore_pronta = False
         self._modelo_ifc = None
         self._estado_inicial_pendente = None
         self._caminho_ifc = None
-        self.painel_modelo.sessao_pastas.reiniciar()
+        self._sincronizando_pastas = True
+        try:
+            self.painel_modelo.sessao_pastas.reiniciar()
+        finally:
+            self._sincronizando_pastas = False
         self.viewport_3d.vincular_corte(None, None, None)
         self.controle_visibilidade.limpar()
         self.painel_modelo.limpar()
         self.viewport_3d.limpar()
+        self._resetar_camera_inicial()
         self._atualizar_titulo()
 
     def _desvincular_paineis_projeto(self, *, limpar_visibilidade=False):
-        self.painel_modelo.sessao_pastas.reiniciar()
+        self._sincronizando_pastas = True
+        try:
+            self.painel_modelo.sessao_pastas.reiniciar()
+        finally:
+            self._sincronizando_pastas = False
         self.viewport_3d.vincular_corte(None, None, None)
         if limpar_visibilidade:
             self.controle_visibilidade.limpar()
@@ -427,6 +500,7 @@ class MainWindow(QMainWindow):
     def _fechar_projeto_atual(self, *, limpar_visibilidade=True):
         pr = self.projeto
         self.projeto = None
+        self._resguardo_troca = None
         self._estado_inicial_pendente = None
         if pr is not None:
             self._encerrar_projeto(pr)
@@ -473,6 +547,7 @@ class MainWindow(QMainWindow):
             self.painel_modelo.limpar()
             self._caminho_ifc = str(ifc_path)
             self._atualizar_titulo()
+            self._resetar_camera_inicial()
             self.viewport_3d.abrir_ifc(str(ifc_path), resumo=self._resumo)
 
         self._ponte_abertura.iniciar(
@@ -540,6 +615,8 @@ class MainWindow(QMainWindow):
         ):
             self._fechar_projeto_atual()
         elif self.projeto is not None and ifc_path.is_file():
+            if self._resguardo_troca is None:
+                self._resguardo_troca = self._capturar_resguardo_troca()
             self._desvincular_paineis_projeto()
         return self._iniciar_abertura(ifc_path, obim_path, somente_leitura=False, reiniciar_3d=True)
 
@@ -548,6 +625,7 @@ class MainWindow(QMainWindow):
             self._encerrar_projeto(pr)
             return
         self._abertura_em_curso = None
+        self._resguardo_troca = None
         self._ligar_projeto(pr)
 
     def _ao_falhar_abertura(self, geracao, exc):
@@ -560,9 +638,7 @@ class MainWindow(QMainWindow):
         ja_somente_leitura = bool(ctx[3]) if ctx and ctx[0] == geracao else False
 
         if isinstance(exc, AberturaCancelada):
-            if self.projeto is not None:
-                self._fechar_projeto_atual()
-            self._limpar_interface_projeto()
+            self._restaurar_ou_limpar_apos_falha()
             return
         if isinstance(exc, ProjetoJaAberto) and ifc_path is not None:
             abrir_leitura = dialogo_projeto_travado(self, ifc_path.name)
@@ -571,17 +647,13 @@ class MainWindow(QMainWindow):
             if abrir_leitura:
                 self._iniciar_abertura(ifc_path, obim_path, somente_leitura=True, reiniciar_3d=False)
             else:
-                if self.projeto is not None:
-                    self._fechar_projeto_atual()
-                self._limpar_interface_projeto()
+                self._restaurar_ou_limpar_apos_falha()
             return
         if isinstance(exc, LateralIncompativel) and not ja_somente_leitura and ifc_path is not None:
             self._iniciar_abertura(ifc_path, obim_path, somente_leitura=True, reiniciar_3d=False)
             return
 
-        if self.projeto is not None:
-            self._fechar_projeto_atual()
-        self._limpar_interface_projeto()
+        self._restaurar_ou_limpar_apos_falha()
         self._registrar_erro_abertura(
             self._mensagem_erro_usuario(exc),
             titulo=self.tr("Erro ao abrir projeto"),
@@ -621,13 +693,12 @@ class MainWindow(QMainWindow):
         if estado is None or not self._vp_pronto:
             return
         self._estado_inicial_pendente = None
-        if estado.corte is not None:
-            self.viewport_3d.restaurar_corte(estado.corte)
+        self.viewport_3d.restaurar_corte(estado.corte)
         if estado.camera is not None:
             self.viewport_3d.aplicar_camera(ep.restaurar_camera(estado.camera))
 
     def _ao_atualizar_sessao_pastas(self):
-        if self._sincronizando_pastas or self.projeto is None:
+        if self._sincronizando_pastas or self._abertura_em_curso is not None or self.projeto is None:
             return
         pr = self.projeto
         self._atualizar_titulo()
