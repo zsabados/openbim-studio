@@ -2,7 +2,7 @@
 """Oraculo F1-S08-C6a-fix: bloqueantes B1/B2 e medios M1/M2 do lote Opus 112.
 
 Cobertura:
-- B1: troca A -> B com 3D pronto antes da thread (normal e com recuperacao em B):
+- B1: troca A -> B so inicia 3D de B apos thread/dialogo aceito (normal e recuperacao):
   visibilidade salva de B aparece, menu responde, nada e gravado no Lateral/diario de A.
 - B2: "Salvar" no dialogo de alteracoes nao salvas nao altera bytes de Casa.ifc
   (intacto ou editado por fora); avisa em pt-BR sem jargao e nao perde nada.
@@ -96,8 +96,8 @@ def _conferir_visibilidade_e_menu_b(w, guid_b: str) -> None:
     assert guid_b not in w.viewport_3d._guids_ocultos
 
 
-def test_b1_troca_projeto_3d_pronto_antes_thread_mantem_visibilidade_b_e_nao_suja_a(tmp_path, monkeypatch):
-    # B1: troca A -> B com 3D de B concluido antes da thread de B.
+def test_b1_troca_projeto_3d_so_apos_thread_mantem_visibilidade_b_e_nao_suja_a(tmp_path, monkeypatch):
+    # B1: troca A -> B nao inicia 3D de B antes da thread aceitar; apos aceite, 3D/visibilidade de B funcionam e A intacto.
     base = tmp_path / "rec"
     casa_a, _, guid_a = _criar_ifc_com_parede(tmp_path / "obra_a", "A.ifc")
     casa_b, _, guid_b = _criar_ifc_com_parede(tmp_path / "obra_b", "B.ifc")
@@ -121,23 +121,28 @@ def test_b1_troca_projeto_3d_pronto_antes_thread_mantem_visibilidade_b_e_nao_suj
             _patch_abrir_projeto(monkeypatch, fake_abrir)
 
             w.abrir_projeto_ui(str(casa_b))
-            assert _aguardar(lambda: b_entrou.is_set() and vp_b.is_set(), timeout=10.0)
-            _concluir_carga_3d(w, guid_b)
+            assert _aguardar(b_entrou.is_set, timeout=10.0)
+            assert not vp_b.is_set(), "3D de B nao pode comecar antes da thread de B aceitar"
             _mutar_paineis_e_conferir_a_intacto(w, pr_a, lat_a_antes, seq_a_antes, guid_b)
+            assert not vp_b.is_set(), "3D de B iniciou durante a thread de B"
 
             liberar_b.set()
             assert _aguardar(
-                lambda: getattr(w, "projeto", None) is not None and Path(w.projeto.caminho).resolve() == casa_b.resolve(),
+                lambda: getattr(w, "projeto", None) is not None
+                and Path(w.projeto.caminho).resolve() == casa_b.resolve()
+                and vp_b.is_set(),
                 timeout=10.0,
             )
+            _concluir_carga_3d(w, guid_b)
+            assert _aguardar(lambda: w.controle_visibilidade.vis is not None, timeout=10.0)
             _conferir_visibilidade_e_menu_b(w, guid_b)
             assert pr_a.lateral.canonico() == lat_a_antes and pr_a.diario.ultimo_seq == seq_a_antes
     finally:
         liberar_b.set()
 
 
-def test_b1_troca_projeto_com_recuperacao_e_3d_pronto_antes_da_resposta(tmp_path, monkeypatch):
-    # B1 (recuperacao): A aberto -> abre B que pede recuperacao; 3D de B conclui antes do Sim.
+def test_b1_troca_projeto_com_recuperacao_3d_so_apos_resposta(tmp_path, monkeypatch):
+    # B1 (recuperacao): A aberto -> abre B que pede recuperacao; 3D de B so comeca apos responder Sim.
     base = tmp_path / "rec"
     casa_a, _, guid_a = _criar_ifc_com_parede(tmp_path / "obra_a", "A.ifc")
     casa_b, _, guid_b = _criar_ifc_com_parede(tmp_path / "obra_b", "B.ifc")
@@ -160,16 +165,21 @@ def test_b1_troca_projeto_com_recuperacao_e_3d_pronto_antes_da_resposta(tmp_path
 
             with _responder_dialogo(escolher_rec) as vistos:
                 w.abrir_projeto_ui(str(casa_b))
-                assert _aguardar(lambda: dialogo_aberto.is_set() and vp_b.is_set(), timeout=10.0)
-                _concluir_carga_3d(w, guid_b)
+                assert _aguardar(dialogo_aberto.is_set, timeout=10.0)
+                assert not vp_b.is_set(), "3D de B nao pode comecar antes da resposta ao dialogo"
                 _mutar_paineis_e_conferir_a_intacto(w, pr_a, lat_a_antes, seq_a_antes, guid_b)
+                assert not vp_b.is_set(), "3D de B iniciou enquanto dialogo estava aberto"
 
                 pode_responder.set()
                 assert _aguardar(
-                    lambda: getattr(w, "projeto", None) is not None and Path(w.projeto.caminho).resolve() == casa_b.resolve(),
+                    lambda: getattr(w, "projeto", None) is not None
+                    and Path(w.projeto.caminho).resolve() == casa_b.resolve()
+                    and vp_b.is_set(),
                     timeout=10.0,
                 )
 
+            _concluir_carga_3d(w, guid_b)
+            assert _aguardar(lambda: w.controle_visibilidade.vis is not None, timeout=10.0)
             assert len(vistos) >= 1 and w.projeto.recuperado is True
             assert "PastaRecB" in [p.nome for p in w.painel_modelo.sessao_pastas.pastas()]
             _conferir_visibilidade_e_menu_b(w, guid_b)
