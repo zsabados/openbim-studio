@@ -1,34 +1,38 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
+from pathlib import Path
+
 import shiboken6
 from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
-from openbim_app import registro
+from openbim_app import autosave, estado_projeto as ep, registro
+from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio
+from openbim_app.caminhos import ErroCaminho
 from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
-from openbim_app.gravacao_atomica import FalhaGravacao
-from openbim_app.caminhos import ErroCaminho
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
+from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
 from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_preferencias, salvar_preferencias
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
+from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
 
 def _ifc_paths(mime):
-    """Caminhos locais de arquivos .ifc presentes nos dados arrastados."""
+    """Caminhos locais de arquivos .ifc ou .obim presentes nos dados arrastados."""
     if not mime.hasUrls():
         return []
     paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
-    return [p for p in paths if p.lower().endswith(".ifc")]
+    return [p for p in paths if p.lower().endswith((".ifc", ".obim"))]
 
 
 class MainWindow(QMainWindow):
@@ -42,6 +46,15 @@ class MainWindow(QMainWindow):
         self._error_box = None
         self._resumo = ""
         self._caminho_ifc = None
+        self.projeto = None
+        self._geracao_abertura = 0
+        self._abertura_em_curso = None
+        self._estado_inicial_pendente = None
+        self._titulo_modificado = False
+        self._sincronizando_pastas = False
+        self._ponte_abertura = PonteAberturaProjeto(self)
+        self._ponte_abertura.concluida.connect(self._ao_concluir_abertura)
+        self._ponte_abertura.falhou.connect(self._ao_falhar_abertura)
 
         self.viewport_3d = PainelViewport3D(self)
         self.setCentralWidget(self.viewport_3d)
@@ -85,6 +98,8 @@ class MainWindow(QMainWindow):
         self.painel_modelo.arvore_pronta.connect(self._ao_ficar_arvore_pronta)
         self.painel_modelo.selecao_pedida.connect(v.definir_selecao)
         self.painel_modelo.foco_pedido.connect(self._enquadrar_selecao)
+        self.painel_modelo.sessao_pastas.ouvintes.append(self._ao_atualizar_sessao_pastas)
+        v.corte_mudou.connect(self._atualizar_titulo)
         self._timer_fps = QTimer(self)
         self._timer_fps.setInterval(500)
         self._timer_fps.timeout.connect(self._atualizar_fps)
@@ -238,10 +253,14 @@ class MainWindow(QMainWindow):
 
     def _atualizar_fps(self):  # so le o relogio: nunca pede quadro novo (update)
         self.barra_estado.atualizar_fps(*self.viewport_3d.amostras_relogio_ms())
+        if self.projeto is not None and self.projeto.autosave is not None:
+            mod = bool(self.projeto.autosave.modificado)
+            if mod != self._titulo_modificado:
+                self._atualizar_titulo()
 
     def _build_menus(self):
         file_menu = self.menuBar().addMenu(self.tr("&Arquivo"))
-        self.action_open = QAction(self.tr("Abrir IFC…"), self)
+        self.action_open = QAction(self.tr("Abrir projeto…"), self)
         self.action_open.setShortcut(QKeySequence.StandardKey.Open)
         self.action_open.triggered.connect(self._choose_and_open)
         self.action_quit = QAction(self.tr("Sair"), self)
@@ -305,10 +324,202 @@ class MainWindow(QMainWindow):
 
     def _choose_and_open(self):
         path, _ = QFileDialog.getOpenFileName(
-            self, self.tr("Abrir IFC"), "", self.tr("Arquivos IFC (*.ifc)")
+            self,
+            self.tr("Abrir projeto"),
+            "",
+            self.tr("Projetos OpenBIM (*.ifc *.obim);;Arquivos IFC (*.ifc);;Projetos OBIM (*.obim)"),
         )
         if path:
-            self.open_ifc(path)
+            self.abrir_projeto_ui(path)
+
+    def _atualizar_titulo(self):
+        base = self.tr("OpenBIM Studio")
+        if self._caminho_ifc:
+            nome = Path(self._caminho_ifc).name
+            mod = (
+                self.projeto is not None
+                and self.projeto.autosave is not None
+                and bool(self.projeto.autosave.modificado)
+            )
+            self._titulo_modificado = mod
+            prefixo = "*" if mod else ""
+            self.setWindowTitle(f"{prefixo}{nome} — {base}")
+        else:
+            self._titulo_modificado = False
+            self.setWindowTitle(base)
+
+    def _registrar_erro_abertura(self, texto, *, titulo=None):
+        self.last_error = texto
+        self.statusBar().showMessage(texto)
+        self.viewport_3d.aviso_estado.emit(texto, 4000)
+        if self.show_error_dialogs:
+            box = QMessageBox(
+                QMessageBox.Icon.Warning,
+                titulo or self.tr("Erro ao abrir projeto"),
+                texto,
+                parent=self,
+            )
+            box.open()
+            self._error_box = box
+
+    def _encerrar_projeto(self, pr):
+        if pr is None:
+            return
+        if pr.autosave is not None:
+            try:
+                pr.autosave.parar()
+            except Exception as exc:
+                registro.log.warning("Erro ao parar autosave: %s", exc)
+        if pr.diario is not None:
+            try:
+                pr.diario.fechar()
+            except Exception as exc:
+                registro.log.warning("Erro ao fechar diario: %s", exc)
+        try:
+            pr.historico.encerrar()
+        except Exception as exc:
+            registro.log.warning("Erro ao encerrar historico: %s", exc)
+        if pr.trava is not None:
+            try:
+                pr.trava.soltar()
+            except Exception as exc:
+                registro.log.warning("Erro ao soltar trava: %s", exc)
+
+    def _limpar_interface_projeto(self):
+        self._vp_pronto = False
+        self._arvore_pronta = False
+        self._modelo_ifc = None
+        self._estado_inicial_pendente = None
+        self._caminho_ifc = None
+        self.painel_modelo.sessao_pastas.reiniciar()
+        self.viewport_3d.vincular_corte(None, None, None)
+        self.controle_visibilidade.limpar()
+        self.painel_modelo.limpar()
+        self.viewport_3d.limpar()
+        self._atualizar_titulo()
+
+    def _fechar_projeto_atual(self):
+        pr = self.projeto
+        self.projeto = None
+        self._estado_inicial_pendente = None
+        if pr is not None:
+            self._encerrar_projeto(pr)
+        self.painel_modelo.sessao_pastas.reiniciar()
+        self.viewport_3d.vincular_corte(None, None, None)
+        self.controle_visibilidade.limpar()
+        self._atualizar_titulo()
+
+    def _abortar_projeto_por_erro(self, pr, exc):
+        if self.projeto is pr:
+            self.projeto = None
+        self._encerrar_projeto(pr)
+        self._limpar_interface_projeto()
+        self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
+
+    def abrir_projeto_ui(self, caminho):
+        """Abre um projeto (.ifc ou .obim) em thread fora da UI com carga 3D independente."""
+        p = Path(caminho)
+        if p.suffix.lower() == ".obim":
+            obim_path = p
+            ifc_path = p.with_suffix(".ifc")
+        else:
+            obim_path = None
+            ifc_path = p
+        alvo_resolvido = ifc_path.resolve()
+        if self._abertura_em_curso is not None and self._abertura_em_curso[1] == alvo_resolvido:
+            return None
+
+        self._fechar_projeto_atual()
+        self._geracao_abertura += 1
+        geracao = self._geracao_abertura
+        self._abertura_em_curso = (geracao, alvo_resolvido)
+
+        error = self.ifc_error_text(str(ifc_path))
+        if error is not None:
+            self._abertura_em_curso = None
+            self._registrar_erro_abertura(error, titulo=self.tr("Erro ao abrir projeto"))
+            return error
+
+        self._vp_pronto = False
+        self._arvore_pronta = False
+        self._modelo_ifc = None
+        self._estado_inicial_pendente = None
+        self.painel_modelo.limpar()
+        self._caminho_ifc = str(ifc_path)
+        self._atualizar_titulo()
+        self.viewport_3d.abrir_ifc(str(ifc_path), resumo=self._resumo)
+        self._ponte_abertura.iniciar(
+            geracao,
+            ifc_path,
+            fn_abrir=autosave.abrir_projeto,
+            obim_caminho=obim_path,
+        )
+        return None
+
+    def _ao_concluir_abertura(self, geracao, pr):
+        if geracao != self._geracao_abertura:
+            self._encerrar_projeto(pr)
+            return
+        self._abertura_em_curso = None
+        self._ligar_projeto(pr)
+
+    def _ao_falhar_abertura(self, geracao, exc):
+        if geracao != self._geracao_abertura:
+            return
+        self._abertura_em_curso = None
+        self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
+
+    def _ligar_projeto(self, pr):
+        try:
+            with pr.sessao.escrever(espera=1.0):
+                estado = ep.ler_estado_do_lateral(pr.lateral)
+            self.projeto = pr
+            self._estado_inicial_pendente = estado
+            avisar = lambda msg: self.viewport_3d.aviso_estado.emit(msg, 4000)
+            self._sincronizando_pastas = True
+            try:
+                self.painel_modelo.sessao_pastas.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+            finally:
+                self._sincronizando_pastas = False
+            self.viewport_3d.vincular_corte(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+            self.controle_visibilidade.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+            if self._vp_pronto:
+                self._aplicar_estado_3d_pendente()
+            if pr.autosave is not None and not pr.somente_leitura:
+                pr.autosave.iniciar()
+            self._atualizar_titulo()
+        except Exception as exc:
+            self._abortar_projeto_por_erro(pr, exc)
+
+    def _aplicar_estado_3d_pendente(self):
+        estado = self._estado_inicial_pendente
+        if estado is None or not self._vp_pronto:
+            return
+        self._estado_inicial_pendente = None
+        if estado.corte is not None:
+            self.viewport_3d.restaurar_corte(estado.corte)
+        if estado.camera is not None:
+            self.viewport_3d.aplicar_camera(ep.restaurar_camera(estado.camera))
+
+    def _ao_atualizar_sessao_pastas(self):
+        if self._sincronizando_pastas or self.projeto is None:
+            return
+        pr = self.projeto
+        self._atualizar_titulo()
+        try:
+            with pr.sessao.escrever(espera=0.2):
+                corte_dados = pr.lateral.obter("corte", "atual")
+                if self.controle_visibilidade.vis is not None:
+                    self.controle_visibilidade.aplicar_estado_salvo()
+        except ModeloOcupado:
+            return
+        corte_atual = self.viewport_3d.estado_corte_completo()
+        neutro = not corte_atual["ativo"] and corte_atual["modo"] == "caixa" and corte_atual["caixa"] is None and corte_atual["plano"] is None
+        if corte_dados is None:
+            if not neutro:
+                self.viewport_3d.restaurar_corte(None)
+        elif corte_dados != corte_atual:
+            self.viewport_3d.restaurar_corte(corte_dados)
 
     def open_ifc(self, path):
         """Abre o IFC, mostra o resumo no painel central. Devolve o texto de erro ou None."""
@@ -333,6 +544,12 @@ class MainWindow(QMainWindow):
     def _carga_terminou(self, resumo):
         if getattr(resumo, "estado", None) == "concluido":
             self._vp_pronto = True
+            try:
+                self._aplicar_estado_3d_pendente()
+            except Exception as exc:
+                if self.projeto is not None:
+                    self._abortar_projeto_por_erro(self.projeto, exc)
+                    return
             if self._caminho_ifc:
                 self.painel_modelo.carregar_arquivo(self._caminho_ifc)
             self._tentar_iniciar_visibilidade()
@@ -369,7 +586,13 @@ class MainWindow(QMainWindow):
         elementos = mapa_elementos(raiz)
         com_desenho = set(getattr(self.viewport_3d, "_caixas", ()))
         partes = mapa_partes(self._modelo_ifc, set(elementos))
-        self.controle_visibilidade.definir_modelo(elementos, com_desenho, partes=partes)
+        try:
+            self.controle_visibilidade.definir_modelo(elementos, com_desenho, partes=partes)
+        except Exception as exc:
+            if self.projeto is not None:
+                self._abortar_projeto_por_erro(self.projeto, exc)
+            else:
+                self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
 
     def ifc_error_text(self, path):
         """Lê o arquivo (resumo vai ao painel) e devolve a mensagem de erro, ou None se ok."""
@@ -404,10 +627,12 @@ class MainWindow(QMainWindow):
         if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
             self._janela_cfg.close()
         self._timer_fps.stop()
+        self._geracao_abertura += 1
+        self._abertura_em_curso = None
+        self._fechar_projeto_atual()
         self._vp_pronto = False
         self._arvore_pronta = False
         self._modelo_ifc = None
-        self.controle_visibilidade.limpar()
         self.painel_modelo.limpar()
         self.viewport_3d.fechar()
         super().closeEvent(event)
@@ -431,4 +656,4 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         event.acceptProposedAction()
-        self.open_ifc(paths[0])
+        self.abrir_projeto_ui(paths[0])
