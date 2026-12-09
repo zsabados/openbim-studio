@@ -24,7 +24,7 @@ Contratos esperados pela spec F1-S08 v3 (secoes 1, 3, 5, 6 e 8.3):
 """
 from __future__ import annotations
 
-import hashlib, os, re, subprocess, sys, time  # noqa: E401
+import hashlib, os, re, shutil, subprocess, sys, time  # noqa: E401
 from contextlib import contextmanager
 from pathlib import Path
 import ifcopenshell, ifcopenshell.api, pytest  # noqa: E401
@@ -188,9 +188,18 @@ def test_01b_bak_errado_nao_e_aceito_quando_obim_alterado_fora(tmp_path):
 
     obim, bak = casa.with_suffix(".obim"), casa.with_name("Casa.obim.bak")
     assert obim.exists() and bak.exists()
-    # Altera Casa.obim fora (nem Casa.obim nem Casa.obim.bak casam com base=v2 do diario)
-    GP.gravar_somente_obim(casa, Lateral({"notas": {"ext": {"texto": "externo"}}}), "lado-ext", ifc_meta=meta)
+    # Altera Casa.obim por fora sem girar .bak (bak continua em v1; diario espera base=v2)
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    GP.gravar_somente_obim(ext_dir / "Casa.ifc", Lateral({"notas": {"ext": {"texto": "externo"}}}), "lado-ext", ifc_meta=meta)
+    shutil.copyfile(ext_dir / "Casa.obim", obim)
     bytes_obim_ext = obim.read_bytes()
+
+    regs_d, _ = D.ler_diario(str(pasta_proj / "diario" / "diario.obimlog"))
+    base_obim_sha = regs_d[0].get("obim_sha256")
+    assert base_obim_sha is not None
+    assert _sha(obim_zip.ler(bak).lateral.canonico()) != base_obim_sha
+    assert _sha(obim_zip.ler(obim).lateral.canonico()) != base_obim_sha
 
     perguntas = []
     with _abrir_fechando(casa, perguntar=lambda m: (perguntas.append(m), True)[1], pasta_base=base) as pr2:

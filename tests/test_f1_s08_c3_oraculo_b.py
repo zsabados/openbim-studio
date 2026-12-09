@@ -219,6 +219,7 @@ def test_06_erro_caminho_config_invalido_nao_bloqueia_abrir(tmp_path, monkeypatc
     home_fake = tmp_path / "home_fake"
     home_fake.mkdir()
     monkeypatch.setenv("HOME", str(home_fake))
+    monkeypatch.setenv("USERPROFILE", str(home_fake))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home_fake / "xdg_cfg"))
     monkeypatch.setenv("APPDATA", str(home_fake / "appdata"))
     monkeypatch.setenv("LOCALAPPDATA", str(home_fake / "localappdata"))
