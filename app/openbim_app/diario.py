@@ -87,8 +87,16 @@ def pasta_base():
     return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "OpenBIMStudio"
 
 
-def pasta_projeto(lado_id):
-    return pasta_base() / "projetos" / str(lado_id)
+def chave_local(ifc_caminho, ifc_project_globalid):
+    if not isinstance(ifc_project_globalid, str) or not ifc_project_globalid.strip():
+        raise ValueError("ifc_project_globalid inválido ou vazio")
+    norm = os.path.normcase(str(Path(ifc_caminho).resolve()))
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{norm}|{ifc_project_globalid}"))
+
+
+def pasta_projeto(lado_id, pasta_base=None):
+    base = Path(pasta_base) if pasta_base is not None else globals()["pasta_base"]()
+    return base / "projetos" / str(lado_id)
 
 
 def lado_id_de(arquivo, ifc_sha256):
@@ -224,8 +232,8 @@ class Diario:
         self._seq = 1
 
     @classmethod
-    def abrir(cls, lado_id, ifc_caminho, obim_sha256=None):
-        caminho = pasta_projeto(lado_id) / "diario" / "diario.obimlog"
+    def abrir(cls, lado_id, ifc_caminho, obim_sha256=None, *, pasta_base=None):
+        caminho = pasta_projeto(lado_id, pasta_base=pasta_base) / "diario" / "diario.obimlog"
         caminho.parent.mkdir(parents=True, exist_ok=True)
         base = {
             "v": 1, "seq": 0, "tipo": "base", "hora": _hora(),
@@ -448,7 +456,7 @@ class Diario:
         with self._lock:
             return self._seq - 1
 
-    def zerar(self, seq, *, ifc_caminho=None, obim_sha256=None):
+    def zerar(self, seq, *, ifc_caminho=None, obim_sha256=None, ifc_meta=None):
         with self._lock:
             if self._fechado:
                 raise ValueError("diário já fechado")
@@ -461,7 +469,7 @@ class Diario:
             base_seq = self._base.get("seq", 0)
             if seq < base_seq:
                 return
-            if seq == base_seq and ifc_caminho is None and obim_sha256 is None:
+            if seq == base_seq and ifc_caminho is None and obim_sha256 is None and ifc_meta is None:
                 return
             try:
                 self._f.seek(0)
@@ -478,8 +486,12 @@ class Diario:
             base["seq"] = seq
             if ifc_caminho is not None:
                 base["ifc_caminho"] = str(ifc_caminho)
-                base["ifc_sha256"] = _sha256(ifc_caminho)
-                base["ifc_tamanho"] = os.stat(ifc_caminho).st_size
+                if ifc_meta is not None:
+                    base["ifc_sha256"] = ifc_meta["ifc_sha256"]
+                    base["ifc_tamanho"] = ifc_meta["ifc_size"]
+                else:
+                    base["ifc_sha256"] = _sha256(ifc_caminho)
+                    base["ifc_tamanho"] = os.stat(ifc_caminho).st_size
             if obim_sha256 is not None:
                 base["obim_sha256"] = obim_sha256
             linhas_manter = [self._linha(base)]
