@@ -2,6 +2,7 @@
 """Preferencias do usuario (`preferencias.json`, gravacao atomica) e dialogo de escolha do modo do mouse na 1a abertura."""
 import json
 import math
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -19,6 +20,9 @@ ATALHOS_FABRICA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "V
                    "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME"}
 
 
+MAX_RECENTES = 10
+
+
 @dataclass
 class Preferencias:
     modo_mouse: Literal["A", "B"] | None = None
@@ -27,6 +31,7 @@ class Preferencias:
     vista_inicial: tuple[float, float] = (-45.0, 30.0)
     largura_coluna: int = 148
     tampa_corte: bool = True
+    recentes: list[str] = field(default_factory=list)
 
 
 def arquivo_preferencias() -> Path:
@@ -70,6 +75,8 @@ def _validar(campo, valor):
         if len(set(mesclado.values())) != len(mesclado):
             raise ValueError("atalhos duplicados")
         return mesclado
+    if campo == "recentes" and isinstance(valor, list) and all(isinstance(x, str) for x in valor):
+        return list(valor)
     raise ValueError(f"valor invalido para {campo}")
 
 
@@ -87,7 +94,7 @@ def carregar_preferencias() -> Preferencias:
     if not isinstance(dados, dict):
         log.warning("Preferencias em %s nao sao um objeto JSON, usando o padrao", arq)
         return pref
-    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial", "largura_coluna", "tampa_corte"):
+    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial", "largura_coluna", "tampa_corte", "recentes"):
         if campo in dados:
             try:
                 setattr(pref, campo, _validar(campo, dados[campo]))
@@ -100,12 +107,38 @@ def salvar_preferencias(pref: Preferencias) -> Path:
     """Grava atomicamente (levanta ErroCaminho ou FalhaGravacao); so toca `preferencias.json` e seu `.bak`."""
     texto = json.dumps({"modo_mouse": pref.modo_mouse, "atalhos": pref.atalhos, "velocidade_voo": pref.velocidade_voo,
                         "vista_inicial": list(pref.vista_inicial), "largura_coluna": pref.largura_coluna,
-                        "tampa_corte": pref.tampa_corte}, indent=2, ensure_ascii=False, allow_nan=False)
+                        "tampa_corte": pref.tampa_corte, "recentes": list(pref.recentes)},
+                       indent=2, ensure_ascii=False, allow_nan=False)
     destino = arquivo_preferencias()
     caminhos.garantir(destino.parent)
     gravar_atomico(destino, lambda tmp: Path(tmp).write_text(texto, "utf-8"),
                    lambda tmp: _ler_json_estrito(Path(tmp).read_text("utf-8")))
     return destino
+
+
+def _normalizar_caminho(caminho) -> str:
+    return os.path.normpath(os.path.abspath(os.fspath(caminho)))
+
+
+def _chave_caminho(caminho: str) -> str:
+    return os.path.normcase(_normalizar_caminho(caminho))
+
+
+def registrar_recente(caminho) -> list[str]:
+    """Recarrega preferencias, move caminho normalizado para o topo (max 10, sem duplicatas) e grava atomicamente."""
+    norm = _normalizar_caminho(caminho)
+    chave = os.path.normcase(norm)
+    pref = carregar_preferencias()
+    pref.recentes = [norm, *[item for item in pref.recentes if _chave_caminho(item) != chave]][:MAX_RECENTES]
+    salvar_preferencias(pref)
+    return list(pref.recentes)
+
+
+def limpar_recentes() -> None:
+    """Recarrega preferencias, esvazia a lista de recentes e grava atomicamente."""
+    pref = carregar_preferencias()
+    pref.recentes = []
+    salvar_preferencias(pref)
 
 
 class DialogoEscolhaMouseInicial(QDialog):
