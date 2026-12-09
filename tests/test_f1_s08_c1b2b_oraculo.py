@@ -251,3 +251,19 @@ def test_atalhos_com_codigo_repetido_entre_si_sao_recusados_ao_gravar_e_ao_ler()
 def test_ler_recusa_id_desconhecido_ou_extra(colecoes):
     with pytest.raises(MSG):
         ep.ler_estado_do_lateral(Lateral(colecoes))
+
+
+def test_isolamento_lista_vazia_difere_de_nao_isolado():
+    vazio = ep.gravar_estado_no_lateral(Lateral(), _estado(visibilidade=_vis(isolados=[])))
+    assert vazio.obter("visibilidade", "isolamento") == {"guids": []}
+    nenhum = ep.gravar_estado_no_lateral(Lateral(), _estado(visibilidade=_vis(isolados=None)))
+    assert nenhum.obter("visibilidade", "isolamento") is None
+    assert ep.ler_estado_do_lateral(vazio).visibilidade["isolados"] == []
+    assert ep.ler_estado_do_lateral(nenhum).visibilidade["isolados"] is None
+
+
+def test_gravar_aceita_classe_com_hifen_underscore_e_limite_de_64():
+    classes = ["Ifc_Wall-2", "a" * 60]  # "cat_" + 60 = 64
+    lat = ep.gravar_estado_no_lateral(Lateral(), _estado(visibilidade=_vis(cats=classes)))
+    assert all(lat.obter("visibilidade", "cat_" + c) == {"classe": c} for c in classes)
+    assert ep.ler_estado_do_lateral(lat).visibilidade["categorias_ocultas"] == sorted(classes)
