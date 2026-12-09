@@ -21,6 +21,7 @@ from test_f1_s08_c5_oraculo_a import _acao_por_texto, _criar_ifc
 from test_f1_s08_c6a2_oraculo_a import (
     _aguardar,
     _criar_ifc_com_parede,
+    _descartar_ao_fechar,
     _janela_isolada,
     _patch_abrir_projeto,
     _responder_dialogo,
@@ -306,7 +307,8 @@ def test_15b_close_event_fecha_projeto_solta_trava_e_titulo_marca_asterisco(tmp_
         w.projeto.diario.fechar = lambda: (diario_fechado.set(), orig_fechar())[1]
         w.projeto.historico.encerrar = lambda: (hist_encerrado.set(), orig_encerrar())[1]
 
-        w.close()
+        with _descartar_ao_fechar():
+            w.close()
         assert diario_fechado.is_set(), "closeEvent deve fechar o diario do projeto"
         assert hist_encerrado.is_set(), "closeEvent deve encerrar o Historico do projeto"
         assert _trava_esta_livre(pasta_proj, casa), "closeEvent deve soltar a trava do projeto"

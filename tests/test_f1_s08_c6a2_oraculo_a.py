@@ -139,6 +139,13 @@ def _botao_contendo(botoes, *trechos: str):
 
 
 @contextmanager
+def _descartar_ao_fechar():
+    """Responde 'Descartar' em QMessageBox de fechamento com alteracoes pendentes."""
+    with _responder_dialogo(lambda _b, btns: _botao_contendo(btns, "descartar", "discard")) as vistos:
+        yield vistos
+
+
+@contextmanager
 def _janela_isolada(tmp_path: Path, monkeypatch, *, desativar_adaptador: bool = True):
     _app()
     monkeypatch.setenv("OBIM_PASTA_RECUPERACAO", str(tmp_path / "rec"))
@@ -151,8 +158,9 @@ def _janela_isolada(tmp_path: Path, monkeypatch, *, desativar_adaptador: bool = 
     try:
         yield w, aberturas_3d
     finally:
-        w.close()
-        _app().processEvents()
+        with _descartar_ao_fechar():
+            w.close()
+            _app().processEvents()
 
 
 def test_01_menu_arquivo_abrir_projeto_e_filtro_seletor(tmp_path, monkeypatch):
