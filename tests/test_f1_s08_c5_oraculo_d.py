@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Oraculo F1-S08-C5 parte D: bloqueante B1 (desligar corte em modo plano sem pontos).
+"""Oraculo F1-S08-C5 parte D: bloqueantes B1 e B2 (modo plano sem pontos).
 
 Contrato exigido (B1):
 - Quando o painel tem corte ligado e salvo em `Lateral` (`corte/atual` com `ativo: True`),
@@ -7,6 +7,12 @@ Contrato exigido (B1):
   `"plano"`, limpando o plano) e depois chamar `desligar_corte()` DEVE persistir
   `{**atual, "ativo": False}` em `corte/atual` (preservando demais campos validos) e
   registrar a transacao no `Historico` (desfazer volta `ativo` para `True`).
+
+Contrato exigido (B2):
+- Quando `corte/atual` ja esta salvo e desligado (`ativo: False`, ex. modo `"caixa"`),
+  chamar `ligar_corte("plano")` sem clicar pontos (estado incompleto com `ativo: True`)
+  NAO pode gravar nada em `Lateral` nem abrir transacao no `Historico`: o fallback de
+  estado incompleto so vale quando o novo `ativo` e `False`.
 """
 from __future__ import annotations
 
@@ -92,3 +98,23 @@ def test_02_redefinir_corte_em_modo_plano_e_desligar_persiste_e_desfaz(tmp_path)
         painel.restaurar_corte(lat.obter("corte", "atual"))
         assert painel.estado_corte()["ativo"] is True
         assert painel.estado_corte_completo()["plano"] == [0.0, 1.0, 0.0, -2.5]
+
+
+def test_03_ligar_plano_sem_pontos_com_corte_salvo_desligado_nao_grava_nada(tmp_path):
+    with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, _, _), _painel_com_caixa() as painel:
+        painel.vincular_corte(sessao, hist, lat)
+        painel.ligar_corte("caixa")
+        painel.desligar_corte()
+
+        antes = lat.obter("corte", "atual")
+        assert antes is not None
+        assert antes["ativo"] is False
+        assert antes["modo"] == "caixa"
+        rev_antes = hist.revisao
+
+        # Ligar modo plano sem clicar pontos nao pode reativar o corte em caixa salvo
+        painel.ligar_corte("plano")
+        assert painel.estado_corte_completo()["modo"] == "plano"
+        assert painel.estado_corte_completo()["plano"] is None
+        assert lat.obter("corte", "atual") == antes
+        assert hist.revisao == rev_antes
