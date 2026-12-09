@@ -354,7 +354,12 @@ class MainWindow(QMainWindow):
             )
             self._titulo_modificado = mod
             prefixo = "*" if mod else ""
-            self.setWindowTitle(f"{prefixo}{nome} — {base}")
+            sufixo = (
+                f" ({self.tr('somente leitura')})"
+                if self.projeto is not None and self.projeto.somente_leitura
+                else ""
+            )
+            self.setWindowTitle(f"{prefixo}{nome}{sufixo} — {base}")
         else:
             self._titulo_modificado = False
             self.setWindowTitle(base)
@@ -364,6 +369,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(texto)
         self.viewport_3d.aviso_estado.emit(texto, 4000)
         if self.show_error_dialogs:
+            if self._error_box is not None and shiboken6.isValid(self._error_box):
+                self._error_box.close()
             box = QMessageBox(
                 QMessageBox.Icon.Warning,
                 titulo or self.tr("Erro ao abrir projeto"),
@@ -409,15 +416,21 @@ class MainWindow(QMainWindow):
         self.viewport_3d.limpar()
         self._atualizar_titulo()
 
-    def _fechar_projeto_atual(self):
+    def _desvincular_paineis_projeto(self, *, limpar_visibilidade=False):
+        self.painel_modelo.sessao_pastas.reiniciar()
+        self.viewport_3d.vincular_corte(None, None, None)
+        if limpar_visibilidade:
+            self.controle_visibilidade.limpar()
+        else:
+            self.controle_visibilidade.vincular(None, None, None)
+
+    def _fechar_projeto_atual(self, *, limpar_visibilidade=True):
         pr = self.projeto
         self.projeto = None
         self._estado_inicial_pendente = None
         if pr is not None:
             self._encerrar_projeto(pr)
-        self.painel_modelo.sessao_pastas.reiniciar()
-        self.viewport_3d.vincular_corte(None, None, None)
-        self.controle_visibilidade.limpar()
+        self._desvincular_paineis_projeto(limpar_visibilidade=limpar_visibilidade)
         self._atualizar_titulo()
 
     def _abortar_projeto_por_erro(self, pr, exc):
@@ -432,24 +445,31 @@ class MainWindow(QMainWindow):
             return self.tr("Não foi possível abrir o arquivo: o modelo IFC está inválido ou incompleto.")
         if isinstance(exc, LateralIncompativel):
             return self.tr("O arquivo de documentação é de uma versão incompatível.")
+        if isinstance(exc, autosave.IfcAlteradoNaSessao):
+            return self.tr(
+                "O arquivo IFC foi alterado fora do programa. Não foi possível salvar as alterações para evitar perda de dados."
+            )
+        if isinstance(exc, autosave.LateralAlheio):
+            return self.tr("O arquivo de documentação pertence a outro projeto e não pode ser sobrescrito.")
         return str(exc)
 
     def _iniciar_abertura(self, ifc_path, obim_path, *, somente_leitura=False, reiniciar_3d=True):
+        if reiniciar_3d and not ifc_path.is_file():
+            error = self.tr("Arquivo não encontrado: %1").replace("%1", str(ifc_path))
+            self._registrar_erro_abertura(error, titulo=self.tr("Erro ao abrir projeto"))
+            return error
+
         self._geracao_abertura += 1
         geracao = self._geracao_abertura
         self._abertura_em_curso = (geracao, ifc_path.resolve())
         self._contexto_abertura = (geracao, ifc_path, obim_path, somente_leitura)
 
         if reiniciar_3d:
-            error = self.ifc_error_text(str(ifc_path))
-            if error is not None:
-                self._abertura_em_curso = None
-                self._registrar_erro_abertura(error, titulo=self.tr("Erro ao abrir projeto"))
-                return error
             self._vp_pronto = False
             self._arvore_pronta = False
             self._modelo_ifc = None
             self._estado_inicial_pendente = None
+            self._resumo = ""
             self.painel_modelo.limpar()
             self._caminho_ifc = str(ifc_path)
             self._atualizar_titulo()
@@ -463,6 +483,7 @@ class MainWindow(QMainWindow):
             perguntar=self._dialogos_abertura.perguntar_recuperacao,
             escolher_divergencia=self._dialogos_abertura.escolher_divergencia,
             somente_leitura=somente_leitura,
+            divergencia=True,
         )
         return None
 
@@ -489,7 +510,7 @@ class MainWindow(QMainWindow):
                 return None
             if acao == "salvar":
                 try:
-                    self.projeto.autosave.gravar_normal()
+                    self.projeto.autosave.gravar_normal_somente_obim()
                 except Exception as exc:
                     self._registrar_erro_abertura(
                         self._mensagem_erro_usuario(exc),
@@ -518,6 +539,8 @@ class MainWindow(QMainWindow):
             and Path(self.projeto.caminho).resolve() == ifc_path.resolve()
         ):
             self._fechar_projeto_atual()
+        elif self.projeto is not None and ifc_path.is_file():
+            self._desvincular_paineis_projeto()
         return self._iniciar_abertura(ifc_path, obim_path, somente_leitura=False, reiniciar_3d=True)
 
     def _ao_concluir_abertura(self, geracao, pr):
@@ -542,7 +565,10 @@ class MainWindow(QMainWindow):
             self._limpar_interface_projeto()
             return
         if isinstance(exc, ProjetoJaAberto) and ifc_path is not None:
-            if dialogo_projeto_travado(self, ifc_path.name):
+            abrir_leitura = dialogo_projeto_travado(self, ifc_path.name)
+            if geracao != self._geracao_abertura:
+                return
+            if abrir_leitura:
                 self._iniciar_abertura(ifc_path, obim_path, somente_leitura=True, reiniciar_3d=False)
             else:
                 if self.projeto is not None:
@@ -563,7 +589,7 @@ class MainWindow(QMainWindow):
 
     def _ligar_projeto(self, pr):
         if self.projeto is not None:
-            self._fechar_projeto_atual()
+            self._fechar_projeto_atual(limpar_visibilidade=False)
         try:
             with pr.sessao.escrever(espera=1.0):
                 estado = ep.ler_estado_do_lateral(pr.lateral)
@@ -582,11 +608,11 @@ class MainWindow(QMainWindow):
             if pr.autosave is not None and not pr.somente_leitura:
                 pr.autosave.iniciar()
             self._atualizar_titulo()
-            for aviso in getattr(pr, "avisos", ()) or ():
-                texto_aviso = str(aviso).strip()
-                if texto_aviso:
-                    self.statusBar().showMessage(texto_aviso, 6000)
-                    self.viewport_3d.aviso_estado.emit(texto_aviso, 6000)
+            avisos = [str(a).strip() for a in (getattr(pr, "avisos", ()) or ()) if str(a).strip()]
+            if avisos:
+                texto_aviso = " | ".join(avisos)
+                self.statusBar().showMessage(texto_aviso, 6000)
+                self.viewport_3d.aviso_estado.emit(texto_aviso, 6000)
         except Exception as exc:
             self._abortar_projeto_por_erro(pr, exc)
 
@@ -611,6 +637,9 @@ class MainWindow(QMainWindow):
                 if self.controle_visibilidade.vis is not None:
                     self.controle_visibilidade.aplicar_estado_salvo()
         except ModeloOcupado:
+            self.viewport_3d.aviso_estado.emit(
+                self.tr("Não foi possível atualizar a visualização agora; tente novamente."), 4000
+            )
             return
         corte_atual = self.viewport_3d.estado_corte_completo()
         neutro = not corte_atual["ativo"] and corte_atual["modo"] == "caixa" and corte_atual["caixa"] is None and corte_atual["plano"] is None
@@ -713,6 +742,8 @@ class MainWindow(QMainWindow):
         self.last_error = texto
         self.statusBar().showMessage(texto)
         if self.show_error_dialogs:
+            if self._error_box is not None and shiboken6.isValid(self._error_box):
+                self._error_box.close()
             box = QMessageBox(QMessageBox.Icon.Warning, self.tr("Erro ao abrir IFC"), texto, parent=self)
             box.open()
             self._error_box = box
