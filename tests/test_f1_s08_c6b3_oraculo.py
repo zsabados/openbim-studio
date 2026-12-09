@@ -295,13 +295,14 @@ def test_11b_close_event_salvar_com_falha_escrita_ou_ifc_alterado_mantem_janela_
         orig_f, orig_e = w.projeto.diario.fechar, w.projeto.historico.encerrar
         w.projeto.diario.fechar = lambda: (fechou_1.set(), orig_f())[1]
         w.projeto.historico.encerrar = lambda: (encerrou_1.set(), orig_e())[1]
-        monkeypatch.setattr(GP, "gravar_somente_obim", lambda *a, **kw: (_ for _ in ()).throw(FalhaGravacao("trocar", "arquivo_em_uso", obim1, False, "em uso")))
-        with _responder_dialogo(
-            lambda _b, btns: _botao_sem(btns, "como", "salvar", "save") if _botao_contendo(btns, "descartar") else _botao_contendo(btns, "cancelar", "fechar", "ok")
-        ) as vistos:
-            w.close()
-            assert _aguardar(lambda: len(vistos) >= 2, timeout=10.0)
-            _app().processEvents()
+        with monkeypatch.context() as mp:
+            mp.setattr(GP, "gravar_somente_obim", lambda *a, **kw: (_ for _ in ()).throw(FalhaGravacao("trocar", "arquivo_em_uso", obim1, False, "em uso")))
+            with _responder_dialogo(
+                lambda _b, btns: _botao_sem(btns, "como", "salvar", "save") if _botao_contendo(btns, "descartar") else _botao_contendo(btns, "cancelar", "fechar", "ok")
+            ) as vistos:
+                w.close()
+                assert _aguardar(lambda: len(vistos) >= 2, timeout=10.0)
+                _app().processEvents()
         assert w.isVisible() and "*" in w.windowTitle() and not obim1.exists()
         assert not fechou_1.is_set() and not encerrou_1.is_set() and not _trava_esta_livre(pasta1, casa1)
 
