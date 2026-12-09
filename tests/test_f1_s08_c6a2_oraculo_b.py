@@ -235,8 +235,12 @@ def test_06b_falha_ao_aplicar_estado_apos_thread_avisa_e_nao_prende_trava(tmp_pa
         w.viewport_3d._caixas[guid_wall] = ([0.0, 0.0, 0.0], [2.0, 2.0, 2.0])
         w.viewport_3d.carga_terminou.emit(ResumoCarga(estado="concluido", erro=None))
 
+        def _status_aviso() -> str:
+            txt = w.statusBar().currentMessage().strip()
+            return "" if txt.casefold() in ("", "pronto") else txt
+
         assert _aguardar(
-            lambda: bool(avisos) or bool(w.last_error) or bool(w.statusBar().currentMessage().strip()),
+            lambda: bool(avisos) or bool(w.last_error) or bool(_status_aviso()),
             timeout=10.0,
         )
         assert obim.read_bytes() == obim_bytes, ".obim deve permanecer intacto apos falha ao aplicar estado"
