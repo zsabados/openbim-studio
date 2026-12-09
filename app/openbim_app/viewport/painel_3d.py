@@ -1069,7 +1069,7 @@ class PainelViewport3D(QWidget):
             or (estado["modo"] == "plano" and estado["plano"] is None)
         )
         if incompleto:
-            if atual is None or atual.get("ativo") == estado["ativo"]:
+            if atual is None or estado["ativo"] or atual.get("ativo") == estado["ativo"]:
                 return
             estado = {**atual, "ativo": estado["ativo"]}
         if atual == estado:
