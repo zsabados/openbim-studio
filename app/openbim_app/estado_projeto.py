@@ -32,7 +32,10 @@ class EstadoProjetoInvalido(ValueError):
 def _numero_finito(valor: Any, nome: str) -> float:
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
         raise EstadoProjetoInvalido(f"{nome} deve ser numero finito")
-    num = float(valor)
+    try:
+        num = float(valor)
+    except OverflowError as exc:
+        raise EstadoProjetoInvalido(f"{nome} deve ser finito") from exc
     if not math.isfinite(num):
         raise EstadoProjetoInvalido(f"{nome} deve ser finito")
     return num
@@ -108,7 +111,7 @@ def _validar_dados_visibilidade(
     chaves = set(dados.keys())
     if chaves != _CHAVES_VISIBILIDADE:
         faltantes = sorted(_CHAVES_VISIBILIDADE - chaves)
-        extras = sorted(chaves - _CHAVES_VISIBILIDADE)
+        extras = sorted(chaves - _CHAVES_VISIBILIDADE, key=repr)
         raise EstadoProjetoInvalido(
             f"chaves de visibilidade invalidas (faltantes={faltantes}, extras={extras})"
         )
@@ -219,7 +222,7 @@ def restaurar_camera(dados: dict[str, Any]) -> EstadoCamera:
     chaves = set(dados.keys())
     if chaves != _CHAVES_CAMERA:
         faltantes = sorted(_CHAVES_CAMERA - chaves)
-        extras = sorted(chaves - _CHAVES_CAMERA)
+        extras = sorted(chaves - _CHAVES_CAMERA, key=repr)
         raise EstadoProjetoInvalido(
             f"chaves de camera invalidas (faltantes={faltantes}, extras={extras})"
         )
@@ -268,7 +271,7 @@ def _validar_versao_e_chaves(
     chaves = set(dados.keys())
     if chaves != chaves_esperadas:
         faltantes = sorted(chaves_esperadas - chaves)
-        extras = sorted(chaves - chaves_esperadas)
+        extras = sorted(chaves - chaves_esperadas, key=repr)
         raise EstadoProjetoInvalido(
             f"chaves de {contexto} invalidas (faltantes={faltantes}, extras={extras})"
         )
@@ -301,7 +304,7 @@ def _validar_caixa_corte(caixa: Any) -> dict[str, list[float]] | None:
 def _validar_plano_corte(plano: Any) -> list[float] | None:
     if plano is None:
         return None
-    if not isinstance(plano, list) or len(plano) != 4:
+    if not isinstance(plano, (list, tuple)) or len(plano) != 4:
         raise EstadoProjetoInvalido("plano de corte deve ser lista de 4 numeros")
     valores = [_arredondar_camera(v, f"plano[{i}]") for i, v in enumerate(plano)]
     if valores[0] == 0.0 and valores[1] == 0.0 and valores[2] == 0.0:
