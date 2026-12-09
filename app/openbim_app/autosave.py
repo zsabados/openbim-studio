@@ -171,9 +171,15 @@ class Autosave:
     def _chave_efetiva(self) -> str:
         if self._chave_pasta is not None:
             return self._chave_pasta
-        if self._ifc_meta is not None and self._ifc_meta.get("ifc_project_globalid"):
-            return chave_local(self._ifc_origem, self._ifc_meta["ifc_project_globalid"])
-        return self._lado_id
+        gid = self._ifc_meta.get("ifc_project_globalid") if self._ifc_meta is not None else None
+        if not gid:
+            with self._sessao.ler() as arq:
+                projs = arq.by_type("IfcProject")
+                gid = projs[0].GlobalId if projs else None
+        if not gid:
+            raise ValueError("IfcProject sem GlobalId para calcular chave_local")
+        self._chave_pasta = chave_local(self._ifc_origem, gid)
+        return self._chave_pasta
 
     def _pasta_projeto(self) -> Path:
         return pasta_projeto(self._chave_efetiva(), pasta_base=self._pasta_base)
@@ -182,14 +188,20 @@ class Autosave:
         if self._ifc_meta is not None:
             return self._ifc_meta
         with self._sessao.ler() as arq:
-            gid = arq.by_type("IfcProject")[0].GlobalId
+            projs = arq.by_type("IfcProject")
+            gid = projs[0].GlobalId if projs else None
+        if not gid:
+            raise ValueError("IfcProject sem GlobalId para compor ifc_meta")
         base = self._diario._base
-        return {
+        if not base or not base.get("ifc_sha256"):
+            raise ValueError("Diário sem base válida para compor ifc_meta")
+        self._ifc_meta = {
             "ifc_name": self._ifc_origem.name,
             "ifc_sha256": base["ifc_sha256"],
             "ifc_size": base["ifc_tamanho"],
             "ifc_project_globalid": gid,
         }
+        return self._ifc_meta
 
     def _obter_lateral_alheio(self):
         if callable(self._lateral_alheio):
@@ -311,8 +323,8 @@ class Autosave:
             pasta_auto = self._pasta_projeto() / "autosave"
             destino_auto = pasta_auto / self._ifc_origem.name
             pasta_auto.mkdir(parents=True, exist_ok=True)
+            meta = self._obter_ifc_meta()
             with self._sessao.ler():
-                meta = self._obter_ifc_meta()
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq
 
@@ -344,8 +356,8 @@ class Autosave:
             alheio = self._obter_lateral_alheio()
             if alheio is not None:
                 raise LateralAlheio(alheio)
+            meta = self._obter_ifc_meta()
             with self._sessao.ler():
-                meta = self._obter_ifc_meta()
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq
 
