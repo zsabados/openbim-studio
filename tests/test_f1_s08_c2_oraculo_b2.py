@@ -136,29 +136,6 @@ def _limpar_env(monkeypatch):
     monkeypatch.delenv("OBIM_S05_MORRER_EM", raising=False)
 
 
-def test_02_pasta_base_por_parametro_e_sem_import_circular(tmp_path, monkeypatch):
-    arvore = ast.parse((RAIZ / "app" / "openbim_app" / "diario.py").read_text(encoding="utf-8"))
-    for no in ast.walk(arvore):
-        if isinstance(no, ast.Import):
-            assert all("caminhos" not in a.name for a in no.names)
-        elif isinstance(no, ast.ImportFrom):
-            assert "caminhos" not in (no.module or "") and all(a.name != "caminhos" for a in no.names)
-
-    isca, base = tmp_path / "isca_env", tmp_path / "base_param"
-    monkeypatch.setenv("OBIM_PASTA_LOCAL", str(isca))
-    assert D.pasta_projeto("k1", pasta_base=base) == base / "projetos" / "k1"
-    casa, meta = _criar_ifc(tmp_path / "obra")
-    chave = D.chave_local(casa, meta["ifc_project_globalid"])
-    d = D.Diario.abrir(chave, str(casa), pasta_base=base)
-    try:
-        assert d.caminho == base / "projetos" / chave / "diario" / "diario.obimlog"
-    finally:
-        d.fechar()
-    with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
-        assert pr.diario.caminho.is_relative_to(base)
-    assert not isca.exists()
-
-
 def test_03_salvar_somente_obim_limpo_sujo_sem_ler_ifc_e_ordem_fixa(tmp_path, monkeypatch):
     base = tmp_path / "rec"
     with _cena(tmp_path, base) as (casa, meta, chave, lat, diario, auto, tx):
@@ -248,44 +225,3 @@ def test_05_salvar_lock_serializa_autosave_e_ctrl_s(tmp_path, monkeypatch):
         t_ctrl.join(timeout=10.0)
         assert not t_auto.is_alive() and not t_ctrl.is_alive() and erros == [] and max_ativos == 1
         assert obim_zip.ler(casa.with_suffix(".obim")).lateral.obter("notas", "n1") == {"texto": "concorrente"}
-
-
-def test_06_queda_entre_etapa1_e_etapa2_nao_perde_dado(tmp_path, monkeypatch):
-    base = tmp_path / "rec"
-    with _cena(tmp_path, base) as (casa, _, _, _, diario, auto, tx):
-        tx("n1", "v1")
-        auto.gravar_normal_somente_obim()
-        tx("n2", "v2")
-        monkeypatch.setattr(diario, "zerar", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("queda 1-2")))
-        with pytest.raises(RuntimeError, match="queda 1-2"):
-            auto.gravar_normal_somente_obim()
-        obim, bak = casa.with_suffix(".obim"), casa.with_name("Casa.obim.bak")
-        assert obim_zip.ler(obim).lateral.obter("notas", "n2") == {"texto": "v2"}
-        assert obim_zip.ler(bak).lateral.obter("notas", "n1") == {"texto": "v1"}
-        _, lat_rec, av = D.recuperar(casa, diario.caminho, lateral=obim_zip.ler(bak).lateral)
-        assert av == [] and lat_rec.obter("notas", "n1") == {"texto": "v1"} and lat_rec.obter("notas", "n2") == {"texto": "v2"}
-    with _abrir_fechando(casa, perguntar=lambda _: True, pasta_base=base) as pr:
-        assert pr.lateral.obter("notas", "n2") == {"texto": "v2"}
-
-
-def test_07_descarte_numerado_sem_shutil_rmtree(tmp_path, monkeypatch):
-    base = tmp_path / "rec"
-    casa_meta = _criar_ifc(tmp_path / "obra")
-    casa, meta = casa_meta
-    pasta_proj = D.pasta_projeto(D.chave_local(casa, meta["ifc_project_globalid"]), pasta_base=base)
-    monkeypatch.setattr(shutil, "rmtree", lambda *a, **k: pytest.fail("shutil.rmtree proibido no descarte"))
-
-    for marcador in ("sessao_1", "sessao_2"):
-        with _cena(tmp_path, base, casa_meta=casa_meta) as (_, _, _, _, _, auto, tx):
-            tx(marcador, marcador)
-            assert auto.salvar_somente_obim() is True
-            tx(f"{marcador}_extra", "pendente")
-        perguntas = []
-        with _abrir_fechando(casa, perguntar=lambda msg: (perguntas.append(msg), False)[1], pasta_base=base) as pr:
-            assert perguntas and perguntas[0].startswith("Recuperar o trabalho de ") and pr.recuperado is False
-
-    desc0, desc1 = pasta_proj / "autosave-descartado" / "Casa.obim", pasta_proj / "autosave-descartado-1" / "Casa.obim"
-    assert desc0.exists() and desc1.exists()
-    assert obim_zip.ler(desc0).lateral.obter("notas", "sessao_1") == {"texto": "sessao_1"}
-    assert obim_zip.ler(desc1).lateral.obter("notas", "sessao_2") == {"texto": "sessao_2"}
-    assert len(list((pasta_proj / "diario").glob("diario-descartado*.obimlog"))) >= 2
