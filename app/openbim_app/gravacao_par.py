@@ -8,8 +8,10 @@ import json
 import os
 import shutil
 import zipfile
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import ifcopenshell.api
 
@@ -307,6 +309,74 @@ def gravar_par(sessao, historico, lateral, destino, pasta_projeto, lado_id, seq,
             _reverter_carimbo(sessao, historico, existia, lado_antes, revisao_antes)
         raise
     return gravado_ifc, gravado_obim
+
+
+def _validar_meta_ifc(destino, ifc_meta):
+    if not isinstance(ifc_meta, Mapping):
+        raise ValueError("ifc_meta deve ser um mapping.")
+    sha = ifc_meta.get("ifc_sha256")
+    if not isinstance(sha, str) or not sha.strip():
+        raise ValueError("ifc_meta['ifc_sha256'] deve ser uma string não vazia.")
+    tamanho = ifc_meta.get("ifc_size")
+    if not isinstance(tamanho, int) or isinstance(tamanho, bool) or tamanho < 0:
+        raise ValueError("ifc_meta['ifc_size'] deve ser um inteiro >= 0.")
+    globalid = ifc_meta.get("ifc_project_globalid")
+    if not isinstance(globalid, str) or not globalid.strip():
+        raise ValueError("ifc_meta['ifc_project_globalid'] deve ser uma string não vazia.")
+    nome = ifc_meta.get("ifc_name")
+    if nome is None:
+        nome = destino.name
+    elif not isinstance(nome, str) or not nome.strip():
+        raise ValueError("ifc_meta['ifc_name'] deve ser uma string não vazia.")
+    return sha, tamanho, globalid, nome
+
+
+def gravar_somente_obim(
+    ifc_caminho,
+    lateral,
+    lado_id,
+    *,
+    ifc_meta,
+    revisao=0,
+    autosave=False,
+    origem_ifc_sha256=None,
+    extras=None,
+    ao_concluir=None,
+    seq=0,
+):
+    """Grava apenas o `.obim` de forma atômica, sem abrir ou modificar o `.ifc`."""
+    destino = Path(ifc_caminho)
+    if destino.name.lower().endswith(".obim"):
+        raise ValueError(f"Não foi possível gravar {destino.name}: o destino deve ser o arquivo IFC (.ifc), não .obim.")
+    sha, tamanho, globalid, ifc_name = _validar_meta_ifc(destino, ifc_meta)
+    if autosave and (not isinstance(origem_ifc_sha256, str) or not origem_ifc_sha256.strip()):
+        raise ValueError("origem_ifc_sha256 é obrigatório quando autosave=True.")
+    obim_zip.validar(lateral)
+    obim = _obim(destino)
+    base_man, extras_existentes = _ler_existente(obim)
+    lado_existente = base_man.get("SideId")
+    novo_lado = lado_existente if isinstance(lado_existente, str) and lado_existente else lado_id
+    extras_finais = dict(extras_existentes)
+    if extras:
+        extras_finais.update(extras)
+    manifesto = _manifesto(
+        destino.with_name(ifc_name),
+        SimpleNamespace(sha256=sha, tamanho=tamanho),
+        SimpleNamespace(GlobalId=globalid),
+        novo_lado,
+        revisao,
+        autosave=autosave,
+        origem_ifc_sha256=origem_ifc_sha256,
+        base=base_man,
+    )
+    gravado = GA.gravar_atomico(
+        obim,
+        lambda tmp: _escrever_obim(tmp, lateral, manifesto, extras_finais),
+        conferir=_conferir_obim,
+    )
+    if ao_concluir is not None:
+        ao_concluir(seq() if callable(seq) else seq)
+    return gravado
 
 
 def _conferir_temp_de(destino, dados):
