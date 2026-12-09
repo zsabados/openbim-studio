@@ -11,6 +11,7 @@ from openbim_app.visibilidade import Visibilidade
 
 _RE_GUID = re.compile(r"[0-9A-Za-z_$]{22}")
 _RE_ID = re.compile(r"[0-9A-Za-z_-]{22}")
+_RE_ATALHO = re.compile(r"[A-Z]{2}")
 _CHAVES_VISIBILIDADE = frozenset(
     {"versao", "ocultos", "categorias_ocultas", "isolados", "transparentes"}
 )
@@ -20,6 +21,8 @@ _CHAVES_CAMERA = frozenset(
 _CHAVES_CORTE = frozenset({"versao", "ativo", "modo", "caixa", "plano"})
 _CHAVES_CAIXA = frozenset({"min", "max"})
 _MODOS_CORTE = frozenset({"caixa", "plano"})
+_CHAVES_PREFERENCIAS = frozenset({"versao", "unidade_comprimento", "atalhos"})
+_UNIDADES_COMPRIMENTO = frozenset({"mm", "cm", "dm", "m", "km"})
 
 
 class EstadoProjetoInvalido(ValueError):
@@ -347,3 +350,61 @@ def validar_corte(dados: dict[str, Any]) -> dict[str, Any]:
     return _normalizar_corte(
         dados["ativo"], dados["modo"], dados["caixa"], dados["plano"]
     )
+
+
+def _normalizar_preferencias_projeto(
+    unidade_comprimento: Any, atalhos: Any
+) -> dict[str, Any]:
+    if unidade_comprimento is not None and (
+        not isinstance(unidade_comprimento, str)
+        or unidade_comprimento not in _UNIDADES_COMPRIMENTO
+    ):
+        raise EstadoProjetoInvalido(
+            f"unidade_comprimento invalida: {unidade_comprimento!r}"
+        )
+    if not isinstance(atalhos, dict):
+        raise EstadoProjetoInvalido("atalhos deve ser dict")
+    for cmd, cod in atalhos.items():
+        if not isinstance(cmd, str):
+            raise EstadoProjetoInvalido(f"comando de atalho deve ser str: {cmd!r}")
+        if not isinstance(cod, str) or _RE_ATALHO.fullmatch(cod) is None:
+            raise EstadoProjetoInvalido(f"codigo de atalho invalido: {cod!r}")
+    atalhos_norm = {cmd: atalhos[cmd] for cmd in sorted(atalhos)}
+    return {
+        "versao": 1,
+        "unidade_comprimento": unidade_comprimento,
+        "atalhos": atalhos_norm,
+    }
+
+
+def capturar_preferencias_projeto(
+    unidade_comprimento: str | None, atalhos: dict[str, str]
+) -> dict[str, Any]:
+    """Captura as preferencias do projeto como dict JSON puro."""
+    return _normalizar_preferencias_projeto(unidade_comprimento, atalhos)
+
+
+def validar_preferencias_projeto(
+    dados: dict[str, Any], *, globais: dict[str, str]
+) -> dict[str, Any]:
+    """Valida preferencias do projeto contra o mapa de atalhos globais."""
+    _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
+    norm = _normalizar_preferencias_projeto(
+        dados["unidade_comprimento"], dados["atalhos"]
+    )
+    if not isinstance(globais, dict):
+        raise EstadoProjetoInvalido("globais deve ser dict")
+    for cmd in norm["atalhos"]:
+        if cmd not in globais:
+            raise EstadoProjetoInvalido(
+                f"comando inexistente nos atalhos globais: {cmd!r}"
+            )
+    efetivos = {**globais, **norm["atalhos"]}
+    vistos: set[str] = set()
+    for cod in efetivos.values():
+        if cod in vistos:
+            raise EstadoProjetoInvalido(
+                f"conflito de codigo de atalho nos efetivos: {cod!r}"
+            )
+        vistos.add(cod)
+    return norm
