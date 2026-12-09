@@ -47,7 +47,7 @@ def abre():
         return pr
     yield f
     for pr in abertos:
-        for fn in (pr.autosave.parar, pr.diario.fechar, pr.historico.encerrar):
+        for fn in (pr.autosave.parar, pr.diario.fechar, pr.historico.encerrar, pr.trava.soltar):
             try:
                 fn()
             except Exception:  # noqa: BLE001
@@ -132,7 +132,7 @@ def test_03_autosave_nao_regrava_o_alheio_nem_grava_conteudo_dele(p, abre):
     sujar(pr)
     assert pr.autosave.salvar() is True
     assert X.foto(p) == antes and ob.stat().st_mtime_ns == mt
-    auto = D.pasta_projeto(pr.lado_id) / "autosave" / "Casa.obim"
+    auto = pr.trava.caminho.parent / "autosave" / "Casa.obim"  # pasta da chave_local
     assert auto.exists() and obter_vazio(gravado(auto).lateral)
 
 
@@ -169,7 +169,7 @@ def test_06_gravar_depois_da_escolha_e_reabrir_da_d1_sem_pendencia(p, abre):
     pr = abre(ifc)
     pr.escolher_lateral("criar_novo_lateral")
     pr.autosave.gravar_normal()
-    pr.autosave.parar(), pr.diario.fechar(), pr.historico.encerrar()
+    pr.autosave.parar(), pr.diario.fechar(), pr.historico.encerrar(), pr.trava.soltar()
     pr2 = abre(ifc, True)
     assert pr2.lateral_alheio is None and pr2.divergencia.caso == "D1" and obter(pr2) == []
     assert guardado(p, dados).read_bytes() == dados
@@ -178,7 +178,7 @@ def test_06_gravar_depois_da_escolha_e_reabrir_da_d1_sem_pendencia(p, abre):
 def test_07_reabrir_sem_escolher_segue_pendente_e_intacto(p, abre):
     ifc, ob, dados, mt = alheio(p)
     pr = abre(ifc)
-    pr.autosave.parar(), pr.diario.fechar(), pr.historico.encerrar()
+    pr.autosave.parar(), pr.diario.fechar(), pr.historico.encerrar(), pr.trava.soltar()
     pr2 = abre(ifc)
     assert pr2.lateral_alheio is not None and obter(pr2) == [] and ob.read_bytes() == dados and ob.stat().st_mtime_ns == mt
 

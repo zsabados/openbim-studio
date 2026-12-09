@@ -13,8 +13,8 @@ import pytest, openbim_app.diario as D  # noqa: E401
 from s05_conteudo_aux import _limpa, base_ifc  # noqa: F401
 from s05_t05_aux import igual, sha
 from test_s05_t05_diario_oraculo import local  # noqa: F401
-from test_s05_t09b_autosave_oraculo import esperar_ate, fabrica  # noqa: F401
-from test_s05_t09c_abrir_projeto_oraculo import _avisou, _cair, _foto, _morrer, _morrer_gravando, _texto, _tx, abre  # noqa: F401
+from test_s05_t09b_autosave_oraculo import esperar_ate  # noqa: F401
+from test_s05_t09c_abrir_projeto_oraculo import _avisou, _cair, _foto, _morrer, _morrer_gravando, _texto, _tx, abre, fabrica  # noqa: F401
 
 
 

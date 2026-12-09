@@ -26,10 +26,26 @@ from contextlib import suppress
 import pytest, openbim_app.diario as D, openbim_app.gravacao_atomica as GA, openbim_app.gravacao_par as GP  # noqa: E401
 from openbim_app.lateral import Lateral
 import s05_conteudo_aux as R, s05_t07_aux as X7  # noqa: E401
-from s05_conteudo_aux import _limpa, base_ifc  # noqa: F401
+from s05_conteudo_aux import _limpa, base_ifc, exigir  # noqa: F401
 from s05_t05_aux import igual, sha
 from test_s05_t05_diario_oraculo import local  # noqa: F401
-from test_s05_t09b_autosave_oraculo import fabrica  # noqa: F401
+from test_s05_t09b_autosave_oraculo import CenaAuto  # noqa: F401
+
+
+def _chave(ifc):  # pasta de recuperação do projeto: chave_local (caminho do IFC + GlobalId), não o lado_id
+    return D.chave_local(ifc, R.ifcopenshell.open(str(ifc)).by_type("IfcProject")[0].GlobalId)
+
+
+@pytest.fixture
+def fabrica(tmp_path, base_ifc, local, monkeypatch):  # noqa: F811  # a cena do T09b nasce na pasta chave_local, a mesma que `abrir_projeto` usa
+    import openbim_app.autosave as A
+    abrir, auto = D.Diario.abrir.__func__, A.Autosave
+    monkeypatch.setattr(D.Diario, "abrir", classmethod(lambda cls, lado, ifc, *a, **k: abrir(cls, _chave(ifc), ifc, *a, **k)))
+    monkeypatch.setattr(A, "Autosave", lambda **k: auto(**{"chave_pasta": _chave(k["ifc_origem"]), **k}))
+    monkeypatch.setattr(CenaAuto, "pasta_proj", property(lambda s: D.pasta_projeto(_chave(s.casa))))
+    exigir(); cenas = []  # noqa: E702
+    yield lambda **kw: (cenas.append(CenaAuto(tmp_path / f"c_{len(cenas)}", base_ifc, **kw)), cenas[-1])[1]
+    [c.fechar() for c in cenas]
 
 
 
@@ -37,6 +53,7 @@ def _cair(p):  # a sessão morre sem gravar: solta os arquivos e não descarta n
     with suppress(Exception):
         p.autosave.parar()
     p.diario.fechar(), p.historico.encerrar()
+    p.trava.soltar()
 
 
 @pytest.fixture
@@ -101,7 +118,7 @@ def test_01_abertura_limpa_nao_pergunta_e_liga_o_diario(fabrica, abre, com_obim)
     _vazio(p)
     _tx(p, 5)
     assert p.diario.ultimo_seq == 1 and p.autosave.salvar() is True and _pasta(c) == antes
-    assert p.diario.caminho == D.pasta_projeto(c.lado_id) / "diario" / "diario.obimlog"
+    assert p.diario.caminho == c.pasta_proj / "diario" / "diario.obimlog"
 
 
 def test_02_sim_recupera_do_diario_sem_gravar_no_casa_e_sobrevive_a_nova_queda(fabrica, abre):  # noqa: F811
