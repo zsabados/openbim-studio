@@ -15,10 +15,11 @@ from pathlib import Path
 import ifcopenshell
 import pytest
 
-from openbim_app import autosave as A, estado_projeto as ep, pastas_projeto
+from openbim_app import autosave as A, diario as D, estado_projeto as ep, obim_zip, pastas_projeto
 from openbim_app.arvore_modelo import construir_arvore
 from openbim_app.arvore_painel import PainelModelo
 from openbim_app.lateral import Lateral
+from openbim_app.trava import TravaProjeto
 from openbim_app.visibilidade_controle import ControladorVisibilidade
 from test_f1_s08_c5_oraculo_a import (
     GUID_A,
@@ -275,4 +276,44 @@ def test_16_pendencia_e_abrir_projeto_usa_origem_ifc_stat_com_sha_precalculado(t
     finally:
         pr.diario.fechar()
         pr.trava.soltar()
+        pr.historico.encerrar()
+
+
+def test_17_abrir_projeto_somente_leitura_com_obim_versao_futura(tmp_path):
+    # .obim de versao futura aberto com somente_leitura=True abre sem diario, autosave e trava, com .obim intacto.
+    casa = _criar_ifc_parede(tmp_path / "obra", "Futuro.ifc")
+    base = tmp_path / "rec"
+
+    pr0 = A.abrir_projeto(casa, perguntar=lambda _m: False, pasta_base=base)
+    try:
+        with pr0.sessao.escrever() as esc, pr0.historico.transacao(esc) as t:
+            pastas_projeto.criar_pasta(t.lado, "PastaFutura")
+        pr0.autosave.gravar_normal_somente_obim()
+    finally:
+        pr0.diario.fechar()
+        pr0.trava.soltar()
+        pr0.historico.encerrar()
+
+    obim = casa.with_suffix(".obim")
+    lido = obim_zip.ler(obim)
+    obim_zip.escrever(obim, lido.lateral, {**lido.manifesto, "format_version": "9.0.0"})
+    obim_bytes = obim.read_bytes()
+    obim_mtime = os.stat(obim).st_mtime_ns
+    pasta_proj = D.pasta_projeto(D.chave_local(casa, lido.manifesto["ifc_project_globalid"]), pasta_base=base)
+
+    pr = A.abrir_projeto(casa, perguntar=lambda _m: False, pasta_base=base, somente_leitura=True)
+    try:
+        assert pr.somente_leitura is True
+        assert pr.diario is None
+        assert pr.autosave is None
+        assert pr.trava is None
+        trava_teste = TravaProjeto.adquirir(pasta_proj, ifc_caminho=casa)
+        trava_teste.soltar()
+        assert obim.read_bytes() == obim_bytes
+        assert os.stat(obim).st_mtime_ns == obim_mtime
+    finally:
+        if pr.diario is not None:
+            pr.diario.fechar()
+        if pr.trava is not None:
+            pr.trava.soltar()
         pr.historico.encerrar()
