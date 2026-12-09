@@ -429,9 +429,15 @@ class EstadoProjeto:
 
 def _validar_preferencias_estrutural(dados: Any) -> dict[str, Any]:
     _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
-    return _normalizar_preferencias_projeto(
+    norm = _normalizar_preferencias_projeto(
         dados["unidade_comprimento"], dados["atalhos"]
     )
+    vistos: set[str] = set()
+    for cod in norm["atalhos"].values():
+        if cod in vistos:
+            raise EstadoProjetoInvalido(f"conflito de codigo de atalho: {cod!r}")
+        vistos.add(cod)
+    return norm
 
 
 def _validar_classe_lateral(classe: Any) -> str:
@@ -469,11 +475,11 @@ def gravar_estado_no_lateral(lateral: Lateral, estado: EstadoProjeto) -> Lateral
         raise EstadoProjetoInvalido("estado deve ser instancia de EstadoProjeto")
 
     vis_col = _montar_colecao_visibilidade(estado.visibilidade)
-    camera_norm = (
-        None
-        if estado.camera is None
-        else capturar_camera(restaurar_camera(estado.camera))
-    )
+    if estado.camera is None:
+        camera_norm = None
+    else:
+        camera_norm = capturar_camera(restaurar_camera(estado.camera))
+        restaurar_camera(camera_norm)
     corte_norm = None if estado.corte is None else validar_corte(estado.corte)
     prefs_norm = (
         None
