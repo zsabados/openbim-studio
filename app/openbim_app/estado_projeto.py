@@ -17,6 +17,9 @@ _CHAVES_VISIBILIDADE = frozenset(
 _CHAVES_CAMERA = frozenset(
     {"versao", "alvo", "distancia", "azimute", "elevacao", "fov"}
 )
+_CHAVES_CORTE = frozenset({"versao", "ativo", "modo", "caixa", "plano"})
+_CHAVES_CAIXA = frozenset({"min", "max"})
+_MODOS_CORTE = frozenset({"caixa", "plano"})
 
 
 class EstadoProjetoInvalido(ValueError):
@@ -26,7 +29,10 @@ class EstadoProjetoInvalido(ValueError):
 def _numero_finito(valor: Any, nome: str) -> float:
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
         raise EstadoProjetoInvalido(f"{nome} deve ser numero finito")
-    num = float(valor)
+    try:
+        num = float(valor)
+    except OverflowError as exc:
+        raise EstadoProjetoInvalido(f"{nome} deve ser finito") from exc
     if not math.isfinite(num):
         raise EstadoProjetoInvalido(f"{nome} deve ser finito")
     return num
@@ -102,7 +108,7 @@ def _validar_dados_visibilidade(
     chaves = set(dados.keys())
     if chaves != _CHAVES_VISIBILIDADE:
         faltantes = sorted(_CHAVES_VISIBILIDADE - chaves)
-        extras = sorted(chaves - _CHAVES_VISIBILIDADE)
+        extras = sorted(chaves - _CHAVES_VISIBILIDADE, key=repr)
         raise EstadoProjetoInvalido(
             f"chaves de visibilidade invalidas (faltantes={faltantes}, extras={extras})"
         )
@@ -213,7 +219,7 @@ def restaurar_camera(dados: dict[str, Any]) -> EstadoCamera:
     chaves = set(dados.keys())
     if chaves != _CHAVES_CAMERA:
         faltantes = sorted(_CHAVES_CAMERA - chaves)
-        extras = sorted(chaves - _CHAVES_CAMERA)
+        extras = sorted(chaves - _CHAVES_CAMERA, key=repr)
         raise EstadoProjetoInvalido(
             f"chaves de camera invalidas (faltantes={faltantes}, extras={extras})"
         )
@@ -251,4 +257,93 @@ def restaurar_camera(dados: dict[str, Any]) -> EstadoCamera:
         azimute=azimute,
         elevacao=elevacao,
         fov=fov,
+    )
+
+
+def _validar_versao_e_chaves(
+    dados: Any, chaves_esperadas: frozenset[str], contexto: str
+) -> None:
+    if not isinstance(dados, dict):
+        raise EstadoProjetoInvalido(f"dados de {contexto} devem ser dict")
+    chaves = set(dados.keys())
+    if chaves != chaves_esperadas:
+        faltantes = sorted(chaves_esperadas - chaves)
+        extras = sorted(chaves - chaves_esperadas, key=repr)
+        raise EstadoProjetoInvalido(
+            f"chaves de {contexto} invalidas (faltantes={faltantes}, extras={extras})"
+        )
+    versao = dados["versao"]
+    if isinstance(versao, bool) or not isinstance(versao, int) or versao != 1:
+        raise EstadoProjetoInvalido(f"versao de {contexto} invalida: {versao!r}")
+
+
+def _validar_caixa_corte(caixa: Any) -> dict[str, list[float]] | None:
+    if caixa is None:
+        return None
+    if not isinstance(caixa, dict) or set(caixa.keys()) != _CHAVES_CAIXA:
+        raise EstadoProjetoInvalido("caixa de corte deve ser dict com chaves min e max")
+    resultado: dict[str, list[float]] = {}
+    for chave in ("min", "max"):
+        vetor = caixa[chave]
+        if not isinstance(vetor, list) or len(vetor) != 3:
+            raise EstadoProjetoInvalido(f"caixa[{chave}] deve ser lista de 3 numeros")
+        resultado[chave] = [
+            _arredondar_camera(v, f"caixa[{chave}][{i}]") for i, v in enumerate(vetor)
+        ]
+    for i, (vmin, vmax) in enumerate(zip(resultado["min"], resultado["max"])):
+        if not (vmin < vmax):
+            raise EstadoProjetoInvalido(
+                f"caixa min[{i}]={vmin} deve ser menor que max[{i}]={vmax}"
+            )
+    return resultado
+
+
+def _validar_plano_corte(plano: Any) -> list[float] | None:
+    if plano is None:
+        return None
+    if not isinstance(plano, (list, tuple)) or len(plano) != 4:
+        raise EstadoProjetoInvalido("plano de corte deve ser lista de 4 numeros")
+    valores = [_arredondar_camera(v, f"plano[{i}]") for i, v in enumerate(plano)]
+    if valores[0] == 0.0 and valores[1] == 0.0 and valores[2] == 0.0:
+        raise EstadoProjetoInvalido("normal do plano de corte nao pode ser nula")
+    return valores
+
+
+def _normalizar_corte(
+    ativo: Any, modo: Any, caixa: Any, plano: Any
+) -> dict[str, Any]:
+    if not isinstance(ativo, bool):
+        raise EstadoProjetoInvalido(f"ativo deve ser bool: {ativo!r}")
+    if not isinstance(modo, str) or modo not in _MODOS_CORTE:
+        raise EstadoProjetoInvalido(f"modo de corte invalido: {modo!r}")
+    caixa_norm = _validar_caixa_corte(caixa)
+    plano_norm = _validar_plano_corte(plano)
+    if modo == "caixa" and caixa_norm is None:
+        raise EstadoProjetoInvalido("modo 'caixa' exige bloco caixa nao nulo")
+    if modo == "plano" and plano_norm is None:
+        raise EstadoProjetoInvalido("modo 'plano' exige bloco plano nao nulo")
+    return {
+        "versao": 1,
+        "ativo": ativo,
+        "modo": modo,
+        "caixa": caixa_norm,
+        "plano": plano_norm,
+    }
+
+
+def capturar_corte(
+    ativo: bool,
+    modo: str,
+    caixa: dict[str, list[float]] | None = None,
+    plano: list[float] | None = None,
+) -> dict[str, Any]:
+    """Captura o estado de corte como dict JSON puro."""
+    return _normalizar_corte(ativo, modo, caixa, plano)
+
+
+def validar_corte(dados: dict[str, Any]) -> dict[str, Any]:
+    """Valida e normaliza um dict de estado de corte."""
+    _validar_versao_e_chaves(dados, _CHAVES_CORTE, "corte")
+    return _normalizar_corte(
+        dados["ativo"], dados["modo"], dados["caixa"], dados["plano"]
     )
