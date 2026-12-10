@@ -66,6 +66,10 @@ def _aguardar(condicao, timeout: float = 10.0) -> bool:
     return bool(condicao())
 
 
+def _esperar_fechamento(w, timeout: float = 10.0) -> None:
+    assert _aguardar(lambda: not w.abertura_em_curso(), timeout=timeout), "abertura nao fechou (S10 D2)"
+
+
 def _patch_abrir_projeto(monkeypatch, fake) -> None:
     monkeypatch.setattr(A, "abrir_projeto", fake)
     if hasattr(mw_mod, "abrir_projeto"):
@@ -176,7 +180,7 @@ def _descartar_ao_fechar():
 
 
 @contextmanager
-def _janela_isolada(tmp_path: Path, monkeypatch, *, desativar_adaptador: bool = True):
+def _janela_isolada(tmp_path: Path, monkeypatch, *, desativar_adaptador: bool = True, concluir_3d: bool = True):
     _app()
     monkeypatch.setenv("OBIM_PASTA_RECUPERACAO", str(tmp_path / "rec"))
     monkeypatch.setenv("OBIM_PASTA_CONFIG", str(tmp_path / "cfg"))
@@ -184,7 +188,13 @@ def _janela_isolada(tmp_path: Path, monkeypatch, *, desativar_adaptador: bool = 
     w.preferencias.modo_mouse = "A"
     aberturas_3d: list[str] = []
     if desativar_adaptador:
-        monkeypatch.setattr(w.viewport_3d._adaptador, "abrir", lambda cam: aberturas_3d.append(str(cam)))
+        def _abrir_falso(cam):
+            aberturas_3d.append(str(cam))
+            if concluir_3d:
+                # S08: 3D falso termina na hora, para a abertura da S10 fechar (D2).
+                QTimer.singleShot(0, lambda: w.viewport_3d.carga_terminou.emit(ResumoCarga("concluido", None)))
+
+        monkeypatch.setattr(w.viewport_3d._adaptador, "abrir", _abrir_falso)
     try:
         yield w, aberturas_3d
     finally:

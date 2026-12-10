@@ -88,6 +88,9 @@ class PainelViewport3D(QWidget):
     carga_progresso = Signal(int, int)
     carga_terminou = Signal(object)
     carga_erro = Signal(str)
+    carga_etapa = Signal(str)
+    carga_produtos = Signal(object)
+    carga_primeiro_lote = Signal()
     aviso_estado = Signal(str, int)
     voo_mudou = Signal(bool)
     velocidade_voo_mudou = Signal(float)
@@ -125,9 +128,13 @@ class PainelViewport3D(QWidget):
         self._corte_lateral = None
         self._corte_avisar = None
         self._ultimo_estado_corte: dict | None = None
+        self._corte_bloqueado = False
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
+        self._navegou_na_carga = False
+        self._camera_salva_aplicada = False
+        self._em_acao_usuario = 0
         self.setMinimumSize(32, 32)  # sem isso o QRhiWidget dá minimumSizeHint 0x0
         self._aberto = True
         self._resumo = ""
@@ -196,6 +203,9 @@ class PainelViewport3D(QWidget):
         self._adaptador.progresso.connect(self.carga_progresso)
         self._adaptador.terminou.connect(self.carga_terminou)
         self._adaptador.erro.connect(self.carga_erro)
+        self._adaptador.etapa.connect(self.carga_etapa)
+        self._adaptador.produtos.connect(self.carga_produtos)
+        self._adaptador.primeiro_lote.connect(self.carga_primeiro_lote)
         self._criar_cubo_vistas()
         self._criar_botao_camadas()
         self._criar_botao_corte()
@@ -371,9 +381,13 @@ class PainelViewport3D(QWidget):
         self._medicao_ctrl.esconder_flutuantes()
 
     def ir_para_orientacao(self, az: float, el: float) -> None:
+        if self._aberto:
+            self._navegou_na_carga = True
         self.transicionar_camera(dataclasses.replace(self._cam, azimute=az, elevacao=el))
 
     def _orbitar_pelo_cubo(self, dx: float, dy: float) -> None:
+        if self._aberto:
+            self._navegou_na_carga = True
         self.aplicar_camera(orbitar_em_pivo(self._cam, dx, dy, self.pivo_atual()))
 
     def _repassar_do_cubo(self, ev) -> bool:
@@ -431,7 +445,11 @@ class PainelViewport3D(QWidget):
             return True
         if tipo in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in self._TECLAS_VOO and ev.isAutoRepeat():
             return True  # repetição automática não pode soltar a tecla presa
-        r = self.navegacao.processar_evento(ev, self.width(), self.height())
+        self._em_acao_usuario += 1
+        try:
+            r = self.navegacao.processar_evento(ev, self.width(), self.height())
+        finally:
+            self._em_acao_usuario -= 1
         self._sincronizar_timer_voo()
         return bool(r)
 
@@ -448,7 +466,11 @@ class PainelViewport3D(QWidget):
             return self._timer_voo.stop()
         agora = time.perf_counter()
         dt, self._t_voo = min(max(agora - self._t_voo, 0.0), 0.1), agora
-        self.navegacao.avancar_voo(dt)
+        self._em_acao_usuario += 1
+        try:
+            self.navegacao.avancar_voo(dt)
+        finally:
+            self._em_acao_usuario -= 1
         self._sincronizar_timer_voo()
 
     def _aplicar_cursor(self, forma) -> None:
@@ -469,8 +491,31 @@ class PainelViewport3D(QWidget):
     def abrir_ifc(self, caminho, resumo: str = "") -> None:
         if not self._aberto:
             return
+        self._navegou_na_carga = False
+        self._camera_salva_aplicada = False
         self._resumo = resumo
         self._adaptador.abrir(caminho)
+
+    def cancelar_carga(self) -> bool:
+        """Cancela a carga em curso e limpa caixas, ocultos e transparencias."""
+        ok = self._adaptador.cancelar_carga()
+        self._navegou_na_carga = False
+        self._camera_salva_aplicada = False
+        self._caixas.clear()
+        self._guids_ocultos = ()
+        self._transparencias = {}
+        return ok
+
+    def navegou_na_carga(self) -> bool:
+        """True se a camera mudou por acao do usuario desde o ultimo abrir_ifc."""
+        return bool(self._navegou_na_carga)
+
+    def definir_camera_salva_aplicada(self, aplicada: bool = True) -> None:
+        self._camera_salva_aplicada = bool(aplicada)
+
+    def carga_em_curso(self) -> bool:
+        """True enquanto ha carregador ativo e o ResumoCarga ainda nao saiu."""
+        return self._adaptador.em_curso()
 
     def resumo_texto(self) -> str:
         return self._resumo
@@ -509,7 +554,7 @@ class PainelViewport3D(QWidget):
                 estava_arrastando = self._corte_arrasto is not None
                 self._limpar_interacao_corte()
                 self._atualizar_linhas_corte()
-                if estava_arrastando:
+                if estava_arrastando and not self._corte_bloqueado:
                     self.corte_mudou.emit()
                     self._persistir_corte()
             for s in self._superficies:
@@ -560,10 +605,12 @@ class PainelViewport3D(QWidget):
         self._definir_sel(())
 
     def enquadrar(self) -> None:
+        if self._camera_salva_aplicada or self._navegou_na_carga:
+            return
         if self._adaptador._timer.isActive():
-            self.enquadrar_tudo(lambda: True, duracao_ms=0)
+            self.enquadrar_tudo(lambda: True, duracao_ms=0, _automatico=True)
         else:
-            self.enquadrar_tudo(duracao_ms=0)  # nunca Cena.enquadrar(): ignoraria os elementos distantes
+            self.enquadrar_tudo(duracao_ms=0, _automatico=True)  # nunca Cena.enquadrar(): ignoraria os elementos distantes
 
     # --- câmera (espaço local do lote) ---
     def estado_camera(self) -> EstadoCamera:
@@ -572,6 +619,8 @@ class PainelViewport3D(QWidget):
     def aplicar_camera(self, cam) -> None:
         if not self._aberto:
             return
+        if self._em_acao_usuario > 0:
+            self._navegou_na_carga = True
         self._timer_cam.stop()
         self._transicao = None
         self._cam = cam = dataclasses.replace(cam, alvo=tuple(float(v) for v in cam.alvo))
@@ -727,6 +776,9 @@ class PainelViewport3D(QWidget):
             self.ligar_corte()
 
     def _selecionar_modo_corte(self, modo: str) -> None:
+        if self._corte_bloqueado:
+            self._avisar_corte_bloqueado()
+            return
         if self._corte_ativo:
             self.ligar_corte(modo)
         elif self._corte_modo != modo:
@@ -785,6 +837,9 @@ class PainelViewport3D(QWidget):
         return corte_3d.ponto_do_clique(raio, ponto_modelo, z_ref)
 
     def _registrar_ponto_plano(self, x: float, y: float) -> None:
+        if self._corte_bloqueado:
+            self._avisar_corte_bloqueado()
+            return
         ponto = self._ponto_em_pos(x, y)
         if ponto is None:
             self.aviso_estado.emit(self.tr("Ponto fora do modelo ou raio horizontal."), 3000)
@@ -888,6 +943,13 @@ class PainelViewport3D(QWidget):
         return norma < 1e-12 or abs(float(d[eixo])) / norma > 0.98
 
     def _encerrar_arrasto_alca(self, ev) -> None:
+        if self._corte_bloqueado:
+            self._corte_arrasto = None
+            self._corte_alca_hover = None
+            self._aplicar_cursor(None)
+            self._atualizar_linhas_corte()
+            self._avisar_corte_bloqueado()
+            return
         self._corte_arrasto = None
         face, _ = self._alca_no_ponto(ev)
         self._corte_alca_hover = face
@@ -913,7 +975,7 @@ class PainelViewport3D(QWidget):
                 estava_arrastando = self._corte_arrasto is not None
                 self._limpar_interacao_corte()
                 self._atualizar_linhas_corte()
-                if estava_arrastando:
+                if estava_arrastando and not self._corte_bloqueado:
                     self.corte_mudou.emit()
                     self._persistir_corte()
             return False
@@ -931,6 +993,9 @@ class PainelViewport3D(QWidget):
             face, raio = self._alca_no_ponto(ev)
             if face is None:
                 return False
+            if self._corte_bloqueado:
+                self._avisar_corte_bloqueado()
+                return True
             self._corte_arrasto = (face, raio, self._corte_caixa)
             self._corte_alca_hover = face
             self._aplicar_cursor(Qt.CursorShape.ClosedHandCursor)
@@ -1042,6 +1107,9 @@ class PainelViewport3D(QWidget):
 
     def redefinir_corte(self) -> None:
         """Redefine a caixa para a caixa inicial do modelo ou limpa o plano de corte."""
+        if self._corte_bloqueado:
+            self._avisar_corte_bloqueado()
+            return
         self._limpar_interacao_corte()
         if self._corte_modo == "caixa":
             caixa = self._caixa_total()
@@ -1053,6 +1121,18 @@ class PainelViewport3D(QWidget):
         self._persistir_corte()
         if self._cena is not None and self._aguardando_pontos_plano():
             self._avisar_passo_plano()
+
+    def _avisar_corte_bloqueado(self) -> None:
+        self.aviso_estado.emit(self.tr("Aguarde terminar de abrir."), 4000)
+
+    def definir_edicao_corte_bloqueada(self, bloqueado: bool) -> None:
+        """Bloqueia ou libera edicoes do corte 3D (menu, alcas e dois cliques)."""
+        self._corte_bloqueado = bool(bloqueado)
+        if shiboken6.isValid(self.botao_corte):
+            menu = self.botao_corte.menu()
+            if menu is not None:
+                for ac in menu.actions():
+                    ac.setEnabled(not self._corte_bloqueado)
 
     def vincular_corte(self, sessao, historico, lateral, *, avisar=None) -> None:
         """Liga o corte 3D ao projeto real (SessaoModelo, Historico, Lateral)."""
@@ -1203,9 +1283,11 @@ class PainelViewport3D(QWidget):
         if self._dialogo is box:
             self._dialogo = None
 
-    def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150) -> None:
+    def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150, _automatico: bool = False) -> None:
         if not self._aberto or not self._caixas:
             return
+        if not _automatico:
+            self._navegou_na_carga = True
         v = list(self._caixas.values())
         an = analisar_elementos_distantes(np.array([a for a, _ in v]), np.array([b for _, b in v]))
         if not an.tem_distantes:
@@ -1235,6 +1317,7 @@ class PainelViewport3D(QWidget):
         if c is None:
             self.aviso_estado.emit(self.tr("Nenhum elemento selecionado."), 4000)
             return False
+        self._navegou_na_carga = True
         self._enquadrar_caixa(c, duracao_ms)
         return True
 
