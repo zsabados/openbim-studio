@@ -75,7 +75,7 @@ def test_01_acoes_salvar_e_salvar_como_ctrl_s_grava_so_obim_sem_tocar_ifc(tmp_pa
 
 
 def test_07_salvar_como_ordem_copia_atomica_sideid_manifesto_rebind_e_extras(tmp_path, monkeypatch):
-    # Spec §2.3 + B5/B6/M4/M8: trava nova -> copia IFC atomica -> grava .obim -> fecha diario antigo -> abre diario novo; extras, SideId novo e rebind.
+    # Spec §2.3 + B5/B6/M4/M8/B2: trava nova -> copia IFC atomica -> grava .obim -> abre diario novo -> fecha diario antigo; extras, SideId novo e rebind.
     base = tmp_path / "rec"
     casa, obim_orig, meta = _preparar_par_com_pasta(tmp_path / "origem", base, "PastaOrigem")
     lido_orig = obim_zip.ler(obim_orig)
@@ -138,13 +138,13 @@ def test_07_salvar_como_ordem_copia_atomica_sideid_manifesto_rebind_e_extras(tmp
             w.action_save_as.trigger()
 
         assert Path(w.projeto.caminho).resolve() == destino_ifc.resolve() and "*" not in w.windowTitle()
-        # Ordem total B6: trava nova < copia IFC + gravar .obim < fechar diario antigo < abrir diario novo
-        for etapa in ("trava_nova", "gravar_obim", "fechar_diario_antigo", "abrir_diario_novo"):
+        # Ordem total B6/B2: trava nova < copia IFC + gravar .obim < abrir diario novo < fechar diario antigo
+        for etapa in ("trava_nova", "gravar_obim", "abrir_diario_novo", "fechar_diario_antigo"):
             assert etapa in ordem, f"etapa ausente na ordem do Salvar como: {etapa} ({ordem})"
         assert copia_ok_no_gravar[0], "IFC deve estar copiado antes de gravar_somente_obim no destino"
         assert ordem.index("trava_nova") < ordem.index("gravar_obim")
-        assert ordem.index("gravar_obim") < ordem.index("fechar_diario_antigo")
-        assert ordem.index("fechar_diario_antigo") < ordem.index("abrir_diario_novo")
+        assert ordem.index("gravar_obim") < ordem.index("abrir_diario_novo")
+        assert ordem.index("abrir_diario_novo") < ordem.index("fechar_diario_antigo")
         assert not destino_ifc.with_name(destino_ifc.name + ".tmp").exists()
 
         # Travas e manifesto do destino (B5) + SideId novo e extras preservados (M8)
