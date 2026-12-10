@@ -483,31 +483,74 @@ def _meta_ifc(ifc_path: Path, arq_disco, ifc_sha_disco: str) -> tuple[dict, str]
     return meta, chave
 
 
-def _abrir_somente_leitura(ifc_path, obim_path, arq_disco, lado_id, divergencia) -> Projeto:
+def _resolver_lateral_disco(
+    ifc_path, obim_path, arq_disco, ifc_sha_disco, escolher_divergencia, *, tolerar_ifc_invalido=False
+):
     avisos = []
     lateral_alheio = None
     classificacao = None
     erro_div = None
     if obim_path.exists():
         try:
-            classificacao = _divergencia.classificar(ifc_path)
+            classificacao = _divergencia.classificar(
+                ifc_path, obim=obim_path, arquivo_ifc=arq_disco, ifc_sha256=ifc_sha_disco
+            )
             if classificacao.caso == "D5":
                 lateral_alheio = obim_path
         except _divergencia.LateralIncompativel:
             raise
+        except _divergencia.IfcInvalido as e:
+            if not tolerar_ifc_invalido:
+                raise
+            avisos.append(str(e))
+            return Lateral(), None, None, None, avisos
         except ValueError as e:
             erro_div = e
-    lateral_disco = Lateral() if lateral_alheio is not None else (
-        Lateral(_ler_obim(obim_path)) if obim_path.exists() else Lateral()
-    )
+    if lateral_alheio is not None:
+        lateral_disco = Lateral()
+    elif classificacao is not None and classificacao.caso == "D2" and escolher_divergencia is not None:
+        escolha = escolher_divergencia(classificacao)
+        if escolha == "usar_obim":
+            lateral_disco = Lateral(_ler_obim(obim_path))
+        elif escolha == "abrir_sem_obim":
+            lateral_disco = Lateral()
+        else:
+            raise ValueError(f"Opção inválida para divergência: {escolha!r}")
+    else:
+        lateral_disco = Lateral(_ler_obim(obim_path)) if obim_path.exists() else Lateral()
+    return lateral_disco, lateral_alheio, classificacao, erro_div, avisos
+
+
+def _abrir_sem_diario(
+    ifc_path, obim_path, arq_disco, ifc_sha_disco, lado_id, divergencia,
+    *, somente_leitura=False, escolher_divergencia=None, avisos_extra=(),
+) -> Projeto:
+    avisos = list(avisos_extra)
+    ifc_invalido_msg = None
+    if somente_leitura:
+        try:
+            _divergencia._validar_arquivo_ifc(arq_disco, ifc_path)
+        except _divergencia.IfcInvalido as e:
+            ifc_invalido_msg = str(e)
+            avisos.append(ifc_invalido_msg)
+    if ifc_invalido_msg is not None:
+        lateral_disco, lateral_alheio, classificacao, erro_div = Lateral(), None, None, None
+    else:
+        lateral_disco, lateral_alheio, classificacao, erro_div, av_lat = _resolver_lateral_disco(
+            ifc_path, obim_path, arq_disco, ifc_sha_disco, escolher_divergencia,
+            tolerar_ifc_invalido=somente_leitura,
+        )
+        avisos.extend(av_lat)
     sessao = SessaoModelo(arq_disco)
     historico = Historico(sessao, lateral_disco, codificar=codificar_ifc)
     resultado_div = None
-    if divergencia:
+    if divergencia and ifc_invalido_msg is None:
         if erro_div is not None:
             historico.encerrar()
             raise erro_div
-        resultado_div = classificacao if classificacao is not None else _divergencia.classificar(ifc_path)
+        resultado_div = classificacao if classificacao is not None else _divergencia.classificar(
+            ifc_path, obim=obim_path, arquivo_ifc=arq_disco, ifc_sha256=ifc_sha_disco
+        )
         if resultado_div is not None and resultado_div.aviso:
             avisos.append(resultado_div.aviso)
     return Projeto(
@@ -521,33 +564,68 @@ def _abrir_somente_leitura(ifc_path, obim_path, arq_disco, lado_id, divergencia)
         autosave=None,
         recuperado=False,
         avisos=avisos,
-        pendencia="somente_leitura",
+        pendencia="somente_leitura" if somente_leitura else "sem_pasta_local",
         divergencia=resultado_div,
         lateral_alheio=lateral_alheio,
         trava=None,
-        somente_leitura=True,
+        somente_leitura=somente_leitura,
     )
 
 
-def abrir_projeto(ifc_caminho, perguntar, divergencia=False, *, pasta_base=None, somente_leitura=False) -> Projeto:
+def abrir_projeto(
+    ifc_caminho,
+    perguntar,
+    divergencia=False,
+    *,
+    obim_caminho=None,
+    pasta_base=None,
+    arquivo_ifc=None,
+    ifc_sha256=None,
+    escolher_divergencia=None,
+    somente_leitura=False,
+) -> Projeto:
     ifc_path = Path(ifc_caminho).resolve()
-    obim_path = ifc_path.with_suffix(".obim")
-    arq_disco = ifcopenshell.open(str(ifc_path))
-    ifc_sha_disco = _sha256(ifc_path)
+    obim_path = Path(obim_caminho).resolve() if obim_caminho is not None else ifc_path.with_suffix(".obim")
+    arq_disco = arquivo_ifc if arquivo_ifc is not None else ifcopenshell.open(str(ifc_path))
+    ifc_sha_disco = ifc_sha256 if ifc_sha256 is not None else _sha256(ifc_path)
     lado_id = lado_id_de(arq_disco, ifc_sha_disco)
-    ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
-    base_resolvida = Path(pasta_base) if pasta_base is not None else _pasta_base_padrao()
-    pasta_proj = pasta_projeto(chave, pasta_base=base_resolvida)
 
     if somente_leitura:
-        return _abrir_somente_leitura(ifc_path, obim_path, arq_disco, lado_id, divergencia)
+        return _abrir_sem_diario(
+            ifc_path, obim_path, arq_disco, ifc_sha_disco, lado_id, divergencia,
+            somente_leitura=True, escolher_divergencia=escolher_divergencia,
+        )
 
+    _divergencia._validar_arquivo_ifc(arq_disco, ifc_path)
+    ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
+    erro_caminho = None
+    if pasta_base is not None:
+        base_resolvida = Path(pasta_base)
+    else:
+        try:
+            base_resolvida = _pasta_base_padrao()
+        except Exception as e:
+            from .caminhos import ErroCaminho
+            if not isinstance(e, ErroCaminho):
+                raise
+            erro_caminho = str(e)
+            base_resolvida = None
+
+    if erro_caminho is not None:
+        return _abrir_sem_diario(
+            ifc_path, obim_path, arq_disco, ifc_sha_disco, lado_id, divergencia,
+            somente_leitura=False, escolher_divergencia=escolher_divergencia,
+            avisos_extra=[f"Pasta de recuperação indisponível ({erro_caminho}); seguindo sem autosave local."],
+        )
+
+    pasta_proj = pasta_projeto(chave, pasta_base=base_resolvida)
     trava = TravaProjeto.adquirir(pasta_proj, ifc_caminho=ifc_path)
     try:
         pr = _abrir_projeto_interno(
             ifc_path, perguntar, divergencia,
-            pasta_base=base_resolvida, chave=chave, ifc_meta=ifc_meta,
-            pasta_proj=pasta_proj, arq_disco=arq_disco, ifc_sha_disco=ifc_sha_disco, lado_id=lado_id,
+            obim_path=obim_path, pasta_base=base_resolvida, chave=chave, ifc_meta=ifc_meta,
+            pasta_proj=pasta_proj, arq_disco=arq_disco, ifc_sha_disco=ifc_sha_disco,
+            lado_id=lado_id, escolher_divergencia=escolher_divergencia,
         )
         pr.trava = trava
         return pr
@@ -557,9 +635,21 @@ def abrir_projeto(ifc_caminho, perguntar, divergencia=False, *, pasta_base=None,
 
 
 def _abrir_projeto_interno(
-    ifc_path, perguntar, divergencia=False, *, pasta_base, chave, ifc_meta, pasta_proj, arq_disco, ifc_sha_disco, lado_id
+    ifc_path,
+    perguntar,
+    divergencia=False,
+    *,
+    obim_path=None,
+    pasta_base,
+    chave,
+    ifc_meta,
+    pasta_proj,
+    arq_disco,
+    ifc_sha_disco,
+    lado_id,
+    escolher_divergencia=None,
 ) -> Projeto:
-    obim_path = ifc_path.with_suffix(".obim")
+    obim_path = obim_path if obim_path is not None else ifc_path.with_suffix(".obim")
     avisos = []
     recuperado = False
 
@@ -574,7 +664,7 @@ def _abrir_projeto_interno(
                 lat_sha = None
                 if obim_path.exists():
                     try:
-                        if _divergencia.classificar(ifc_path).caso == "D5":
+                        if _divergencia.classificar(ifc_path, obim=obim_path).caso == "D5":
                             lat_sha = hashlib.sha256(Lateral().canonico()).hexdigest()
                         else:
                             lat_sha = hashlib.sha256(Lateral(_ler_obim(obim_path)).canonico()).hexdigest()
@@ -592,17 +682,19 @@ def _abrir_projeto_interno(
     if pendencia not in ("sem_pendencia", "concluido", "desfeito"):
         avisos.append(f"gravação pendente do par não pôde ser resolvida ({pendencia})")
 
-    # Refresh disco após resolver pendência do par
-    ifc_sha_disco = _sha256(ifc_path)
-    arq_disco = ifcopenshell.open(str(ifc_path))
-    ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
+    if pendencia in ("concluido", "desfeito"):
+        ifc_sha_disco = _sha256(ifc_path)
+        arq_disco = ifcopenshell.open(str(ifc_path))
+        ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
 
     lateral_alheio = None
     classificacao = None
     erro_div = None
     if obim_path.exists():
         try:
-            classificacao = _divergencia.classificar(ifc_path)
+            classificacao = _divergencia.classificar(
+                ifc_path, obim=obim_path, arquivo_ifc=arq_disco, ifc_sha256=ifc_sha_disco
+            )
             if classificacao.caso == "D5":
                 lateral_alheio = obim_path
         except _divergencia.LateralIncompativel:
@@ -706,7 +798,12 @@ def _abrir_projeto_interno(
             hora_dt = datetime.datetime.fromisoformat(regs[-1]["hora"]).astimezone()
             texto_perg = f"Recuperar o trabalho de {hora_dt.strftime('%H:%M')}?"
             if perguntar(texto_perg):
-                arquivo_final, lateral_final, av_rec = recuperar(candidato_ifc, diario_caminho, lateral=candidato_lat)
+                mesmo_arq = candidato_ifc == ifc_path
+                arquivo_final, lateral_final, av_rec = recuperar(
+                    candidato_ifc, diario_caminho, lateral=candidato_lat,
+                    arquivo_ifc=arq_disco if mesmo_arq else None,
+                    ifc_sha256=ifc_sha_disco if mesmo_arq else None,
+                )
                 if av_rec:
                     avisos.extend(av_rec)
                 recuperado = True
@@ -775,7 +872,9 @@ def _abrir_projeto_interno(
         if classificacao is not None:
             resultado_div = classificacao
         else:
-            resultado_div = _divergencia.classificar(ifc_path)
+            resultado_div = _divergencia.classificar(
+                ifc_path, obim=obim_path, arquivo_ifc=arq_disco, ifc_sha256=ifc_sha_disco
+            )
         if resultado_div is not None and resultado_div.aviso:
             avisos.append(resultado_div.aviso)
 
