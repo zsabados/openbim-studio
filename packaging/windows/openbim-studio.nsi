@@ -138,6 +138,14 @@ Section "OpenBIM Studio"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "DisplayIcon" "$INSTDIR\app\openbim-studio.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "InstallLocation" "$INSTDIR"
+  ; associação de arquivos (por usuário, HKCU\Software\Classes): .obim abre por padrão; .ifc só em "Abrir com"
+  WriteRegStr HKCU "Software\Classes\OpenBIM.Studio" "" "Projeto OpenBIM Studio"
+  WriteRegStr HKCU "Software\Classes\OpenBIM.Studio\DefaultIcon" "" "$INSTDIR\app\openbim-studio.ico,0"
+  WriteRegStr HKCU "Software\Classes\OpenBIM.Studio\shell\open" "FriendlyAppName" "OpenBIM Studio"
+  WriteRegStr HKCU "Software\Classes\OpenBIM.Studio\shell\open\command" "" '"$INSTDIR\env\pythonw.exe" -I "$INSTDIR\app\OpenBIM-Studio.pyw" "%1"'
+  WriteRegStr HKCU "Software\Classes\.obim" "" "OpenBIM.Studio"
+  WriteRegNone HKCU "Software\Classes\.ifc\OpenWithProgids" "OpenBIM.Studio"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
 Section "Uninstall"
@@ -146,6 +154,16 @@ Section "Uninstall"
   RMDir "$SMPROGRAMS\OpenBIM Studio"
   Delete "$DESKTOP\OpenBIM Studio.lnk"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio"
+  ; remove associação só do que é nosso: .obim só se ainda apontar para nós; .ifc nunca apaga associação de outro programa
+  ReadRegStr $0 HKCU "Software\Classes\.obim" ""
+  StrCmp $0 "OpenBIM.Studio" 0 +3
+    DeleteRegValue HKCU "Software\Classes\.obim" ""
+    DeleteRegKey /ifempty HKCU "Software\Classes\.obim"
+  DeleteRegValue HKCU "Software\Classes\.ifc\OpenWithProgids" "OpenBIM.Studio"
+  DeleteRegKey /ifempty HKCU "Software\Classes\.ifc\OpenWithProgids"
+  DeleteRegKey /ifempty HKCU "Software\Classes\.ifc"
+  DeleteRegKey HKCU "Software\Classes\OpenBIM.Studio"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ; apaga só o que o instalador criou; a pasta de instalação só some se ficar vazia
   ; (se o usuário escolheu uma pasta que já tinha arquivos dele, eles ficam intactos)
   RMDir /r "$INSTDIR\env"
