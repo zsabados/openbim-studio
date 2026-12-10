@@ -266,6 +266,7 @@ def test_sem_dialogo_distantes_durante_carga_e_com_camera_salva(tmp_path, monkey
         w.viewport_3d._orbitar_pelo_cubo(15.0, 5.0)
         w.viewport_3d.carga_terminou.emit(ResumoCarga("concluido", None))
         _drenar()
+        w.viewport_3d.enquadrar()
         assert w.viewport_3d._dialogo is None
 
 
@@ -304,3 +305,27 @@ def test_troca_e_cancelar_voltam_com_camera_anterior(tmp_path, monkeypatch):
         w.viewport_3d.carga_terminou.emit(ResumoCarga("concluido", None))
         _drenar()
         assert _cam_igual(w.viewport_3d.estado_camera(), CAM_ANT)
+
+
+def test_fio_real_camera_salva_no_primeiro_lote(tmp_path, monkeypatch):
+    ifc = tmp_path / "fio.ifc"
+    gerar(ifc, paredes=1, por_andar=1)  # precisa de geometria: o carregador real tem de gerar lote
+    with _janela_isolada(tmp_path, monkeypatch, desativar_adaptador=False) as (w, _):
+        pr = _abrir_em_tmp(tmp_path, ifc, lambda *_a, **_k: False)
+        _gravar_camera_em_pr(pr, CAM_SALVA)
+        pr.autosave.gravar_normal()
+        w._encerrar_projeto(pr)
+        assert ifc.with_suffix(".obim").is_file()
+        _patch_abrir_projeto(monkeypatch, lambda c, *args, **_k: _abrir_em_tmp(tmp_path, c, *args, **_k))
+
+        # Segura o passo real ate o projeto ligar: senao o fim da carga poderia mascarar o 1o lote
+        ad = w.viewport_3d._adaptador
+        ad._timer.timeout.disconnect()
+        ad._timer.timeout.connect(lambda: w.projeto is not None and ad._passo())
+        cams = []  # progresso sai logo apos o 1o lote, antes do fim da carga
+        ad.progresso.connect(lambda *_: cams.append(w.viewport_3d.estado_camera()))
+
+        w.abrir_projeto_ui(ifc)
+        assert _aguardar(lambda: cams and not w.abertura_em_curso(), timeout=15.0)
+        assert _cam_igual(cams[0], CAM_SALVA)
+        assert _cam_igual(w.viewport_3d.estado_camera(), CAM_SALVA)
