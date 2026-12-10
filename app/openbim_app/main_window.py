@@ -162,6 +162,9 @@ class MainWindow(QMainWindow):
         if v.botao_corte is not None:
             v.botao_corte.clicked.disconnect(v._alternar_corte)
             v.botao_corte.clicked.connect(self._ao_clicar_corte)
+            menu_corte = v.botao_corte.menu()
+            if menu_corte is not None:
+                menu_corte.aboutToShow.connect(self._ao_abrir_menu_corte)
         self.painel_modelo.menu_contexto_pedido.disconnect(self.controle_visibilidade._ao_pedir_menu)
         self.painel_modelo.menu_contexto_pedido.connect(self._pedir_menu_arvore)
         self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
@@ -931,6 +934,7 @@ class MainWindow(QMainWindow):
             self.projeto = None
         self._encerrar_projeto(pr)
         self._limpar_interface_projeto()
+        self._soltar_estado_abertura()
         self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
 
     def _mensagem_erro_usuario(self, exc):
@@ -988,6 +992,14 @@ class MainWindow(QMainWindow):
             return
         self.viewport_3d._alternar_corte()
 
+    def _ao_abrir_menu_corte(self) -> None:
+        bc = self.viewport_3d.botao_corte
+        menu = bc.menu() if bc is not None else None
+        bloqueado = self._bloquear_se_abrindo()
+        if menu is not None:
+            for ac in menu.actions():
+                ac.setEnabled(not bloqueado)
+
     def _pedir_menu_contexto(self, guids, pos):
         if self._bloquear_se_abrindo():
             return
@@ -1007,6 +1019,8 @@ class MainWindow(QMainWindow):
         self.action_save.setEnabled(habilitado)
         self.action_save_as.setEnabled(habilitado)
         self.painel_modelo.painel_pastas.setEnabled(habilitado)
+        if hasattr(self.viewport_3d, "definir_edicao_corte_bloqueada"):
+            self.viewport_3d.definir_edicao_corte_bloqueada(not habilitado)
 
     def _atualizar_etapa_barra(self) -> None:
         ab = self._abertura_s10
@@ -1036,18 +1050,21 @@ class MainWindow(QMainWindow):
         self._abertura_s10["fase"] = fase
         self._atualizar_etapa_barra()
 
-    def _tentar_fechar_abertura(self) -> None:
-        ab = self._abertura_s10
-        if ab is None:
-            return
-        if not (ab["projeto_pronto"] and ab["desenho_pronto"] and ab["arvore_pronta"] and ab["modelo_pronto"]):
-            return
+    def _soltar_estado_abertura(self) -> None:
         self._abertura_s10 = None
         self.barra_estado.encerrar_progresso()
         self._definir_controles_edicao(True)
         pr = self.projeto
         if pr is not None and pr.autosave is not None and not pr.somente_leitura:
             pr.autosave.iniciar()
+
+    def _tentar_fechar_abertura(self) -> None:
+        ab = self._abertura_s10
+        if ab is None:
+            return
+        if not (ab["projeto_pronto"] and ab["desenho_pronto"] and ab["arvore_pronta"] and ab["modelo_pronto"]):
+            return
+        self._soltar_estado_abertura()
 
     def _desfazer_abertura(self, *, aviso: str | None = None, erro: str | None = None) -> None:
         self._geracao_abertura += 1
@@ -1099,13 +1116,16 @@ class MainWindow(QMainWindow):
 
         self._geracao_abertura += 1
         geracao = self._geracao_abertura
-        self._abertura_em_curso = (geracao, ifc_path.resolve())
+        caminho_resolvido = ifc_path.resolve()
+        self._abertura_em_curso = (geracao, caminho_resolvido)
         self._contexto_abertura = (geracao, ifc_path, obim_path, somente_leitura)
-        trocando = self.projeto is not None
-        if self._abertura_s10 is None:
+        if self._abertura_s10 is None or self._abertura_s10["caminho"] != caminho_resolvido:
+            trocando = self.projeto is not None or (
+                self._abertura_s10 is not None and self._abertura_s10["trocando"]
+            )
             self._abertura_s10 = {
                 "geracao": geracao,
-                "caminho": ifc_path.resolve(),
+                "caminho": caminho_resolvido,
                 "trocando": trocando,
                 "projeto_pronto": False,
                 "desenho_pronto": False,
@@ -1237,9 +1257,7 @@ class MainWindow(QMainWindow):
             if self.projeto is None:
                 self._desfazer_abertura()
             else:
-                self._abertura_s10 = None
-                self.barra_estado.encerrar_progresso()
-                self._definir_controles_edicao(True)
+                self._soltar_estado_abertura()
                 self._religar_paineis_projeto_atual()
             chave = self._ponte_abertura.marcar_encerrada(geracao)
             self._despachar_adiada(chave)
@@ -1256,9 +1274,7 @@ class MainWindow(QMainWindow):
             elif self.projeto is None:
                 self._desfazer_abertura()
             else:
-                self._abertura_s10 = None
-                self.barra_estado.encerrar_progresso()
-                self._definir_controles_edicao(True)
+                self._soltar_estado_abertura()
                 self._religar_paineis_projeto_atual()
             self._despachar_adiada(chave)
             return
@@ -1272,9 +1288,7 @@ class MainWindow(QMainWindow):
         if self.projeto is None:
             self._desfazer_abertura(erro=msg)
         else:
-            self._abertura_s10 = None
-            self.barra_estado.encerrar_progresso()
-            self._definir_controles_edicao(True)
+            self._soltar_estado_abertura()
             self._religar_paineis_projeto_atual()
             self._registrar_erro_abertura(msg, titulo=self.tr("Erro ao abrir projeto"))
         chave = self._ponte_abertura.marcar_encerrada(geracao)
@@ -1390,9 +1404,7 @@ class MainWindow(QMainWindow):
             if self._abertura_s10 is not None and not self._abertura_s10["trocando"]:
                 self._desfazer_abertura(erro=msg)
             else:
-                self._abertura_s10 = None
-                self.barra_estado.encerrar_progresso()
-                self._definir_controles_edicao(True)
+                self._soltar_estado_abertura()
                 self._registrar_erro_abertura(msg, titulo=self.tr("Erro ao abrir projeto"))
             return
         if estado == "concluido":
@@ -1437,9 +1449,7 @@ class MainWindow(QMainWindow):
         if not self._abertura_s10["trocando"]:
             self._desfazer_abertura(erro=msg)
         else:
-            self._abertura_s10 = None
-            self.barra_estado.encerrar_progresso()
-            self._definir_controles_edicao(True)
+            self._soltar_estado_abertura()
             self._registrar_erro_abertura(msg, titulo=self.tr("Erro ao abrir projeto"))
 
     def _aplicar_unidade(self, modelo):
@@ -1491,9 +1501,11 @@ class MainWindow(QMainWindow):
         return None
 
     def _carga_erro(self, texto):
-        if self._abertura_s10 is not None and not self._abertura_s10["trocando"]:
-            self._desfazer_abertura(erro=texto)
-            return
+        if self._abertura_s10 is not None:
+            if not self._abertura_s10["trocando"]:
+                self._desfazer_abertura(erro=texto)
+                return
+            self._soltar_estado_abertura()
         self.last_error = texto
         self.statusBar().showMessage(texto)
         if self.show_error_dialogs:
