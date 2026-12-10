@@ -23,6 +23,16 @@ from .transacao import Historico
 from .trava import TravaProjeto
 
 INTERVALO_AUTOSAVE_S = 300
+def _revisao_pset(arquivo) -> int:
+    for ps in arquivo.by_type("IfcPropertySet"):
+        if ps.Name != "OBIM_Project":
+            continue
+        for prop in ps.HasProperties or ():
+            if prop.Name == "Revision":
+                val = getattr(prop.NominalValue, "wrappedValue", None)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    return val
+    return 0
 
 
 class LateralAlheio(ValueError):
@@ -145,6 +155,8 @@ class Autosave:
         pasta_base=None,
         ifc_meta=None,
         chave_pasta=None,
+        somente_obim: bool = False,
+        revisao: int | None = None,
     ):
         self._sessao = sessao
         self._historico = historico
@@ -157,6 +169,8 @@ class Autosave:
         self._pasta_base = Path(pasta_base) if pasta_base is not None else None
         self._ifc_meta = dict(ifc_meta) if ifc_meta is not None else None
         self._chave_pasta = chave_pasta
+        self._somente_obim = bool(somente_obim)
+        self._revisao = revisao
 
         self._sujo_lock = threading.Lock()
         self._max_anotado_seq = 0
@@ -183,6 +197,13 @@ class Autosave:
 
     def _pasta_projeto(self) -> Path:
         return pasta_projeto(self._chave_efetiva(), pasta_base=self._pasta_base)
+
+    def _obter_revisao(self) -> int:
+        if self._revisao is not None:
+            return self._revisao
+        with self._sessao.ler() as arq:
+            self._revisao = _revisao_pset(arq)
+        return self._revisao
 
     def _obter_ifc_meta(self) -> dict:
         if self._ifc_meta is not None:
@@ -324,6 +345,7 @@ class Autosave:
             destino_auto = pasta_auto / self._ifc_origem.name
             pasta_auto.mkdir(parents=True, exist_ok=True)
             meta = self._obter_ifc_meta()
+            rev = self._obter_revisao()
             with self._sessao.ler():
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq
@@ -343,7 +365,7 @@ class Autosave:
                     self._lateral,
                     self._lado_id,
                     ifc_meta=meta,
-                    revisao=0,
+                    revisao=rev,
                     autosave=True,
                     origem_ifc_sha256=meta["ifc_sha256"],
                     ao_concluir=ao_concluir,
@@ -357,6 +379,7 @@ class Autosave:
             if alheio is not None:
                 raise LateralAlheio(alheio)
             meta = self._obter_ifc_meta()
+            rev = self._obter_revisao()
             with self._sessao.ler():
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq
@@ -374,7 +397,7 @@ class Autosave:
                     self._lateral,
                     self._lado_id,
                     ifc_meta=meta,
-                    revisao=0,
+                    revisao=rev,
                     autosave=False,
                     ao_concluir=ao_concluir,
                     seq=seq_val,
@@ -411,7 +434,10 @@ class Autosave:
             if parar_ev.is_set():
                 break
             try:
-                self.salvar()
+                if self._somente_obim:
+                    self.salvar_somente_obim()
+                else:
+                    self.salvar()
             except BaseException as e:
                 with self._thread_lock:
                     if self._erro_thread is None:
@@ -728,6 +754,8 @@ def _abrir_projeto_interno(
         pasta_base=pasta_base,
         ifc_meta=ifc_meta,
         chave_pasta=chave,
+        somente_obim=True,
+        revisao=_revisao_pset(arquivo_final),
     )
     auto_ref.append(autosave)
 
