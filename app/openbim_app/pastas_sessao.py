@@ -7,7 +7,7 @@ import ifcopenshell
 from openbim_app import pastas_projeto
 from openbim_app.lateral import Lateral
 from openbim_app.pastas_projeto import Pasta
-from openbim_app.sessao_modelo import SessaoModelo
+from openbim_app.sessao_modelo import ModeloOcupado, SessaoModelo
 from openbim_app.transacao import Historico
 
 
@@ -16,6 +16,8 @@ class SessaoPastas:
 
     def __init__(self) -> None:
         self.ouvintes: list[Callable[[], None]] = []
+        self._vinculado = False
+        self._avisar: Callable[[str], None] | None = None
         self._iniciar_estado()
 
     def _iniciar_estado(self) -> None:
@@ -28,9 +30,36 @@ class SessaoPastas:
         for ouvinte in list(self.ouvintes):
             ouvinte()
 
+    def vincular(
+        self,
+        sessao: SessaoModelo,
+        historico: Historico,
+        lateral: Lateral,
+        *,
+        avisar: Callable[[str], None] | None = None,
+    ) -> None:
+        """Liga a sessao de pastas ao projeto real sem encerrar o historico externo."""
+        if not self._vinculado:
+            self._historico.encerrar()
+        self._sessao = sessao
+        self._historico = historico
+        self._lateral = lateral
+        self._avisar = avisar
+        self._vinculado = True
+        self._notificar()
+
+    def _avisar_ocupado(self) -> None:
+        if self._avisar is not None:
+            self._avisar("Modelo ocupado, tente novamente")
+
     def _executar(self, fn, *args):
-        with self._sessao.escrever() as esc, self._historico.transacao(esc) as t:
-            resultado = fn(t.lado, *args)
+        espera = 0.2 if self._vinculado else None
+        try:
+            with self._sessao.escrever(espera=espera) as esc, self._historico.transacao(esc) as t:
+                resultado = fn(t.lado, *args)
+        except ModeloOcupado:
+            self._avisar_ocupado()
+            return None
         self._notificar()
         return resultado
 
@@ -64,18 +93,31 @@ class SessaoPastas:
         return self._historico.pode_refazer
 
     def desfazer(self) -> None:
-        with self._sessao.escrever() as esc:
-            resumo = self._historico.desfazer(esc)
+        espera = 0.2 if self._vinculado else None
+        try:
+            with self._sessao.escrever(espera=espera) as esc:
+                resumo = self._historico.desfazer(esc)
+        except ModeloOcupado:
+            self._avisar_ocupado()
+            return
         if resumo is not None:
             self._notificar()
 
     def refazer(self) -> None:
-        with self._sessao.escrever() as esc:
-            resumo = self._historico.refazer(esc)
+        espera = 0.2 if self._vinculado else None
+        try:
+            with self._sessao.escrever(espera=espera) as esc:
+                resumo = self._historico.refazer(esc)
+        except ModeloOcupado:
+            self._avisar_ocupado()
+            return
         if resumo is not None:
             self._notificar()
 
     def reiniciar(self) -> None:
-        self._historico.encerrar()
+        if not self._vinculado:
+            self._historico.encerrar()
+        self._vinculado = False
+        self._avisar = None
         self._iniciar_estado()
         self._notificar()
