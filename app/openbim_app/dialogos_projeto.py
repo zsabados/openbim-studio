@@ -158,7 +158,7 @@ def dialogo_projeto_travado(parent: QWidget, ifc_nome: str) -> bool:
         parent=parent,
     )
     box.setInformativeText(
-        parent.tr("Deseja abrir uma cópia somente leitura? Alterações não poderão ser gravadas.")
+        parent.tr("Deseja abrir somente para leitura? Alterações não poderão ser gravadas.")
     )
     btn_leitura = box.addButton(parent.tr("Abrir somente leitura"), QMessageBox.ButtonRole.AcceptRole)
     box.addButton(parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
