@@ -10,9 +10,9 @@ import time
 
 from PySide6.QtCore import QTimer
 
-from . import registro
+from . import __version__, registro
 from .localidade import criar_aplicacao, numerico_ok
-from .main_window import MainWindow
+from .main_window import MainWindow, icone_aplicacao
 
 _ENV_VISIB_NATIVO = "OBIM_VISIB_NATIVO"
 _OPCOES_COM_VALOR = frozenset({
@@ -106,6 +106,17 @@ def preferir_x11_no_wayland(env=None, plataforma=None) -> bool:
     return True
 
 
+def _definir_app_user_model_id() -> None:
+    """Define AppUserModelID no Windows para a barra de tarefas usar o icone do OpenBIM."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("OpenBIM.Studio")
+    except Exception:
+        pass
+
+
 def main(argv=None) -> int:
     # Protege a abertura em pacote congelado (Windows). No Linux e no Python comum não faz nada.
     # Quem evita a segunda janela no filho spawn é a regra do multiprocessing de não reexecutar módulos `*.__main__`.
@@ -115,10 +126,16 @@ def main(argv=None) -> int:
     arquivo = _extrair_arquivo_argumento(argv)
     registro.iniciar(dialogo=not selftest)
     preferir_x11_no_wayland()
+    _definir_app_user_model_id()
     app = criar_aplicacao(argv)
     registro.instalar_qt()
     motor_visib = preparar_motor_visib()  # depois da QApplication: o aviso da reserva so abre dialogo com ela
     app.setApplicationName("OpenBIM Studio")
+    app.setApplicationVersion(__version__)
+    app.setDesktopFileName("openbim-studio")
+    icone = icone_aplicacao()
+    if not icone.isNull():
+        app.setWindowIcon(icone)
     if "--selftest-falha" in argv:  # só para o teste do instalador: prova que um erro na abertura fica no registro
         raise RuntimeError("falha provocada por --selftest-falha")
     window = MainWindow()
