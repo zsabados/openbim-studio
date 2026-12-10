@@ -28,11 +28,12 @@ from openbim_app.camera_3d import EstadoCamera
 from openbim_app.lateral import Lateral
 from openbim_app.trava import TravaProjeto
 from openbim_app.viewport.viewport_qrhi.carregador import ResumoCarga
-from test_f1_s08_c5_oraculo_a import _app
+from test_f1_s08_c5_oraculo_a import _acao_por_texto, _app, _criar_ifc
 from test_f1_s08_c6a2_oraculo_a import (
     _aguardar, _botao_contendo, _criar_ifc_com_parede, _descartar_ao_fechar, _janela_isolada, _responder_dialogo,
 )
 from test_f1_s08_c6a2_oraculo_b import _preparar_par_com_pasta
+from test_f1_s08_c6a3_oraculo import _texto_completo
 
 
 @contextmanager
@@ -81,6 +82,17 @@ def _sem_dialogo():
     with _responder_dialogo(lambda _b, btns: btns[0] if btns else None) as vistos:
         yield vistos
     assert vistos == [], f"dialogo inesperado: {vistos}"
+
+
+def _botao_sem(botoes, evitar: str, *trechos: str):
+    ev = evitar.casefold()
+    for trecho in trechos:
+        alvo = trecho.casefold()
+        for b in botoes:
+            txt = b.text().replace("&", "").casefold()
+            if alvo in txt and ev not in txt:
+                return b
+    return None
 
 
 def _casas_decimais_ok(valor: float, maximo: int = 6) -> bool:
@@ -183,3 +195,134 @@ def test_02c_d2_usar_obim_antigo_ctrl_s_sem_mexer_atualiza_manifesto(tmp_path, m
     with _janela_c6b(tmp_path, monkeypatch) as (w2, _):
         with _sem_dialogo():
             _abrir_e_esperar(w2, casa)
+
+
+def test_02d_regra_confere_olha_disco_atual_se_obim_apagado_ou_trocado(tmp_path, monkeypatch):
+    # M6: regra 'confere' compara com o .obim atual no disco; se apagado ou trocado fora, Ctrl+S sem mexer regrava.
+    casa, _, _ = _criar_ifc_com_parede(tmp_path / "obra")
+    obim = casa.with_suffix(".obim")
+
+    with _janela_c6b(tmp_path, monkeypatch) as (w, _):
+        assert hasattr(w, "salvar_projeto")
+        _abrir_e_esperar(w, casa)
+        w.painel_modelo.sessao_pastas.criar("PastaDisco")
+        with _sem_dialogo():
+            w.salvar_projeto()
+        lido_orig = obim_zip.ler(obim)
+
+        # 1) .obim apagado no disco
+        obim.unlink()
+        with _sem_dialogo():
+            w.salvar_projeto()
+        assert obim.exists()
+        assert [p.nome for p in pastas_projeto.carregar_pastas(obim_zip.ler(obim).lateral)] == ["PastaDisco"]
+
+        # 2) .obim substituido no disco por outro valido com estado diferente
+        lat_outro = Lateral({
+            pastas_projeto.COLECAO: {
+                "pasta_externa": {"nome": "PastaExterna", "ordem": 0, "ifc_guids": []},
+            }
+        })
+        obim_zip.escrever(obim, lat_outro, lido_orig.manifesto)
+        with _sem_dialogo():
+            w.salvar_projeto()
+        assert [p.nome for p in pastas_projeto.carregar_pastas(obim_zip.ler(obim).lateral)] == ["PastaDisco"]
+
+
+def test_05_salvar_somente_leitura_nao_grava_e_avisa(tmp_path, monkeypatch):
+    # Spec §2.2, §3 + M2: projeto somente leitura nao grava .obim e emite aviso novo de somente leitura.
+    casa, meta = _criar_ifc(tmp_path / "obra")
+    pasta_proj = D.pasta_projeto(D.chave_local(casa, meta["ifc_project_globalid"]), pasta_base=tmp_path / "rec")
+    obim = casa.with_suffix(".obim")
+
+    trava_externa = TravaProjeto.adquirir(pasta_proj, ifc_caminho=casa)
+    try:
+        with _janela_c6b(tmp_path, monkeypatch) as (w, avisos_bar):
+            assert hasattr(w, "salvar_projeto")
+            with _responder_dialogo(lambda _b, btns: _botao_contendo(btns, "somente leitura")):
+                _abrir_e_esperar(w, casa)
+            assert w.projeto.somente_leitura is True
+            _limpar_barra(w, avisos_bar)
+
+            with _responder_dialogo(lambda _b, btns: _botao_contendo(btns, "ok", "fechar", "cancelar")) as vistos:
+                w.salvar_projeto()
+                _app().processEvents()
+
+            assert not obim.exists(), "somente leitura nunca deve gravar Casa.obim"
+            msg = (_texto_barra(w, avisos_bar) + " " + " ".join(_texto_completo(v) for v in vistos)).casefold()
+            assert "leitura" in msg, f"esperado aviso novo de somente leitura, veio: {msg!r}"
+    finally:
+        trava_externa.soltar()
+
+
+def test_08_asterisco_titulo_pastas_visibilidade_corte_e_camera_nao_marca(tmp_path, monkeypatch):
+    # Spec §2, §3 + M3: '*' liga em pastas, visibilidade e corte, limpa ao salvar, e NAO liga por movimento de camera.
+    casa, _, guid_wall = _criar_ifc_com_parede(tmp_path / "obra")
+
+    with _janela_c6b(tmp_path, monkeypatch) as (w, _):
+        assert hasattr(w, "salvar_projeto")
+        vp_chamado = threading.Event()
+        orig_vp = w.viewport_3d.abrir_ifc
+        monkeypatch.setattr(w.viewport_3d, "abrir_ifc", lambda cam, resumo="": (vp_chamado.set(), orig_vp(cam, resumo=resumo)))
+        _abrir_e_esperar(w, casa)
+        assert _aguardar(vp_chamado.is_set, timeout=10.0)
+        w.viewport_3d._caixas[guid_wall] = (np.array([0.0, 0.0, 0.0]), np.array([4.0, 4.0, 4.0]))
+        w.viewport_3d.carga_terminou.emit(ResumoCarga(estado="concluido", erro=None))
+        assert _aguardar(lambda: w.controle_visibilidade.vis is not None, timeout=10.0)
+        assert "*" not in w.windowTitle()
+
+        cam = w.viewport_3d.estado_camera()
+        w.viewport_3d.aplicar_camera(EstadoCamera(cam.alvo, cam.distancia + 5.0, cam.azimute + 20.0, cam.elevacao, cam.fov, cam.proporcao))
+        _app().processEvents()
+        assert "*" not in w.windowTitle(), "girar/mover camera nao pode marcar '*'"
+
+        for acao in (
+            lambda: w.painel_modelo.sessao_pastas.criar("PastaAsterisco"),
+            lambda: _acao_por_texto(w.controle_visibilidade.menu([guid_wall]), "Ocultar elemento").trigger(),
+            lambda: w.viewport_3d.ligar_corte("caixa"),
+        ):
+            acao()
+            assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
+            with _sem_dialogo():
+                w.salvar_projeto()
+            assert "*" not in w.windowTitle()
+
+
+def test_09_apos_gravacao_normal_nao_zera_modificado_se_entrou_transacao_durante_ctrl_s(tmp_path, monkeypatch):
+    # Opus 109 + M3/M10: apos_gravacao_normal(seq) nao zera modificado nem '*' se entrou transacao nova durante Ctrl+S.
+    base = tmp_path / "rec"
+    casa_unit, _ = _criar_ifc(tmp_path / "unit", "Unit.ifc")
+    pr = A.abrir_projeto(casa_unit, perguntar=lambda _m: False, pasta_base=base)
+    try:
+        with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
+            pastas_projeto.criar_pasta(t.lado, "AntesDoSalvar")
+        seq_1 = pr.diario.ultimo_seq
+        with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
+            pastas_projeto.criar_pasta(t.lado, "DuranteOSalvar")
+        assert pr.diario.ultimo_seq > seq_1
+        pr.autosave.apos_gravacao_normal(seq_1)
+        assert pr.autosave.modificado is True, "apos_gravacao_normal(seq_antigo) nao pode zerar modificado"
+    finally:
+        pr.diario.fechar()
+        pr.trava.soltar()
+        pr.historico.encerrar()
+
+    casa_ui, _ = _criar_ifc(tmp_path / "ui", "Ui.ifc")
+    with _janela_c6b(tmp_path, monkeypatch) as (w, _):
+        assert hasattr(w, "salvar_projeto")
+        _abrir_e_esperar(w, casa_ui)
+        w.painel_modelo.sessao_pastas.criar("Edicao1")
+        assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
+        orig_gravar, injetou = GP.gravar_somente_obim, [False]
+
+        def gravar_com_edicao(*args, **kwargs):
+            res = orig_gravar(*args, **kwargs)
+            if not injetou[0]:
+                injetou[0] = True
+                w.projeto.autosave.anotar("lado", None, {"edicao": "durante_ctrl_s"})
+            return res
+
+        monkeypatch.setattr(GP, "gravar_somente_obim", gravar_com_edicao)
+        with _sem_dialogo():
+            w.salvar_projeto()
+        assert injetou[0] is True and w.projeto.autosave.modificado is True and "*" in w.windowTitle()
