@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 
 import ifcopenshell
+import pytest
 from PySide6.QtWidgets import QFileDialog
 
-from openbim_app import gravacao_atomica as GA, obim_zip, pastas_projeto
+from openbim_app import autosave as A, gravacao_atomica as GA, obim_zip, pastas_projeto
 from test_f1_s08_c6a2_oraculo_a import _aguardar, _botao_contendo, _responder_dialogo
 from test_f1_s08_c6a2_oraculo_b import _preparar_par_com_pasta
 from test_f1_s08_c6a3_oraculo import _texto_completo
@@ -247,3 +248,126 @@ def test_04_salvar_como_sem_ifc_alterado_continua_sem_aviso(tmp_path, monkeypatc
         assert "*" not in w.windowTitle()
         nomes = [p.nome for p in pastas_projeto.carregar_pastas(obim_zip.ler(destino_obim).lateral)]
         assert "PastaBase" in nomes and "PastaNormal" in nomes
+
+
+def test_05_autosave_salvar_como_padrao_recusa_ifc_alterado_sem_criar_destino(tmp_path, monkeypatch):
+    base = tmp_path / "rec"
+    casa, obim_orig, _ = _preparar_par_com_pasta(tmp_path / "origem", base, "PastaInicial")
+    obim_orig_bytes = obim_orig.read_bytes()
+    destino_ifc = tmp_path / "copia" / "CasaPadraoFalha.ifc"
+    destino_obim = destino_ifc.with_suffix(".obim")
+
+    with _janela_c6b(tmp_path, monkeypatch) as (w, _):
+        _abrir_e_esperar(w, casa)
+        _modificar_ifc_no_disco(casa, "Parede Alterada Padrao")
+
+        with pytest.raises((GA.FalhaGravacao, ValueError)):
+            w.projeto.autosave.salvar_como(destino_ifc)
+
+        assert not destino_ifc.exists(), "nao pode criar IFC no destino quando salvar_como usa padrao"
+        assert not destino_obim.exists(), "nao pode criar .obim no destino quando salvar_como falha"
+        assert not destino_ifc.parent.exists() or list(destino_ifc.parent.iterdir()) == []
+        assert obim_orig.read_bytes() == obim_orig_bytes
+        assert Path(w.projeto.caminho).resolve() == casa.resolve()
+
+
+def test_06_salvar_como_normal_ifc_muda_entre_checagem_e_copia_sem_aviso_falha_limpa(tmp_path, monkeypatch):
+    base = tmp_path / "rec"
+    casa, obim_orig, _ = _preparar_par_com_pasta(tmp_path / "origem", base, "PastaInicial")
+    obim_orig_bytes = obim_orig.read_bytes()
+    destino_ifc = tmp_path / "copia" / "CasaCorridaNormal.ifc"
+    destino_obim = destino_ifc.with_suffix(".obim")
+
+    with _janela_c6b(tmp_path, monkeypatch) as (w, avisos_bar):
+        _abrir_e_esperar(w, casa)
+        w.painel_modelo.sessao_pastas.criar("PastaSessaoIntacta")
+        assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
+
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *a, **kw: (str(destino_ifc), "Arquivos IFC (*.ifc)"),
+        )
+
+        orig_checagem = w.projeto.autosave.ifc_alterado_no_disco
+        alterou_apos_checagem = [False]
+
+        def checagem_com_corrida():
+            alterado = orig_checagem()
+            assert alterado is False, "IFC nao deveria estar alterado no momento da checagem"
+            if not alterou_apos_checagem[0]:
+                alterou_apos_checagem[0] = True
+                _modificar_ifc_no_disco(casa, "Parede Entre Checagem E Copia")
+            return alterado
+
+        monkeypatch.setattr(w.projeto.autosave, "ifc_alterado_no_disco", checagem_com_corrida)
+
+        with _responder_dialogo(lambda _box, btns: _botao_contendo(btns, "ok", "fechar", "cancelar")) as vistos:
+            ok = w.salvar_projeto_como()
+
+        assert alterou_apos_checagem == [True], "checagem inicial deveria ter sido executada"
+        assert ok is False, "Salvar como normal deve falhar se IFC mudar entre checagem e copia"
+        for dialogo in vistos:
+            botoes = " ".join(dialogo["botoes"]).casefold()
+            assert "cancelar" not in botoes, f"nao pode exibir aviso de confirmacao no fluxo normal: {dialogo}"
+
+        txt_erro = " ".join(_texto_completo(v) for v in vistos) + " " + _texto_barra(w, avisos_bar)
+        assert txt_erro.strip(), "falha limpa deve informar o erro ao usuario"
+        for termo in _JARGONES:
+            assert termo not in txt_erro.casefold(), f"erro vazou jargao {termo!r}: {txt_erro}"
+
+        assert not destino_ifc.exists(), "nao pode criar IFC no destino"
+        assert not destino_obim.exists(), "nao pode criar .obim no destino"
+        assert not destino_ifc.parent.exists() or list(destino_ifc.parent.iterdir()) == []
+        assert obim_orig.read_bytes() == obim_orig_bytes
+        assert Path(w.projeto.caminho).resolve() == casa.resolve()
+        assert "*" in w.windowTitle()
+        assert "PastaSessaoIntacta" in [p.nome for p in w.painel_modelo.sessao_pastas.pastas()]
+
+
+@pytest.mark.parametrize("cenario", ["os_stat", "diario_sem_base"])
+def test_07_erro_em_ifc_alterado_no_disco_durante_salvar_como_vira_mensagem_usuario(tmp_path, monkeypatch, cenario):
+    base = tmp_path / "rec"
+    casa, obim_orig, _ = _preparar_par_com_pasta(tmp_path / "origem", base, "PastaInicial")
+    obim_orig_bytes = obim_orig.read_bytes()
+    destino_ifc = tmp_path / "copia" / f"CasaErro_{cenario}.ifc"
+    destino_obim = destino_ifc.with_suffix(".obim")
+
+    with _janela_c6b(tmp_path, monkeypatch) as (w, avisos_bar):
+        _abrir_e_esperar(w, casa)
+        w.painel_modelo.sessao_pastas.criar("PastaErroChecagem")
+        assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
+
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            lambda *a, **kw: (str(destino_ifc), "Arquivos IFC (*.ifc)"),
+        )
+
+        if cenario == "os_stat":
+            class _OsComErroStat:
+                def __getattr__(self, nome):
+                    return getattr(os, nome)
+
+                @staticmethod
+                def stat(_caminho, *args, **kwargs):
+                    raise OSError("Falha ao acessar arquivo no disco")
+
+            monkeypatch.setattr(A, "os", _OsComErroStat())
+        else:
+            _modificar_ifc_no_disco(casa, "Parede Sem Base Valida")
+            w.projeto.autosave._ifc_meta = None
+            w.projeto.autosave._diario._base = None
+
+        with _responder_dialogo(lambda _box, btns: _botao_contendo(btns, "ok", "fechar", "cancelar")) as vistos:
+            ok = w.salvar_projeto_como()
+
+        assert ok is False, "erro em ifc_alterado_no_disco deve retornar False sem propagar excecao"
+        txt_erro = " ".join(_texto_completo(v) for v in vistos) + " " + _texto_barra(w, avisos_bar)
+        assert txt_erro.strip(), "erro em ifc_alterado_no_disco deve gerar mensagem ao usuario"
+        assert not destino_ifc.exists()
+        assert not destino_obim.exists()
+        assert obim_orig.read_bytes() == obim_orig_bytes
+        assert Path(w.projeto.caminho).resolve() == casa.resolve()
+        assert "*" in w.windowTitle()
+        assert "PastaErroChecagem" in [p.nome for p in w.painel_modelo.sessao_pastas.pastas()]

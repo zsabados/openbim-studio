@@ -595,11 +595,6 @@ class MainWindow(QMainWindow):
         if destino_ifc.resolve() == Path(pr.caminho).resolve():
             return self.salvar_projeto()
 
-        ifc_alterado = pr.autosave.ifc_alterado_no_disco()
-        if ifc_alterado:
-            if not confirmar_salvar_como_ifc_atual(self, Path(pr.caminho).name):
-                return False
-
         def _preparar_camera():
             cam_dados = ep.capturar_camera(self.viewport_3d.estado_camera())
             with pr.sessao.escrever():
@@ -611,6 +606,11 @@ class MainWindow(QMainWindow):
 
         trava_antiga = pr.trava
         try:
+            ifc_alterado = pr.autosave.ifc_alterado_no_disco()
+            if ifc_alterado:
+                if not confirmar_salvar_como_ifc_atual(self, Path(pr.caminho).name):
+                    return False
+
             trava_nova, diario_novo, novo_side_id, extras_orig = pr.autosave.salvar_como(
                 destino_ifc,
                 preparar_lateral=_preparar_camera,
