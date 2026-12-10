@@ -30,7 +30,7 @@ from openbim_app.trava import TravaProjeto
 from openbim_app.viewport.viewport_qrhi.carregador import ResumoCarga
 from test_f1_s08_c5_oraculo_a import _acao_por_texto, _app, _criar_ifc
 from test_f1_s08_c6a2_oraculo_a import (
-    _aguardar, _botao_contendo, _criar_ifc_com_parede, _descartar_ao_fechar, _janela_isolada, _responder_dialogo,
+    _aguardar, _botao_contendo, _criar_ifc_com_parede, _descartar_ao_fechar, _esperar_fechamento, _janela_isolada, _responder_dialogo,
 )
 from test_f1_s08_c6a2_oraculo_b import _preparar_par_com_pasta
 from test_f1_s08_c6a3_oraculo import _texto_completo
@@ -59,6 +59,7 @@ def _abrir_e_esperar(w, caminho: Path) -> None:
         lambda: getattr(w, "projeto", None) is not None and Path(w.projeto.caminho).resolve() == caminho.resolve(),
         timeout=10.0,
     ), f"projeto nao abriu: {caminho}"
+    _esperar_fechamento(w)
 
 
 def _limpar_barra(w, avisos_bar: list[str]) -> None:

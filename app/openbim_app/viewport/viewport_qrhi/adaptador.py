@@ -81,32 +81,36 @@ class AdaptadorCarga(QObject):
     def _emitir_produtos(self) -> bool:
         if self._produtos_emitidos:
             return True
+        c = self.carregador
         self._produtos_emitidos = True
-        fn = getattr(self.carregador, "produtos", None)
+        fn = getattr(c, "produtos", None)
         self.produtos.emit(fn() if callable(fn) else {})
-        return self.carregador is not None
+        return c is not None and self.carregador is c
 
     def _passo(self) -> None:
-        if self.carregador is None:
+        c = self.carregador
+        if c is None:
             return
-        x = self.carregador.obter(timeout=0.0)
-        fase = getattr(self.carregador, "fase", None)
+        x = c.obter(timeout=0.0)
+        fase = getattr(c, "fase", None)
         if fase is not None and fase != self._ultima_etapa:
             self._ultima_etapa = fase
             self.etapa.emit(fase)
-            if self.carregador is None:
+            if self.carregador is not c:
                 return
         if isinstance(x, LoteMalha):
-            if not self._emitir_produtos():
+            if not self._emitir_produtos() or self.carregador is not c:
                 return
             self.viewport.adicionar_lote(x)
             if self._primeiro:
                 self._primeiro = False
                 self.viewport.enquadrar()
             self.progresso.emit(x.produtos_feitos, x.produtos_total)
+            if self.carregador is not c:
+                return
         elif isinstance(x, ResumoCarga):
             self._timer.stop()
-            if x.estado == "concluido" and not self._emitir_produtos():
+            if x.estado == "concluido" and (not self._emitir_produtos() or self.carregador is not c):
                 return
             self._em_curso = False
             self.viewport.enquadrar()

@@ -182,7 +182,7 @@ def test_01_cancelar_com_abrir_projeto_parado_tela_vazia_e_trava_livre(tmp_path,
             terminou.set()
 
     try:
-        with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
             _patch_abrir_projeto(monkeypatch, fake_abrir)
             marcar_cancelado, lotes_apos = _observar_lotes(w)
             avisos = []
@@ -213,7 +213,7 @@ def test_02_cancelar_com_dialogo_recuperacao_aberto_diario_intocado(tmp_path, mo
     pasta_proj = D.pasta_projeto(D.chave_local(casa, meta["ifc_project_globalid"]), pasta_base=base)
     caminho_diario, conteudo_antes = _criar_diario_pendente(casa, base)
 
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
         marcar_cancelado, lotes_apos = _observar_lotes(w)
         with _responder_dialogo(lambda _box, _btns: None, timeout_ms=5000) as vistos:
             w.abrir_projeto_ui(str(casa))
@@ -283,7 +283,7 @@ def test_04_cancelar_com_3d_concluido_e_arvore_carregando_nao_reaparece(tmp_path
 
     monkeypatch.setattr(arvore_painel, "construir_arvore", fake_construir)
     try:
-        with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
             marcar_cancelado, lotes_apos = _observar_lotes(w)
             w.abrir_projeto_ui(str(casa))
             assert _aguardar(lambda: w.projeto is not None, timeout=10.0)
@@ -308,7 +308,7 @@ def test_05_resumo_erro_e_carga_erro_desfazem_abertura_com_mensagem(tmp_path, mo
     casa, meta, _ = _criar_ifc_com_parede(tmp_path / "obra", "Erro3D.ifc")
     pasta_proj = D.pasta_projeto(D.chave_local(casa, meta["ifc_project_globalid"]), pasta_base=tmp_path / "rec")
 
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
         w.show_error_dialogs = False
         # 5a) ResumoCarga("erro")
         marcar_cancelado, lotes_apos = _observar_lotes(w)
