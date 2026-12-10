@@ -2,6 +2,7 @@
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
 import os
+import sys
 from pathlib import Path
 
 import shiboken6
@@ -9,7 +10,7 @@ from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
-from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, obim_zip, registro
+from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, menu_linux, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
@@ -173,6 +174,8 @@ class MainWindow(QMainWindow):
         self._atualizar_menu_recentes()
         self._prefs_sujas = False
         self._dialogo_mouse = None
+        self._dialogo_menu_linux = None
+        self._menu_linux_verificado = False
         p = self.preferencias
         v.navegacao.definir_modo(p.modo_mouse or "A")
         v.navegacao.definir_velocidade_voo(p.velocidade_voo)
@@ -248,6 +251,110 @@ class MainWindow(QMainWindow):
             d = self._dialogo_mouse = DialogoEscolhaMouseInicial(self)
             d.modo_escolhido.connect(self._modo_escolhido)
             d.open()
+        self._iniciar_integracao_menu_linux()
+
+    def _atualizar_acao_menu_linux(self):
+        if self.action_menu_linux is None:
+            return
+        texto = (
+            self.tr("Remover do menu de aplicativos")
+            if menu_linux.esta_no_menu()
+            else self.tr("Colocar no menu de aplicativos")
+        )
+        self.action_menu_linux.setText(texto)
+
+    def _avisar_falha_menu_linux(self, exc: OSError, interativo: bool = False):
+        registro.log.warning("Nao foi possivel atualizar o menu de aplicativos: %s", exc)
+        msg = self.tr("Não foi possível atualizar o menu de aplicativos: %1").replace("%1", str(exc))
+        self._aviso_barra(msg)
+        if interativo and self.show_error_dialogs:
+            QMessageBox.warning(self, self.tr("Menu de aplicativos"), msg)
+
+    def _instalar_no_menu_linux(self, appimage: str, interativo: bool = True) -> bool:
+        try:
+            menu_linux.instalar_menu_linux(appimage, icone_origem=caminho_icone())
+        except OSError as exc:
+            self._avisar_falha_menu_linux(exc, interativo=interativo)
+            return False
+        self._atualizar_acao_menu_linux()
+        return True
+
+    def _alternar_menu_linux(self):
+        appimage = menu_linux.caminho_appimage()
+        if not appimage:
+            return
+        if menu_linux.esta_no_menu():
+            try:
+                menu_linux.remover_menu_linux()
+            except OSError as exc:
+                self._avisar_falha_menu_linux(exc, interativo=True)
+                return
+            self.preferencias.integracao_menu_linux = False
+            self._salvar()
+            self._atualizar_acao_menu_linux()
+            self._aviso_barra(self.tr("OpenBIM Studio removido do menu de aplicativos."))
+            return
+        if self._instalar_no_menu_linux(appimage, interativo=True):
+            self.preferencias.integracao_menu_linux = True
+            self._salvar()
+            self._aviso_barra(self.tr("OpenBIM Studio adicionado ao menu de aplicativos."))
+
+    def _iniciar_integracao_menu_linux(self):
+        if self._menu_linux_verificado:
+            return
+        self._menu_linux_verificado = True
+        if not menu_linux.rodando_como_appimage() or "--selftest" in sys.argv:
+            return
+        appimage = menu_linux.caminho_appimage()
+        if not appimage:
+            return
+        if self.preferencias.integracao_menu_linux is True:
+            try:
+                menu_linux.atualizar_exec_se_mudou(appimage, icone_origem=caminho_icone())
+            except OSError as exc:
+                self._avisar_falha_menu_linux(exc, interativo=False)
+            return
+        if self.preferencias.integracao_menu_linux is False or not self.show_error_dialogs:
+            return
+        if self._dialogo_mouse is not None and self._dialogo_mouse.isVisible():
+            self._dialogo_mouse.finished.connect(lambda _r=0: self._perguntar_menu_linux())
+        else:
+            self._perguntar_menu_linux()
+
+    def _perguntar_menu_linux(self):
+        if (
+            self._dialogo_menu_linux is not None
+            or self.preferencias.integracao_menu_linux is not None
+            or not menu_linux.rodando_como_appimage()
+            or "--selftest" in sys.argv
+            or not self.show_error_dialogs
+        ):
+            return
+        appimage = menu_linux.caminho_appimage()
+        if not appimage:
+            return
+        box = self._dialogo_menu_linux = QMessageBox(
+            QMessageBox.Icon.Question,
+            self.tr("Menu de aplicativos"),
+            self.tr("Colocar o OpenBIM Studio no menu de aplicativos?"),
+            parent=self,
+        )
+        btn_sim = box.addButton(self.tr("Sim"), QMessageBox.ButtonRole.YesRole)
+        box.addButton(self.tr("Não"), QMessageBox.ButtonRole.NoRole)
+        box.setDefaultButton(btn_sim)
+
+        def _ao_responder(_res=0):
+            aceitou = box.clickedButton() is btn_sim
+            if aceitou:
+                ok = self._instalar_no_menu_linux(appimage, interativo=True)
+                self.preferencias.integracao_menu_linux = bool(ok)
+            else:
+                self.preferencias.integracao_menu_linux = False
+            self._salvar()
+            self._atualizar_acao_menu_linux()
+
+        box.finished.connect(_ao_responder)
+        box.open()
 
     def _modo_escolhido(self, modo):
         self.viewport_3d.navegacao.definir_modo(modo)
@@ -367,6 +474,12 @@ class MainWindow(QMainWindow):
         self.action_logs = QAction(self.tr("Abrir pasta de registros"), self)
         self.action_logs.triggered.connect(self.open_log_folder)
         help_menu.addAction(self.action_logs)
+        self.action_menu_linux = None
+        if menu_linux.rodando_como_appimage():
+            self.action_menu_linux = QAction(self)
+            self.action_menu_linux.triggered.connect(self._alternar_menu_linux)
+            help_menu.addAction(self.action_menu_linux)
+            self._atualizar_acao_menu_linux()
 
     def _add_view_action(self, menu, texto, chave):
         acao = QAction(texto, self)
