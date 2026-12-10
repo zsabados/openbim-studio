@@ -67,7 +67,8 @@ def _diarios_abertos():
 
 def _recursos():
     import ifcopenshell
-    return (_diarios_abertos(), set(ifcopenshell.file.registry), {t.ident for t in threading.enumerate()})
+    vivos = {id(o) for o in gc.get_objects() if isinstance(o, ifcopenshell.file)}
+    return (_diarios_abertos(), vivos, {t.ident for t in threading.enumerate()})
 
 
 # 1) recusa sem engolir

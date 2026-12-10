@@ -70,15 +70,24 @@ def _ler_obim(caminho):
         raise LateralRecusado(f"{Path(caminho).name} não pôde ser lido: {e}") from e
 
 
+def _validar_arquivo_ifc(arquivo, caminho):
+    projs = arquivo.by_type("IfcProject")
+    if not projs:
+        raise IfcInvalido(f"{caminho} sem IfcProject")
+    if len(projs) > 1:
+        raise IfcInvalido(f"{caminho} tem múltiplos IfcProject ({len(projs)})")
+    gid = getattr(projs[0], "GlobalId", None)
+    if not isinstance(gid, str) or not gid.strip():
+        raise IfcInvalido(f"{caminho} com IfcProject sem GlobalId válido")
+    return arquivo
+
+
 def _ler_ifc(caminho):
-    nome = Path(caminho).name
     try:
         arquivo = ifcopenshell.open(str(caminho))
     except Exception as e:
-        raise IfcInvalido(f"{nome} não pôde ser lido: {e}") from e
-    if not arquivo.by_type("IfcProject"):
-        raise IfcInvalido(f"{nome} sem IfcProject")
-    return arquivo
+        raise IfcInvalido(f"{caminho} não pôde ser lido: {e}") from e
+    return _validar_arquivo_ifc(arquivo, caminho)
 
 
 _CAMPOS = ("ifc_project_globalid", "ifc_name", "ifc_sha256", "Revision")
@@ -127,8 +136,8 @@ def _pset(arquivo):
     return UE.get_psets(projeto).get("OBIM_Project"), projeto
 
 
-def _par(ifc, obim, leitura, via_obim):
-    arquivo = _ler_ifc(ifc)
+def _par(ifc, obim, leitura, via_obim, *, arquivo_ifc=None, ifc_sha256=None):
+    arquivo = _validar_arquivo_ifc(arquivo_ifc, ifc) if arquivo_ifc is not None else _ler_ifc(ifc)
     pset, projeto = _pset(arquivo)
     _confere_lado(obim, leitura, pset)
     vistas = _vistas(arquivo)
@@ -146,7 +155,8 @@ def _par(ifc, obim, leitura, via_obim):
     revisao_pset = pset.get("Revision") if pset is not None else None
     if isinstance(revisao_pset, int) and not isinstance(revisao_pset, bool) and manifesto["Revision"] > revisao_pset:
         return Resultado("D3", D3, D3_OP, vinculado=True, **base)
-    if manifesto["ifc_sha256"] == _sha256(ifc):
+    sha = ifc_sha256 if ifc_sha256 is not None else _sha256(ifc)
+    if manifesto["ifc_sha256"] == sha:
         return Resultado("D6" if via_obim else "D1", vinculado=True, **base)
     n = _problematicas(leitura, guids) + repetidas
     return Resultado("D2", D2.format(n), D2_OP, referencias_quebradas=n, vinculado=True, **base)
@@ -164,7 +174,7 @@ def _nome_seguro(nome):
     return bool(nome) and not any(c in nome for c in ("/", "\\")) and nome not in (".", "..")
 
 
-def classificar(caminho, obim=None):
+def classificar(caminho, obim=None, *, arquivo_ifc=None, ifc_sha256=None):
     entrada = Path(caminho)
     via_obim = entrada.suffix.lower() == ".obim"
     if via_obim:
@@ -174,11 +184,11 @@ def classificar(caminho, obim=None):
         achado = entrada.parent / nome if isinstance(nome, str) and _nome_seguro(nome) else None
         if achado is None or not achado.is_file():
             return Resultado("D6", D6.format(nome), D6_OP, via_obim=True, versao_lateral=leitura.versao_original, obim=entrada)
-        return _par(achado, entrada, leitura, True)
+        return _par(achado, entrada, leitura, True, arquivo_ifc=arquivo_ifc, ifc_sha256=ifc_sha256)
     ifc = entrada
     obim_path = Path(obim) if obim is not None else ifc.with_suffix(".obim")
     if not obim_path.exists():
-        arquivo = _ler_ifc(ifc)
+        arquivo = _validar_arquivo_ifc(arquivo_ifc, ifc) if arquivo_ifc is not None else _ler_ifc(ifc)
         pset, _ = _pset(arquivo)
         vistas = len(_vistas(arquivo))
         if pset is None:
@@ -186,4 +196,4 @@ def classificar(caminho, obim=None):
         return Resultado("D4", D4, D4_OP, vistas_preservadas=vistas, estilo_padrao=True, ifc=ifc, obim=None)
     leitura = _ler_obim(obim_path)
     _confere_lateral(obim_path, leitura)
-    return _par(ifc, obim_path, leitura, False)
+    return _par(ifc, obim_path, leitura, False, arquivo_ifc=arquivo_ifc, ifc_sha256=ifc_sha256)
