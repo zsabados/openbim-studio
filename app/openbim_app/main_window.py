@@ -1210,7 +1210,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             self.tr("Sobre"),
-            self.tr(f"OpenBIM Studio {__version__}: programa BIM aberto (AGPL v3)."),
+            self.tr("OpenBIM Studio %1: programa BIM aberto (AGPL v3).").replace("%1", __version__),
         )
 
     def dragEnterEvent(self, event):

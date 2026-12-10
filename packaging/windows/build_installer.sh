@@ -49,7 +49,7 @@ VERSAO="$(python - "$INIT_PY" <<'PY'
 import ast, pathlib, sys
 for node in ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).body:
     if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__version__" for t in node.targets):
-        print(ast.literal_eval(node.value))
+        print(ast.literal_eval(node.value), end="")
         break
 PY
 )"
