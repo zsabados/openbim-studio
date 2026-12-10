@@ -13,6 +13,7 @@ API nova minima esperada (spec secoes 2, 3, 4 e 6):
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -225,9 +226,9 @@ def test_01_menu_arquivo_abrir_projeto_e_filtro_seletor(tmp_path, monkeypatch):
 
 def test_02_arrastar_soltar_aceita_obim(tmp_path, monkeypatch):
     # Spec §2: _ifc_paths, dragEnterEvent e dropEvent aceitam .obim (e .ifc) e rejeitam outros formatos.
-    assert _ifc_paths(_mime("/tmp/Casa.obim")) == ["/tmp/Casa.obim"]
-    assert _ifc_paths(_mime("/tmp/CASA.OBIM")) == ["/tmp/CASA.OBIM"]
-    assert _ifc_paths(_mime("/tmp/Casa.ifc")) == ["/tmp/Casa.ifc"]
+    assert _ifc_paths(_mime("/tmp/Casa.obim")) == [os.path.normpath("/tmp/Casa.obim")]
+    assert _ifc_paths(_mime("/tmp/CASA.OBIM")) == [os.path.normpath("/tmp/CASA.OBIM")]
+    assert _ifc_paths(_mime("/tmp/Casa.ifc")) == [os.path.normpath("/tmp/Casa.ifc")]
     assert _ifc_paths(_mime("/tmp/foto.png")) == []
 
     with _janela_isolada(tmp_path, monkeypatch) as (w, _):
@@ -241,7 +242,7 @@ def test_02_arrastar_soltar_aceita_obim(tmp_path, monkeypatch):
         assert enter.isAccepted()
         drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
         w.dropEvent(drop)
-        assert drop.isAccepted() and abertos == [str(tmp_path / "Casa.obim")]
+        assert drop.isAccepted() and abertos == [os.path.normpath(str(tmp_path / "Casa.obim"))]
 
 
 def test_03_abertura_em_thread_nao_trava_ui(tmp_path, monkeypatch):
