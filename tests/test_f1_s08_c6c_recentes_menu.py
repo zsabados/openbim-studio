@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
+from openbim_app import pastas_projeto
 from openbim_app.main_window import MainWindow
 from openbim_app.preferencias import (
     MAX_RECENTES,
@@ -147,7 +148,10 @@ def test_clique_recente_com_projeto_modificado_pergunta_salvar(tmp_path, monkeyp
 
     with _janela_c6b(tmp_path, monkeypatch) as (w, _):
         _abrir_e_esperar(w, p1)
-        w.projeto.autosave.modificado = True
+        with w.projeto.sessao.escrever() as esc, w.projeto.historico.transacao(esc) as t:
+            pastas_projeto.criar_pasta(t.lado, "PastaTeste")
+        w._atualizar_titulo()
+        assert "*" in w.windowTitle()
 
         w.menu_recentes.aboutToShow.emit()
         itens, _ = _acoes_recentes(w)

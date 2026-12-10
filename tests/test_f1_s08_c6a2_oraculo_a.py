@@ -92,16 +92,42 @@ def _preparar_estado_3d(casa: Path, base: Path, guid_wall: str) -> None:
         pr_prep.historico.encerrar()
 
 
+_PROP_DIALOGO_RESPONDIDO = "_obim_dialogo_respondido"
+
+
 @contextmanager
-def _responder_dialogo(escolher_botao):
+def _responder_dialogo(escolher_botao, *, timeout_ms: int = 5000):
     """Observa QMessageBox top-level na thread UI e clica no botao retornado (ou envia Esc se 'ESC')."""
     vistos: list[dict] = []
-    respondidos: set[int] = set()
+    timeout_erros: list[str] = []
     thread_ui = _app().thread()
 
+    def _caixas_visiveis() -> list[QMessageBox]:
+        return [w for w in list(QApplication.topLevelWidgets()) if isinstance(w, QMessageBox) and w.isVisible()]
+
+    def _estourar_seguranca():
+        abertas = _caixas_visiveis()
+        if not abertas:
+            return
+        desc = "; ".join(f"{w.windowTitle()!r} botoes={[b.text() for b in w.buttons()]}" for w in abertas)
+        timeout_erros.append(desc)
+        for w in abertas:
+            w.done(0)
+            w.close()
+
+    guarda = QTimer()
+    guarda.setSingleShot(True)
+    guarda.timeout.connect(_estourar_seguranca)
+
     def _varrer():
-        for w in list(QApplication.topLevelWidgets()):
-            if isinstance(w, QMessageBox) and w.isVisible() and id(w) not in respondidos:
+        abertas = _caixas_visiveis()
+        if abertas:
+            if not guarda.isActive():
+                guarda.start(timeout_ms)
+        elif guarda.isActive():
+            guarda.stop()
+        for w in abertas:
+            if not w.property(_PROP_DIALOGO_RESPONDIDO):
                 botoes = list(w.buttons())
                 info = {
                     "titulo": w.windowTitle(),
@@ -113,10 +139,10 @@ def _responder_dialogo(escolher_botao):
                 vistos.append(info)
                 alvo = escolher_botao(w, botoes)
                 if alvo == "ESC":
-                    respondidos.add(id(w))
+                    w.setProperty(_PROP_DIALOGO_RESPONDIDO, True)
                     QTest.keyClick(w, Qt.Key.Key_Escape)
                 elif alvo is not None:
-                    respondidos.add(id(w))
+                    w.setProperty(_PROP_DIALOGO_RESPONDIDO, True)
                     alvo.click()
 
     timer = QTimer()
@@ -127,6 +153,9 @@ def _responder_dialogo(escolher_botao):
         yield vistos
     finally:
         timer.stop()
+        guarda.stop()
+    if timeout_erros:
+        pytest.fail(f"_responder_dialogo: dialogo nao fechou em {timeout_ms / 1000:.1f}s ({timeout_erros[0]})")
 
 
 def _botao_contendo(botoes, *trechos: str):
