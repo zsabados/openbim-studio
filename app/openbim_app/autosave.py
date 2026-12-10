@@ -685,6 +685,7 @@ def _resolver_lateral_disco(
     lateral_alheio = None
     classificacao = None
     erro_div = None
+    abriu_sem_obim = False
     if obim_path.exists():
         try:
             classificacao = _divergencia.classificar(
@@ -702,12 +703,12 @@ def _resolver_lateral_disco(
             if not leitura.somente_leitura:
                 raise
             avisos.append(str(e))
-            return leitura.lateral, None, None, None, avisos
+            return leitura.lateral, None, None, None, avisos, False
         except _divergencia.IfcInvalido as e:
             if not tolerar_ifc_invalido:
                 raise
             avisos.append(str(e))
-            return Lateral(), None, None, None, avisos
+            return Lateral(), None, None, None, avisos, False
         except ValueError as e:
             erro_div = e
     if lateral_alheio is not None:
@@ -718,11 +719,12 @@ def _resolver_lateral_disco(
             lateral_disco = Lateral(_ler_obim(obim_path))
         elif escolha == "abrir_sem_obim":
             lateral_disco = Lateral()
+            abriu_sem_obim = True
         else:
             raise ValueError(f"Opção inválida para divergência: {escolha!r}")
     else:
         lateral_disco = Lateral(_ler_obim(obim_path)) if obim_path.exists() else Lateral()
-    return lateral_disco, lateral_alheio, classificacao, erro_div, avisos
+    return lateral_disco, lateral_alheio, classificacao, erro_div, avisos, abriu_sem_obim
 
 
 def _abrir_sem_diario(
@@ -738,9 +740,9 @@ def _abrir_sem_diario(
             ifc_invalido_msg = str(e)
             avisos.append(ifc_invalido_msg)
     if ifc_invalido_msg is not None:
-        lateral_disco, lateral_alheio, classificacao, erro_div = Lateral(), None, None, None
+        lateral_disco, lateral_alheio, classificacao, erro_div, abriu_sem_obim = Lateral(), None, None, None, False
     else:
-        lateral_disco, lateral_alheio, classificacao, erro_div, av_lat = _resolver_lateral_disco(
+        lateral_disco, lateral_alheio, classificacao, erro_div, av_lat, abriu_sem_obim = _resolver_lateral_disco(
             ifc_path, obim_path, arq_disco, ifc_sha_disco, escolher_divergencia,
             tolerar_ifc_invalido=somente_leitura,
         )
@@ -773,7 +775,7 @@ def _abrir_sem_diario(
     extras_local = None
     if not somente_leitura and ifc_invalido_msg is None:
         ifc_meta_local, _ = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
-        if obim_path.exists() and lateral_alheio is None:
+        if obim_path.exists() and not abriu_sem_obim and lateral_alheio is None:
             try:
                 extras_local = dict(_obim_zip.ler(obim_path).extras)
             except Exception:
@@ -795,6 +797,7 @@ def _abrir_sem_diario(
         trava=None,
         somente_leitura=somente_leitura,
         extras=extras_local,
+        abriu_sem_obim=abriu_sem_obim,
         ifc_meta=ifc_meta_local,
     )
     pr_ref.append(pr)
@@ -939,6 +942,7 @@ def _abrir_projeto_interno(
     lateral_alheio = None
     classificacao = None
     erro_div = None
+    abriu_sem_obim = False
     if obim_path.exists():
         try:
             classificacao = _divergencia.classificar(
