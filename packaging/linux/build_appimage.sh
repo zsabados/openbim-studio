@@ -66,6 +66,15 @@ done
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/licenses" "$APPDIR/app"
+VERSAO="$(python3 - "$REPO/app/openbim_app/__init__.py" <<'PY'
+import ast, pathlib, sys
+for node in ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).body:
+    if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__version__" for t in node.targets):
+        print(ast.literal_eval(node.value))
+        break
+PY
+)"
+[ -n "$VERSAO" ] || { echo "Nao foi possivel ler __version__ de app/openbim_app/__init__.py" >&2; exit 1; }
 
 # 1. Ambiente inteiro em modo pasta (bibliotecas em arquivos separados). Sem cabecalhos/estaticos de compilacao.
 cp -a "$ENV_DIR" "$APPDIR/env"
@@ -97,6 +106,7 @@ cp "$OBIMVISIB_DIR/__init__.py" "$OBIMVISIB_DIR"/_obimvisib*.so "$APPDIR/app/obi
 find "$APPDIR/app" -name __pycache__ -type d -prune -exec rm -rf {} +
 install -m 755 "$HERE/AppRun" "$APPDIR/AppRun"
 cp "$HERE/openbim-studio.desktop" "$APPDIR/"
+printf '\nX-AppImage-Version=%s\n' "$VERSAO" >> "$APPDIR/openbim-studio.desktop"
 cp "$HERE/openbim-studio.svg" "$APPDIR/openbim-studio.svg"
 [ -f "$HERE/openbim-studio.png" ] && cp "$HERE/openbim-studio.png" "$APPDIR/openbim-studio.png" && cp "$HERE/openbim-studio.png" "$APPDIR/.DirIcon"
 
@@ -138,5 +148,5 @@ PY
 cp "$APPDIR/FONTES.md" "$APPDIR/licenses/FONTES.md"
 
 # 4. Gera o AppImage (sem FUSE o appimagetool roda extraido)
-"$TOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$IMAGE" || ARCH=x86_64 "$TOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$IMAGE"
+VERSION="$VERSAO" "$TOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$IMAGE" || ARCH=x86_64 VERSION="$VERSAO" "$TOOL" --appimage-extract-and-run --no-appstream "$APPDIR" "$IMAGE"
 echo "AppDir: $(du -sh "$APPDIR" | cut -f1)  AppImage: $(du -h "$IMAGE" | cut -f1)  tempo: $(( $(date +%s) - START )) s"
