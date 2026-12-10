@@ -14,7 +14,7 @@ from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_pa
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
-from openbim_app.barra_estado import BarraEstadoStudio
+from openbim_app.barra_estado import BarraEstadoStudio, texto_etapa
 from openbim_app.caminhos import ErroCaminho
 from openbim_app.camera_3d import EstadoCamera
 from openbim_app.coluna_ferramentas import ColunaFerramentas
@@ -35,6 +35,8 @@ from openbim_app.dialogos_projeto import (
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
+from openbim_app.pecas_sem_desenho import listar_pecas_sem_desenho
+from openbim_app.pecas_sem_desenho_ui import DialogoPecasSemDesenho
 from openbim_app.preferencias import (
     MAX_RECENTES,
     DialogoEscolhaMouseInicial,
@@ -48,6 +50,7 @@ from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
+from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
 
@@ -106,12 +109,18 @@ class MainWindow(QMainWindow):
         self._resumo = ""
         self._caminho_ifc = None
         self.projeto = None
+        self._projeto_anterior = None
+        self._camera_anterior = None
         self._geracao_abertura = 0
         self._abertura_em_curso = None
+        self._abertura_s10 = None
+        self._abertura_adiada = None
         self._contexto_abertura = None
         self._estado_inicial_pendente = None
         self._titulo_modificado = False
         self._sincronizando_pastas = False
+        self._pecas_sem_desenho = []
+        self._dialogo_sem_desenho = None
         self._dialogos_abertura = PonteDialogosAbertura(self)
         self._ponte_abertura = PonteAberturaProjeto(self)
         self._ponte_abertura.concluida.connect(self._ao_concluir_abertura)
@@ -138,11 +147,23 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades = ControladorPropriedades(self.painel_propriedades, self)
         self.controle_visibilidade = ControladorVisibilidade(self.painel_modelo, self.viewport_3d)
         self._vp_pronto = False
+        self._primeiro_lote_3d = False
+        self._arvore_iniciada = False
+        self._produtos_3d = {}
+        self._sem_desenho_3d = False
         self._arvore_pronta = False
         self._modelo_ifc = None
+        self.viewport_3d.carga_progresso.connect(self._ao_progredir_carga)
+        self.viewport_3d.carga_etapa.connect(self._ao_mudar_etapa_carga)
+        if hasattr(self.viewport_3d, "carga_primeiro_lote"):
+            self.viewport_3d.carga_primeiro_lote.connect(self._ao_primeiro_lote)
         self.viewport_3d.carga_terminou.connect(self._carga_terminou)
+        if hasattr(self.viewport_3d, "carga_produtos"):
+            self.viewport_3d.carga_produtos.connect(self._ao_receber_produtos)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
+        self.barra_estado.cancelar_pedido.connect(self.cancelar_abertura)
+        self.barra_estado.sem_desenho_pedido.connect(self._abrir_pecas_sem_desenho)
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.dica_mudou.connect(self.barra_estado.definir_dica)
@@ -152,11 +173,20 @@ class MainWindow(QMainWindow):
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
-        v.menu_contexto_pedido.connect(self.controle_visibilidade.pedir_menu)
-        v.camadas_pedido.connect(lambda: self.controle_visibilidade.abrir_camadas(v.botao_camadas))
+        v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
+        v.camadas_pedido.connect(self._abrir_camadas)
+        if v.botao_corte is not None:
+            v.botao_corte.clicked.disconnect(v._alternar_corte)
+            v.botao_corte.clicked.connect(self._ao_clicar_corte)
+            menu_corte = v.botao_corte.menu()
+            if menu_corte is not None:
+                menu_corte.aboutToShow.connect(self._ao_abrir_menu_corte)
+        self.painel_modelo.menu_contexto_pedido.disconnect(self.controle_visibilidade._ao_pedir_menu)
+        self.painel_modelo.menu_contexto_pedido.connect(self._pedir_menu_arvore)
         self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
         self.painel_modelo.modelo_ifc_pronto.connect(self._ao_receber_modelo_ifc)
         self.painel_modelo.arvore_pronta.connect(self._ao_ficar_arvore_pronta)
+        self.painel_modelo._carga_concluida.connect(self._ao_concluir_arvore_bruta)
         self.painel_modelo.selecao_pedida.connect(v.definir_selecao)
         self.painel_modelo.foco_pedido.connect(self._enquadrar_selecao)
         self.painel_modelo.sessao_pastas.ouvintes.append(self._ao_atualizar_sessao_pastas)
@@ -638,17 +668,21 @@ class MainWindow(QMainWindow):
             self._aviso_barra(self.tr("Este projeto está em modo somente leitura e não pode ser salvo."))
             return False
 
-        cam_dados = ep.capturar_camera(self.viewport_3d.estado_camera())
+        cam_ref = self._camera_anterior if self._camera_anterior is not None else (
+            None if self._sem_desenho_3d else self.viewport_3d.estado_camera()
+        )
+        cam_dados = ep.capturar_camera(cam_ref) if cam_ref is not None else None
         with pr.sessao.escrever():
-            cam_atual = pr.lateral.obter("camera", "atual")
-            if cam_atual is None:
-                pr.lateral._criar("camera", "atual", cam_dados)
-                if pr.autosave is None:
-                    pr.modificado_local = True
-            elif cam_atual != cam_dados:
-                pr.lateral._alterar("camera", "atual", cam_dados)
-                if pr.autosave is None:
-                    pr.modificado_local = True
+            if cam_dados is not None:
+                cam_atual = pr.lateral.obter("camera", "atual")
+                if cam_atual is None:
+                    pr.lateral._criar("camera", "atual", cam_dados)
+                    if pr.autosave is None:
+                        pr.modificado_local = True
+                elif cam_atual != cam_dados:
+                    pr.lateral._alterar("camera", "atual", cam_dados)
+                    if pr.autosave is None:
+                        pr.modificado_local = True
             canonico_atual = pr.lateral.canonico()
 
         if self._obim_confere_com_disco(pr, canonico_atual):
@@ -744,7 +778,12 @@ class MainWindow(QMainWindow):
             return self.salvar_projeto()
 
         def _preparar_camera():
-            cam_dados = ep.capturar_camera(self.viewport_3d.estado_camera())
+            cam_ref = self._camera_anterior if self._camera_anterior is not None else (
+                None if self._sem_desenho_3d else self.viewport_3d.estado_camera()
+            )
+            if cam_ref is None:
+                return
+            cam_dados = ep.capturar_camera(cam_ref)
             with pr.sessao.escrever():
                 cam_atual = pr.lateral.obter("camera", "atual")
                 if cam_atual is None:
@@ -862,10 +901,15 @@ class MainWindow(QMainWindow):
 
     def _limpar_interface_projeto(self):
         self._vp_pronto = False
+        self._primeiro_lote_3d = False
+        self._arvore_iniciada = False
+        self._produtos_3d = {}
+        self._sem_desenho_3d = True
         self._arvore_pronta = False
         self._modelo_ifc = None
         self._estado_inicial_pendente = None
         self._caminho_ifc = None
+        self._definir_pecas_sem_desenho([])
         self._sincronizando_pastas = True
         try:
             self.painel_modelo.sessao_pastas.reiniciar()
@@ -874,7 +918,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.vincular_corte(None, None, None)
         self.controle_visibilidade.limpar()
         self.painel_modelo.limpar()
-        self.viewport_3d.limpar()
+        self.viewport_3d.cancelar_carga()
         self._resetar_camera_inicial()
         self._atualizar_titulo()
 
@@ -904,6 +948,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.restaurar_corte(estado.corte)
         self.viewport_3d.vincular_corte(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
         self.controle_visibilidade.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+        self.barra_estado.definir_sem_desenho(len(self._pecas_sem_desenho))
         self.statusBar().clearMessage()
 
     def _fechar_projeto_atual(self):
@@ -920,6 +965,7 @@ class MainWindow(QMainWindow):
             self.projeto = None
         self._encerrar_projeto(pr)
         self._limpar_interface_projeto()
+        self._soltar_estado_abertura()
         self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
 
     def _mensagem_erro_usuario(self, exc):
@@ -937,12 +983,19 @@ class MainWindow(QMainWindow):
 
     def _preparar_carga_3d(self, ifc_path, *, limpar_viewport=False, iniciar_viewport=True):
         self._vp_pronto = False
+        self._primeiro_lote_3d = False
+        self._arvore_iniciada = False
+        self._produtos_3d = {}
         self._arvore_pronta = False
         self._modelo_ifc = None
         self._estado_inicial_pendente = None
         self._resumo = ""
+        self._definir_pecas_sem_desenho([])
         self.painel_modelo.limpar()
+        if self._abertura_s10 is not None:
+            self.painel_modelo.mostrar_carregando()
         if limpar_viewport:
+            self._sem_desenho_3d = True
             self.viewport_3d.limpar()
         self._caminho_ifc = str(ifc_path)
         self._atualizar_titulo()
@@ -950,23 +1003,217 @@ class MainWindow(QMainWindow):
         if iniciar_viewport:
             self.viewport_3d.abrir_ifc(str(ifc_path), resumo=self._resumo)
 
-    def _iniciar_abertura(self, ifc_path, obim_path, *, somente_leitura=False, reiniciar_3d=True):
-        if not ifc_path.is_file():
-            error = self.tr("Arquivo não encontrado: %1").replace("%1", str(ifc_path))
-            self._registrar_erro_abertura(error, titulo=self.tr("Erro ao abrir projeto"))
-            return error
+    def abertura_em_curso(self) -> bool:
+        """True enquanto há abertura de projeto em andamento antes do fechamento."""
+        return self._abertura_s10 is not None
 
+    def cancelar_abertura(self) -> bool:
+        """Cancela a abertura em curso e devolve True se havia abertura cancelavel."""
+        if self._abertura_s10 is None or self._abertura_s10.get("recarregando_anterior"):
+            return False
+        self._desfazer_abertura(aviso=self.tr("Abertura cancelada."))
+        return True
+
+    def _bloquear_se_abrindo(self) -> bool:
+        if not self.abertura_em_curso():
+            return False
+        msg = self.tr("Aguarde terminar de abrir.")
+        self.statusBar().showMessage(msg, 4000)
+        self.viewport_3d.aviso_estado.emit(msg, 4000)
+        return True
+
+    def _ao_clicar_corte(self):
+        if self._bloquear_se_abrindo():
+            bc = self.viewport_3d.botao_corte
+            if bc is not None:
+                bc.setChecked(bool(self.viewport_3d.estado_corte()["ativo"]))
+            return
+        self.viewport_3d._alternar_corte()
+
+    def _ao_abrir_menu_corte(self) -> None:
+        bc = self.viewport_3d.botao_corte
+        menu = bc.menu() if bc is not None else None
+        bloqueado = self._bloquear_se_abrindo()
+        if menu is not None:
+            for ac in menu.actions():
+                ac.setEnabled(not bloqueado)
+
+    def _pedir_menu_contexto(self, guids, pos):
+        if self._bloquear_se_abrindo():
+            return
+        self.controle_visibilidade.pedir_menu(guids, pos)
+
+    def _abrir_camadas(self):
+        if self._bloquear_se_abrindo():
+            return
+        self.controle_visibilidade.abrir_camadas(self.viewport_3d.botao_camadas)
+
+    def _pedir_menu_arvore(self, guids, pos):
+        if self._bloquear_se_abrindo():
+            return
+        self.controle_visibilidade._ao_pedir_menu(guids, pos)
+
+    def _definir_controles_edicao(self, habilitado: bool) -> None:
+        self.action_save.setEnabled(habilitado)
+        self.action_save_as.setEnabled(habilitado)
+        self.painel_modelo.painel_pastas.setEnabled(habilitado)
+        if hasattr(self.viewport_3d, "definir_edicao_corte_bloqueada"):
+            self.viewport_3d.definir_edicao_corte_bloqueada(not habilitado)
+
+    def _atualizar_etapa_barra(self) -> None:
+        ab = self._abertura_s10
+        if ab is None:
+            return
+        if ab["desenho_pronto"]:  # montando a árvore: não há contagem, barra indeterminada
+            self.barra_estado.atualizar_progresso(0, 0)
+        self.barra_estado.definir_etapa(
+            texto_etapa(
+                ab["fase"],
+                ab["feitos"],
+                ab["total"],
+                projeto_pronto=ab["projeto_pronto"],
+                desenho_pronto=ab["desenho_pronto"],
+            )
+        )
+
+    def _ao_progredir_carga(self, feitos: int, total: int) -> None:
+        if self._abertura_s10 is None:
+            return
+        self._abertura_s10["feitos"] = feitos
+        self._abertura_s10["total"] = total
+        self.barra_estado.atualizar_progresso(feitos, total)
+        self._atualizar_etapa_barra()
+
+    def _ao_mudar_etapa_carga(self, fase: str) -> None:
+        if self._abertura_s10 is None:
+            return
+        self._abertura_s10["fase"] = fase
+        self._atualizar_etapa_barra()
+
+    def _soltar_estado_abertura(self) -> None:
+        anterior = self._projeto_anterior
+        self._projeto_anterior = None
+        self._camera_anterior = None
+        self._abertura_s10 = None
+        if anterior is not None:
+            self._encerrar_projeto(anterior)
+        self.barra_estado.encerrar_progresso()
+        self._definir_controles_edicao(True)
+        pr = self.projeto
+        if pr is not None and pr.autosave is not None and not pr.somente_leitura:
+            pr.autosave.iniciar()
+
+    def _tentar_fechar_abertura(self) -> None:
+        ab = self._abertura_s10
+        if ab is None:
+            return
+        if not (ab["projeto_pronto"] and ab["desenho_pronto"] and ab["arvore_pronta"] and ab["modelo_pronto"]):
+            return
+        self._soltar_estado_abertura()
+
+    def _iniciar_recarga_anterior(self, pr, cam_ant) -> None:
+        self._abertura_s10 = {
+            "geracao": self._geracao_abertura,
+            "caminho": Path(pr.caminho).resolve(),
+            "trocando": False,
+            "recarregando_anterior": True,
+            "redesenhar_anterior": False,
+            "projeto_pronto": True,
+            "desenho_pronto": False,
+            "arvore_pronta": False,
+            "modelo_pronto": False,
+            "fase": None,
+            "feitos": 0,
+            "total": 0,
+        }
+        self.barra_estado.iniciar_progresso(cancelavel=False)
+        self._definir_controles_edicao(False)
+        self._atualizar_etapa_barra()
+        self.controle_visibilidade.limpar()  # motor do projeto que falhou nao vale para o anterior
+        self._preparar_carga_3d(pr.caminho, limpar_viewport=True)
+        try:
+            with pr.sessao.escrever(espera=1.0):
+                self._estado_inicial_pendente = ep.ler_estado_do_lateral(pr.lateral)
+        except Exception as exc:
+            registro.log.warning("Erro ao ler estado do lateral na recarga do anterior: %s", exc)
+            self._estado_inicial_pendente = None
+        self._camera_anterior = cam_ant
+        self._religar_paineis_projeto_atual()
+        self._atualizar_titulo()
+
+    def _retornar_ao_anterior_apos_falha(self) -> None:
+        if self._abertura_s10 is not None and self._abertura_s10.get("redesenhar_anterior"):
+            cam_ant = self._camera_anterior
+            self._camera_anterior = None
+            self._iniciar_recarga_anterior(self.projeto, cam_ant)
+            return
+        self._soltar_estado_abertura()
+        self._religar_paineis_projeto_atual()
+
+    def _desfazer_abertura(
+        self,
+        *,
+        aviso: str | None = None,
+        erro: str | None = None,
+        projeto_falho=None,
+    ) -> None:
         self._geracao_abertura += 1
-        geracao = self._geracao_abertura
-        self._abertura_em_curso = (geracao, ifc_path.resolve())
-        self._contexto_abertura = (geracao, ifc_path, obim_path, somente_leitura)
+        self._abertura_em_curso = None
+        self._contexto_abertura = None
+        self._abertura_adiada = None
+        self._dialogos_abertura.cancelar_pendentes()
+        anterior = self._projeto_anterior
+        cam_ant = self._camera_anterior
+        self._projeto_anterior = None
+        self._camera_anterior = None
+        redesenhar_ant = bool(self._abertura_s10 is not None and self._abertura_s10.get("redesenhar_anterior"))
+        trocando_antes_ligar = (
+            anterior is None
+            and self.projeto is not None
+            and self._abertura_s10 is not None
+            and self._abertura_s10.get("trocando")
+        )
+        if trocando_antes_ligar:
+            if projeto_falho is not None and projeto_falho is not self.projeto:
+                self._encerrar_projeto(projeto_falho)
+            if redesenhar_ant:
+                self._iniciar_recarga_anterior(self.projeto, cam_ant)
+            else:
+                self._abertura_s10 = None
+                self.barra_estado.encerrar_progresso()
+                self._definir_controles_edicao(True)
+                self._religar_paineis_projeto_atual()
+                if self.projeto.autosave is not None and not self.projeto.somente_leitura:
+                    self.projeto.autosave.iniciar()
+                self._atualizar_titulo()
+        elif anterior is not None:
+            novo = self.projeto
+            self.projeto = None
+            self.viewport_3d.cancelar_carga()
+            self.painel_modelo.limpar()
+            if novo is not None and novo is not anterior:
+                self._encerrar_projeto(novo)
+            if projeto_falho is not None and projeto_falho is not novo and projeto_falho is not anterior:
+                self._encerrar_projeto(projeto_falho)
+            self.projeto = anterior
+            self._iniciar_recarga_anterior(anterior, cam_ant)
+        else:
+            self._abertura_s10 = None
+            pr = self.projeto
+            self.projeto = None
+            self._encerrar_projeto(pr)
+            if projeto_falho is not None and projeto_falho is not pr:
+                self._encerrar_projeto(projeto_falho)
+            self._limpar_interface_projeto()
+            self.barra_estado.encerrar_progresso()
+            self._definir_controles_edicao(True)
+        if aviso:
+            self.statusBar().showMessage(aviso, 4000)
+            self.viewport_3d.aviso_estado.emit(aviso, 4000)
+        if erro:
+            self._registrar_erro_abertura(erro, titulo=self.tr("Erro ao abrir projeto"))
 
-        if reiniciar_3d:
-            self._preparar_carga_3d(ifc_path)
-        elif self.projeto is not None:
-            self._desvincular_paineis_projeto(limpar_visibilidade=False)
-            self.statusBar().showMessage(self.tr("Alterações pausadas enquanto outro projeto abre..."))
-
+    def _disparar_ponte_abertura(self, geracao: int, ifc_path: Path, obim_path: Path | None, somente_leitura: bool) -> None:
         self._ponte_abertura.iniciar(
             geracao,
             ifc_path,
@@ -977,6 +1224,85 @@ class MainWindow(QMainWindow):
             somente_leitura=somente_leitura,
             divergencia=True,
         )
+
+    def _despachar_adiada(self, chave_liberada: Path | None) -> None:
+        if self._abertura_adiada is None or chave_liberada is None:
+            return
+        ger, ifc_p, obim_p, sl = self._abertura_adiada
+        if ger != self._geracao_abertura or ifc_p.resolve() != chave_liberada:
+            self._abertura_adiada = None
+            return
+        if not self._ponte_abertura.tem_pendente(ifc_p):
+            self._abertura_adiada = None
+            self._disparar_ponte_abertura(ger, ifc_p, obim_p, sl)
+
+    def _iniciar_abertura(self, ifc_path, obim_path, *, somente_leitura=False, reiniciar_3d=True):
+        if not ifc_path.is_file():
+            error = self.tr("Arquivo não encontrado: %1").replace("%1", str(ifc_path))
+            self._registrar_erro_abertura(error, titulo=self.tr("Erro ao abrir projeto"))
+            return error
+
+        self._geracao_abertura += 1
+        geracao = self._geracao_abertura
+        caminho_resolvido = ifc_path.resolve()
+        self._abertura_em_curso = (geracao, caminho_resolvido)
+        self._contexto_abertura = (geracao, ifc_path, obim_path, somente_leitura)
+        if self._abertura_s10 is None or self._abertura_s10["caminho"] != caminho_resolvido:
+            redesenhar_ant = bool(
+                self._abertura_s10 is not None
+                and (
+                    self._abertura_s10.get("recarregando_anterior")
+                    or self._abertura_s10.get("redesenhar_anterior")
+                )
+            )
+            if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):
+                self.viewport_3d.cancelar_carga()
+                self._estado_inicial_pendente = None
+                if not self._arvore_pronta:  # arvore atrasada do anterior nao pode contar para a nova abertura
+                    self.painel_modelo.limpar()
+                    self.painel_modelo.mostrar_carregando()
+            trocando = self.projeto is not None or (
+                self._abertura_s10 is not None and self._abertura_s10["trocando"]
+            )
+            self._abertura_s10 = {
+                "geracao": geracao,
+                "caminho": caminho_resolvido,
+                "trocando": trocando,
+                "recarregando_anterior": False,
+                "redesenhar_anterior": redesenhar_ant,
+                "projeto_pronto": False,
+                "desenho_pronto": False,
+                "arvore_pronta": False,
+                "modelo_pronto": False,
+                "fase": None,
+                "feitos": 0,
+                "total": 0,
+            }
+            self.barra_estado.iniciar_progresso(cancelavel=True)
+            self._definir_controles_edicao(False)
+            self._atualizar_etapa_barra()
+        else:
+            self._abertura_s10["geracao"] = geracao
+
+        if reiniciar_3d:
+            self._preparar_carga_3d(ifc_path)
+        elif self.projeto is not None:
+            self.barra_estado.definir_sem_desenho(0)  # o aviso é do anterior; volta em _religar
+            if self._dialogo_sem_desenho is not None:
+                self._dialogo_sem_desenho.hide()
+            if self.projeto.autosave is not None:
+                try:
+                    self.projeto.autosave.parar()
+                except Exception as exc:
+                    registro.log.warning("Erro ao parar autosave: %s", exc)
+            self._desvincular_paineis_projeto(limpar_visibilidade=False)
+            self.statusBar().showMessage(self.tr("Alterações pausadas enquanto outro projeto abre..."))
+
+        if self._ponte_abertura.tem_pendente(ifc_path):
+            self._abertura_adiada = (geracao, ifc_path, obim_path, somente_leitura)
+        else:
+            self._abertura_adiada = None
+            self._disparar_ponte_abertura(geracao, ifc_path, obim_path, somente_leitura)
         return None
 
     def abrir_argumento(self, caminho):
@@ -1005,8 +1331,12 @@ class MainWindow(QMainWindow):
         else:
             obim_path = None
             ifc_path = p
+        if self._abertura_s10 is not None and self._abertura_s10["caminho"] == ifc_path.resolve():
+            return None
         if self._abertura_em_curso is not None and self._abertura_em_curso[1] == ifc_path.resolve():
             return None
+        if self._abertura_s10 is not None and not self._abertura_s10.get("recarregando_anterior"):
+            self.cancelar_abertura()
 
         if (
             self.projeto is not None
@@ -1032,8 +1362,12 @@ class MainWindow(QMainWindow):
             if not escolhido:
                 return None
             ifc_path = Path(escolhido)
+            if self._abertura_s10 is not None and self._abertura_s10["caminho"] == ifc_path.resolve():
+                return None
             if self._abertura_em_curso is not None and self._abertura_em_curso[1] == ifc_path.resolve():
                 return None
+            if self._abertura_s10 is not None and not self._abertura_s10["trocando"]:
+                self.cancelar_abertura()
 
         self._dialogos_abertura.cancelar_pendentes()
         if (
@@ -1051,12 +1385,18 @@ class MainWindow(QMainWindow):
     def _ao_concluir_abertura(self, geracao, pr):
         if geracao != self._geracao_abertura:
             self._encerrar_projeto(pr)
+            chave = self._ponte_abertura.marcar_encerrada(geracao)
+            self._despachar_adiada(chave)
             return
         self._abertura_em_curso = None
         self._ligar_projeto(pr)
+        chave = self._ponte_abertura.marcar_encerrada(geracao)
+        self._despachar_adiada(chave)
 
     def _ao_falhar_abertura(self, geracao, exc):
         if geracao != self._geracao_abertura:
+            chave = self._ponte_abertura.marcar_encerrada(geracao)
+            self._despachar_adiada(chave)
             return
         ctx = self._contexto_abertura
         self._abertura_em_curso = None
@@ -1066,38 +1406,56 @@ class MainWindow(QMainWindow):
 
         if isinstance(exc, AberturaCancelada):
             if self.projeto is None:
-                self._limpar_interface_projeto()
+                self._desfazer_abertura()
             else:
-                self._religar_paineis_projeto_atual()
+                self._retornar_ao_anterior_apos_falha()
+            chave = self._ponte_abertura.marcar_encerrada(geracao)
+            self._despachar_adiada(chave)
             return
         if isinstance(exc, ProjetoJaAberto) and ifc_path is not None:
             abrir_leitura = dialogo_projeto_travado(self, ifc_path.name)
             if geracao != self._geracao_abertura:
+                chave = self._ponte_abertura.marcar_encerrada(geracao)
+                self._despachar_adiada(chave)
                 return
+            chave = self._ponte_abertura.marcar_encerrada(geracao)
             if abrir_leitura:
                 self._iniciar_abertura(ifc_path, obim_path, somente_leitura=True, reiniciar_3d=False)
             elif self.projeto is None:
-                self._limpar_interface_projeto()
+                self._desfazer_abertura()
             else:
-                self._religar_paineis_projeto_atual()
+                self._retornar_ao_anterior_apos_falha()
+            self._despachar_adiada(chave)
             return
         if isinstance(exc, LateralIncompativel) and not ja_somente_leitura and ifc_path is not None:
+            chave = self._ponte_abertura.marcar_encerrada(geracao)
             self._iniciar_abertura(ifc_path, obim_path, somente_leitura=True, reiniciar_3d=False)
+            self._despachar_adiada(chave)
             return
 
+        msg = self._mensagem_erro_usuario(exc)
         if self.projeto is None:
-            self._limpar_interface_projeto()
+            self._desfazer_abertura(erro=msg)
         else:
-            self._religar_paineis_projeto_atual()
-        self._registrar_erro_abertura(
-            self._mensagem_erro_usuario(exc),
-            titulo=self.tr("Erro ao abrir projeto"),
-        )
+            self._retornar_ao_anterior_apos_falha()
+            self._registrar_erro_abertura(msg, titulo=self.tr("Erro ao abrir projeto"))
+        chave = self._ponte_abertura.marcar_encerrada(geracao)
+        self._despachar_adiada(chave)
 
     def _ligar_projeto(self, pr):
         trocando = self.projeto is not None
         if trocando:
-            self._fechar_projeto_atual()
+            if self._abertura_s10 is not None:
+                self._abertura_s10["trocando"] = True
+            self._projeto_anterior = self.projeto
+            if self._camera_anterior is None:
+                self._camera_anterior = self.viewport_3d.estado_camera()
+            if self.projeto.autosave is not None:
+                try:
+                    self.projeto.autosave.parar()
+                except Exception as exc:
+                    registro.log.warning("Erro ao parar autosave do anterior: %s", exc)
+            self._desvincular_paineis_projeto(limpar_visibilidade=True)
             self._preparar_carga_3d(pr.caminho, limpar_viewport=True, iniciar_viewport=False)
         try:
             with pr.sessao.escrever(espera=1.0):
@@ -1106,6 +1464,7 @@ class MainWindow(QMainWindow):
                 pr.divergencia = None
             self.projeto = pr
             self._estado_inicial_pendente = estado
+            self._aplicar_visibilidade_cedo()
             avisar = lambda msg: self.viewport_3d.aviso_estado.emit(msg, 4000)
             self._sincronizando_pastas = True
             try:
@@ -1114,10 +1473,8 @@ class MainWindow(QMainWindow):
                 self._sincronizando_pastas = False
             self.viewport_3d.vincular_corte(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
             self.controle_visibilidade.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
-            if self._vp_pronto:
+            if self._vp_pronto or self._primeiro_lote_3d:
                 self._aplicar_estado_3d_pendente()
-            if pr.autosave is not None and not pr.somente_leitura:
-                pr.autosave.iniciar()
             self._atualizar_titulo()
             self.statusBar().clearMessage()
             avisos = [str(a).strip() for a in (getattr(pr, "avisos", ()) or ()) if str(a).strip()]
@@ -1128,17 +1485,70 @@ class MainWindow(QMainWindow):
             if trocando:
                 self.viewport_3d.abrir_ifc(str(pr.caminho), resumo=self._resumo)
             self._registrar_recente(pr.caminho)
+            if self._abertura_s10 is not None:
+                self._abertura_s10["projeto_pronto"] = True
+                self._atualizar_etapa_barra()
+                self._tentar_fechar_abertura()
+            elif pr.autosave is not None and not pr.somente_leitura:
+                pr.autosave.iniciar()
         except Exception as exc:
-            self._abortar_projeto_por_erro(pr, exc)
+            if self._abertura_s10 is not None:
+                self._desfazer_abertura(erro=self._mensagem_erro_usuario(exc), projeto_falho=pr)
+            else:
+                self._abortar_projeto_por_erro(pr, exc)
+
+    def _ao_primeiro_lote(self):
+        self._primeiro_lote_3d = True
+        try:
+            self._aplicar_estado_3d_pendente()
+        except Exception as exc:
+            if self._abertura_s10 is not None:
+                self._tratar_erro_3d_ou_arvore(self._mensagem_erro_usuario(exc))
+            elif self.projeto is not None:
+                self._abortar_projeto_por_erro(self.projeto, exc)
+            return
+        self._iniciar_arvore()
+
+    def _iniciar_arvore(self) -> None:
+        """Uma vez por abertura: no primeiro lote ou, sem lote, no concluido."""
+        if not self._arvore_iniciada and self._caminho_ifc:
+            self._arvore_iniciada = True
+            self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+
+    def _ao_receber_produtos(self, produtos) -> None:
+        self._produtos_3d = dict(produtos)
+        try:
+            self._aplicar_visibilidade_cedo()
+        except Exception as exc:  # o estado final ainda vem de definir_modelo
+            registro.log.warning("Visibilidade antecipada indisponivel: %s", exc)
+
+    def _aplicar_visibilidade_cedo(self) -> None:
+        """Ocultos e transparencias salvos antes do 1o lote; a arvore pronta assume depois."""
+        if self.projeto is None or not self._produtos_3d or self.controle_visibilidade.vis is not None:
+            return
+        vis = Visibilidade({g: classe for g, (classe, _) in self._produtos_3d.items()}, self._produtos_3d)
+        ep.aplicar_visibilidade(vis, ep.ler_estado_do_lateral(self.projeto.lateral).visibilidade)
+        self.viewport_3d.definir_ocultos(sorted(vis.ocultos()))
+        self.viewport_3d.definir_transparencias(vis.transparentes())
 
     def _aplicar_estado_3d_pendente(self):
         estado = self._estado_inicial_pendente
-        if estado is None or not self._vp_pronto:
+        if estado is None or not (self._vp_pronto or self._primeiro_lote_3d):
             return
         self._estado_inicial_pendente = None
         self.viewport_3d.restaurar_corte(estado.corte)
-        if estado.camera is not None:
+        navegou = hasattr(self.viewport_3d, "navegou_na_carga") and self.viewport_3d.navegou_na_carga()
+        if self._projeto_anterior is None and self._camera_anterior is not None:
+            cam_ant = self._camera_anterior
+            self._camera_anterior = None
+            if not navegou:
+                self.viewport_3d.aplicar_camera(cam_ant)
+                if hasattr(self.viewport_3d, "definir_camera_salva_aplicada"):
+                    self.viewport_3d.definir_camera_salva_aplicada(True)
+        elif estado.camera is not None and not navegou:
             self.viewport_3d.aplicar_camera(ep.restaurar_camera(estado.camera))
+            if hasattr(self.viewport_3d, "definir_camera_salva_aplicada"):
+                self.viewport_3d.definir_camera_salva_aplicada(True)
 
     def _ao_atualizar_sessao_pastas(self):
         if self._sincronizando_pastas or self._abertura_em_curso is not None or self.projeto is None:
@@ -1176,35 +1586,104 @@ class MainWindow(QMainWindow):
                 self._error_box = box
         else:
             self._vp_pronto = False
+            self._primeiro_lote_3d = False
+            self._arvore_iniciada = False
+            self._produtos_3d = {}
             self._arvore_pronta = False
             self._modelo_ifc = None
             self.controle_visibilidade.limpar()
+            self._definir_pecas_sem_desenho([])
             self._caminho_ifc = str(path)
             self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
         return error
 
+    def _tratar_erro_3d_ou_arvore(self, msg: str) -> None:
+        if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):
+            self._estado_inicial_pendente = None
+            self._soltar_estado_abertura()
+            self._iniciar_arvore()  # sem 1o lote, o painel ficaria em "Carregando"
+            self._registrar_erro_abertura(
+                self.tr("Não foi possível redesenhar o projeto; reabra o arquivo."),
+                titulo=self.tr("Erro ao abrir projeto"),
+            )
+            return
+        if self._abertura_s10 is not None:
+            self._desfazer_abertura(erro=msg)
+            return
+        self._registrar_erro_abertura(msg, titulo=self.tr("Erro ao abrir projeto"))
+
     def _carga_terminou(self, resumo):
-        if getattr(resumo, "estado", None) == "concluido":
+        estado = getattr(resumo, "estado", None)
+        if estado == "cancelado":
+            return
+        if estado == "erro":
+            self._tratar_erro_3d_ou_arvore(self.tr("Não foi possível gerar o desenho 3D deste arquivo."))
+            return
+        if estado == "concluido":
             self._vp_pronto = True
+            self._sem_desenho_3d = False
+            if self._abertura_s10 is not None:
+                self._abertura_s10["desenho_pronto"] = True
+                self._atualizar_etapa_barra()
             try:
                 self._aplicar_estado_3d_pendente()
             except Exception as exc:
+                if self._abertura_s10 is not None:
+                    self._tratar_erro_3d_ou_arvore(self._mensagem_erro_usuario(exc))
+                    return
                 if self.projeto is not None:
                     self._abortar_projeto_por_erro(self.projeto, exc)
                     return
-            if self._caminho_ifc:
-                self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+            self._definir_pecas_sem_desenho(listar_pecas_sem_desenho(resumo, self._produtos_3d))
+            self._iniciar_arvore()
             self._tentar_iniciar_visibilidade()
+            self._tentar_fechar_abertura()
+
+    def _definir_pecas_sem_desenho(self, pecas) -> None:
+        self._pecas_sem_desenho = pecas
+        self.barra_estado.definir_sem_desenho(len(pecas))
+        if self._dialogo_sem_desenho is not None:  # lista velha nunca fica na tela
+            self._dialogo_sem_desenho.hide()
+
+    def _abrir_pecas_sem_desenho(self) -> None:
+        if self._dialogo_sem_desenho is None:
+            self._dialogo_sem_desenho = DialogoPecasSemDesenho(self)
+            self._dialogo_sem_desenho.peca_escolhida.connect(self._selecionar_peca_sem_desenho)
+        d = self._dialogo_sem_desenho
+        d.definir_pecas(self._pecas_sem_desenho)
+        d.show()
+        d.raise_()
+        d.activateWindow()
+
+    def _selecionar_peca_sem_desenho(self, guid: str, como_caixa: bool) -> None:
+        v = self.viewport_3d
+        if not como_caixa:
+            v.limpar_selecao()
+        v.definir_selecao((guid,))  # caixa: marca árvore e propriedades; sem desenho: só avisa
+        if not como_caixa:
+            self.painel_modelo.marcar_guids((guid,))
+            self._ctrl_propriedades.selecao_mudou((guid,))
 
     def _ao_ficar_arvore_pronta(self):
         self._arvore_pronta = True
+        if self._abertura_s10 is not None:
+            self._abertura_s10["arvore_pronta"] = True
         self._tentar_iniciar_visibilidade()
+        self._tentar_fechar_abertura()
 
     def _ao_receber_modelo_ifc(self, modelo):
         self._modelo_ifc = modelo
         if modelo is not None:
+            if self._abertura_s10 is not None:
+                self._abertura_s10["modelo_pronto"] = True
             self._aplicar_unidade(modelo)
             self._tentar_iniciar_visibilidade()
+            self._tentar_fechar_abertura()
+
+    def _ao_concluir_arvore_bruta(self, gen: int, raiz, _modelo=None):
+        if self._abertura_s10 is None or gen != self.painel_modelo._geracao or raiz is not None:
+            return
+        self._tratar_erro_3d_ou_arvore(self.tr("Não foi possível carregar a árvore do modelo."))
 
     def _aplicar_unidade(self, modelo):
         """Le a unidade de comprimento do projeto e repassa ao 3D e a barra de estado; sem unidade, nao mexe."""
@@ -1231,7 +1710,9 @@ class MainWindow(QMainWindow):
         try:
             self.controle_visibilidade.definir_modelo(elementos, com_desenho, partes=partes)
         except Exception as exc:
-            if self.projeto is not None:
+            if self._abertura_s10 is not None:
+                self._tratar_erro_3d_ou_arvore(self._mensagem_erro_usuario(exc))
+            elif self.projeto is not None:
                 self._abortar_projeto_por_erro(self.projeto, exc)
             else:
                 self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
@@ -1253,6 +1734,9 @@ class MainWindow(QMainWindow):
         return None
 
     def _carga_erro(self, texto):
+        if self._abertura_s10 is not None:
+            self._tratar_erro_3d_ou_arvore(texto)
+            return
         self.last_error = texto
         self.statusBar().showMessage(texto)
         if self.show_error_dialogs:
@@ -1263,9 +1747,32 @@ class MainWindow(QMainWindow):
             self._error_box = box
 
     def closeEvent(self, event):
+        fechando_troca = False
+        if self.abertura_em_curso():
+            ab = self._abertura_s10
+            if ab.get("recarregando_anterior"):
+                pass
+            elif (
+                self._projeto_anterior is not None
+                or ab.get("trocando")
+            ):
+                fechando_troca = True
+                self._geracao_abertura += 1
+                self._abertura_em_curso = None
+                self._abertura_s10 = None
+                self._contexto_abertura = None
+                self._abertura_adiada = None
+                self._dialogos_abertura.cancelar_pendentes()
+                anterior = self._projeto_anterior
+                self._projeto_anterior = None
+                self._camera_anterior = None
+                self._encerrar_projeto(anterior)
+            else:
+                self.cancelar_abertura()
         pr = self.projeto
         if (
-            pr is not None
+            not fechando_troca
+            and pr is not None
             and self._projeto_modificado(pr)
             and not pr.somente_leitura
         ):
@@ -1310,7 +1817,14 @@ class MainWindow(QMainWindow):
         self._timer_fps.stop()
         self._geracao_abertura += 1
         self._abertura_em_curso = None
+        if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):
+            self.viewport_3d.cancelar_carga()
+        self._abertura_s10 = None
+        self._contexto_abertura = None
+        self._abertura_adiada = None
         self._dialogos_abertura.cancelar_pendentes()
+        self._estado_inicial_pendente = None
+        self._camera_anterior = None
         self._fechar_projeto_atual()
         self._vp_pronto = False
         self._arvore_pronta = False

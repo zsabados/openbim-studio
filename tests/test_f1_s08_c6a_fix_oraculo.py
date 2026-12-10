@@ -28,6 +28,7 @@ from test_f1_s08_c6a2_oraculo_a import (
     _aguardar,
     _botao_contendo,
     _criar_ifc_com_parede,
+    _esperar_fechamento,
     _janela_isolada,
     _patch_abrir_projeto,
     _preparar_estado_3d,
@@ -199,6 +200,7 @@ def test_b2_salvar_ao_trocar_nao_altera_ifc_e_protege_edicao_externa(tmp_path, m
         w.show_error_dialogs = False
         w.abrir_projeto_ui(str(casa_a))
         assert _aguardar(lambda: getattr(w, "projeto", None) is not None and Path(w.projeto.caminho).resolve() == casa_a.resolve(), timeout=10.0)
+        _esperar_fechamento(w)
         w.painel_modelo.sessao_pastas.criar("PastaSalvaA")
         assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
 
@@ -206,6 +208,7 @@ def test_b2_salvar_ao_trocar_nao_altera_ifc_e_protege_edicao_externa(tmp_path, m
         with _responder_dialogo(lambda _b, btns: _botao_contendo(btns, "salvar", "save")) as vistos1:
             w.abrir_projeto_ui(str(casa_b))
             assert _aguardar(lambda: Path(w.projeto.caminho).resolve() == casa_b.resolve(), timeout=10.0)
+            _esperar_fechamento(w)
         assert len(vistos1) >= 1
         assert casa_a.read_bytes() == bytes_a_antes, "Salvar reescreveu os bytes de Casa.ifc"
         obim_a = casa_a.with_suffix(".obim")
@@ -230,6 +233,7 @@ def test_b2_salvar_ao_trocar_nao_altera_ifc_e_protege_edicao_externa(tmp_path, m
             w.abrir_projeto_ui(str(casa_c))
             assert _aguardar(lambda: len(vistos2) >= 1, timeout=10.0)
             _aguardar(lambda: bool(w.last_error) or bool(avisos), timeout=1.0)
+            _esperar_fechamento(w)
 
         assert casa_b.read_bytes() == bytes_b_externo, "Salvar sobrescreveu edicao externa do IFC"
         assert Path(w.projeto.caminho).resolve() == casa_b.resolve(), "nao deveria trocar para C"

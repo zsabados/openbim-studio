@@ -22,6 +22,7 @@ from test_f1_s08_c6a2_oraculo_a import (
     _aguardar,
     _criar_ifc_com_parede,
     _descartar_ao_fechar,
+    _esperar_fechamento,
     _janela_isolada,
     _patch_abrir_projeto,
     _responder_dialogo,
@@ -125,12 +126,14 @@ def test_05b_reabrir_projeto_ja_aberto_e_dupla_abertura_sem_trava_presa(tmp_path
                 and Path(w.projeto.caminho).resolve() == casa_a.resolve(),
                 timeout=10.0,
             )
+            _esperar_fechamento(w)
             pr_antigo = w.projeto
             w.abrir_projeto_ui(str(casa_a))
             assert _aguardar(
                 lambda: getattr(w, "projeto", None) is not None and w.projeto is not pr_antigo,
                 timeout=10.0,
             )
+            _esperar_fechamento(w)
         assert vistos == [], f"reabrir A nao deve exibir dialogo de trava: {vistos}"
         assert w.projeto.somente_leitura is False
 
@@ -161,6 +164,7 @@ def test_05b_reabrir_projeto_ja_aberto_e_dupla_abertura_sem_trava_presa(tmp_path
                     and Path(w.projeto.caminho).resolve() == casa_a.resolve(),
                     timeout=10.0,
                 )
+                _esperar_fechamento(w)
             assert vistos == [], f"dupla abertura de A nao deve exibir dialogo de trava: {vistos}"
             assert w.projeto.somente_leitura is False
     finally:
