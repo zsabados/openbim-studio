@@ -154,7 +154,7 @@ def dialogo_projeto_travado(parent: QWidget, ifc_nome: str) -> bool:
     box = QMessageBox(
         QMessageBox.Icon.Warning,
         parent.tr("Projeto em uso"),
-        parent.tr("O projeto %1 está já aberto em outra janela.").replace("%1", ifc_nome),
+        parent.tr("O projeto %1 já está aberto em outra janela.").replace("%1", ifc_nome),
         parent=parent,
     )
     box.setInformativeText(
