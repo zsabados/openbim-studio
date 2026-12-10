@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Testes do cartao F1-S09-C4: integracao do AppImage no menu de aplicativos Linux."""
+import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -9,6 +11,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from openbim_app import main as mod_main, menu_linux, registro
 from openbim_app.main_window import MainWindow
 from openbim_app.preferencias import Preferencias, carregar_preferencias, salvar_preferencias
+
+_SO_LINUX = pytest.mark.skipif(sys.platform == "win32", reason="Integracao de menu Linux")
 
 
 @pytest.fixture(scope="module")
@@ -35,6 +39,7 @@ def _clicar_botao(box: QMessageBox, texto: str):
     raise AssertionError(f"Botao {texto!r} nao encontrado em {[b.text() for b in box.buttons()]}")
 
 
+@_SO_LINUX
 def test_nao_pergunta_fora_appimage_windows_ou_selftest(qapp, ambiente_xdg, monkeypatch):
     _, tmp_path = ambiente_xdg
     salvar_preferencias(Preferencias(modo_mouse="A"))
@@ -70,6 +75,7 @@ def test_nao_pergunta_fora_appimage_windows_ou_selftest(qapp, ambiente_xdg, monk
     assert carregar_preferencias().integracao_menu_linux is None
 
 
+@_SO_LINUX
 def test_primeira_abertura_sim_grava_desktop_icone_mime_e_nao_repete(qapp, ambiente_xdg, monkeypatch):
     xdg, tmp_path = ambiente_xdg
     salvar_preferencias(Preferencias(modo_mouse="A"))
@@ -88,7 +94,7 @@ def test_primeira_abertura_sim_grava_desktop_icone_mime_e_nao_repete(qapp, ambie
     qapp.processEvents()
 
     desktop = xdg / "applications" / "openbim-studio.desktop"
-    icone = xdg / "icons" / "openbim-studio.png"
+    icone = xdg / "icons" / "hicolor" / "256x256" / "apps" / "openbim-studio.png"
     mime_xml = xdg / "mime" / "packages" / "openbim-studio.xml"
     assert desktop.is_file()
     assert icone.is_file()
@@ -96,14 +102,17 @@ def test_primeira_abertura_sim_grava_desktop_icone_mime_e_nao_repete(qapp, ambie
     assert not (xdg / "applications" / "mimeapps.list").exists()
 
     txt = desktop.read_text(encoding="utf-8")
-    assert f'Exec="{appimg}" %f' in txt
+    assert f"Exec={menu_linux._escapar_exec(str(appimg))}" in txt
     assert "Icon=openbim-studio" in txt
     assert "MimeType=application/x-openbim-obim;application/x-extension-ifc;" in txt
 
     raiz_xml = ET.fromstring(mime_xml.read_text(encoding="utf-8"))
+    tipos = [el.attrib.get("type") for el in raiz_xml.iter() if el.tag.endswith("mime-type")]
     globs = [el.attrib.get("pattern") for el in raiz_xml.iter() if el.tag.endswith("glob")]
+    assert menu_linux.MIME_OBIM in tipos
+    assert menu_linux.MIME_IFC in tipos
     assert "*.obim" in globs
-    assert "*.ifc" not in globs
+    assert "*.ifc" in globs
     assert carregar_preferencias().integracao_menu_linux is True
     w.close()
 
@@ -114,6 +123,7 @@ def test_primeira_abertura_sim_grava_desktop_icone_mime_e_nao_repete(qapp, ambie
     w2.close()
 
 
+@_SO_LINUX
 def test_primeira_abertura_nao_grava_preferencia_e_nao_cria_arquivos(qapp, ambiente_xdg, monkeypatch):
     xdg, tmp_path = ambiente_xdg
     salvar_preferencias(Preferencias(modo_mouse="A"))
@@ -130,7 +140,7 @@ def test_primeira_abertura_nao_grava_preferencia_e_nao_cria_arquivos(qapp, ambie
     qapp.processEvents()
 
     assert not (xdg / "applications" / "openbim-studio.desktop").exists()
-    assert not (xdg / "icons" / "openbim-studio.png").exists()
+    assert not (xdg / "icons" / "hicolor" / "256x256" / "apps" / "openbim-studio.png").exists()
     assert carregar_preferencias().integracao_menu_linux is False
     w.close()
 
@@ -140,6 +150,7 @@ def test_primeira_abertura_nao_grava_preferencia_e_nao_cria_arquivos(qapp, ambie
     w2.close()
 
 
+@_SO_LINUX
 def test_menu_ajuda_coloca_e_remove_so_o_que_criou(qapp, ambiente_xdg, monkeypatch):
     xdg, tmp_path = ambiente_xdg
     salvar_preferencias(Preferencias(modo_mouse="A", integracao_menu_linux=False))
@@ -149,11 +160,12 @@ def test_menu_ajuda_coloca_e_remove_so_o_que_criou(qapp, ambiente_xdg, monkeypat
     monkeypatch.setattr(sys, "argv", ["openbim"])
 
     # Arquivos de terceiros que nunca devem ser tocados
+    dir_icones = xdg / "icons" / "hicolor" / "256x256" / "apps"
     (xdg / "applications").mkdir(parents=True)
-    (xdg / "icons").mkdir(parents=True)
+    dir_icones.mkdir(parents=True)
     (xdg / "mime" / "packages").mkdir(parents=True)
     outro_desktop = xdg / "applications" / "outro.desktop"
-    outro_icone = xdg / "icons" / "outro.png"
+    outro_icone = dir_icones / "outro.png"
     outro_xml = xdg / "mime" / "packages" / "outro.xml"
     outro_desktop.write_text("outro", encoding="utf-8")
     outro_icone.write_bytes(b"png")
@@ -170,7 +182,7 @@ def test_menu_ajuda_coloca_e_remove_so_o_que_criou(qapp, ambiente_xdg, monkeypat
 
     w.action_menu_linux.trigger()
     assert not menu_linux.esta_no_menu()
-    assert not (xdg / "icons" / "openbim-studio.png").exists()
+    assert not (dir_icones / "openbim-studio.png").exists()
     assert not (xdg / "mime" / "packages" / "openbim-studio.xml").exists()
     assert outro_desktop.is_file()
     assert outro_icone.is_file()
@@ -180,6 +192,7 @@ def test_menu_ajuda_coloca_e_remove_so_o_que_criou(qapp, ambiente_xdg, monkeypat
     w.close()
 
 
+@_SO_LINUX
 def test_appimage_mudou_de_lugar_atualiza_exec(qapp, ambiente_xdg, monkeypatch):
     xdg, tmp_path = ambiente_xdg
     app_a = tmp_path / "v1" / "OpenBIM.AppImage"
@@ -194,11 +207,12 @@ def test_appimage_mudou_de_lugar_atualiza_exec(qapp, ambiente_xdg, monkeypatch):
     w.show()
     assert [b for b in w.findChildren(QMessageBox) if b.isVisible()] == []
     txt = (xdg / "applications" / "openbim-studio.desktop").read_text(encoding="utf-8")
-    assert f'Exec="{app_b}" %f' in txt
+    assert f"Exec={menu_linux._escapar_exec(str(app_b))}" in txt
     assert str(app_a) not in txt
     w.close()
 
 
+@_SO_LINUX
 def test_falha_escrita_mostra_aviso_e_nao_derruba(qapp, ambiente_xdg, monkeypatch):
     _, tmp_path = ambiente_xdg
     salvar_preferencias(Preferencias(modo_mouse="A", integracao_menu_linux=False))
@@ -235,3 +249,19 @@ def test_falha_escrita_mostra_aviso_e_nao_derruba(qapp, ambiente_xdg, monkeypatc
     assert "disco cheio" in w2.statusBar().currentMessage()
     w.close()
     w2.close()
+
+
+def test_escapar_exec_desktop_entry_e_validacao(tmp_path):
+    caminho = r'/tmp/a\b"c$d`e%f/OpenBIM Studio.AppImage'
+    esperado = r'"/tmp/a\\\\b\\"c\\$d\\`e%%f/OpenBIM Studio.AppImage" %f'
+    assert menu_linux._escapar_exec(caminho) == esperado
+
+    conteudo = menu_linux.conteudo_desktop(caminho)
+    assert f"Exec={esperado}\n" in conteudo
+
+    validador = shutil.which("desktop-file-validate")
+    if validador:
+        desktop = tmp_path / "openbim-studio.desktop"
+        desktop.write_text(conteudo, encoding="utf-8")
+        res = subprocess.run([validador, str(desktop)], capture_output=True, text=True)
+        assert res.returncode == 0, res.stdout + res.stderr

@@ -75,3 +75,10 @@ def _registro_isolado(tmp_path, monkeypatch):
     yield
     from openbim_app import registro
     registro.parar()
+
+
+@pytest.fixture(autouse=True)
+def _menu_linux_isolado(tmp_path, monkeypatch):
+    """Remove APPIMAGE e isola XDG_DATA_HOME para nenhum teste tocar ~/.local/share ou abrir diálogo de AppImage."""
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))

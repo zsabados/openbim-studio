@@ -42,6 +42,17 @@ selftest() {  # $1 = rótulo; ambiente sujo e Python isolado (-I), como o atalho
   [ "$dur" -le 10 ] || falha "$1: abriu em ${dur}s (meta: até 10 s)"
 }
 
+limpar_ifc_teste=0
+if ! reg query 'HKCU\Software\Classes\.ifc' /ve >/dev/null 2>&1; then
+  reg add 'HKCU\Software\Classes\.ifc' /ve /t REG_SZ /d 'OutroPrograma.ifc' /f >/dev/null
+  limpar_ifc_teste=1
+fi
+limpar_ifc_openwith=0
+if ! reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' >/dev/null 2>&1; then
+  reg add 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' /t REG_NONE /f >/dev/null
+  limpar_ifc_openwith=1
+fi
+
 passo "pasta que já tem arquivos de outra coisa: nada pode ser apagado"
 DEST_OCUPADA="${DEST}-ocupada"; DO="$(cygpath -u "$DEST_OCUPADA")"
 mkdir -p "$DO/app" "$DO/env" && echo "do usuario" > "$DO/app/meu.txt" && echo "do usuario" > "$DO/env/meu.txt"
@@ -49,12 +60,6 @@ instalar "$DEST_OCUPADA"
 [ -f "$DO/app/meu.txt" ] && [ -f "$DO/env/meu.txt" ] || falha "o instalador apagou arquivo do usuário numa pasta já ocupada"
 [ -f "$DO/OpenBIM Studio/app/OpenBIM-Studio.pyw" ] || falha "não instalou na subpasta 'OpenBIM Studio' da pasta ocupada"
 rm -rf "$DO"
-
-limpar_ifc_teste=0
-if ! reg query 'HKCU\Software\Classes\.ifc' /ve >/dev/null 2>&1; then
-  reg add 'HKCU\Software\Classes\.ifc' /ve /t REG_SZ /d 'OutroPrograma.ifc' /f >/dev/null
-  limpar_ifc_teste=1
-fi
 
 passo "instalando em $DEST"
 instalar
@@ -77,6 +82,9 @@ printf '%s\n' "$cmd_reg" | grep -q -- '-I' || falha "command sem -I"
 printf '%s\n' "$cmd_reg" | grep -q 'OpenBIM-Studio\.pyw' || falha "command sem OpenBIM-Studio.pyw"
 printf '%s\n' "$cmd_reg" | grep -q '"%1"' || falha 'command sem "%1" entre aspas'
 reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OpenBIM.Studio' >/dev/null || falha "faltou OpenWithProgids para .ifc"
+if [ "$limpar_ifc_openwith" -eq 1 ]; then
+  reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' >/dev/null 2>&1 || falha "instalador apagou OpenWithProgids alheio de .ifc"
+fi
 if [ "$limpar_ifc_teste" -eq 1 ]; then
   reg query 'HKCU\Software\Classes\.ifc' /ve | grep -q 'OutroPrograma\.ifc' || falha "instalador alterou associação padrão de .ifc"
 elif reg query 'HKCU\Software\Classes\.ifc' /ve 2>/dev/null | grep -q 'OpenBIM\.Studio'; then
@@ -152,6 +160,10 @@ if reg query 'HKCU\Software\Classes\.obim' /ve 2>/dev/null | grep -q 'OpenBIM\.S
 fi
 if reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OpenBIM.Studio' >/dev/null 2>&1; then
   falha "sobrou OpenWithProgids de .ifc após desinstalar"
+fi
+if [ "$limpar_ifc_openwith" -eq 1 ]; then
+  reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' >/dev/null 2>&1 || falha "desinstalador apagou OpenWithProgids alheio de .ifc"
+  reg delete 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' /f >/dev/null 2>&1 || true
 fi
 if [ "$limpar_ifc_teste" -eq 1 ]; then
   reg query 'HKCU\Software\Classes\.ifc' /ve | grep -q 'OutroPrograma\.ifc' || falha "desinstalador apagou associação .ifc de outro programa"

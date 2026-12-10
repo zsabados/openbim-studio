@@ -23,6 +23,11 @@ _XML_MIME = f"""<?xml version="1.0" encoding="UTF-8"?>
     <comment xml:lang="pt_BR">Projeto OpenBIM Studio</comment>
     <glob pattern="*.obim"/>
   </mime-type>
+  <mime-type type="{MIME_IFC}">
+    <comment>Modelo IFC</comment>
+    <comment xml:lang="pt_BR">Modelo IFC</comment>
+    <glob pattern="*.ifc"/>
+  </mime-type>
 </mime-info>
 """
 
@@ -55,7 +60,7 @@ def caminhos_instalacao(env=None) -> dict[str, Path]:
     base = pasta_xdg_dados(env)
     return {
         "desktop": base / "applications" / NOME_DESKTOP,
-        "icone": base / "icons" / NOME_ICONE,
+        "icone": base / "icons" / "hicolor" / "256x256" / "apps" / NOME_ICONE,
         "mime_xml": base / "mime" / "packages" / NOME_MIME_XML,
         "dir_applications": base / "applications",
         "dir_mime": base / "mime",
@@ -68,7 +73,14 @@ def esta_no_menu(env=None) -> bool:
 
 
 def _escapar_exec(caminho: str) -> str:
-    escapado = caminho.replace("\\", "\\\\").replace('"', '\\"')
+    escapado = (
+        caminho.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("$", "\\$")
+        .replace("`", "\\`")
+    )
+    # A regra geral de strings do .desktop roda antes das aspas de Exec (escape duplo no arquivo).
+    escapado = escapado.replace("\\", "\\\\").replace("%", "%%")
     return f'"{escapado}" %f'
 
 
