@@ -114,4 +114,5 @@ def test_argumento_extensao_errada_mostra_mensagem_e_continua_aberto(qapp, tmp_p
 def test_extrair_arquivo_argumento_ignora_flags():
     assert _extrair_arquivo_argumento(["openbim", "--selftest"]) is None
     assert _extrair_arquivo_argumento(["openbim", "-platform", "offscreen", "a.ifc"]) == "a.ifc"
+    assert _extrair_arquivo_argumento(["openbim", "-session", "abc123"]) is None
     assert _extrair_arquivo_argumento(["openbim", "--", "-estranho.ifc"]) == "-estranho.ifc"

@@ -24,6 +24,13 @@ _OPCOES_COM_VALOR = frozenset({
     "--stylesheet",
     "-platformtheme",
     "-platformpluginpath",
+    "-session",
+    "-qwindowgeometry",
+    "-qwindowtitle",
+    "-qwindowicon",
+    "-plugin",
+    "-display",
+    "-geometry",
 })
 
 
