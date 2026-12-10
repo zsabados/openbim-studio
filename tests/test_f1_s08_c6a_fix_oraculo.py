@@ -36,6 +36,23 @@ from test_f1_s08_c6a2_oraculo_a import (
 from test_f1_s08_c6a3_oraculo import _criar_sessao_caida
 
 
+def _criar_ifc_com_pset(pasta: Path, nome: str, side_id: str, revisao: int) -> tuple[Path, dict]:
+    pasta.mkdir(parents=True, exist_ok=True)
+    ifc, gid = ifcopenshell.file(schema="IFC4"), ifcopenshell.guid.new()
+    proj = ifc.create_entity("IfcProject", GlobalId=gid, Name=Path(nome).stem)
+    ps = ifcopenshell.api.run("pset.add_pset", ifc, product=proj, name="OBIM_Project")
+    ifcopenshell.api.run("pset.edit_pset", ifc, pset=ps, properties={"SideId": side_id, "Revision": revisao})
+    destino = pasta / nome
+    ifc.write(str(destino))
+    bruto = destino.read_bytes()
+    return destino, {
+        "ifc_name": nome,
+        "ifc_sha256": hashlib.sha256(bruto).hexdigest(),
+        "ifc_size": len(bruto),
+        "ifc_project_globalid": gid,
+    }
+
+
 def _concluir_carga_3d(w, guid_wall: str) -> None:
     w.viewport_3d._caixas[guid_wall] = (np.array([0.0, 0.0, 0.0]), np.array([2.0, 2.0, 2.0]))
     w.viewport_3d.carga_terminou.emit(ResumoCarga(estado="concluido", erro=None))
@@ -224,3 +241,65 @@ def test_b2_salvar_ao_trocar_nao_altera_ifc_e_protege_edicao_externa(tmp_path, m
         assert any(k in msg for k in ("alterado", "modificado", "fora", "externo")), f"aviso pouco claro: {msg}"
         for jargao in ("traceback", "ifcalteradonasessao", "lateralalheio", "sha256", "mtime"):
             assert jargao not in msg, f"aviso vazou jargao {jargao!r}: {msg}"
+
+
+@pytest.mark.parametrize("caso", ["D3", "D4", "D5"])
+def test_m1_avisos_reais_d3_d4_d5_chegam_a_barra_de_status(tmp_path, monkeypatch, caso):
+    # M1: D3, D4 e D5 reais (sem falso de abrir_projeto) enviam aviso para a barra de status.
+    if caso == "D3":
+        ifc_path, meta = _criar_ifc_com_pset(tmp_path / "d3", "D3.ifc", "lado-d3", 2)
+        GP.gravar_somente_obim(ifc_path, Lateral(), "lado-d3", ifc_meta=meta, revisao=5)
+        trechos = ("mais nova",)
+    elif caso == "D4":
+        ifc_path, _ = _criar_ifc_com_pset(tmp_path / "d4", "D4.ifc", "lado-d4", 1)
+        trechos = ("não encontrada", "nao encontrada")
+    else:
+        ifc_path, _ = _criar_ifc(tmp_path / "d5", "D5.ifc")
+        _, meta_outro = _criar_ifc(tmp_path / "outro", "Outro.ifc")
+        GP.gravar_somente_obim(
+            ifc_path,
+            Lateral({"pastas": {"p1": {"nome": "Alheia", "itens": []}}}),
+            "lado-outro",
+            ifc_meta=meta_outro,
+        )
+        trechos = ("outro projeto",)
+
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        msgs: list[str] = []
+        w.statusBar().messageChanged.connect(lambda m: msgs.append(m) if m else None)
+        w.viewport_3d.aviso_estado.connect(lambda m, _ms: msgs.append(m))
+        w.abrir_projeto_ui(str(ifc_path))
+        assert _aguardar(
+            lambda: getattr(w, "projeto", None) is not None and Path(w.projeto.caminho).resolve() == ifc_path.resolve(),
+            timeout=10.0,
+        )
+        assert _aguardar(
+            lambda: any(t in " ".join(msgs + [w.statusBar().currentMessage()]).casefold() for t in trechos),
+            timeout=0.5,
+        ), f"aviso real de {caso} nao chegou a barra; vistos={msgs!r}"
+        assert getattr(w.projeto.divergencia, "caso", None) == caso
+        if caso == "D5":
+            assert w.projeto.lateral.ids("pastas") == []
+
+
+def test_m2_abertura_nao_chama_ifcopenshell_open_na_thread_da_tela(tmp_path, monkeypatch):
+    # M2: abrir_projeto_ui nao pode chamar ifcopenshell.open sincrono na thread da UI.
+    casa, _ = _criar_ifc(tmp_path / "obra", "Casa.ifc")
+    ui_tid, lock, chamadas, real_open = threading.get_ident(), threading.Lock(), [], ifcopenshell.open
+
+    def espiao_open(*args, **kwargs):
+        with lock:
+            chamadas.append((threading.get_ident(), threading.current_thread().name))
+        return real_open(*args, **kwargs)
+
+    monkeypatch.setattr(ifcopenshell, "open", espiao_open)
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        w.abrir_projeto_ui(str(casa))
+        assert _aguardar(
+            lambda: getattr(w, "projeto", None) is not None and Path(w.projeto.caminho).resolve() == casa.resolve(),
+            timeout=10.0,
+        )
+
+    assert chamadas, "espiao nao registrou nenhuma chamada a ifcopenshell.open"
+    na_ui = [(tid, nome) for tid, nome in chamadas if tid == ui_tid]
+    assert na_ui == [], f"ifcopenshell.open rodou na thread da UI: {na_ui!r}"
