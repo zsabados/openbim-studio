@@ -3,9 +3,11 @@
 import datetime
 import hashlib
 import json
+import logging
 import os
 import shutil
 import threading
+import uuid
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,7 +16,9 @@ from typing import Any
 import ifcopenshell
 
 from . import divergencia as _divergencia
+from . import gravacao_atomica as _gravacao_atomica
 from . import gravacao_par as _gravacao_par
+from . import obim_zip as _obim_zip
 from .diario import Diario, _aplicar_lado, chave_local, codificar_ifc, lado_id_de, ler_diario, pasta_projeto, recuperar
 from .gravacao_par import gravar_par, resolver_gravacao_pendente
 from .lateral import Lateral
@@ -23,6 +27,7 @@ from .transacao import Historico
 from .trava import TravaProjeto
 
 INTERVALO_AUTOSAVE_S = 300
+_log = logging.getLogger(__name__)
 
 
 class IfcAlteradoNaSessao(Exception):
@@ -139,6 +144,10 @@ class Projeto:
     lateral_alheio: Any = None
     trava: Any = None
     somente_leitura: bool = False
+    extras: dict[str, bytes] | None = None
+    abriu_sem_obim: bool = False
+    ifc_meta: dict[str, Any] | None = None
+    modificado_local: bool = False
 
     def escolher_lateral(self, opcao: str) -> None:
         if self.lateral_alheio is None:
@@ -408,6 +417,19 @@ class Autosave:
                 )
             return True
 
+    def aceitar_ifc_atual(self) -> None:
+        """Recalcula sha256, tamanho e mtime_ns do IFC atual para permitir gravar o .obim."""
+        with self._salvar_lock:
+            st = os.stat(self._ifc_origem)
+            sha = _sha256(self._ifc_origem)
+            meta = dict(self._obter_ifc_meta())
+            meta["ifc_name"] = self._ifc_origem.name
+            meta["ifc_sha256"] = sha
+            meta["ifc_size"] = st.st_size
+            self._ifc_meta = meta
+            self._origem_ifc_size = st.st_size
+            self._origem_ifc_mtime_ns = st.st_mtime_ns
+
     def gravar_normal_somente_obim(self):
         with self._salvar_lock:
             alheio = self._obter_lateral_alheio()
@@ -448,6 +470,165 @@ class Autosave:
             self.apos_gravacao_normal(seq_val)
             return gravado
 
+    def confirmar_confere_disco(self) -> None:
+        """Rebaseia o diário para o .obim atual do disco e limpa o autosave sob _salvar_lock."""
+        with self._salvar_lock:
+            meta = self._obter_ifc_meta()
+            with self._sessao.ler():
+                sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
+                seq_val = self._diario.ultimo_seq if self._diario is not None else 0
+                if self._diario is not None:
+                    self._diario.zerar(
+                        seq_val,
+                        ifc_caminho=self._ifc_origem,
+                        obim_sha256=sha_lat,
+                        ifc_meta=meta,
+                    )
+            self.apos_gravacao_normal(seq_val)
+
+    def ifc_alterado_no_disco(self) -> bool:
+        """Indica se o arquivo IFC de origem mudou no disco desde a abertura ou último aceite."""
+        with self._salvar_lock:
+            if self._origem_ifc_size is None or not self._ifc_origem.exists():
+                return False
+            st = os.stat(self._ifc_origem)
+            if (st.st_size, st.st_mtime_ns) == (self._origem_ifc_size, self._origem_ifc_mtime_ns):
+                return False
+            meta = self._obter_ifc_meta()
+            sha_atual = _sha256(self._ifc_origem)
+            if sha_atual != meta["ifc_sha256"]:
+                return True
+            self._origem_ifc_size = st.st_size
+            self._origem_ifc_mtime_ns = st.st_mtime_ns
+            return False
+
+    def salvar_como(self, destino_ifc, preparar_lateral=None, *, usar_ifc_atual=False):
+        """Executa o fluxo completo de Salvar como: trava nova, cópia atômica do IFC, .obim novo e troca de diário."""
+        destino_ifc = Path(destino_ifc)
+        with self._salvar_lock:
+            meta_origem = self._obter_ifc_meta()
+            gid = meta_origem.get("ifc_project_globalid")
+            if not gid:
+                raise ValueError("Projeto sem identificador para calcular a pasta de trabalho.")
+            chave_nova = chave_local(destino_ifc, gid)
+            pasta_nova = pasta_projeto(chave_nova, pasta_base=self._pasta_base)
+            trava_nova = TravaProjeto.adquirir(pasta_nova, ifc_caminho=destino_ifc)
+            diario_novo = None
+            try:
+                if preparar_lateral is not None:
+                    preparar_lateral()
+                rev = self._obter_revisao()
+                origem_ifc = self._ifc_origem
+                if usar_ifc_atual:
+                    st_orig = os.stat(origem_ifc)
+                    sha_esperado = _sha256(origem_ifc)
+                    tam_esperado = st_orig.st_size
+                    meta_base = {**meta_origem, "ifc_sha256": sha_esperado, "ifc_size": tam_esperado}
+                else:
+                    st_orig = None
+                    sha_esperado = meta_origem["ifc_sha256"]
+                    tam_esperado = meta_origem["ifc_size"]
+                    meta_base = meta_origem
+
+                destino_ifc.parent.mkdir(parents=True, exist_ok=True)
+
+                def _copiar_ifc(tmp_path):
+                    with open(origem_ifc, "rb") as f_in, open(tmp_path, "wb") as f_out:
+                        shutil.copyfileobj(f_in, f_out, length=1 << 20)
+
+                def _conferir_copia(tmp_path):
+                    _gravacao_atomica.conferir_ifc(tmp_path)
+                    sha_tmp = _sha256(tmp_path)
+                    tam_tmp = os.stat(tmp_path).st_size
+                    if sha_tmp != sha_esperado or tam_tmp != tam_esperado:
+                        raise ValueError(f"A cópia de {destino_ifc.name} não confere com o arquivo original.")
+                    if st_orig is not None:
+                        st_agora = os.stat(origem_ifc)
+                        if (st_agora.st_size, st_agora.st_mtime_ns) != (st_orig.st_size, st_orig.st_mtime_ns):
+                            if _sha256(origem_ifc) != sha_esperado:
+                                raise ValueError(
+                                    f"O arquivo {origem_ifc.name} foi alterado novamente durante a cópia."
+                                )
+
+                _gravacao_atomica.gravar_atomico(destino_ifc, _copiar_ifc, conferir=_conferir_copia)
+
+                obim_origem = origem_ifc.with_suffix(".obim")
+                extras_orig = {}
+                if obim_origem.exists():
+                    try:
+                        extras_orig = dict(_obim_zip.ler(obim_origem).extras)
+                    except Exception:
+                        extras_orig = {}
+
+                novo_side_id = str(uuid.uuid4())
+                meta_novo = {**meta_base, "ifc_name": destino_ifc.name}
+                with self._sessao.ler():
+                    sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
+                    _gravacao_par.gravar_somente_obim(
+                        destino_ifc,
+                        self._lateral,
+                        novo_side_id,
+                        ifc_meta=meta_novo,
+                        revisao=rev,
+                        autosave=False,
+                        extras=extras_orig,
+                        forcar_lado_id=True,
+                    )
+
+                diario_novo = Diario.abrir(
+                    chave_nova,
+                    destino_ifc,
+                    obim_sha256=sha_lat,
+                    pasta_base=self._pasta_base,
+                    ifc_sha256=meta_novo["ifc_sha256"],
+                    ifc_tamanho=meta_novo["ifc_size"],
+                )
+                st = os.stat(destino_ifc)
+                pasta_antiga = self._pasta_projeto()
+                diario_antigo = self._diario
+
+                self._ifc_origem = destino_ifc
+                self._chave_pasta = chave_nova
+                self._diario = diario_novo
+                self._lado_id = novo_side_id
+                self._ifc_meta = meta_novo
+                self._lateral_alheio = None
+                self._origem_ifc_size = st.st_size
+                self._origem_ifc_mtime_ns = st.st_mtime_ns
+                with self._sujo_lock:
+                    self._seq_salvo = diario_novo.ultimo_seq
+                    self._max_anotado_seq = diario_novo.ultimo_seq
+                    self._modificado = False
+            except BaseException:
+                if diario_novo is not None:
+                    try:
+                        diario_novo.fechar()
+                    except Exception:
+                        pass
+                trava_nova.soltar()
+                raise
+
+            if diario_antigo is not None:
+                try:
+                    diario_antigo.zerar(diario_antigo.ultimo_seq)
+                except Exception as exc:
+                    _log.warning("Erro ao zerar diário antigo após Salvar como: %s", exc)
+                try:
+                    diario_antigo.fechar()
+                except Exception as exc:
+                    _log.warning("Erro ao fechar diário antigo após Salvar como: %s", exc)
+            pasta_auto_antiga = pasta_antiga / "autosave"
+            if pasta_auto_antiga.exists():
+                for item in list(pasta_auto_antiga.iterdir()):
+                    try:
+                        if item.is_dir() and not item.is_symlink():
+                            shutil.rmtree(item)
+                        else:
+                            item.unlink()
+                    except Exception as exc:
+                        _log.warning("Erro ao limpar autosave antigo (%s): %s", item, exc)
+            return trava_nova, diario_novo, novo_side_id, extras_orig
+
     def apos_gravacao_normal(self, seq=None):
         with self._salvar_lock:
             with self._sujo_lock:
@@ -455,7 +636,8 @@ class Autosave:
                     self._seq_salvo = max(self._seq_salvo, seq)
                 else:
                     self._seq_salvo = max(self._seq_salvo, self._diario.ultimo_seq, self._max_anotado_seq)
-                self._modificado = False
+                seq_atual = max(getattr(self._diario, "ultimo_seq", 0), self._max_anotado_seq)
+                self._modificado = seq_atual > self._seq_salvo
             pasta_auto = self._pasta_projeto() / "autosave"
             if pasta_auto.exists():
                 for item in list(pasta_auto.iterdir()):
@@ -514,14 +696,14 @@ class Autosave:
             raise err
 
 
-def _meta_ifc(ifc_path: Path, arq_disco, ifc_sha_disco: str) -> tuple[dict, str]:
+def _meta_ifc(ifc_path: Path, arq_disco, ifc_sha_disco: str, ifc_size: int | None = None) -> tuple[dict, str]:
     projs = arq_disco.by_type("IfcProject")
     globalid = projs[0].GlobalId if projs else None
     chave = chave_local(ifc_path, globalid)
     meta = {
         "ifc_name": ifc_path.name,
         "ifc_sha256": ifc_sha_disco,
-        "ifc_size": os.stat(ifc_path).st_size,
+        "ifc_size": os.stat(ifc_path).st_size if ifc_size is None else ifc_size,
         "ifc_project_globalid": globalid,
     }
     return meta, chave
@@ -534,6 +716,7 @@ def _resolver_lateral_disco(
     lateral_alheio = None
     classificacao = None
     erro_div = None
+    abriu_sem_obim = False
     if obim_path.exists():
         try:
             classificacao = _divergencia.classificar(
@@ -541,13 +724,22 @@ def _resolver_lateral_disco(
             )
             if classificacao.caso == "D5":
                 lateral_alheio = obim_path
-        except _divergencia.LateralIncompativel:
-            raise
+        except _divergencia.LateralIncompativel as e:
+            if not tolerar_ifc_invalido:
+                raise
+            try:
+                leitura = _obim_zip.ler(obim_path)
+            except Exception:
+                raise e
+            if not leitura.somente_leitura:
+                raise
+            avisos.append(str(e))
+            return leitura.lateral, None, None, None, avisos, False
         except _divergencia.IfcInvalido as e:
             if not tolerar_ifc_invalido:
                 raise
             avisos.append(str(e))
-            return Lateral(), None, None, None, avisos
+            return Lateral(), None, None, None, avisos, False
         except ValueError as e:
             erro_div = e
     if lateral_alheio is not None:
@@ -558,11 +750,12 @@ def _resolver_lateral_disco(
             lateral_disco = Lateral(_ler_obim(obim_path))
         elif escolha == "abrir_sem_obim":
             lateral_disco = Lateral()
+            abriu_sem_obim = True
         else:
             raise ValueError(f"Opção inválida para divergência: {escolha!r}")
     else:
         lateral_disco = Lateral(_ler_obim(obim_path)) if obim_path.exists() else Lateral()
-    return lateral_disco, lateral_alheio, classificacao, erro_div, avisos
+    return lateral_disco, lateral_alheio, classificacao, erro_div, avisos, abriu_sem_obim
 
 
 def _abrir_sem_diario(
@@ -578,26 +771,47 @@ def _abrir_sem_diario(
             ifc_invalido_msg = str(e)
             avisos.append(ifc_invalido_msg)
     if ifc_invalido_msg is not None:
-        lateral_disco, lateral_alheio, classificacao, erro_div = Lateral(), None, None, None
+        lateral_disco, lateral_alheio, classificacao, erro_div, abriu_sem_obim = Lateral(), None, None, None, False
     else:
-        lateral_disco, lateral_alheio, classificacao, erro_div, av_lat = _resolver_lateral_disco(
+        lateral_disco, lateral_alheio, classificacao, erro_div, av_lat, abriu_sem_obim = _resolver_lateral_disco(
             ifc_path, obim_path, arq_disco, ifc_sha_disco, escolher_divergencia,
             tolerar_ifc_invalido=somente_leitura,
         )
         avisos.extend(av_lat)
     sessao = SessaoModelo(arq_disco)
-    historico = Historico(sessao, lateral_disco, codificar=codificar_ifc)
+    pr_ref: list[Projeto] = []
+    historico = Historico(
+        sessao,
+        lateral_disco,
+        codificar=codificar_ifc,
+        anotar=None if somente_leitura else (lambda *_a: pr_ref and setattr(pr_ref[0], "modificado_local", True)),
+    )
     resultado_div = None
     if divergencia and ifc_invalido_msg is None:
         if erro_div is not None:
             historico.encerrar()
             raise erro_div
-        resultado_div = classificacao if classificacao is not None else _divergencia.classificar(
-            ifc_path, obim=obim_path, arquivo_ifc=arq_disco, ifc_sha256=ifc_sha_disco
-        )
+        try:
+            resultado_div = classificacao if classificacao is not None else _divergencia.classificar(
+                ifc_path, obim=obim_path, arquivo_ifc=arq_disco, ifc_sha256=ifc_sha_disco
+            )
+        except _divergencia.LateralIncompativel:
+            if not somente_leitura:
+                historico.encerrar()
+                raise
+            resultado_div = None
         if resultado_div is not None and resultado_div.aviso:
             avisos.append(resultado_div.aviso)
-    return Projeto(
+    ifc_meta_local = None
+    extras_local = None
+    if not somente_leitura and ifc_invalido_msg is None:
+        ifc_meta_local, _ = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
+        if obim_path.exists() and not abriu_sem_obim and lateral_alheio is None:
+            try:
+                extras_local = dict(_obim_zip.ler(obim_path).extras)
+            except Exception:
+                extras_local = None
+    pr = Projeto(
         caminho=ifc_path,
         lado_id=lado_id,
         arquivo=arq_disco,
@@ -613,7 +827,12 @@ def _abrir_sem_diario(
         lateral_alheio=lateral_alheio,
         trava=None,
         somente_leitura=somente_leitura,
+        extras=extras_local,
+        abriu_sem_obim=abriu_sem_obim,
+        ifc_meta=ifc_meta_local,
     )
+    pr_ref.append(pr)
+    return pr
 
 
 def abrir_projeto(
@@ -625,14 +844,16 @@ def abrir_projeto(
     pasta_base=None,
     arquivo_ifc=None,
     ifc_sha256=None,
+    origem_ifc_stat=None,
     escolher_divergencia=None,
     somente_leitura=False,
 ) -> Projeto:
     ifc_path = Path(ifc_caminho).resolve()
     obim_path = Path(obim_caminho).resolve() if obim_caminho is not None else ifc_path.with_suffix(".obim")
     arq_disco = arquivo_ifc if arquivo_ifc is not None else ifcopenshell.open(str(ifc_path))
-    st_ifc = os.stat(ifc_path)
-    origem_ifc_stat = (st_ifc.st_size, st_ifc.st_mtime_ns)
+    if origem_ifc_stat is None:
+        st_ifc = os.stat(ifc_path)
+        origem_ifc_stat = (st_ifc.st_size, st_ifc.st_mtime_ns)
     ifc_sha_disco = ifc_sha256 if ifc_sha256 is not None else _sha256(ifc_path)
     lado_id = lado_id_de(arq_disco, ifc_sha_disco)
 
@@ -643,7 +864,7 @@ def abrir_projeto(
         )
 
     _divergencia._validar_arquivo_ifc(arq_disco, ifc_path)
-    ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
+    ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco, ifc_size=origem_ifc_stat[0])
     erro_caminho = None
     if pasta_base is not None:
         base_resolvida = Path(pasta_base)
@@ -686,10 +907,10 @@ def _aplicar_escolha_d2(classificacao, escolher_divergencia, lateral_disco, lat_
         escolha = escolher_divergencia(classificacao)
         if escolha == "abrir_sem_obim":
             lat_vazio = Lateral()
-            return lat_vazio, hashlib.sha256(lat_vazio.canonico()).hexdigest()
+            return lat_vazio, hashlib.sha256(lat_vazio.canonico()).hexdigest(), True
         if escolha != "usar_obim":
             raise ValueError(f"Opção inválida para divergência: {escolha!r}")
-    return lateral_disco, lat_sha_disco
+    return lateral_disco, lat_sha_disco, False
 
 
 def _abrir_projeto_interno(
@@ -711,6 +932,7 @@ def _abrir_projeto_interno(
     obim_path = obim_path if obim_path is not None else ifc_path.with_suffix(".obim")
     avisos = []
     recuperado = False
+    abriu_sem_obim = False
 
     # 1) Resolver gravação pendente do par do usuário em pasta_projeto(lado_id)
     def ao_concluir_usuario(seq):
@@ -751,6 +973,7 @@ def _abrir_projeto_interno(
     lateral_alheio = None
     classificacao = None
     erro_div = None
+    abriu_sem_obim = False
     if obim_path.exists():
         try:
             classificacao = _divergencia.classificar(
@@ -897,6 +1120,7 @@ def _abrir_projeto_interno(
                 recuperado = True
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             elif escolha_rec == "abrir_sem_obim":
+                abriu_sem_obim = True
                 _mover_para_descarte(pasta_auto, pasta_proj)
                 d = Diario.abrir(
                     chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base,
@@ -910,7 +1134,7 @@ def _abrir_projeto_interno(
             if lat_trocado is not None:
                 _mover_para_descarte(pasta_auto, pasta_proj)
             avisos.append("base do diário não confere com o modelo atual; diário descartado")
-            lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+            lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
                 classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
             )
             d = Diario.abrir(
@@ -938,7 +1162,7 @@ def _abrir_projeto_interno(
                 recuperado = True
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             else:
-                lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+                lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
                     classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
                 )
                 _mover_para_descarte(pasta_auto, pasta_proj)
@@ -951,7 +1175,7 @@ def _abrir_projeto_interno(
                 recuperado = False
                 diario_obj = d
         else:
-            lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+            lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
                 classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
             )
             diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
@@ -959,7 +1183,7 @@ def _abrir_projeto_interno(
             lateral_final = lateral_disco
             recuperado = False
     else:
-        lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+        lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
             classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
         )
         d = Diario.abrir(
@@ -1024,6 +1248,13 @@ def _abrir_projeto_interno(
         if resultado_div is not None and resultado_div.aviso:
             avisos.append(resultado_div.aviso)
 
+    extras_disco = None
+    if obim_path.exists() and not abriu_sem_obim and lateral_alheio is None:
+        try:
+            extras_disco = dict(_obim_zip.ler(obim_path).extras)
+        except Exception:
+            extras_disco = None
+
     pr = Projeto(
         caminho=ifc_path,
         lado_id=lado_id,
@@ -1038,5 +1269,8 @@ def _abrir_projeto_interno(
         pendencia=pendencia,
         divergencia=resultado_div,
         lateral_alheio=lateral_alheio,
+        extras=extras_disco,
+        abriu_sem_obim=abriu_sem_obim,
+        ifc_meta=ifc_meta,
     )
     return pr

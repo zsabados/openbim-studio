@@ -124,6 +124,7 @@ class PainelViewport3D(QWidget):
         self._corte_historico = None
         self._corte_lateral = None
         self._corte_avisar = None
+        self._ultimo_estado_corte: dict | None = None
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -549,6 +550,7 @@ class PainelViewport3D(QWidget):
         self._corte_modo = "caixa"
         self._corte_caixa = None
         self._corte_plano = None
+        self._ultimo_estado_corte = None
         self._limpar_interacao_corte()
         self._aplicar_corte()
         if estava_aguardando:
@@ -1058,30 +1060,37 @@ class PainelViewport3D(QWidget):
         self._corte_historico = historico
         self._corte_lateral = lateral
         self._corte_avisar = avisar
+        if sessao is None or historico is None or lateral is None:
+            self._ultimo_estado_corte = None
+        elif self._ultimo_estado_corte != self.estado_corte_completo():
+            self._ultimo_estado_corte = None
 
     def _persistir_corte(self) -> None:
         if self._corte_sessao is None or self._corte_historico is None or self._corte_lateral is None:
             return
         estado = self.estado_corte_completo()
-        atual = self._corte_lateral.obter("corte", "atual")
         incompleto = (
             (estado["modo"] == "caixa" and estado["caixa"] is None)
             or (estado["modo"] == "plano" and estado["plano"] is None)
         )
-        if incompleto:
-            if atual is None or estado["ativo"] or atual.get("ativo") == estado["ativo"]:
-                return
-            estado = {**atual, "ativo": estado["ativo"]}
-        if atual == estado:
-            return
         try:
-            with self._corte_sessao.escrever(espera=0.2) as esc, self._corte_historico.transacao(esc) as t:
-                if atual is None:
-                    t.lado.criar("corte", "atual", estado)
-                else:
-                    t.lado.alterar("corte", "atual", estado)
+            with self._corte_sessao.escrever(espera=0.2) as esc:
+                atual = self._corte_lateral.obter("corte", "atual")
+                if incompleto:
+                    if atual is None or estado["ativo"] or atual.get("ativo") == estado["ativo"]:
+                        return
+                    estado = {**atual, "ativo": estado["ativo"]}
+                if atual == estado:
+                    self._ultimo_estado_corte = estado
+                    return
+                with self._corte_historico.transacao(esc) as t:
+                    if atual is None:
+                        t.lado.criar("corte", "atual", estado)
+                    else:
+                        t.lado.alterar("corte", "atual", estado)
+                self._ultimo_estado_corte = estado
         except ModeloOcupado:
-            self.restaurar_corte(atual)
+            self.restaurar_corte(self._ultimo_estado_corte)
             self.aviso_estado.emit("Modelo ocupado, tente novamente", 4000)
             if self._corte_avisar is not None:
                 self._corte_avisar("Modelo ocupado, tente novamente")
@@ -1132,6 +1141,7 @@ class PainelViewport3D(QWidget):
             )
             plano = norm["plano"]
             self._corte_plano = None if plano is None else tuple(float(v) for v in plano)
+        self._ultimo_estado_corte = None if dados is None else self.estado_corte_completo()
         self._aplicar_corte()
         self.corte_mudou.emit()
 
