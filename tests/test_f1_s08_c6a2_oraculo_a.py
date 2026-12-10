@@ -31,7 +31,7 @@ from openbim_app.lateral import Lateral
 from openbim_app.main_window import MainWindow, _ifc_paths
 from openbim_app.viewport.viewport_qrhi.carregador import ResumoCarga
 from test_f1_s08_c5_oraculo_a import _app
-from test_main_window import _mime
+from test_main_window import _mime, _titles
 
 
 _PROP_DIALOGO_RESPONDIDO = "_obim_dialogo_respondido"
@@ -132,3 +132,55 @@ def _janela_isolada(tmp_path: Path, monkeypatch, *, desativar_adaptador: bool = 
         with _descartar_ao_fechar():
             w.close()
             _app().processEvents()
+
+
+def test_01_menu_arquivo_abrir_projeto_e_filtro_seletor(tmp_path, monkeypatch):
+    # Spec §2 + M1: Ctrl+O abre "Abrir projeto...", aceita *.ifc/*.obim e envia escolha para abrir_projeto_ui.
+    obim_escolhido = str(tmp_path / "Casa.obim")
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        assert hasattr(w, "abrir_projeto_ui"), "MainWindow deve expor abrir_projeto_ui (spec §6)"
+        menus = {a.text().replace("&", ""): a.menu() for a in w.menuBar().actions()}
+        assert "Abrir projeto…" in _titles(menus["Arquivo"])
+        assert w.action_open.text() == "Abrir projeto…"
+        assert w.action_open.shortcut() == QKeySequence(QKeySequence.StandardKey.Open)
+
+        capturado: list[str] = []
+        respostas = iter([("", ""), (obim_escolhido, "*.obim")])
+
+        def fake_dialog(*args, **kwargs):
+            filtro = args[3] if len(args) > 3 else kwargs.get("filter", "")
+            capturado.append(str(filtro))
+            return next(respostas)
+
+        abertos: list[str] = []
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", fake_dialog)
+        monkeypatch.setattr(w, "abrir_projeto_ui", lambda p: abertos.append(str(p)))
+
+        w._choose_and_open()
+        assert len(capturado) == 1
+        assert "*.ifc" in capturado[0].casefold() and "*.obim" in capturado[0].casefold()
+        assert abertos == []
+
+        w._choose_and_open()
+        assert abertos == [obim_escolhido]
+
+
+def test_02_arrastar_soltar_aceita_obim(tmp_path, monkeypatch):
+    # Spec §2: _ifc_paths, dragEnterEvent e dropEvent aceitam .obim (e .ifc) e rejeitam outros formatos.
+    assert _ifc_paths(_mime("/tmp/Casa.obim")) == ["/tmp/Casa.obim"]
+    assert _ifc_paths(_mime("/tmp/CASA.OBIM")) == ["/tmp/CASA.OBIM"]
+    assert _ifc_paths(_mime("/tmp/Casa.ifc")) == ["/tmp/Casa.ifc"]
+    assert _ifc_paths(_mime("/tmp/foto.png")) == []
+
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        abertos: list[str] = []
+        assert hasattr(w, "abrir_projeto_ui"), "MainWindow deve expor abrir_projeto_ui (spec §6)"
+        monkeypatch.setattr(w, "abrir_projeto_ui", lambda p: abertos.append(str(p)))
+
+        mime = _mime(str(tmp_path / "Casa.obim"))
+        enter = QDragEnterEvent(QPoint(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        w.dragEnterEvent(enter)
+        assert enter.isAccepted()
+        drop = QDropEvent(QPointF(5, 5), Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        w.dropEvent(drop)
+        assert drop.isAccepted() and abertos == [str(tmp_path / "Casa.obim")]
