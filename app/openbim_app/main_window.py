@@ -831,6 +831,23 @@ class MainWindow(QMainWindow):
         )
         return None
 
+    def abrir_argumento(self, caminho):
+        """Abre um projeto (.ifc ou .obim) passado por argumento de linha de comando."""
+        p = Path(caminho)
+        if p.suffix.lower() not in (".ifc", ".obim"):
+            self._registrar_erro_abertura(
+                self.tr("Formato não suportado: %1. Use arquivos .ifc ou .obim.").replace(
+                    "%1", p.name or str(caminho)
+                ),
+            )
+            return None
+        if not p.is_file():
+            self._registrar_erro_abertura(
+                self.tr("Arquivo não encontrado: %1").replace("%1", p.name or str(caminho)),
+            )
+            return None
+        return self.abrir_projeto_ui(p)
+
     def abrir_projeto_ui(self, caminho):
         """Abre um projeto (.ifc ou .obim) em thread fora da UI com carga 3D independente."""
         p = Path(caminho)

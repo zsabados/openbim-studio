@@ -8,11 +8,39 @@ import sys
 import threading
 import time
 
+from PySide6.QtCore import QTimer
+
 from . import registro
 from .localidade import criar_aplicacao, numerico_ok
 from .main_window import MainWindow
 
 _ENV_VISIB_NATIVO = "OBIM_VISIB_NATIVO"
+_OPCOES_COM_VALOR = frozenset({
+    "-platform",
+    "--platform",
+    "-style",
+    "--style",
+    "-stylesheet",
+    "--stylesheet",
+    "-platformtheme",
+    "-platformpluginpath",
+})
+
+
+def _extrair_arquivo_argumento(argv) -> str | None:
+    """Retorna o primeiro argumento posicional (arquivo), ignorando flags."""
+    it = iter(argv[1:])
+    for arg in it:
+        if arg == "--":
+            return next(it, None) or None
+        if arg in _OPCOES_COM_VALOR:
+            next(it, None)
+            continue
+        if arg.startswith("-"):
+            continue
+        if arg:
+            return arg
+    return None
 
 
 def preparar_motor_visib() -> dict[str, object]:
@@ -84,6 +112,7 @@ def main(argv=None) -> int:
     multiprocessing.freeze_support()
     argv = sys.argv if argv is None else argv
     selftest = "--selftest" in argv
+    arquivo = _extrair_arquivo_argumento(argv)
     registro.iniciar(dialogo=not selftest)
     preferir_x11_no_wayland()
     app = criar_aplicacao(argv)
@@ -101,6 +130,8 @@ def main(argv=None) -> int:
         window.close()
         return 0 if ok else 1
     window.show()
+    if arquivo is not None:
+        QTimer.singleShot(0, lambda: window.abrir_argumento(arquivo))
     rc = app.exec()
     fim = time.monotonic() + 10.0
     outras = [
