@@ -16,7 +16,6 @@ ENV_DIR="$(cd "${1:?uso: build_installer.sh RUNTIME_ENV SAIDA_DIR}" && pwd)"
 OUT="$(mkdir -p "${2:?informe SAIDA_DIR}" && cd "$2" && pwd)"
 PKG="$OUT/pacote"
 EXE="$OUT/OpenBIM-Studio-Setup.exe"
-VERSAO="0.0.1-f0"
 START=$(date +%s)
 
 # O pacote sem os módulos C++ não é mais um pacote válido: falha com mensagem clara, antes de apagar ou copiar qualquer coisa.
@@ -44,6 +43,17 @@ done
 
 rm -rf "$PKG"
 mkdir -p "$PKG/app" "$PKG/licenses"
+INIT_PY="$REPO/app/openbim_app/__init__.py"
+command -v cygpath >/dev/null 2>&1 && INIT_PY="$(cygpath -w "$INIT_PY")"
+VERSAO="$(python - "$INIT_PY" <<'PY'
+import ast, pathlib, sys
+for node in ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")).body:
+    if isinstance(node, ast.Assign) and any(getattr(t, "id", None) == "__version__" for t in node.targets):
+        print(ast.literal_eval(node.value), end="")
+        break
+PY
+)"
+[ -n "$VERSAO" ] || { echo "Nao foi possivel ler __version__ de app/openbim_app/__init__.py" >&2; exit 1; }
 
 # 1. Ambiente inteiro em modo pasta (DLLs em arquivos separados). Sem cabeçalhos nem bibliotecas de compilação.
 cp -a "$ENV_DIR" "$PKG/env"
@@ -95,6 +105,8 @@ mkdir -p "$PKG/app/obimcore" "$PKG/app/obimvisib"  # só o __init__.py e o .pyd 
 cp "$OBIMCORE_DIR/__init__.py" "${PYDS[0]}" "$PKG/app/obimcore/"
 cp "$OBIMVISIB_DIR/__init__.py" "${VPYDS[0]}" "$PKG/app/obimvisib/"
 cp "$HERE/OpenBIM-Studio.pyw" "$PKG/app/"
+cp "$HERE/openbim-studio.ico" "$PKG/app/openbim-studio.ico"
+cp "$REPO/packaging/linux/openbim-studio.png" "$PKG/app/openbim-studio.png"
 # Prova 7 já aqui (o teste test_instalador_ponte.sh repete depois de instalar): runtime do pacote >= ligador dos .pyd. Falhar agora poupa montar 300 MB à toa.
 python -I "$HERE/ponte_no_pacote_win.py" vcrt "$(cygpath -w "$PKG")" || { echo "Prova 7 reprovou: runtime do Visual C++ do pacote mais velho que o compilador de um módulo nativo (ver acima)" >&2; exit 1; }
 
