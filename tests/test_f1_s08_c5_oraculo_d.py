@@ -60,6 +60,46 @@ def test_01_desligar_corte_apos_trocar_para_plano_sem_pontos_persiste_e_desfaz(t
         assert painel.estado_corte()["ativo"] is True
 
 
+def test_02_redefinir_corte_em_modo_plano_e_desligar_persiste_e_desfaz(tmp_path):
+    with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, _, _), _painel_com_caixa() as painel:
+        painel.vincular_corte(sessao, hist, lat)
+        estado_plano = {
+            "versao": 1,
+            "ativo": True,
+            "modo": "plano",
+            "caixa": None,
+            "plano": [0.0, 1.0, 0.0, -2.5],
+        }
+        with sessao.escrever() as esc, hist.transacao(esc) as t:
+            t.lado.criar("corte", "atual", estado_plano)
+        painel.restaurar_corte(estado_plano)
+        assert lat.obter("corte", "atual") == estado_plano
+
+        # Redefinir no modo plano limpa o plano sem alterar o Lateral ainda
+        painel.redefinir_corte()
+        assert painel.estado_corte_completo()["modo"] == "plano"
+        assert painel.estado_corte_completo()["plano"] is None
+        assert lat.obter("corte", "atual") == estado_plano
+
+        rev_antes = hist.revisao
+        painel.desligar_corte()
+
+        assert painel.estado_corte()["ativo"] is False
+        esperado_desligado = {**estado_plano, "ativo": False}
+        assert lat.obter("corte", "atual") == esperado_desligado
+        assert ep.validar_corte(lat.obter("corte", "atual")) == esperado_desligado
+        # Historico._aberto incrementa revisao em +1 ao abrir e +1 ao fechar a transacao.
+        assert hist.revisao == rev_antes + 2
+
+        # Desfazer no Historico volta ativo para True com o plano preservado
+        with sessao.escrever() as esc:
+            hist.desfazer(esc)
+        assert lat.obter("corte", "atual") == estado_plano
+        painel.restaurar_corte(lat.obter("corte", "atual"))
+        assert painel.estado_corte()["ativo"] is True
+        assert painel.estado_corte_completo()["plano"] == [0.0, 1.0, 0.0, -2.5]
+
+
 def test_03_ligar_plano_sem_pontos_com_corte_salvo_desligado_nao_grava_nada(tmp_path):
     with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, _, _), _painel_com_caixa() as painel:
         painel.vincular_corte(sessao, hist, lat)
