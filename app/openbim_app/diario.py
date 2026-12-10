@@ -183,7 +183,7 @@ def _aplicar_lado(lateral, ops, avanco):
         lateral._repor(c, i, novo if avanco else antigo)
 
 
-def recuperar(ifc_caminho, diario_caminho, lateral=None):
+def recuperar(ifc_caminho, diario_caminho, lateral=None, *, arquivo_ifc=None, ifc_sha256=None):
     """Abre o IFC e reaplica o diário; nunca grava na pasta do IFC (P5)."""
     import ifcopenshell
     from ifcopenshell.file import Transaction
@@ -191,12 +191,13 @@ def recuperar(ifc_caminho, diario_caminho, lateral=None):
     from openbim_app.lateral import Lateral
 
     regs, avisos = ler_diario(diario_caminho)
-    arquivo = ifcopenshell.open(str(ifc_caminho))
+    arquivo = arquivo_ifc if arquivo_ifc is not None else ifcopenshell.open(str(ifc_caminho))
     lat = lateral if lateral is not None else Lateral()
     if not regs:
         return arquivo, lat, avisos
     base = regs[0]
-    if base.get("ifc_sha256") != _sha256(ifc_caminho):
+    sha_ifc = ifc_sha256 if ifc_sha256 is not None else _sha256(ifc_caminho)
+    if base.get("ifc_sha256") != sha_ifc:
         avisos.append("o diário é de outro arquivo base (sha256 diferente); nada foi aplicado")
         return arquivo, lat, avisos
     obim_sha = base.get("obim_sha256")
@@ -232,12 +233,14 @@ class Diario:
         self._seq = 1
 
     @classmethod
-    def abrir(cls, lado_id, ifc_caminho, obim_sha256=None, *, pasta_base=None):
+    def abrir(cls, lado_id, ifc_caminho, obim_sha256=None, *, pasta_base=None, ifc_sha256=None, ifc_tamanho=None):
         caminho = pasta_projeto(lado_id, pasta_base=pasta_base) / "diario" / "diario.obimlog"
         caminho.parent.mkdir(parents=True, exist_ok=True)
+        sha = ifc_sha256 if ifc_sha256 is not None else _sha256(ifc_caminho)
+        tam = ifc_tamanho if ifc_tamanho is not None else os.stat(ifc_caminho).st_size
         base = {
             "v": 1, "seq": 0, "tipo": "base", "hora": _hora(),
-            "ifc_sha256": _sha256(ifc_caminho), "ifc_tamanho": os.stat(ifc_caminho).st_size,
+            "ifc_sha256": sha, "ifc_tamanho": tam,
             "ifc_caminho": str(ifc_caminho), "obim_sha256": obim_sha256, "lado_id": lado_id,
         }
         if not caminho.exists():
