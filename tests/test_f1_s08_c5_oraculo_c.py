@@ -31,15 +31,12 @@ from openbim_app.visibilidade_controle import ControladorVisibilidade
 
 GUID_A = "ab$cdefghijklmnopqr$st"
 GUID_B = "0123456789ABCDEFGH$JKL"
-<<<<<<< HEAD
 GUID_C = "ZYXWVUTSRQPONMLKJIHGF0"
 GUID_FORA = "$fora_modelo_guid_000$"
 
 
 def _app() -> QApplication:
     return QApplication.instance() or QApplication([])
-=======
->>>>>>> origin/main
 
 
 def _criar_ifc(pasta: Path, nome: str = "Casa.ifc") -> tuple[Path, dict]:
@@ -58,7 +55,6 @@ def _criar_ifc(pasta: Path, nome: str = "Casa.ifc") -> tuple[Path, dict]:
     return destino, meta
 
 
-<<<<<<< HEAD
 @contextmanager
 def _cena_projeto(tmp_path: Path):
     casa, meta = _criar_ifc(tmp_path / "obra")
@@ -140,8 +136,6 @@ def _controlador_vis():
     return ctrl, painel, vp
 
 
-=======
->>>>>>> origin/main
 def _fechar_projeto(pr) -> None:
     if pr.autosave is not None:
         pr.autosave.parar()
@@ -152,7 +146,6 @@ def _fechar_projeto(pr) -> None:
         pr.trava.soltar()
 
 
-<<<<<<< HEAD
 def test_10_visibilidade_mostrar_elemento_mostrar_tudo_e_opaco_apagam_sem_tocar_fora_modelo(tmp_path):
     # Spec §1, §3: Mostrar elemento, Mostrar tudo e 100% (opaco) apagam entradas no Lateral e preservam GUIDs fora do modelo.
     with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, _, _):
@@ -242,8 +235,6 @@ def test_11_popover_camadas_grava_delta_granular_no_lateral_e_diario(tmp_path):
             pop.close()
 
 
-=======
->>>>>>> origin/main
 def test_12_modificado_true_apos_recuperacao_inclusive_somente_autosave(tmp_path):
     # Spec §3: responder "Sim" na recuperacao marca `*` (`modificado is True`), mesmo recuperando so do autosave.
     casa, _ = _criar_ifc(tmp_path / "obra")
