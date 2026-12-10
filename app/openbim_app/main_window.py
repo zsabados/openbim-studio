@@ -1647,15 +1647,7 @@ class MainWindow(QMainWindow):
         if self.abertura_em_curso():
             ab = self._abertura_s10
             if ab.get("recarregando_anterior"):
-                self._geracao_abertura += 1
-                self._abertura_em_curso = None
-                self._abertura_s10 = None
-                self._contexto_abertura = None
-                self._abertura_adiada = None
-                self._dialogos_abertura.cancelar_pendentes()
-                self._estado_inicial_pendente = None
-                self._camera_anterior = None
-                self.viewport_3d.cancelar_carga()
+                pass
             elif (
                 self._projeto_anterior is not None
                 or ab.get("trocando")
@@ -1721,7 +1713,14 @@ class MainWindow(QMainWindow):
         self._timer_fps.stop()
         self._geracao_abertura += 1
         self._abertura_em_curso = None
+        if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):
+            self.viewport_3d.cancelar_carga()
+        self._abertura_s10 = None
+        self._contexto_abertura = None
+        self._abertura_adiada = None
         self._dialogos_abertura.cancelar_pendentes()
+        self._estado_inicial_pendente = None
+        self._camera_anterior = None
         self._fechar_projeto_atual()
         self._vp_pronto = False
         self._arvore_pronta = False
