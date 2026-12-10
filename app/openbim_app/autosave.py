@@ -800,7 +800,7 @@ def _abrir_sem_diario(
                 historico.encerrar()
                 raise
             resultado_div = None
-        if resultado_div is not None and resultado_div.aviso:
+        if resultado_div is not None and resultado_div.aviso and not abriu_sem_obim:
             avisos.append(resultado_div.aviso)
     ifc_meta_local = None
     extras_local = None
@@ -1245,7 +1245,7 @@ def _abrir_projeto_interno(
             resultado_div = _divergencia.classificar(
                 ifc_path, obim=obim_path, arquivo_ifc=arq_disco, ifc_sha256=ifc_sha_disco
             )
-        if resultado_div is not None and resultado_div.aviso:
+        if resultado_div is not None and resultado_div.aviso and not abriu_sem_obim:
             avisos.append(resultado_div.aviso)
 
     extras_disco = None

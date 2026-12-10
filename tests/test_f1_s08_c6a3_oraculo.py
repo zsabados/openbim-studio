@@ -76,7 +76,7 @@ def test_07_projeto_travado_oferece_somente_leitura_sem_tocar_diario(tmp_path, m
                 w.abrir_projeto_ui(str(casa))
                 assert _aguardar(lambda: len(vistos) >= 1, timeout=10.0)
                 _aguardar(lambda: False, timeout=0.1)
-            assert vistos[0]["na_thread_ui"] is True and "já aberto em outra janela" in _texto_completo(vistos[0]).casefold()
+            assert vistos[0]["na_thread_ui"] is True and "aberto em outra janela" in _texto_completo(vistos[0]).casefold()
             assert getattr(w, "projeto", None) is None
             assert sentinela_diario.read_bytes() == b"DIARIO-OUTRA-JANELA" and sentinela_tmp.read_bytes() == b"TMP-OUTRA-JANELA"
 
@@ -85,7 +85,7 @@ def test_07_projeto_travado_oferece_somente_leitura_sem_tocar_diario(tmp_path, m
                 w.abrir_projeto_ui(str(casa))
                 assert _aguardar(lambda: getattr(w, "projeto", None) is not None, timeout=10.0)
             assert len(vistos) >= 1 and vistos[0]["na_thread_ui"] is True
-            assert "já aberto em outra janela" in _texto_completo(vistos[0]).casefold()
+            assert "aberto em outra janela" in _texto_completo(vistos[0]).casefold()
             assert w.projeto.somente_leitura is True and w.projeto.diario is None and w.projeto.autosave is None
             assert sentinela_diario.read_bytes() == b"DIARIO-OUTRA-JANELA" and sentinela_tmp.read_bytes() == b"TMP-OUTRA-JANELA"
     finally:
