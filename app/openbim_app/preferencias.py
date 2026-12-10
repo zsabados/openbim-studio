@@ -32,6 +32,7 @@ class Preferencias:
     largura_coluna: int = 148
     tampa_corte: bool = True
     recentes: list[str] = field(default_factory=list)
+    integracao_menu_linux: bool | None = None
 
 
 def arquivo_preferencias() -> Path:
@@ -77,6 +78,8 @@ def _validar(campo, valor):
         return mesclado
     if campo == "recentes" and isinstance(valor, list) and all(isinstance(x, str) for x in valor):
         return list(valor)
+    if campo == "integracao_menu_linux" and (valor is None or type(valor) is bool):
+        return valor
     raise ValueError(f"valor invalido para {campo}")
 
 
@@ -94,7 +97,7 @@ def carregar_preferencias() -> Preferencias:
     if not isinstance(dados, dict):
         log.warning("Preferencias em %s nao sao um objeto JSON, usando o padrao", arq)
         return pref
-    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial", "largura_coluna", "tampa_corte", "recentes"):
+    for campo in ("modo_mouse", "atalhos", "velocidade_voo", "vista_inicial", "largura_coluna", "tampa_corte", "recentes", "integracao_menu_linux"):
         if campo in dados:
             try:
                 setattr(pref, campo, _validar(campo, dados[campo]))
@@ -107,7 +110,8 @@ def salvar_preferencias(pref: Preferencias) -> Path:
     """Grava atomicamente (levanta ErroCaminho ou FalhaGravacao); so toca `preferencias.json` e seu `.bak`."""
     texto = json.dumps({"modo_mouse": pref.modo_mouse, "atalhos": pref.atalhos, "velocidade_voo": pref.velocidade_voo,
                         "vista_inicial": list(pref.vista_inicial), "largura_coluna": pref.largura_coluna,
-                        "tampa_corte": pref.tampa_corte, "recentes": list(pref.recentes)},
+                        "tampa_corte": pref.tampa_corte, "recentes": list(pref.recentes),
+                        "integracao_menu_linux": pref.integracao_menu_linux},
                        indent=2, ensure_ascii=False, allow_nan=False)
     destino = arquivo_preferencias()
     caminhos.garantir(destino.parent)
