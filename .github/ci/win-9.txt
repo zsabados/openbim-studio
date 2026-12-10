@@ -1,0 +1,17 @@
+tests/test_f1_s01_fm1_oraculo.py
+tests/test_f1_s01_fm2_oraculo.py
+tests/test_f1_s03_n4_pastas_oraculo.py
+tests/test_f1_s07_n6a_oraculo.py
+tests/test_f1_s07_n6b_oraculo.py
+tests/test_f1_s08_c1a_oraculo_a.py
+tests/test_f1_s08_c1b1a_oraculo.py
+tests/test_medir_forma_json.py
+tests/test_s04_t29e_pos_emitir_oraculo.py
+tests/test_s04_v1c_sublotes_oraculo.py
+tests/test_s05_t04_gerador_oraculo.py
+tests/test_s05_t07_queda_oraculo.py
+tests/test_s05_t07_reforco_oraculo.py
+tests/test_s05_t09a_diario_oraculo.py
+tests/test_s05_t09b_autosave_oraculo.py
+tests/test_viewport_carregador.py
+tests/test_viewport_malha.py
