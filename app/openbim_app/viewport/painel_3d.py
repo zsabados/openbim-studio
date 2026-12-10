@@ -90,6 +90,7 @@ class PainelViewport3D(QWidget):
     carga_erro = Signal(str)
     carga_etapa = Signal(str)
     carga_produtos = Signal(object)
+    carga_primeiro_lote = Signal()
     aviso_estado = Signal(str, int)
     voo_mudou = Signal(bool)
     velocidade_voo_mudou = Signal(float)
@@ -131,6 +132,9 @@ class PainelViewport3D(QWidget):
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
+        self._navegou_na_carga = False
+        self._camera_salva_aplicada = False
+        self._em_acao_usuario = 0
         self.setMinimumSize(32, 32)  # sem isso o QRhiWidget dá minimumSizeHint 0x0
         self._aberto = True
         self._resumo = ""
@@ -201,6 +205,7 @@ class PainelViewport3D(QWidget):
         self._adaptador.erro.connect(self.carga_erro)
         self._adaptador.etapa.connect(self.carga_etapa)
         self._adaptador.produtos.connect(self.carga_produtos)
+        self._adaptador.primeiro_lote.connect(self.carga_primeiro_lote)
         self._criar_cubo_vistas()
         self._criar_botao_camadas()
         self._criar_botao_corte()
@@ -376,9 +381,13 @@ class PainelViewport3D(QWidget):
         self._medicao_ctrl.esconder_flutuantes()
 
     def ir_para_orientacao(self, az: float, el: float) -> None:
+        if self._aberto:
+            self._navegou_na_carga = True
         self.transicionar_camera(dataclasses.replace(self._cam, azimute=az, elevacao=el))
 
     def _orbitar_pelo_cubo(self, dx: float, dy: float) -> None:
+        if self._aberto:
+            self._navegou_na_carga = True
         self.aplicar_camera(orbitar_em_pivo(self._cam, dx, dy, self.pivo_atual()))
 
     def _repassar_do_cubo(self, ev) -> bool:
@@ -436,7 +445,11 @@ class PainelViewport3D(QWidget):
             return True
         if tipo in (QEvent.KeyPress, QEvent.KeyRelease) and ev.key() in self._TECLAS_VOO and ev.isAutoRepeat():
             return True  # repetição automática não pode soltar a tecla presa
-        r = self.navegacao.processar_evento(ev, self.width(), self.height())
+        self._em_acao_usuario += 1
+        try:
+            r = self.navegacao.processar_evento(ev, self.width(), self.height())
+        finally:
+            self._em_acao_usuario -= 1
         self._sincronizar_timer_voo()
         return bool(r)
 
@@ -453,7 +466,11 @@ class PainelViewport3D(QWidget):
             return self._timer_voo.stop()
         agora = time.perf_counter()
         dt, self._t_voo = min(max(agora - self._t_voo, 0.0), 0.1), agora
-        self.navegacao.avancar_voo(dt)
+        self._em_acao_usuario += 1
+        try:
+            self.navegacao.avancar_voo(dt)
+        finally:
+            self._em_acao_usuario -= 1
         self._sincronizar_timer_voo()
 
     def _aplicar_cursor(self, forma) -> None:
@@ -474,16 +491,27 @@ class PainelViewport3D(QWidget):
     def abrir_ifc(self, caminho, resumo: str = "") -> None:
         if not self._aberto:
             return
+        self._navegou_na_carga = False
+        self._camera_salva_aplicada = False
         self._resumo = resumo
         self._adaptador.abrir(caminho)
 
     def cancelar_carga(self) -> bool:
         """Cancela a carga em curso e limpa caixas, ocultos e transparencias."""
         ok = self._adaptador.cancelar_carga()
+        self._navegou_na_carga = False
+        self._camera_salva_aplicada = False
         self._caixas.clear()
         self._guids_ocultos = ()
         self._transparencias = {}
         return ok
+
+    def navegou_na_carga(self) -> bool:
+        """True se a camera mudou por acao do usuario desde o ultimo abrir_ifc."""
+        return bool(self._navegou_na_carga)
+
+    def definir_camera_salva_aplicada(self, aplicada: bool = True) -> None:
+        self._camera_salva_aplicada = bool(aplicada)
 
     def carga_em_curso(self) -> bool:
         """True enquanto ha carregador ativo e o ResumoCarga ainda nao saiu."""
@@ -577,10 +605,12 @@ class PainelViewport3D(QWidget):
         self._definir_sel(())
 
     def enquadrar(self) -> None:
+        if self._camera_salva_aplicada or self._navegou_na_carga:
+            return
         if self._adaptador._timer.isActive():
-            self.enquadrar_tudo(lambda: True, duracao_ms=0)
+            self.enquadrar_tudo(lambda: True, duracao_ms=0, _automatico=True)
         else:
-            self.enquadrar_tudo(duracao_ms=0)  # nunca Cena.enquadrar(): ignoraria os elementos distantes
+            self.enquadrar_tudo(duracao_ms=0, _automatico=True)  # nunca Cena.enquadrar(): ignoraria os elementos distantes
 
     # --- câmera (espaço local do lote) ---
     def estado_camera(self) -> EstadoCamera:
@@ -589,6 +619,8 @@ class PainelViewport3D(QWidget):
     def aplicar_camera(self, cam) -> None:
         if not self._aberto:
             return
+        if self._em_acao_usuario > 0:
+            self._navegou_na_carga = True
         self._timer_cam.stop()
         self._transicao = None
         self._cam = cam = dataclasses.replace(cam, alvo=tuple(float(v) for v in cam.alvo))
@@ -1251,9 +1283,11 @@ class PainelViewport3D(QWidget):
         if self._dialogo is box:
             self._dialogo = None
 
-    def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150) -> None:
+    def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150, _automatico: bool = False) -> None:
         if not self._aberto or not self._caixas:
             return
+        if not _automatico:
+            self._navegou_na_carga = True
         v = list(self._caixas.values())
         an = analisar_elementos_distantes(np.array([a for a, _ in v]), np.array([b for _, b in v]))
         if not an.tem_distantes:
@@ -1283,6 +1317,7 @@ class PainelViewport3D(QWidget):
         if c is None:
             self.aviso_estado.emit(self.tr("Nenhum elemento selecionado."), 4000)
             return False
+        self._navegou_na_carga = True
         self._enquadrar_caixa(c, duracao_ms)
         return True
 

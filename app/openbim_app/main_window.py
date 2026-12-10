@@ -142,11 +142,14 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades = ControladorPropriedades(self.painel_propriedades, self)
         self.controle_visibilidade = ControladorVisibilidade(self.painel_modelo, self.viewport_3d)
         self._vp_pronto = False
+        self._primeiro_lote_3d = False
         self._sem_desenho_3d = False
         self._arvore_pronta = False
         self._modelo_ifc = None
         self.viewport_3d.carga_progresso.connect(self._ao_progredir_carga)
         self.viewport_3d.carga_etapa.connect(self._ao_mudar_etapa_carga)
+        if hasattr(self.viewport_3d, "carga_primeiro_lote"):
+            self.viewport_3d.carga_primeiro_lote.connect(self._ao_primeiro_lote)
         self.viewport_3d.carga_terminou.connect(self._carga_terminou)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
@@ -888,6 +891,7 @@ class MainWindow(QMainWindow):
 
     def _limpar_interface_projeto(self):
         self._vp_pronto = False
+        self._primeiro_lote_3d = False
         self._sem_desenho_3d = True
         self._arvore_pronta = False
         self._modelo_ifc = None
@@ -965,6 +969,7 @@ class MainWindow(QMainWindow):
 
     def _preparar_carga_3d(self, ifc_path, *, limpar_viewport=False, iniciar_viewport=True):
         self._vp_pronto = False
+        self._primeiro_lote_3d = False
         self._arvore_pronta = False
         self._modelo_ifc = None
         self._estado_inicial_pendente = None
@@ -1439,7 +1444,7 @@ class MainWindow(QMainWindow):
                 self._sincronizando_pastas = False
             self.viewport_3d.vincular_corte(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
             self.controle_visibilidade.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
-            if self._vp_pronto:
+            if self._vp_pronto or self._primeiro_lote_3d:
                 self._aplicar_estado_3d_pendente()
             self._atualizar_titulo()
             self.statusBar().clearMessage()
@@ -1463,18 +1468,34 @@ class MainWindow(QMainWindow):
             else:
                 self._abortar_projeto_por_erro(pr, exc)
 
+    def _ao_primeiro_lote(self):
+        self._primeiro_lote_3d = True
+        try:
+            self._aplicar_estado_3d_pendente()
+        except Exception as exc:
+            if self._abertura_s10 is not None:
+                self._tratar_erro_3d_ou_arvore(self._mensagem_erro_usuario(exc))
+            elif self.projeto is not None:
+                self._abortar_projeto_por_erro(self.projeto, exc)
+
     def _aplicar_estado_3d_pendente(self):
         estado = self._estado_inicial_pendente
-        if estado is None or not self._vp_pronto:
+        if estado is None or not (self._vp_pronto or self._primeiro_lote_3d):
             return
         self._estado_inicial_pendente = None
         self.viewport_3d.restaurar_corte(estado.corte)
+        navegou = hasattr(self.viewport_3d, "navegou_na_carga") and self.viewport_3d.navegou_na_carga()
         if self._projeto_anterior is None and self._camera_anterior is not None:
             cam_ant = self._camera_anterior
             self._camera_anterior = None
-            self.viewport_3d.aplicar_camera(cam_ant)
-        elif estado.camera is not None:
+            if not navegou:
+                self.viewport_3d.aplicar_camera(cam_ant)
+                if hasattr(self.viewport_3d, "definir_camera_salva_aplicada"):
+                    self.viewport_3d.definir_camera_salva_aplicada(True)
+        elif estado.camera is not None and not navegou:
             self.viewport_3d.aplicar_camera(ep.restaurar_camera(estado.camera))
+            if hasattr(self.viewport_3d, "definir_camera_salva_aplicada"):
+                self.viewport_3d.definir_camera_salva_aplicada(True)
 
     def _ao_atualizar_sessao_pastas(self):
         if self._sincronizando_pastas or self._abertura_em_curso is not None or self.projeto is None:
@@ -1512,6 +1533,7 @@ class MainWindow(QMainWindow):
                 self._error_box = box
         else:
             self._vp_pronto = False
+            self._primeiro_lote_3d = False
             self._arvore_pronta = False
             self._modelo_ifc = None
             self.controle_visibilidade.limpar()
