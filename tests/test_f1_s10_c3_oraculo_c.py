@@ -124,7 +124,7 @@ def test_p2_troca_com_erro_ao_ligar_projeto_nao_fica_preso(tmp_path, monkeypatch
         n = len(ab3d)
         w.abrir_projeto_ui(str(b))
         assert _aguardar(lambda: bool(w.last_error), timeout=10.0)
-        _voltou_a(w, ab3d, n, pr_a, recarga=None)
+        _voltou_a(w, ab3d, n, pr_a, recarga=True)
 
 
 # M1 --------------------------------------------------------------------------------
