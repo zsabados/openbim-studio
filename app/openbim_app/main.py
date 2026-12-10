@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Ponto de entrada do aplicativo."""
 import importlib
+import logging
 import multiprocessing
 import os
 import sys
+import threading
+import time
 
 from . import registro
 from .localidade import criar_aplicacao, numerico_ok
@@ -98,7 +101,26 @@ def main(argv=None) -> int:
         window.close()
         return 0 if ok else 1
     window.show()
-    return app.exec()
+    rc = app.exec()
+    fim = time.monotonic() + 10.0
+    outras = [
+        t for t in threading.enumerate()
+        if t is not threading.current_thread() and not isinstance(t, threading._DummyThread)
+    ]
+    for t in outras:
+        t.join(max(0.0, fim - time.monotonic()))
+    if any(t.is_alive() for t in outras):  # ainda lendo IFC: sair sem finalizar o interpretador (cai se finalizar)
+        for p in multiprocessing.active_children():
+            p.terminate()
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                try:
+                    stream.flush()
+                except Exception:
+                    pass
+        os._exit(rc)
+    return rc
 
 
 if __name__ == "__main__":
