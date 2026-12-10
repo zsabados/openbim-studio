@@ -3,6 +3,7 @@
 import datetime
 import hashlib
 import json
+import logging
 import os
 import shutil
 import threading
@@ -26,6 +27,7 @@ from .transacao import Historico
 from .trava import TravaProjeto
 
 INTERVALO_AUTOSAVE_S = 300
+_log = logging.getLogger(__name__)
 
 
 class IfcAlteradoNaSessao(Exception):
@@ -144,6 +146,8 @@ class Projeto:
     somente_leitura: bool = False
     extras: dict[str, bytes] | None = None
     abriu_sem_obim: bool = False
+    ifc_meta: dict[str, Any] | None = None
+    modificado_local: bool = False
 
     def escolher_lateral(self, opcao: str) -> None:
         if self.lateral_alheio is None:
@@ -466,6 +470,22 @@ class Autosave:
             self.apos_gravacao_normal(seq_val)
             return gravado
 
+    def confirmar_confere_disco(self) -> None:
+        """Rebaseia o diário para o .obim atual do disco e limpa o autosave sob _salvar_lock."""
+        with self._salvar_lock:
+            meta = self._obter_ifc_meta()
+            with self._sessao.ler():
+                sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
+                seq_val = self._diario.ultimo_seq if self._diario is not None else 0
+                if self._diario is not None:
+                    self._diario.zerar(
+                        seq_val,
+                        ifc_caminho=self._ifc_origem,
+                        obim_sha256=sha_lat,
+                        ifc_meta=meta,
+                    )
+            self.apos_gravacao_normal(seq_val)
+
     def salvar_como(self, destino_ifc, preparar_lateral=None):
         """Executa o fluxo completo de Salvar como: trava nova, cópia atômica do IFC, .obim novo e troca de diário."""
         destino_ifc = Path(destino_ifc)
@@ -477,6 +497,7 @@ class Autosave:
             chave_nova = chave_local(destino_ifc, gid)
             pasta_nova = pasta_projeto(chave_nova, pasta_base=self._pasta_base)
             trava_nova = TravaProjeto.adquirir(pasta_nova, ifc_caminho=destino_ifc)
+            diario_novo = None
             try:
                 if preparar_lateral is not None:
                     preparar_lateral()
@@ -523,19 +544,6 @@ class Autosave:
                         forcar_lado_id=True,
                     )
 
-                pasta_antiga = self._pasta_projeto()
-                diario_antigo = self._diario
-                if diario_antigo is not None:
-                    diario_antigo.zerar(diario_antigo.ultimo_seq)
-                    diario_antigo.fechar()
-                pasta_auto_antiga = pasta_antiga / "autosave"
-                if pasta_auto_antiga.exists():
-                    for item in list(pasta_auto_antiga.iterdir()):
-                        if item.is_dir() and not item.is_symlink():
-                            shutil.rmtree(item)
-                        else:
-                            item.unlink()
-
                 diario_novo = Diario.abrir(
                     chave_nova,
                     destino_ifc,
@@ -544,6 +552,9 @@ class Autosave:
                     ifc_sha256=meta_novo["ifc_sha256"],
                     ifc_tamanho=meta_novo["ifc_size"],
                 )
+                st = os.stat(destino_ifc)
+                pasta_antiga = self._pasta_projeto()
+                diario_antigo = self._diario
 
                 self._ifc_origem = destino_ifc
                 self._chave_pasta = chave_nova
@@ -551,7 +562,6 @@ class Autosave:
                 self._lado_id = novo_side_id
                 self._ifc_meta = meta_novo
                 self._lateral_alheio = None
-                st = os.stat(destino_ifc)
                 self._origem_ifc_size = st.st_size
                 self._origem_ifc_mtime_ns = st.st_mtime_ns
                 with self._sujo_lock:
@@ -559,8 +569,33 @@ class Autosave:
                     self._max_anotado_seq = diario_novo.ultimo_seq
                     self._modificado = False
             except BaseException:
+                if diario_novo is not None:
+                    try:
+                        diario_novo.fechar()
+                    except Exception:
+                        pass
                 trava_nova.soltar()
                 raise
+
+            if diario_antigo is not None:
+                try:
+                    diario_antigo.zerar(diario_antigo.ultimo_seq)
+                except Exception as exc:
+                    _log.warning("Erro ao zerar diário antigo após Salvar como: %s", exc)
+                try:
+                    diario_antigo.fechar()
+                except Exception as exc:
+                    _log.warning("Erro ao fechar diário antigo após Salvar como: %s", exc)
+            pasta_auto_antiga = pasta_antiga / "autosave"
+            if pasta_auto_antiga.exists():
+                for item in list(pasta_auto_antiga.iterdir()):
+                    try:
+                        if item.is_dir() and not item.is_symlink():
+                            shutil.rmtree(item)
+                        else:
+                            item.unlink()
+                    except Exception as exc:
+                        _log.warning("Erro ao limpar autosave antigo (%s): %s", item, exc)
             return trava_nova, diario_novo, novo_side_id, extras_orig
 
     def apos_gravacao_normal(self, seq=None):
@@ -650,6 +685,7 @@ def _resolver_lateral_disco(
     lateral_alheio = None
     classificacao = None
     erro_div = None
+    abriu_sem_obim = False
     if obim_path.exists():
         try:
             classificacao = _divergencia.classificar(
@@ -667,12 +703,12 @@ def _resolver_lateral_disco(
             if not leitura.somente_leitura:
                 raise
             avisos.append(str(e))
-            return leitura.lateral, None, None, None, avisos
+            return leitura.lateral, None, None, None, avisos, False
         except _divergencia.IfcInvalido as e:
             if not tolerar_ifc_invalido:
                 raise
             avisos.append(str(e))
-            return Lateral(), None, None, None, avisos
+            return Lateral(), None, None, None, avisos, False
         except ValueError as e:
             erro_div = e
     if lateral_alheio is not None:
@@ -683,11 +719,12 @@ def _resolver_lateral_disco(
             lateral_disco = Lateral(_ler_obim(obim_path))
         elif escolha == "abrir_sem_obim":
             lateral_disco = Lateral()
+            abriu_sem_obim = True
         else:
             raise ValueError(f"Opção inválida para divergência: {escolha!r}")
     else:
         lateral_disco = Lateral(_ler_obim(obim_path)) if obim_path.exists() else Lateral()
-    return lateral_disco, lateral_alheio, classificacao, erro_div, avisos
+    return lateral_disco, lateral_alheio, classificacao, erro_div, avisos, abriu_sem_obim
 
 
 def _abrir_sem_diario(
@@ -703,15 +740,21 @@ def _abrir_sem_diario(
             ifc_invalido_msg = str(e)
             avisos.append(ifc_invalido_msg)
     if ifc_invalido_msg is not None:
-        lateral_disco, lateral_alheio, classificacao, erro_div = Lateral(), None, None, None
+        lateral_disco, lateral_alheio, classificacao, erro_div, abriu_sem_obim = Lateral(), None, None, None, False
     else:
-        lateral_disco, lateral_alheio, classificacao, erro_div, av_lat = _resolver_lateral_disco(
+        lateral_disco, lateral_alheio, classificacao, erro_div, av_lat, abriu_sem_obim = _resolver_lateral_disco(
             ifc_path, obim_path, arq_disco, ifc_sha_disco, escolher_divergencia,
             tolerar_ifc_invalido=somente_leitura,
         )
         avisos.extend(av_lat)
     sessao = SessaoModelo(arq_disco)
-    historico = Historico(sessao, lateral_disco, codificar=codificar_ifc)
+    pr_ref: list[Projeto] = []
+    historico = Historico(
+        sessao,
+        lateral_disco,
+        codificar=codificar_ifc,
+        anotar=None if somente_leitura else (lambda *_a: pr_ref and setattr(pr_ref[0], "modificado_local", True)),
+    )
     resultado_div = None
     if divergencia and ifc_invalido_msg is None:
         if erro_div is not None:
@@ -728,7 +771,16 @@ def _abrir_sem_diario(
             resultado_div = None
         if resultado_div is not None and resultado_div.aviso:
             avisos.append(resultado_div.aviso)
-    return Projeto(
+    ifc_meta_local = None
+    extras_local = None
+    if not somente_leitura and ifc_invalido_msg is None:
+        ifc_meta_local, _ = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
+        if obim_path.exists() and not abriu_sem_obim and lateral_alheio is None:
+            try:
+                extras_local = dict(_obim_zip.ler(obim_path).extras)
+            except Exception:
+                extras_local = None
+    pr = Projeto(
         caminho=ifc_path,
         lado_id=lado_id,
         arquivo=arq_disco,
@@ -744,7 +796,12 @@ def _abrir_sem_diario(
         lateral_alheio=lateral_alheio,
         trava=None,
         somente_leitura=somente_leitura,
+        extras=extras_local,
+        abriu_sem_obim=abriu_sem_obim,
+        ifc_meta=ifc_meta_local,
     )
+    pr_ref.append(pr)
+    return pr
 
 
 def abrir_projeto(
@@ -885,6 +942,7 @@ def _abrir_projeto_interno(
     lateral_alheio = None
     classificacao = None
     erro_div = None
+    abriu_sem_obim = False
     if obim_path.exists():
         try:
             classificacao = _divergencia.classificar(
@@ -1159,6 +1217,13 @@ def _abrir_projeto_interno(
         if resultado_div is not None and resultado_div.aviso:
             avisos.append(resultado_div.aviso)
 
+    extras_disco = None
+    if obim_path.exists() and not abriu_sem_obim and lateral_alheio is None:
+        try:
+            extras_disco = dict(_obim_zip.ler(obim_path).extras)
+        except Exception:
+            extras_disco = None
+
     pr = Projeto(
         caminho=ifc_path,
         lado_id=lado_id,
@@ -1173,6 +1238,8 @@ def _abrir_projeto_interno(
         pendencia=pendencia,
         divergencia=resultado_div,
         lateral_alheio=lateral_alheio,
+        extras=extras_disco,
         abriu_sem_obim=abriu_sem_obim,
+        ifc_meta=ifc_meta,
     )
     return pr

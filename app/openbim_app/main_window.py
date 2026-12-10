@@ -9,7 +9,7 @@ from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
-from openbim_app import autosave, estado_projeto as ep, obim_zip, registro
+from openbim_app import autosave, estado_projeto as ep, gravacao_par, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
@@ -278,8 +278,8 @@ class MainWindow(QMainWindow):
 
     def _atualizar_fps(self):  # so le o relogio: nunca pede quadro novo (update)
         self.barra_estado.atualizar_fps(*self.viewport_3d.amostras_relogio_ms())
-        if self.projeto is not None and self.projeto.autosave is not None:
-            mod = bool(self.projeto.autosave.modificado)
+        if self.projeto is not None:
+            mod = self._projeto_modificado(self.projeto)
             if mod != self._titulo_modificado:
                 self._atualizar_titulo()
 
@@ -288,11 +288,11 @@ class MainWindow(QMainWindow):
         self.action_open = QAction(self.tr("Abrir projeto…"), self)
         self.action_open.setShortcut(QKeySequence.StandardKey.Open)
         self.action_open.triggered.connect(self._choose_and_open)
-        self.action_save = QAction(self.tr("Salvar projeto"), self)
+        self.action_save = QAction(self.tr("Salvar"), self)
         self.action_save.setShortcut(QKeySequence.StandardKey.Save)
         self.action_save.triggered.connect(lambda _checked=False: self.salvar_projeto())
         self.addAction(self.action_save)
-        self.action_save_as = QAction(self.tr("Salvar projeto como…"), self)
+        self.action_save_as = QAction(self.tr("Salvar como…"), self)
         self.action_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.action_save_as.triggered.connect(lambda _checked=False: self.salvar_projeto_como())
         self.addAction(self.action_save_as)
@@ -305,6 +305,8 @@ class MainWindow(QMainWindow):
         file_menu.addAction(self.action_open)
         self.menu_recentes = file_menu.addMenu(self.tr("Abrir recentes"))
         self.menu_recentes.aboutToShow.connect(self._atualizar_menu_recentes)
+        file_menu.addAction(self.action_save)
+        file_menu.addAction(self.action_save_as)
         file_menu.addAction(self.action_preferences)
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
@@ -440,6 +442,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(texto, tempo_ms)
         self.viewport_3d.aviso_estado.emit(texto, tempo_ms)
 
+    def _projeto_modificado(self, pr=None) -> bool:
+        pr = self.projeto if pr is None else pr
+        if pr is None:
+            return False
+        if pr.autosave is not None:
+            return bool(pr.autosave.modificado)
+        return bool(getattr(pr, "modificado_local", False))
+
     def _obim_confere_com_disco(self, pr, canonico_atual: bytes) -> bool:
         if pr.recuperado:
             return False
@@ -454,9 +464,9 @@ class MainWindow(QMainWindow):
             return False
         if lido.somente_leitura:
             return False
-        meta = pr.autosave._obter_ifc_meta()
+        meta = pr.autosave._obter_ifc_meta() if pr.autosave is not None else (getattr(pr, "ifc_meta", None) or {})
         extras_esperados = getattr(pr, "extras", None)
-        extras_ok = lido.extras == (extras_esperados if extras_esperados is not None else {})
+        extras_ok = True if extras_esperados is None else (lido.extras == extras_esperados)
         return (
             lido.manifesto.get("ifc_sha256") == meta.get("ifc_sha256")
             and lido.lateral.canonico() == canonico_atual
@@ -479,21 +489,25 @@ class MainWindow(QMainWindow):
         if pr.somente_leitura:
             self._aviso_barra(self.tr("Este projeto está em modo somente leitura e não pode ser salvo."))
             return False
-        if pr.autosave is None:
-            return False
 
         cam_dados = ep.capturar_camera(self.viewport_3d.estado_camera())
         with pr.sessao.escrever():
             cam_atual = pr.lateral.obter("camera", "atual")
             if cam_atual is None:
                 pr.lateral._criar("camera", "atual", cam_dados)
+                if pr.autosave is None:
+                    pr.modificado_local = True
             elif cam_atual != cam_dados:
                 pr.lateral._alterar("camera", "atual", cam_dados)
+                if pr.autosave is None:
+                    pr.modificado_local = True
             canonico_atual = pr.lateral.canonico()
-            seq_atual = pr.diario.ultimo_seq if pr.diario is not None else 0
 
         if self._obim_confere_com_disco(pr, canonico_atual):
-            pr.autosave.apos_gravacao_normal(seq_atual)
+            if pr.autosave is not None:
+                pr.autosave.confirmar_confere_disco()
+            else:
+                pr.modificado_local = False
             self._atualizar_titulo()
             self._aviso_barra(self.tr("Nenhuma alteração para salvar."))
             return True
@@ -506,8 +520,24 @@ class MainWindow(QMainWindow):
             if escolha_d2 != "substituir":
                 return False
 
+        def _gravar_obim_atual():
+            if pr.autosave is not None:
+                pr.autosave.gravar_normal_somente_obim()
+                return
+            with pr.sessao.ler():
+                gravacao_par.gravar_somente_obim(
+                    pr.caminho,
+                    pr.lateral,
+                    pr.lado_id,
+                    ifc_meta=getattr(pr, "ifc_meta", None),
+                    revisao=autosave._revisao_pset(pr.arquivo),
+                    autosave=False,
+                    extras=getattr(pr, "extras", None),
+                )
+            pr.modificado_local = False
+
         try:
-            pr.autosave.gravar_normal_somente_obim()
+            _gravar_obim_atual()
         except autosave.IfcAlteradoNaSessao as exc:
             if not self.show_error_dialogs:
                 return self._tratar_erro_escrita_salvar(exc)
@@ -516,8 +546,8 @@ class MainWindow(QMainWindow):
                 return self.salvar_projeto_como()
             if escolha_ifc != "salvar_ifc_novo":
                 return False
-            pr.autosave.aceitar_ifc_atual()
             try:
+                pr.autosave.aceitar_ifc_atual()
                 pr.autosave.gravar_normal_somente_obim()
             except (FalhaGravacao, ErroCaminho, OSError) as exc2:
                 return self._tratar_erro_escrita_salvar(exc2)
@@ -618,11 +648,7 @@ class MainWindow(QMainWindow):
         base = self.tr("OpenBIM Studio")
         if self._caminho_ifc:
             nome = Path(self._caminho_ifc).name
-            mod = (
-                self.projeto is not None
-                and self.projeto.autosave is not None
-                and bool(self.projeto.autosave.modificado)
-            )
+            mod = self._projeto_modificado(self.projeto)
             self._titulo_modificado = mod
             prefixo = "*" if mod else ""
             sufixo = (
@@ -813,8 +839,7 @@ class MainWindow(QMainWindow):
 
         if (
             self.projeto is not None
-            and self.projeto.autosave is not None
-            and self.projeto.autosave.modificado
+            and self._projeto_modificado(self.projeto)
             and not self.projeto.somente_leitura
         ):
             acao = confirmar_alteracoes_nao_salvas(self, Path(self.projeto.caminho).name)
@@ -1068,8 +1093,7 @@ class MainWindow(QMainWindow):
         pr = self.projeto
         if (
             pr is not None
-            and pr.autosave is not None
-            and bool(pr.autosave.modificado)
+            and self._projeto_modificado(pr)
             and not pr.somente_leitura
         ):
             acao = confirmar_alteracoes_nao_salvas(
@@ -1081,12 +1105,22 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             if acao == "salvar":
+                if pr.autosave is not None:
+                    try:
+                        pr.autosave.parar()
+                    except Exception as exc:
+                        registro.log.warning("Erro ao parar autosave: %s", exc)
                 try:
-                    pr.autosave.parar()
+                    salvou = self.salvar_projeto()
                 except Exception as exc:
-                    registro.log.warning("Erro ao parar autosave: %s", exc)
-                if not self.salvar_projeto():
-                    if self.projeto is pr and not pr.somente_leitura:
+                    salvou = False
+                    registro.log.exception("Erro ao salvar projeto ao fechar: %s", exc)
+                    self._registrar_erro_abertura(
+                        self._mensagem_erro_usuario(exc),
+                        titulo=self.tr("Erro ao salvar projeto"),
+                    )
+                if not salvou:
+                    if self.projeto is pr and pr.autosave is not None and not pr.somente_leitura:
                         pr.autosave.iniciar()
                     event.ignore()
                     return
