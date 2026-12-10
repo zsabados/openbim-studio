@@ -16,6 +16,8 @@ class AdaptadorCarga(QObject):
     progresso = Signal(int, int)  # produtos feitos, total
     terminou = Signal(object)  # ResumoCarga
     erro = Signal(str)  # não foi possível iniciar a carga
+    etapa = Signal(str)  # fase atual do carregador, sem repetir nem emitir None
+    produtos = Signal(object)  # dict guid -> (classe, nome), uma vez antes do 1º lote
 
     def __init__(self, viewport, parent=None):
         super().__init__(parent)
@@ -25,6 +27,9 @@ class AdaptadorCarga(QObject):
         self._timer.setInterval(INTERVALO_MS)
         self._timer.timeout.connect(self._passo)
         self._ultimo = None  # (caminho, opções) da última carga: o viewport perdeu o modelo, reabre sozinho
+        self._ultima_etapa: str | None = None
+        self._produtos_emitidos = False
+        self._em_curso = False
         sinal = getattr(viewport, "contexto_perdido", None)
         if sinal is not None:  # a troca de contexto ocorre dentro do desenho: recarrega depois, fora dele
             sinal.connect(lambda: QTimer.singleShot(0, self._reabrir))
@@ -41,12 +46,19 @@ class AdaptadorCarga(QObject):
         self.viewport.limpar()
         self.carregador = CarregadorMalhas(str(caminho), **opcoes)
         self._primeiro = True
+        self._ultima_etapa = None
+        self._produtos_emitidos = False
+        self._em_curso = True
         self.carregador.iniciar()
         self._timer.start()
 
     def _reabrir(self) -> None:
         if self._ultimo is not None:
             self.abrir(self._ultimo[0], **self._ultimo[1])
+
+    def em_curso(self) -> bool:
+        """True enquanto há carregador ativo e o ResumoCarga ainda não saiu."""
+        return self.carregador is not None and self._em_curso
 
     def cancelar(self) -> bool:
         """Devolve False se a thread não terminou em 5 s (o carregador velho é mantido)."""
@@ -56,11 +68,37 @@ class AdaptadorCarga(QObject):
             if not self.carregador.aguardar(timeout=5.0):  # nunca mata a thread: espera o `next()` em curso
                 return False
             self.carregador = None
+            self._em_curso = False
         return True
 
+    def cancelar_carga(self) -> bool:
+        """Cancela a carga, limpa o viewport e zera `_ultimo` mesmo se a espera de 5 s falhar."""
+        self._ultimo = None
+        ok = self.cancelar()
+        self.viewport.limpar()
+        return ok
+
+    def _emitir_produtos(self) -> bool:
+        if self._produtos_emitidos:
+            return True
+        self._produtos_emitidos = True
+        fn = getattr(self.carregador, "produtos", None)
+        self.produtos.emit(fn() if callable(fn) else {})
+        return self.carregador is not None
+
     def _passo(self) -> None:
+        if self.carregador is None:
+            return
         x = self.carregador.obter(timeout=0.0)
+        fase = getattr(self.carregador, "fase", None)
+        if fase is not None and fase != self._ultima_etapa:
+            self._ultima_etapa = fase
+            self.etapa.emit(fase)
+            if self.carregador is None:
+                return
         if isinstance(x, LoteMalha):
+            if not self._emitir_produtos():
+                return
             self.viewport.adicionar_lote(x)
             if self._primeiro:
                 self._primeiro = False
@@ -68,5 +106,8 @@ class AdaptadorCarga(QObject):
             self.progresso.emit(x.produtos_feitos, x.produtos_total)
         elif isinstance(x, ResumoCarga):
             self._timer.stop()
+            if x.estado == "concluido" and not self._emitir_produtos():
+                return
+            self._em_curso = False
             self.viewport.enquadrar()
             self.terminou.emit(x)

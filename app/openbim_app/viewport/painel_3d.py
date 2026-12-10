@@ -88,6 +88,8 @@ class PainelViewport3D(QWidget):
     carga_progresso = Signal(int, int)
     carga_terminou = Signal(object)
     carga_erro = Signal(str)
+    carga_etapa = Signal(str)
+    carga_produtos = Signal(object)
     aviso_estado = Signal(str, int)
     voo_mudou = Signal(bool)
     velocidade_voo_mudou = Signal(float)
@@ -196,6 +198,8 @@ class PainelViewport3D(QWidget):
         self._adaptador.progresso.connect(self.carga_progresso)
         self._adaptador.terminou.connect(self.carga_terminou)
         self._adaptador.erro.connect(self.carga_erro)
+        self._adaptador.etapa.connect(self.carga_etapa)
+        self._adaptador.produtos.connect(self.carga_produtos)
         self._criar_cubo_vistas()
         self._criar_botao_camadas()
         self._criar_botao_corte()
@@ -471,6 +475,18 @@ class PainelViewport3D(QWidget):
             return
         self._resumo = resumo
         self._adaptador.abrir(caminho)
+
+    def cancelar_carga(self) -> bool:
+        """Cancela a carga em curso e limpa caixas, ocultos e transparencias."""
+        ok = self._adaptador.cancelar_carga()
+        self._caixas.clear()
+        self._guids_ocultos = ()
+        self._transparencias = {}
+        return ok
+
+    def carga_em_curso(self) -> bool:
+        """True enquanto ha carregador ativo e o ResumoCarga ainda nao saiu."""
+        return self._adaptador.em_curso()
 
     def resumo_texto(self) -> str:
         return self._resumo
