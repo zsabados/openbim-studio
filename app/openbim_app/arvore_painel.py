@@ -440,6 +440,10 @@ class PainelModelo(QDockWidget):
         finally:
             self._sincronizando = False
 
+    def mostrar_carregando(self) -> None:
+        self.lbl_vazio.setText(self.tr("Carregando a árvore..."))
+        self._pilha.setCurrentWidget(self.lbl_vazio)
+
     def carregar_arquivo(self, caminho: str) -> None:
         """Abre o IFC fora da thread de UI para montar a arvore sem travar a janela."""
         self._geracao += 1
