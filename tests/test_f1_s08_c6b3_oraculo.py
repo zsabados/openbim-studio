@@ -212,6 +212,73 @@ def test_10_close_event_sem_asterisco_fecha_direto_e_libera_recursos(tmp_path, m
         assert _trava_esta_livre(pasta_proj, casa)
 
 
+def test_11_close_event_com_asterisco_cancelar_esc_descartar_ctrl_q_e_salvar_ordem(tmp_path, monkeypatch):
+    # Spec §2.5, §5.4 + B8/M7/L5: Cancelar e Esc nao liberam nada; Ctrl+Q pergunta; Salvar segue ordem parar < gravar < fechar < soltar.
+    base = tmp_path / "rec"
+    casa1, meta1 = _criar_ifc(tmp_path / "obra1", "Casa1.ifc")
+    pasta1 = D.pasta_projeto(D.chave_local(casa1, meta1["ifc_project_globalid"]), pasta_base=base)
+    obim1 = casa1.with_suffix(".obim")
+    parou_1, fechou_1, encerrou_1 = threading.Event(), threading.Event(), threading.Event()
+
+    with _janela_c6b(tmp_path, monkeypatch) as (w, _):
+        _abrir_e_esperar(w, casa1)
+        w.show()
+        _app().processEvents()
+        w.painel_modelo.sessao_pastas.criar("NaoSalvaFechar")
+        assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
+        orig_p, orig_f, orig_e = w.projeto.autosave.parar, w.projeto.diario.fechar, w.projeto.historico.encerrar
+        w.projeto.autosave.parar = lambda: (parou_1.set(), orig_p())[1]
+        w.projeto.diario.fechar = lambda: (fechou_1.set(), orig_f())[1]
+        w.projeto.historico.encerrar = lambda: (encerrou_1.set(), orig_e())[1]
+
+        # 1) Cancelar e 2) Esc: nada liberado (B8 + M7)
+        for escolha in (lambda _b, btns: _botao_contendo(btns, "cancelar", "cancel"), lambda _b, _btns: "ESC"):
+            with _responder_dialogo(escolha) as vistos:
+                w.close()
+                assert _aguardar(lambda: len(vistos) >= 1, timeout=10.0)
+                _app().processEvents()
+            assert w.isVisible() and w.projeto is not None and not obim1.exists()
+            assert not parou_1.is_set() and not fechou_1.is_set() and not encerrou_1.is_set()
+            assert not _trava_esta_livre(pasta1, casa1)
+
+        # 3) Descartar via Ctrl+Q (action_quit, L5) fecha sem gravar e libera tudo
+        with _responder_dialogo(lambda _b, btns: _botao_contendo(btns, "descartar", "discard")) as vistos_d:
+            w.action_quit.trigger()
+            assert _aguardar(lambda: len(vistos_d) >= 1 and not w.isVisible(), timeout=10.0)
+        assert not obim1.exists() and parou_1.is_set() and fechou_1.is_set() and encerrou_1.is_set()
+        assert _trava_esta_livre(pasta1, casa1)
+
+    # 4) Salvar no closeEvent segue ordem: parar < gravar < fechar diario < soltar trava (M7)
+    casa2, meta2 = _criar_ifc(tmp_path / "obra2", "Casa2.ifc")
+    pasta2 = D.pasta_projeto(D.chave_local(casa2, meta2["ifc_project_globalid"]), pasta_base=base)
+    obim2 = casa2.with_suffix(".obim")
+    ordem: list[str] = []
+    encerrou_2 = threading.Event()
+
+    with _janela_c6b(tmp_path, monkeypatch) as (w, _):
+        _abrir_e_esperar(w, casa2)
+        w.show()
+        _app().processEvents()
+        w.painel_modelo.sessao_pastas.criar("SalvaAoFechar")
+        assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
+        orig_p, orig_f, orig_s, orig_e = (
+            w.projeto.autosave.parar, w.projeto.diario.fechar, w.projeto.trava.soltar, w.projeto.historico.encerrar
+        )
+        orig_g = GP.gravar_somente_obim
+        w.projeto.autosave.parar = lambda: (ordem.append("parar"), orig_p())[1]
+        w.projeto.diario.fechar = lambda: (ordem.append("fechar_diario"), orig_f())[1]
+        w.projeto.trava.soltar = lambda: (ordem.append("soltar_trava"), orig_s())[1]
+        w.projeto.historico.encerrar = lambda: (encerrou_2.set(), orig_e())[1]
+        monkeypatch.setattr(GP, "gravar_somente_obim", lambda *a, **kw: (ordem.append("gravar"), orig_g(*a, **kw))[1])
+
+        with _responder_dialogo(lambda _b, btns: _botao_sem(btns, "como", "salvar", "save")) as vistos_s:
+            w.close()
+            assert _aguardar(lambda: len(vistos_s) >= 1 and not w.isVisible(), timeout=10.0)
+        assert obim2.exists() and encerrou_2.is_set() and _trava_esta_livre(pasta2, casa2)
+        assert [p.nome for p in pastas_projeto.carregar_pastas(obim_zip.ler(obim2).lateral)] == ["SalvaAoFechar"]
+        assert ordem.index("parar") < ordem.index("gravar") < ordem.index("fechar_diario") < ordem.index("soltar_trava"), f"ordem: {ordem}"
+
+
 def test_11b_close_event_salvar_com_falha_escrita_ou_ifc_alterado_mantem_janela_aberta(tmp_path, monkeypatch):
     # B7: 'Salvar' no closeEvent com erro de escrita ou IfcAlteradoNaSessao mantem janela aberta, '*', trava e diario.
     base = tmp_path / "rec"
