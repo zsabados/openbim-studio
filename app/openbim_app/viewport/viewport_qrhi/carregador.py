@@ -181,6 +181,15 @@ class CarregadorMalhas:
     def lotes_produzidos(self):
         return self._lotes_produzidos
 
+    @property
+    def fase(self) -> str | None:
+        """Última fase informada pelo processo filho."""
+        return self._fase
+
+    def produtos(self) -> dict[str, tuple[str, str]]:
+        """Cópia `guid -> (classe, nome)` das peças descobertas em `inicio` (vazio antes)."""
+        return {g: (c, n) for g, c, n, _f in self._produtos.values()}
+
     def iniciar(self):
         if self._thread is not None:
             return
