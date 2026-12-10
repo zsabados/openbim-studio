@@ -23,6 +23,19 @@ from .transacao import Historico
 from .trava import TravaProjeto
 
 INTERVALO_AUTOSAVE_S = 300
+
+
+class IfcAlteradoNaSessao(Exception):
+    """IFC no disco foi alterado durante a sessão antes de gravar o .obim."""
+
+    def __init__(self, caminho, sha256: str, tamanho: int, mtime_ns: int):
+        self.caminho = Path(caminho)
+        self.sha256 = sha256
+        self.tamanho = tamanho
+        self.mtime_ns = mtime_ns
+        super().__init__(f"O modelo {self.caminho.name} foi alterado fora do programa durante a sessão.")
+
+
 def _revisao_pset(arquivo) -> int:
     for ps in arquivo.by_type("IfcPropertySet"):
         if ps.Name != "OBIM_Project":
@@ -157,6 +170,7 @@ class Autosave:
         chave_pasta=None,
         somente_obim: bool = False,
         revisao: int | None = None,
+        origem_ifc_stat: tuple[int, int] | None = None,
     ):
         self._sessao = sessao
         self._historico = historico
@@ -171,6 +185,16 @@ class Autosave:
         self._chave_pasta = chave_pasta
         self._somente_obim = bool(somente_obim)
         self._revisao = revisao
+        if origem_ifc_stat is not None:
+            self._origem_ifc_size, self._origem_ifc_mtime_ns = origem_ifc_stat
+        else:
+            try:
+                st = os.stat(self._ifc_origem)
+                self._origem_ifc_size = st.st_size
+                self._origem_ifc_mtime_ns = st.st_mtime_ns
+            except OSError:
+                self._origem_ifc_size = None
+                self._origem_ifc_mtime_ns = None
 
         self._sujo_lock = threading.Lock()
         self._max_anotado_seq = 0
@@ -380,6 +404,14 @@ class Autosave:
                 raise LateralAlheio(alheio)
             meta = self._obter_ifc_meta()
             rev = self._obter_revisao()
+            if self._origem_ifc_size is not None and self._ifc_origem.exists():
+                st = os.stat(self._ifc_origem)
+                if (st.st_size, st.st_mtime_ns) != (self._origem_ifc_size, self._origem_ifc_mtime_ns):
+                    sha_atual = _sha256(self._ifc_origem)
+                    if sha_atual != meta["ifc_sha256"]:
+                        raise IfcAlteradoNaSessao(self._ifc_origem, sha_atual, st.st_size, st.st_mtime_ns)
+                    self._origem_ifc_size = st.st_size
+                    self._origem_ifc_mtime_ns = st.st_mtime_ns
             with self._sessao.ler():
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq
@@ -587,6 +619,8 @@ def abrir_projeto(
     ifc_path = Path(ifc_caminho).resolve()
     obim_path = Path(obim_caminho).resolve() if obim_caminho is not None else ifc_path.with_suffix(".obim")
     arq_disco = arquivo_ifc if arquivo_ifc is not None else ifcopenshell.open(str(ifc_path))
+    st_ifc = os.stat(ifc_path)
+    origem_ifc_stat = (st_ifc.st_size, st_ifc.st_mtime_ns)
     ifc_sha_disco = ifc_sha256 if ifc_sha256 is not None else _sha256(ifc_path)
     lado_id = lado_id_de(arq_disco, ifc_sha_disco)
 
@@ -626,6 +660,7 @@ def abrir_projeto(
             obim_path=obim_path, pasta_base=base_resolvida, chave=chave, ifc_meta=ifc_meta,
             pasta_proj=pasta_proj, arq_disco=arq_disco, ifc_sha_disco=ifc_sha_disco,
             lado_id=lado_id, escolher_divergencia=escolher_divergencia,
+            origem_ifc_stat=origem_ifc_stat,
         )
         pr.trava = trava
         return pr
@@ -648,6 +683,7 @@ def _abrir_projeto_interno(
     ifc_sha_disco,
     lado_id,
     escolher_divergencia=None,
+    origem_ifc_stat=None,
 ) -> Projeto:
     obim_path = obim_path if obim_path is not None else ifc_path.with_suffix(".obim")
     avisos = []
@@ -683,6 +719,8 @@ def _abrir_projeto_interno(
         avisos.append(f"gravação pendente do par não pôde ser resolvida ({pendencia})")
 
     if pendencia in ("concluido", "desfeito"):
+        st_ifc = os.stat(ifc_path)
+        origem_ifc_stat = (st_ifc.st_size, st_ifc.st_mtime_ns)
         ifc_sha_disco = _sha256(ifc_path)
         arq_disco = ifcopenshell.open(str(ifc_path))
         ifc_meta, chave = _meta_ifc(ifc_path, arq_disco, ifc_sha_disco)
@@ -853,6 +891,7 @@ def _abrir_projeto_interno(
         chave_pasta=chave,
         somente_obim=True,
         revisao=_revisao_pset(arquivo_final),
+        origem_ifc_stat=origem_ifc_stat,
     )
     auto_ref.append(autosave)
 
