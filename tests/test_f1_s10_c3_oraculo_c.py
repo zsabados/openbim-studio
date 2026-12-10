@@ -3,7 +3,8 @@
 
 P1/P2: erro na troca nao deixa o estado preso em "abrindo".
 M1: abrir C durante a troca para B nao reaproveita o estado da abertura de B.
-M2: troca com erro de 3D ou de arvore deixa o projeto novo com autosave ligado.
+M2: troca com erro de 3D ou de arvore deixa o projeto que fica vivo com autosave ligado.
+Desde o C4 (D4): erro na troca volta ao projeto anterior (A), que redesenha e fica pronto.
 P3: durante a abertura, menu do corte (Caixa, Plano, Redefinir), alca e plano por
 dois cliques nao gravam no diario e avisam; o botao do corte segue habilitado.
 """
@@ -56,6 +57,23 @@ def _autosave_rodando(pr) -> bool:
     return t is not None and t.is_alive()
 
 
+def _voltou_a(w, ab3d, n_antes, pr_a, *, recarga: bool | None) -> None:
+    """Erro na troca (C4 item 4/6b): A volta, redesenha se o 3D foi tocado e fica pronto."""
+    assert _aguardar(lambda: w.projeto is pr_a, timeout=10.0), (
+        f"erro na troca nao voltou ao anterior: {getattr(w.projeto, 'caminho', None)}"
+    )
+    redesenhou = len(ab3d) > n_antes
+    if recarga is not None:
+        assert redesenhou is recarga, f"recarga de A esperada={recarga}: {ab3d[n_antes:]}"
+    if redesenhou:
+        assert ab3d[-1].endswith("A.ifc"), ab3d[n_antes:]
+        w.viewport_3d.carga_terminou.emit(ResumoCarga("concluido", None))
+    assert _aguardar(lambda: not w.abertura_em_curso(), timeout=10.0), "estado preso em abrindo"
+    _estado_livre(w)
+    assert str(w.projeto.caminho).endswith("A.ifc")
+    assert _autosave_rodando(w.projeto), "projeto que ficou vivo sem autosave (M2)"
+
+
 def _estado_livre(w) -> None:
     assert w.abertura_em_curso() is False, "estado preso em abrindo"
     assert w._abertura_s10 is None
@@ -69,18 +87,18 @@ def _estado_livre(w) -> None:
 def test_p1_troca_com_carga_erro_solta_estado_e_liga_autosave(tmp_path, monkeypatch):
     a, _, _ = _criar_ifc_com_parede(tmp_path / "obra", "A.ifc")
     b, _, _ = _criar_ifc_com_parede(tmp_path / "obra", "B.ifc")
-    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, ab3d):
         w.show_error_dialogs = False
         _abrir_completo(w, a)
+        pr_a = w.projeto
         _trocar_para(w, b)
+        n = len(ab3d)
         assert w.abertura_em_curso() is True
         texto = "a carga anterior ainda não terminou; tente de novo em instantes"
         w.viewport_3d.carga_erro.emit(texto)
         QApplication.processEvents()
-        _estado_livre(w)
+        _voltou_a(w, ab3d, n, pr_a, recarga=True)
         assert w.last_error == texto
-        assert str(w.projeto.caminho).endswith("B.ifc")
-        assert _autosave_rodando(w.projeto), "projeto da troca ficou sem autosave (M2)"
         assert w.cancelar_abertura() is False
 
 
@@ -90,21 +108,23 @@ def test_p1_troca_com_carga_erro_solta_estado_e_liga_autosave(tmp_path, monkeypa
 def test_p2_troca_com_erro_ao_ligar_projeto_nao_fica_preso(tmp_path, monkeypatch):
     a, _, _ = _criar_ifc_com_parede(tmp_path / "obra", "A.ifc")
     b, _, _ = _criar_ifc_com_parede(tmp_path / "obra", "B.ifc")
-    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, ab3d):
         w.show_error_dialogs = False
         _abrir_completo(w, a)
+        pr_a = w.projeto
         orig = w.controle_visibilidade.vincular
 
         def _falha(*args, **kw):
-            if args and args[0] is not None:
+            # so o projeto novo (B) falha ao ligar; A precisa religar ao voltar
+            if args and args[0] is not None and args[0] is not pr_a.sessao:
                 raise RuntimeError("falha forcada")
             return orig(*args, **kw)
 
         monkeypatch.setattr(w.controle_visibilidade, "vincular", _falha)
+        n = len(ab3d)
         w.abrir_projeto_ui(str(b))
         assert _aguardar(lambda: bool(w.last_error), timeout=10.0)
-        assert _aguardar(lambda: w.projeto is None, timeout=5.0)
-        _estado_livre(w)
+        _voltou_a(w, ab3d, n, pr_a, recarga=None)
 
 
 # M1 --------------------------------------------------------------------------------
@@ -149,11 +169,13 @@ def test_m2_troca_com_erro_de_3d_ou_arvore_mantem_projeto_com_autosave(tmp_path,
 
     monkeypatch.setattr(arvore_painel, "construir_arvore", fake)
     try:
-        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, ab3d):
             w.show_error_dialogs = False
             _abrir_completo(w, a)
+            pr_a = w.projeto
             segurar[0] = onde == "arvore"
             _trocar_para(w, b)
+            n = len(ab3d)
             assert w.abertura_em_curso() is True
             if onde == "3d":
                 w.viewport_3d.carga_terminou.emit(ResumoCarga("erro", "falha"))
@@ -162,12 +184,11 @@ def test_m2_troca_com_erro_de_3d_ou_arvore_mantem_projeto_com_autosave(tmp_path,
                 w.viewport_3d.carga_terminou.emit(ResumoCarga("concluido", None))
                 assert _aguardar(entrou.is_set, timeout=10.0)
                 assert w.abertura_em_curso() is True
+                segurar[0] = False  # a thread de B ja entrou e devolve None; a arvore de A carrega normal
                 liberar.set()
-            assert _aguardar(lambda: not w.abertura_em_curso(), timeout=10.0), "estado preso em abrindo"
-            _estado_livre(w)
+            assert _aguardar(lambda: bool(w.last_error), timeout=10.0)
+            _voltou_a(w, ab3d, n, pr_a, recarga=True)
             assert w.last_error
-            assert str(w.projeto.caminho).endswith("B.ifc")
-            assert _autosave_rodando(w.projeto), f"troca com erro de {onde} deixou o projeto sem autosave"
     finally:
         segurar[0] = False
         liberar.set()
