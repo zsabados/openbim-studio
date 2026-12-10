@@ -117,6 +117,102 @@ def _tx_nota(pr, chave: str, texto: str) -> None:
         t.lado.criar("notas", chave, {"texto": texto})
 
 
+_FILHO_QUEDA_BAK = """
+import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from openbim_app import autosave as A
+
+casa, base = Path(sys.argv[2]), Path(sys.argv[3])
+pr = A.abrir_projeto(casa, perguntar=lambda _: False, pasta_base=base)
+def tx(k, v):
+    with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
+        t.lado.criar("notas", k, {"texto": v})
+tx("n1", "v1")
+pr.autosave.gravar_normal_somente_obim()
+tx("n2", "v2")
+def falhar(*a, **k):
+    raise RuntimeError("falha simulada em diario.zerar")
+pr.diario.zerar = falhar
+try:
+    pr.autosave.gravar_normal_somente_obim()
+except RuntimeError:
+    pass
+tx("n3", "v3")
+os._exit(86)
+"""
+
+
+def test_01_recuperacao_com_casa_obim_bak_como_candidato(tmp_path):
+    # Spec §3 (BLOQUEANTE): queda entre gravar .obim e zerar diario usa Casa.obim.bak e recupera n3 sem sobrescrever disco.
+    base = tmp_path / "rec"
+    casa, _ = _criar_ifc(tmp_path / "obra")
+    proc = subprocess.run(
+        [sys.executable, "-c", _FILHO_QUEDA_BAK, str(RAIZ / "app"), str(casa), str(base)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 86, proc.stderr
+
+    obim = casa.with_suffix(".obim")
+    bak = casa.with_name("Casa.obim.bak")
+    assert obim.exists() and bak.exists()
+    bytes_obim_antes, bytes_ifc_antes = obim.read_bytes(), casa.read_bytes()
+
+    perguntas = []
+    with _abrir_fechando(casa, perguntar=lambda m: (perguntas.append(m), True)[1], pasta_base=base) as pr:
+        assert len(perguntas) == 1 and _RE_PERGUNTA_REC.match(perguntas[0]), f"pergunta esperada, obteve {perguntas!r}"
+        assert pr.recuperado is True
+        assert pr.lateral.obter("notas", "n1") == {"texto": "v1"}
+        assert pr.lateral.obter("notas", "n2") == {"texto": "v2"}
+        assert pr.lateral.obter("notas", "n3") == {"texto": "v3"}
+        assert not any("descartado" in av.lower() for av in pr.avisos), f"aviso indevido: {pr.avisos!r}"
+    assert obim.read_bytes() == bytes_obim_antes
+    assert casa.read_bytes() == bytes_ifc_antes
+
+
+def test_01b_bak_errado_nao_e_aceito_quando_obim_alterado_fora(tmp_path):
+    # Spec §8.3: .obim alterado fora entre sessoes nao pode aceitar .bak velho cuja base nao casa; preserva diario em descartado.
+    base = tmp_path / "rec"
+    casa, meta = _criar_ifc(tmp_path / "obra")
+    chave = D.chave_local(casa, meta["ifc_project_globalid"])
+    pasta_proj = D.pasta_projeto(chave, pasta_base=base)
+
+    with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
+        _tx_nota(pr, "n1", "v1")
+        pr.autosave.gravar_normal_somente_obim()
+        _tx_nota(pr, "n2", "v2")
+        pr.autosave.gravar_normal_somente_obim()
+        _tx_nota(pr, "n3", "pendente_apos_v2")
+
+    obim, bak = casa.with_suffix(".obim"), casa.with_name("Casa.obim.bak")
+    assert obim.exists() and bak.exists()
+    # Altera Casa.obim por fora sem girar .bak (bak continua em v1; diario espera base=v2)
+    ext_dir = tmp_path / "ext"
+    ext_dir.mkdir()
+    GP.gravar_somente_obim(ext_dir / "Casa.ifc", Lateral({"notas": {"ext": {"texto": "externo"}}}), "lado-ext", ifc_meta=meta)
+    shutil.copyfile(ext_dir / "Casa.obim", obim)
+    bytes_obim_ext = obim.read_bytes()
+
+    regs_d, _ = D.ler_diario(str(pasta_proj / "diario" / "diario.obimlog"))
+    base_obim_sha = regs_d[0].get("obim_sha256")
+    assert base_obim_sha is not None
+    assert _sha(obim_zip.ler(bak).lateral.canonico()) != base_obim_sha
+    assert _sha(obim_zip.ler(obim).lateral.canonico()) != base_obim_sha
+
+    perguntas = []
+    with _abrir_fechando(casa, perguntar=lambda m: (perguntas.append(m), True)[1], pasta_base=base) as pr2:
+        assert perguntas == [], f"nao deve aceitar .bak velho nem perguntar; obteve {perguntas!r}"
+        assert pr2.recuperado is False
+        assert pr2.lateral.obter("notas", "ext") == {"texto": "externo"}
+        assert "n3" not in pr2.lateral.ids("notas")
+        assert pr2.avisos, "deve avisar sobre diario descartado"
+        descartados = list((pasta_proj / "diario").glob("diario-descartado*.obimlog"))
+        assert descartados, "diario deve ser preservado em diario-descartado*"
+    assert obim.read_bytes() == bytes_obim_ext
+
+
 def test_02_autosave_loop_somente_obim_nao_copia_ifc_nem_recalcula_sha(tmp_path, monkeypatch):
     # Spec §3 e §5: Autosave(..., somente_obim=True) (usado por abrir_projeto) roda salvar_somente_obim no _loop; padrao False chama salvar().
     base = tmp_path / "rec"
