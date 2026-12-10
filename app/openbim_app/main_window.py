@@ -6,10 +6,10 @@ from pathlib import Path
 
 import shiboken6
 from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
-from openbim_app import autosave, estado_projeto as ep, gravacao_par, obim_zip, registro
+from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.atalhos import DespachanteAtalhos
@@ -58,10 +58,45 @@ def _ifc_paths(mime):
     return [p for p in paths if p.lower().endswith((".ifc", ".obim"))]
 
 
+def caminho_icone(plataforma: str | None = None, base: Path | None = None) -> Path | None:
+    """Localiza o icone do OpenBIM Studio no repositorio ou nos pacotes (AppImage/Windows)."""
+    import sys
+
+    plat = sys.platform if plataforma is None else plataforma
+    aqui = Path(__file__).resolve().parent if base is None else Path(base)
+    app_dir = aqui.parent
+    raiz = app_dir.parent
+    candidatos = (
+        [
+            app_dir / "openbim-studio.ico",
+            raiz / "packaging" / "windows" / "openbim-studio.ico",
+            app_dir / "openbim-studio.png",
+            raiz / "openbim-studio.png",
+            raiz / "packaging" / "linux" / "openbim-studio.png",
+        ]
+        if plat == "win32"
+        else [
+            raiz / "openbim-studio.png",
+            raiz / "packaging" / "linux" / "openbim-studio.png",
+            app_dir / "openbim-studio.png",
+        ]
+    )
+    return next((p for p in candidatos if p.is_file()), None)
+
+
+def icone_aplicacao() -> QIcon:
+    """Carrega o icone do OpenBIM Studio se disponivel."""
+    caminho = caminho_icone()
+    return QIcon(str(caminho)) if caminho is not None else QIcon()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("OpenBIM Studio"))
+        icone = icone_aplicacao()
+        if not icone.isNull():
+            self.setWindowIcon(icone)
         self.resize(1024, 700)
         self.setAcceptDrops(True)
         self.show_error_dialogs = True  # testes desligam para não abrir diálogo
@@ -831,6 +866,23 @@ class MainWindow(QMainWindow):
         )
         return None
 
+    def abrir_argumento(self, caminho):
+        """Abre um projeto (.ifc ou .obim) passado por argumento de linha de comando."""
+        p = Path(caminho)
+        if p.suffix.lower() not in (".ifc", ".obim"):
+            self._registrar_erro_abertura(
+                self.tr("Formato não suportado: %1. Use arquivos .ifc ou .obim.").replace(
+                    "%1", p.name or str(caminho)
+                ),
+            )
+            return None
+        if not p.is_file():
+            self._registrar_erro_abertura(
+                self.tr("Arquivo não encontrado: %1").replace("%1", p.name or str(caminho)),
+            )
+            return None
+        return self.abrir_projeto_ui(p)
+
     def abrir_projeto_ui(self, caminho):
         """Abre um projeto (.ifc ou .obim) em thread fora da UI com carga 3D independente."""
         p = Path(caminho)
@@ -1158,7 +1210,7 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self,
             self.tr("Sobre"),
-            self.tr("OpenBIM Studio: programa BIM aberto (AGPL v3)."),
+            self.tr("OpenBIM Studio %1: programa BIM aberto (AGPL v3).").replace("%1", __version__),
         )
 
     def dragEnterEvent(self, event):
