@@ -13,6 +13,7 @@ _TR_CONTEXTO = "PecasSemDesenho"
 CLASSES_FORA = frozenset({"IfcGrid", "IfcAnnotation", "IfcVirtualElement"})
 
 _PREFIXO_CAIXA = "não foi possível calcular a caixa da peça ("
+_MOTIVO_NADA_DEVOLVIDO = "o conversor não devolveu geometria para esta peça"  # processo_malhas.py
 _PREFIXOS_ERRO = ("o conversor falhou nesta peça:", "initialize() falhou")
 
 _MSG_CAIXA = "Desenho complexo ou lento demais: mostrada como caixa laranja."
@@ -40,7 +41,7 @@ def motivo_amigavel(motivo_tecnico: str, como_caixa: bool) -> str:
     if como_caixa:
         return _tr(_MSG_CAIXA)
     texto = motivo_tecnico or ""
-    if texto == MOTIVO_SEM_GEOMETRIA:
+    if texto in (MOTIVO_SEM_GEOMETRIA, _MOTIVO_NADA_DEVOLVIDO):
         return _tr(_MSG_SEM_GEOMETRIA)
     if texto.startswith(_PREFIXO_CAIXA):
         return _tr(_MSG_ERRO_CAIXA)

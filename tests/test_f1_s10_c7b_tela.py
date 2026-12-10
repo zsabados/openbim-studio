@@ -2,13 +2,16 @@
 """F1-S10-C7b: aviso "N peças sem desenho" na barra de baixo e lista (spec, cartão C7b)."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
+from openbim_app.pecas_sem_desenho import motivo_amigavel
 from openbim_app.viewport.viewport_qrhi.carregador import MOTIVO_SEM_GEOMETRIA, ResumoCarga
 from test_f1_s08_c6a2_oraculo_a import _aguardar, _esperar_fechamento, _janela_isolada, _patch_abrir_projeto
+from test_f1_s10_c3_oraculo_a import _drenar
 from test_f1_s10_c6_oraculo_a import _abrir_em_tmp, _criar_ifc
 
 
@@ -79,3 +82,38 @@ def test_linha_seleciona_na_arvore_e_propriedades(tmp_path, monkeypatch):
             assert _marcados(w) == [g[chave]]
             assert len(fichas) == 1
             assert w.viewport_3d._guids_sel == ((g[chave],) if chave == "S1" else ())
+
+
+def test_motivo_sem_forma_do_conversor():
+    texto = "o conversor não devolveu geometria para esta peça"
+    assert motivo_amigavel(texto, False) == "O programa não encontrou forma 3D nesta peça."
+
+
+def test_barra_indeterminada_ao_montar_a_arvore(tmp_path, monkeypatch):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
+        caminho, _, _ = _criar_ifc(tmp_path / "m")
+        _patch_abrir_projeto(monkeypatch, lambda c, *a, **k: _abrir_em_tmp(tmp_path, c, *a, **k))
+        monkeypatch.setattr(w.painel_modelo, "carregar_arquivo", lambda _c: None)  # árvore nunca chega
+        w.abrir_projeto_ui(str(caminho))
+        w.viewport_3d.carga_progresso.emit(3, 4)
+        assert w.barra_estado._progresso_barra.maximum() == 4
+        w.viewport_3d.carga_terminou.emit(ResumoCarga("concluido", None))
+        assert w.barra_estado._progresso_barra.maximum() == 0
+
+
+def test_aviso_some_na_troca_e_volta_se_o_anterior_fica(tmp_path, monkeypatch):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=True) as (w, _):
+        _, g = _abrir(w, tmp_path, monkeypatch)
+        w.viewport_3d.carga_terminou.emit(_resumo(g, "W1"))
+        botao = w.barra_estado._btn_sem_desenho
+        outro, _, _ = _criar_ifc(tmp_path / "n", "Outro.ifc")
+        solta = threading.Event()
+        _patch_abrir_projeto(monkeypatch, lambda c, *a, **k: solta.wait(10) and _abrir_em_tmp(tmp_path, c, *a, **k))
+        try:
+            w.abrir_projeto_ui(str(outro))
+            assert botao.isHidden()
+            assert w.cancelar_abertura()
+            assert not botao.isHidden() and botao.text() == "1 peça sem desenho"
+        finally:
+            solta.set()
+        _drenar(0.5)
