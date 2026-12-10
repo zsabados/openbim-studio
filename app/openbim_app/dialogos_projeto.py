@@ -148,6 +148,25 @@ def dialogo_projeto_travado(parent: QWidget, ifc_nome: str) -> bool:
     return box.clickedButton() is btn_leitura
 
 
+def dialogo_recente_ausente(parent: QWidget, caminho: str) -> bool:
+    """Informa que o arquivo recente não existe mais e oferece removê-lo da lista."""
+    nome = Path(caminho).name or str(caminho)
+    box = QMessageBox(
+        QMessageBox.Icon.Warning,
+        parent.tr("Arquivo não encontrado"),
+        parent.tr("O arquivo %1 não foi encontrado.").replace("%1", nome),
+        parent=parent,
+    )
+    box.setInformativeText(
+        parent.tr("O caminho %1 não existe mais. Deseja removê-lo da lista de recentes?").replace("%1", str(caminho))
+    )
+    btn_remover = box.addButton(parent.tr("Remover da lista"), QMessageBox.ButtonRole.AcceptRole)
+    box.addButton(parent.tr("Manter"), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(btn_remover)
+    box.exec()
+    return box.clickedButton() is btn_remover
+
+
 class PonteDialogosAbertura(QObject):
     """Ponte segura entre a thread de abertura e os diálogos na thread da UI."""
 
