@@ -103,10 +103,13 @@ def main(argv=None) -> int:
     window.show()
     rc = app.exec()
     fim = time.monotonic() + 10.0
-    for t in threading.enumerate():
-        if t is not threading.current_thread():
-            t.join(max(0.0, fim - time.monotonic()))
-    if threading.active_count() > 1:  # ainda lendo IFC: sair sem finalizar o interpretador (cai se finalizar)
+    outras = [
+        t for t in threading.enumerate()
+        if t is not threading.current_thread() and not isinstance(t, threading._DummyThread)
+    ]
+    for t in outras:
+        t.join(max(0.0, fim - time.monotonic()))
+    if any(t.is_alive() for t in outras):  # ainda lendo IFC: sair sem finalizar o interpretador (cai se finalizar)
         for p in multiprocessing.active_children():
             p.terminate()
         logging.shutdown()
