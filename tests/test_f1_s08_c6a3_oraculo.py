@@ -18,8 +18,40 @@ from PySide6.QtWidgets import QFileDialog
 
 from openbim_app import autosave as A, diario as D, obim_zip, pastas_projeto
 from openbim_app.trava import TravaProjeto
-from test_f1_s08_c6a2_oraculo_a import _aguardar, _janela_isolada, _responder_dialogo
+from test_f1_s08_c6a2_oraculo_a import _aguardar, _botao_contendo, _janela_isolada, _responder_dialogo
 from test_f1_s08_c6a2_oraculo_b import _preparar_par_com_pasta
+
+
+def _texto_completo(info: dict) -> str:
+    return f"{info['titulo']} {info['texto']} {info['detalhe']}".strip()
+
+
+def test_10_dialogo_d6_orfao_localizar_ifc_abre_par(tmp_path, monkeypatch):
+    # Spec §4 + L4: .obim orfao abre D6 com "Localizar o arquivo IFC...", chama seletor e abre o par.
+    casa, obim, _ = _preparar_par_com_pasta(tmp_path / "origem", tmp_path / "rec", "PastaOrfao")
+    outra = tmp_path / "movido"
+    outra.mkdir()
+    ifc_movido = outra / casa.name
+    shutil.move(str(casa), str(ifc_movido))
+
+    seletor_chamado: list[str] = []
+
+    def fake_seletor(*args, **kwargs):
+        filtro = args[3] if len(args) > 3 else kwargs.get("filter", "")
+        seletor_chamado.append(str(filtro))
+        return (str(ifc_movido), str(filtro))
+
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        assert hasattr(w, "abrir_projeto_ui")
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", fake_seletor)
+        with _responder_dialogo(lambda _box, btns: _botao_contendo(btns, "localizar")) as vistos:
+            w.abrir_projeto_ui(str(obim))
+            assert _aguardar(lambda: getattr(w, "projeto", None) is not None, timeout=10.0)
+
+        assert len(vistos) >= 1
+        assert "Casa.ifc" in _texto_completo(vistos[0]) and "Casa.obim" in _texto_completo(vistos[0])
+        assert len(seletor_chamado) == 1 and Path(w.projeto.caminho).resolve() == ifc_movido.resolve()
+        assert [p.nome for p in w.painel_modelo.sessao_pastas.pastas()] == ["PastaOrfao"]
 
 
 def test_10b_abrir_obim_com_ifc_ao_lado_carrega_par(tmp_path, monkeypatch):

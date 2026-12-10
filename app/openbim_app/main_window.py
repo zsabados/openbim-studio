@@ -17,12 +17,21 @@ from openbim_app.caminhos import ErroCaminho
 from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
+from openbim_app.dialogos_projeto import (
+    AberturaCancelada,
+    PonteDialogosAbertura,
+    confirmar_alteracoes_nao_salvas,
+    dialogo_d6_orfao,
+    dialogo_projeto_travado,
+)
+from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
 from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_preferencias, salvar_preferencias
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
@@ -49,9 +58,11 @@ class MainWindow(QMainWindow):
         self.projeto = None
         self._geracao_abertura = 0
         self._abertura_em_curso = None
+        self._contexto_abertura = None
         self._estado_inicial_pendente = None
         self._titulo_modificado = False
         self._sincronizando_pastas = False
+        self._dialogos_abertura = PonteDialogosAbertura(self)
         self._ponte_abertura = PonteAberturaProjeto(self)
         self._ponte_abertura.concluida.connect(self._ao_concluir_abertura)
         self._ponte_abertura.falhou.connect(self._ao_falhar_abertura)
@@ -416,6 +427,45 @@ class MainWindow(QMainWindow):
         self._limpar_interface_projeto()
         self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
 
+    def _mensagem_erro_usuario(self, exc):
+        if isinstance(exc, IfcInvalido):
+            return self.tr("Não foi possível abrir o arquivo: o modelo IFC está inválido ou incompleto.")
+        if isinstance(exc, LateralIncompativel):
+            return self.tr("O arquivo de documentação é de uma versão incompatível.")
+        return str(exc)
+
+    def _iniciar_abertura(self, ifc_path, obim_path, *, somente_leitura=False, reiniciar_3d=True):
+        self._geracao_abertura += 1
+        geracao = self._geracao_abertura
+        self._abertura_em_curso = (geracao, ifc_path.resolve())
+        self._contexto_abertura = (geracao, ifc_path, obim_path, somente_leitura)
+
+        if reiniciar_3d:
+            error = self.ifc_error_text(str(ifc_path))
+            if error is not None:
+                self._abertura_em_curso = None
+                self._registrar_erro_abertura(error, titulo=self.tr("Erro ao abrir projeto"))
+                return error
+            self._vp_pronto = False
+            self._arvore_pronta = False
+            self._modelo_ifc = None
+            self._estado_inicial_pendente = None
+            self.painel_modelo.limpar()
+            self._caminho_ifc = str(ifc_path)
+            self._atualizar_titulo()
+            self.viewport_3d.abrir_ifc(str(ifc_path), resumo=self._resumo)
+
+        self._ponte_abertura.iniciar(
+            geracao,
+            ifc_path,
+            fn_abrir=autosave.abrir_projeto,
+            obim_caminho=obim_path,
+            perguntar=self._dialogos_abertura.perguntar_recuperacao,
+            escolher_divergencia=self._dialogos_abertura.escolher_divergencia,
+            somente_leitura=somente_leitura,
+        )
+        return None
+
     def abrir_projeto_ui(self, caminho):
         """Abre um projeto (.ifc ou .obim) em thread fora da UI com carga 3D independente."""
         p = Path(caminho)
@@ -425,36 +475,50 @@ class MainWindow(QMainWindow):
         else:
             obim_path = None
             ifc_path = p
-        alvo_resolvido = ifc_path.resolve()
-        if self._abertura_em_curso is not None and self._abertura_em_curso[1] == alvo_resolvido:
+        if self._abertura_em_curso is not None and self._abertura_em_curso[1] == ifc_path.resolve():
             return None
 
-        self._fechar_projeto_atual()
-        self._geracao_abertura += 1
-        geracao = self._geracao_abertura
-        self._abertura_em_curso = (geracao, alvo_resolvido)
+        if (
+            self.projeto is not None
+            and self.projeto.autosave is not None
+            and self.projeto.autosave.modificado
+            and not self.projeto.somente_leitura
+        ):
+            acao = confirmar_alteracoes_nao_salvas(self, Path(self.projeto.caminho).name)
+            if acao == "cancelar":
+                return None
+            if acao == "salvar":
+                try:
+                    self.projeto.autosave.gravar_normal()
+                except Exception as exc:
+                    self._registrar_erro_abertura(
+                        self._mensagem_erro_usuario(exc),
+                        titulo=self.tr("Erro ao salvar projeto"),
+                    )
+                    return None
 
-        error = self.ifc_error_text(str(ifc_path))
-        if error is not None:
-            self._abertura_em_curso = None
-            self._registrar_erro_abertura(error, titulo=self.tr("Erro ao abrir projeto"))
-            return error
+        if obim_path is not None and obim_path.exists() and not ifc_path.exists():
+            if not dialogo_d6_orfao(self, ifc_path.name, obim_path.name):
+                return None
+            escolhido, _ = QFileDialog.getOpenFileName(
+                self,
+                self.tr("Localizar arquivo IFC"),
+                str(obim_path.parent),
+                self.tr("Arquivos IFC (*.ifc)"),
+            )
+            if not escolhido:
+                return None
+            ifc_path = Path(escolhido)
+            if self._abertura_em_curso is not None and self._abertura_em_curso[1] == ifc_path.resolve():
+                return None
 
-        self._vp_pronto = False
-        self._arvore_pronta = False
-        self._modelo_ifc = None
-        self._estado_inicial_pendente = None
-        self.painel_modelo.limpar()
-        self._caminho_ifc = str(ifc_path)
-        self._atualizar_titulo()
-        self.viewport_3d.abrir_ifc(str(ifc_path), resumo=self._resumo)
-        self._ponte_abertura.iniciar(
-            geracao,
-            ifc_path,
-            fn_abrir=autosave.abrir_projeto,
-            obim_caminho=obim_path,
-        )
-        return None
+        self._dialogos_abertura.cancelar_pendentes()
+        if (
+            self.projeto is not None
+            and Path(self.projeto.caminho).resolve() == ifc_path.resolve()
+        ):
+            self._fechar_projeto_atual()
+        return self._iniciar_abertura(ifc_path, obim_path, somente_leitura=False, reiniciar_3d=True)
 
     def _ao_concluir_abertura(self, geracao, pr):
         if geracao != self._geracao_abertura:
@@ -466,10 +530,40 @@ class MainWindow(QMainWindow):
     def _ao_falhar_abertura(self, geracao, exc):
         if geracao != self._geracao_abertura:
             return
+        ctx = self._contexto_abertura
         self._abertura_em_curso = None
-        self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
+        ifc_path = ctx[1] if ctx and ctx[0] == geracao else None
+        obim_path = ctx[2] if ctx and ctx[0] == geracao else None
+        ja_somente_leitura = bool(ctx[3]) if ctx and ctx[0] == geracao else False
+
+        if isinstance(exc, AberturaCancelada):
+            if self.projeto is not None:
+                self._fechar_projeto_atual()
+            self._limpar_interface_projeto()
+            return
+        if isinstance(exc, ProjetoJaAberto) and ifc_path is not None:
+            if dialogo_projeto_travado(self, ifc_path.name):
+                self._iniciar_abertura(ifc_path, obim_path, somente_leitura=True, reiniciar_3d=False)
+            else:
+                if self.projeto is not None:
+                    self._fechar_projeto_atual()
+                self._limpar_interface_projeto()
+            return
+        if isinstance(exc, LateralIncompativel) and not ja_somente_leitura and ifc_path is not None:
+            self._iniciar_abertura(ifc_path, obim_path, somente_leitura=True, reiniciar_3d=False)
+            return
+
+        if self.projeto is not None:
+            self._fechar_projeto_atual()
+        self._limpar_interface_projeto()
+        self._registrar_erro_abertura(
+            self._mensagem_erro_usuario(exc),
+            titulo=self.tr("Erro ao abrir projeto"),
+        )
 
     def _ligar_projeto(self, pr):
+        if self.projeto is not None:
+            self._fechar_projeto_atual()
         try:
             with pr.sessao.escrever(espera=1.0):
                 estado = ep.ler_estado_do_lateral(pr.lateral)
@@ -488,6 +582,11 @@ class MainWindow(QMainWindow):
             if pr.autosave is not None and not pr.somente_leitura:
                 pr.autosave.iniciar()
             self._atualizar_titulo()
+            for aviso in getattr(pr, "avisos", ()) or ():
+                texto_aviso = str(aviso).strip()
+                if texto_aviso:
+                    self.statusBar().showMessage(texto_aviso, 6000)
+                    self.viewport_3d.aviso_estado.emit(texto_aviso, 6000)
         except Exception as exc:
             self._abortar_projeto_por_erro(pr, exc)
 
@@ -632,6 +731,7 @@ class MainWindow(QMainWindow):
         self._timer_fps.stop()
         self._geracao_abertura += 1
         self._abertura_em_curso = None
+        self._dialogos_abertura.cancelar_pendentes()
         self._fechar_projeto_atual()
         self._vp_pronto = False
         self._arvore_pronta = False
