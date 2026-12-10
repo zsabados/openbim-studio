@@ -65,6 +65,7 @@ def formatar_fps(fps: int | None) -> str:
 
 class BarraEstadoStudio(QObject):
     cancelar_pedido = Signal()
+    sem_desenho_pedido = Signal()
 
     def __init__(self, barra: QStatusBar, parent=None):
         super().__init__(parent)
@@ -98,12 +99,21 @@ class BarraEstadoStudio(QObject):
         layout_prog.addWidget(self._progresso_barra)
         layout_prog.addWidget(self._btn_cancelar)
 
+        self._btn_sem_desenho = QPushButton()
+        self._btn_sem_desenho.setFlat(True)
+        self._btn_sem_desenho.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_sem_desenho.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._btn_sem_desenho.setAutoDefault(True)  # Enter aciona fora de diálogo
+        self._btn_sem_desenho.setStyleSheet("text-decoration: underline;")
+        self._btn_sem_desenho.clicked.connect(self.sem_desenho_pedido.emit)
+
         for rot in (self._medida, self._fps, self._eco):
             rot.setFont(mono)
         for rot in (
             self._dica_lbl,
             self._medida,
             self._progresso_box,
+            self._btn_sem_desenho,
             self._eco,
             self._voo,
             self._fps,
@@ -114,6 +124,7 @@ class BarraEstadoStudio(QObject):
         self._voo.hide()
         self._eco.hide()
         self._dica_lbl.hide()
+        self._btn_sem_desenho.hide()
         self._barra = barra
         self._relogio = QElapsedTimer()
         self._timer_progresso = QTimer(self)
@@ -152,6 +163,12 @@ class BarraEstadoStudio(QObject):
     def definir_medida(self, texto: str) -> None:
         self._medida.setText(texto)
         self._medida.setVisible(bool(texto))
+
+    def definir_sem_desenho(self, n: int) -> None:
+        texto = self.tr("1 peça sem desenho") if n == 1 else self.tr("%1 peças sem desenho").replace("%1", str(n))
+        self._btn_sem_desenho.setText(texto)
+        self._btn_sem_desenho.setAccessibleName(texto)
+        self._btn_sem_desenho.setVisible(n > 0)
 
     def iniciar_progresso(self, cancelavel: bool = True) -> None:
         self._cancelavel = bool(cancelavel)

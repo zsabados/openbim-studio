@@ -35,6 +35,8 @@ from openbim_app.dialogos_projeto import (
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
+from openbim_app.pecas_sem_desenho import listar_pecas_sem_desenho
+from openbim_app.pecas_sem_desenho_ui import DialogoPecasSemDesenho
 from openbim_app.preferencias import (
     MAX_RECENTES,
     DialogoEscolhaMouseInicial,
@@ -117,6 +119,8 @@ class MainWindow(QMainWindow):
         self._estado_inicial_pendente = None
         self._titulo_modificado = False
         self._sincronizando_pastas = False
+        self._pecas_sem_desenho = []
+        self._dialogo_sem_desenho = None
         self._dialogos_abertura = PonteDialogosAbertura(self)
         self._ponte_abertura = PonteAberturaProjeto(self)
         self._ponte_abertura.concluida.connect(self._ao_concluir_abertura)
@@ -159,6 +163,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
         self.barra_estado.cancelar_pedido.connect(self.cancelar_abertura)
+        self.barra_estado.sem_desenho_pedido.connect(self._abrir_pecas_sem_desenho)
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.dica_mudou.connect(self.barra_estado.definir_dica)
@@ -904,6 +909,7 @@ class MainWindow(QMainWindow):
         self._modelo_ifc = None
         self._estado_inicial_pendente = None
         self._caminho_ifc = None
+        self._definir_pecas_sem_desenho([])
         self._sincronizando_pastas = True
         try:
             self.painel_modelo.sessao_pastas.reiniciar()
@@ -983,6 +989,7 @@ class MainWindow(QMainWindow):
         self._modelo_ifc = None
         self._estado_inicial_pendente = None
         self._resumo = ""
+        self._definir_pecas_sem_desenho([])
         self.painel_modelo.limpar()
         if self._abertura_s10 is not None:
             self.painel_modelo.mostrar_carregando()
@@ -1579,6 +1586,7 @@ class MainWindow(QMainWindow):
             self._arvore_pronta = False
             self._modelo_ifc = None
             self.controle_visibilidade.limpar()
+            self._definir_pecas_sem_desenho([])
             self._caminho_ifc = str(path)
             self.viewport_3d.abrir_ifc(path, resumo=self._resumo)
         return error
@@ -1620,9 +1628,35 @@ class MainWindow(QMainWindow):
                 if self.projeto is not None:
                     self._abortar_projeto_por_erro(self.projeto, exc)
                     return
+            self._definir_pecas_sem_desenho(listar_pecas_sem_desenho(resumo, self._produtos_3d))
             self._iniciar_arvore()
             self._tentar_iniciar_visibilidade()
             self._tentar_fechar_abertura()
+
+    def _definir_pecas_sem_desenho(self, pecas) -> None:
+        self._pecas_sem_desenho = pecas
+        self.barra_estado.definir_sem_desenho(len(pecas))
+        if self._dialogo_sem_desenho is not None:  # lista velha nunca fica na tela
+            self._dialogo_sem_desenho.hide()
+
+    def _abrir_pecas_sem_desenho(self) -> None:
+        if self._dialogo_sem_desenho is None:
+            self._dialogo_sem_desenho = DialogoPecasSemDesenho(self)
+            self._dialogo_sem_desenho.peca_escolhida.connect(self._selecionar_peca_sem_desenho)
+        d = self._dialogo_sem_desenho
+        d.definir_pecas(self._pecas_sem_desenho)
+        d.show()
+        d.raise_()
+        d.activateWindow()
+
+    def _selecionar_peca_sem_desenho(self, guid: str, como_caixa: bool) -> None:
+        v = self.viewport_3d
+        if not como_caixa:
+            v.limpar_selecao()
+        v.definir_selecao((guid,))  # caixa: marca árvore e propriedades; sem desenho: só avisa
+        if not como_caixa:
+            self.painel_modelo.marcar_guids((guid,))
+            self._ctrl_propriedades.selecao_mudou((guid,))
 
     def _ao_ficar_arvore_pronta(self):
         self._arvore_pronta = True
