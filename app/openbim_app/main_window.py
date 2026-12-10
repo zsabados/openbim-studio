@@ -1119,6 +1119,7 @@ class MainWindow(QMainWindow):
         self.barra_estado.iniciar_progresso(cancelavel=False)
         self._definir_controles_edicao(False)
         self._atualizar_etapa_barra()
+        self.controle_visibilidade.limpar()  # motor do projeto que falhou nao vale para o anterior
         self._preparar_carga_3d(pr.caminho, limpar_viewport=True)
         try:
             with pr.sessao.escrever(espera=1.0):
@@ -1586,6 +1587,7 @@ class MainWindow(QMainWindow):
         if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):
             self._estado_inicial_pendente = None
             self._soltar_estado_abertura()
+            self._iniciar_arvore()  # sem 1o lote, o painel ficaria em "Carregando"
             self._registrar_erro_abertura(
                 self.tr("Não foi possível redesenhar o projeto; reabra o arquivo."),
                 titulo=self.tr("Erro ao abrir projeto"),
