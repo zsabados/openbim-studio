@@ -486,7 +486,23 @@ class Autosave:
                     )
             self.apos_gravacao_normal(seq_val)
 
-    def salvar_como(self, destino_ifc, preparar_lateral=None):
+    def ifc_alterado_no_disco(self) -> bool:
+        """Indica se o arquivo IFC de origem mudou no disco desde a abertura ou último aceite."""
+        with self._salvar_lock:
+            if self._origem_ifc_size is None or not self._ifc_origem.exists():
+                return False
+            st = os.stat(self._ifc_origem)
+            if (st.st_size, st.st_mtime_ns) == (self._origem_ifc_size, self._origem_ifc_mtime_ns):
+                return False
+            meta = self._obter_ifc_meta()
+            sha_atual = _sha256(self._ifc_origem)
+            if sha_atual != meta["ifc_sha256"]:
+                return True
+            self._origem_ifc_size = st.st_size
+            self._origem_ifc_mtime_ns = st.st_mtime_ns
+            return False
+
+    def salvar_como(self, destino_ifc, preparar_lateral=None, *, usar_ifc_atual=False):
         """Executa o fluxo completo de Salvar como: trava nova, cópia atômica do IFC, .obim novo e troca de diário."""
         destino_ifc = Path(destino_ifc)
         with self._salvar_lock:
@@ -503,8 +519,16 @@ class Autosave:
                     preparar_lateral()
                 rev = self._obter_revisao()
                 origem_ifc = self._ifc_origem
-                sha_esperado = meta_origem["ifc_sha256"]
-                tam_esperado = meta_origem["ifc_size"]
+                if usar_ifc_atual:
+                    st_orig = os.stat(origem_ifc)
+                    sha_esperado = _sha256(origem_ifc)
+                    tam_esperado = st_orig.st_size
+                    meta_base = {**meta_origem, "ifc_sha256": sha_esperado, "ifc_size": tam_esperado}
+                else:
+                    st_orig = None
+                    sha_esperado = meta_origem["ifc_sha256"]
+                    tam_esperado = meta_origem["ifc_size"]
+                    meta_base = meta_origem
 
                 destino_ifc.parent.mkdir(parents=True, exist_ok=True)
 
@@ -518,6 +542,13 @@ class Autosave:
                     tam_tmp = os.stat(tmp_path).st_size
                     if sha_tmp != sha_esperado or tam_tmp != tam_esperado:
                         raise ValueError(f"A cópia de {destino_ifc.name} não confere com o arquivo original.")
+                    if st_orig is not None:
+                        st_agora = os.stat(origem_ifc)
+                        if (st_agora.st_size, st_agora.st_mtime_ns) != (st_orig.st_size, st_orig.st_mtime_ns):
+                            if _sha256(origem_ifc) != sha_esperado:
+                                raise ValueError(
+                                    f"O arquivo {origem_ifc.name} foi alterado novamente durante a cópia."
+                                )
 
                 _gravacao_atomica.gravar_atomico(destino_ifc, _copiar_ifc, conferir=_conferir_copia)
 
@@ -530,7 +561,7 @@ class Autosave:
                         extras_orig = {}
 
                 novo_side_id = str(uuid.uuid4())
-                meta_novo = {**meta_origem, "ifc_name": destino_ifc.name}
+                meta_novo = {**meta_base, "ifc_name": destino_ifc.name}
                 with self._sessao.ler():
                     sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                     _gravacao_par.gravar_somente_obim(

@@ -23,6 +23,7 @@ from openbim_app.dialogos_projeto import (
     AberturaCancelada,
     PonteDialogosAbertura,
     confirmar_alteracoes_nao_salvas,
+    confirmar_salvar_como_ifc_atual,
     confirmar_substituir_obim_antigo,
     dialogo_d6_orfao,
     dialogo_erro_salvar,
@@ -594,6 +595,11 @@ class MainWindow(QMainWindow):
         if destino_ifc.resolve() == Path(pr.caminho).resolve():
             return self.salvar_projeto()
 
+        ifc_alterado = pr.autosave.ifc_alterado_no_disco()
+        if ifc_alterado:
+            if not confirmar_salvar_como_ifc_atual(self, Path(pr.caminho).name):
+                return False
+
         def _preparar_camera():
             cam_dados = ep.capturar_camera(self.viewport_3d.estado_camera())
             with pr.sessao.escrever():
@@ -608,6 +614,7 @@ class MainWindow(QMainWindow):
             trava_nova, diario_novo, novo_side_id, extras_orig = pr.autosave.salvar_como(
                 destino_ifc,
                 preparar_lateral=_preparar_camera,
+                usar_ifc_atual=ifc_alterado,
             )
         except ProjetoJaAberto:
             self._registrar_erro_abertura(
@@ -930,6 +937,8 @@ class MainWindow(QMainWindow):
         try:
             with pr.sessao.escrever(espera=1.0):
                 estado = ep.ler_estado_do_lateral(pr.lateral)
+            if getattr(getattr(pr, "divergencia", None), "caso", None) == "D1":
+                pr.divergencia = None
             self.projeto = pr
             self._estado_inicial_pendente = estado
             avisar = lambda msg: self.viewport_3d.aviso_estado.emit(msg, 4000)

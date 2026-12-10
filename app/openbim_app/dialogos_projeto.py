@@ -113,6 +113,25 @@ def dialogo_ifc_alterado_na_sessao(
     return "salvar_como" if clicado is btn_como else "cancelar"
 
 
+def confirmar_salvar_como_ifc_atual(parent: QWidget, ifc_nome: str) -> bool:
+    """Avisa que Salvar como copiará o arquivo IFC atual do disco e pede confirmação."""
+    box = QMessageBox(
+        QMessageBox.Icon.Warning,
+        parent.tr("Copiar modelo atual do disco"),
+        parent.tr(
+            "O arquivo %1 foi alterado fora do programa. "
+            "Ao continuar, o Salvar como copiará o modelo como está agora no disco."
+        ).replace("%1", ifc_nome),
+        parent=parent,
+    )
+    box.setInformativeText(parent.tr("Deseja continuar com a cópia?"))
+    btn_cont = box.addButton(parent.tr("Continuar"), QMessageBox.ButtonRole.AcceptRole)
+    box.addButton(parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(btn_cont)
+    box.exec()
+    return box.clickedButton() is btn_cont
+
+
 def dialogo_d6_orfao(parent: QWidget, ifc_nome: str, obim_nome: str) -> bool:
     """Informa que o arquivo IFC do .obim não foi encontrado e oferece localizá-lo."""
     box = QMessageBox(
