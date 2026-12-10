@@ -12,7 +12,7 @@ from contextlib import contextmanager
 import threading
 
 from test_f1_s08_c5_oraculo_a import _acao_por_texto
-from test_f1_s08_c6a2_oraculo_a import _aguardar, _janela_isolada, _responder_dialogo
+from test_f1_s08_c6a2_oraculo_a import _aguardar, _criar_ifc_com_parede, _janela_isolada, _responder_dialogo
 from test_f1_s08_c6a3_oraculo import _criar_sessao_caida
 from test_f1_s08_c6a_fix_oraculo import _abrir_projeto_pronto
 from test_f1_s08_c6a_iso_oraculo import _par_obras, _preparar_a_com_estado_na_tela
@@ -76,3 +76,25 @@ def test_m3_cancelamento_esc_com_leitura_ativa_religa_paineis_de_a(tmp_path, mon
                 assert _aguardar(lambda: len(vistos) >= 1 and w._abertura_em_curso is None, timeout=10.0)
 
         _conferir_paineis_religados_e_editaveis(w, pr_a, guid_a, snap, "PosEscOcupado")
+
+
+def test_m3_erro_troca_com_leitura_ativa_religa_paineis_de_a_e_exibe_erro(tmp_path, monkeypatch):
+    casa_a, _, guid_a = _criar_ifc_com_parede(tmp_path / "obra_a", "A.ifc")
+    casa_b = tmp_path / "obra_b" / "B_quebrado.ifc"
+    casa_b.parent.mkdir(parents=True, exist_ok=True)
+    casa_b.write_text("NAO E UM IFC VALIDO\n", encoding="utf-8")
+
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        w.show_error_dialogs = False
+        _abrir_projeto_pronto(w, casa_a, guid_a, monkeypatch)
+        snap = _preparar_a_com_estado_na_tela(w, guid_a)
+        pr_a = snap["pr_a"]
+        w.last_error = None
+
+        with _segurar_leitura(pr_a.sessao):
+            w.abrir_projeto_ui(str(casa_b))
+            assert w._abertura_em_curso is not None
+            assert _aguardar(lambda: w._abertura_em_curso is None, timeout=10.0)
+
+        assert w.last_error, "mensagem de erro de abertura nao apareceu apos falha com leitura ativa"
+        _conferir_paineis_religados_e_editaveis(w, pr_a, guid_a, snap, "PosErroOcupado")
