@@ -146,3 +146,78 @@ def test_07_ifc_sem_project_multiplo_globalid_invalido_e_somente_leitura(tmp_pat
         assert pr_d2.somente_leitura is True
         assert pr_d2.diario is None and pr_d2.autosave is None and pr_d2.trava is None
         assert pr_d2.divergencia.caso == "D2"
+
+
+def test_09_fluxos_d0_a_d6_e_obim_orfao(tmp_path):
+    # Spec §4: mapa completo D0, D1, D3, D4, D5, D6-par-ok e D6-orfao (com nome do IFC no aviso).
+    base = tmp_path / "rec"
+
+    # D0: IFC sem .obim e sem OBIM_Project
+    casa_d0, _ = _criar_ifc(tmp_path / "d0")
+    with _abrir_fechando(casa_d0, perguntar=lambda _: False, divergencia=True, pasta_base=base) as pr:
+        assert pr.divergencia.caso == "D0" and pr.lateral.canonico() == b"{}"
+
+    # D1 e D6-par-ok
+    casa_d1, meta_d1 = _criar_ifc(tmp_path / "d1")
+    GP.gravar_somente_obim(casa_d1, Lateral({"notas": {"n1": {"texto": "d1"}}}), "lado-d1", ifc_meta=meta_d1)
+    with _abrir_fechando(casa_d1, perguntar=lambda _: False, divergencia=True, pasta_base=base) as pr:
+        assert pr.divergencia.caso == "D1" and pr.lateral.obter("notas", "n1") == {"texto": "d1"}
+    res_d6_ok = DIV.classificar(casa_d1.with_suffix(".obim"))
+    assert res_d6_ok.caso == "D6" and res_d6_ok.via_obim is True and res_d6_ok.ifc == casa_d1
+
+    # D3: .obim com Revision maior que OBIM_Project do IFC
+    casa_d3, meta_d3 = _criar_ifc(tmp_path / "d3", pset=("lado-d3", 2))
+    GP.gravar_somente_obim(casa_d3, Lateral(), "lado-d3", ifc_meta=meta_d3, revisao=5)
+    with _abrir_fechando(casa_d3, perguntar=lambda _: False, divergencia=True, pasta_base=base) as pr:
+        assert pr.divergencia.caso == "D3"
+
+    # D4: IFC com OBIM_Project sem .obim
+    casa_d4, _ = _criar_ifc(tmp_path / "d4", pset=("lado-d4", 1))
+    with _abrir_fechando(casa_d4, perguntar=lambda _: False, divergencia=True, pasta_base=base) as pr:
+        assert pr.divergencia.caso == "D4"
+
+    # D5: .obim de outro projeto nao vincula
+    casa_d5, _ = _criar_ifc(tmp_path / "d5")
+    _, meta_outro = _criar_ifc(tmp_path / "outro")
+    GP.gravar_somente_obim(casa_d5, Lateral({"notas": {"alheia": {"texto": "x"}}}), "lado-outro", ifc_meta=meta_outro)
+    with _abrir_fechando(casa_d5, perguntar=lambda _: False, divergencia=True, pasta_base=base) as pr:
+        assert pr.divergencia.caso == "D5" and pr.lateral.canonico() == b"{}" and pr.lateral_alheio == casa_d5.with_suffix(".obim")
+
+    # D6-orfao: .obim sem IFC na pasta
+    obim_orfao = tmp_path / "orfao" / "Sumiu.obim"
+    obim_orfao.parent.mkdir()
+    _, meta_orf = _criar_ifc(tmp_path / "tmp_orf", nome="Sumiu.ifc")
+    GP.gravar_somente_obim(tmp_path / "orfao" / "Sumiu.ifc", Lateral(), "lado-orf", ifc_meta=meta_orf)
+    res_orf = DIV.classificar(obim_orfao)
+    assert res_orf.caso == "D6" and res_orf.via_obim is True and res_orf.ifc is None
+    assert "Sumiu.ifc" in str(res_orf.aviso)
+
+
+def test_09b_obim_caminho_d6_e_ifc_em_outra_pasta(tmp_path):
+    # Spec §4 e §6 (Medio 7): abrir_projeto(..., obim_caminho=...) abre par D6-par-ok e IFC em outra pasta; classificar(ifc, obim=...) da D1/D2/D5.
+    base = tmp_path / "rec"
+    gid = ifcopenshell.guid.new()
+    casa_a, meta_a = _criar_ifc(tmp_path / "pasta_a", globalid=gid, paredes=((ifcopenshell.guid.new(), "P1"),))
+    GP.gravar_somente_obim(casa_a, Lateral({"notas": {"n1": {"texto": "par_a"}}}), "lado-a", ifc_meta=meta_a)
+    obim_a = casa_a.with_suffix(".obim")
+
+    # Abrir par via obim_caminho com IFC ao lado (D6-par-ok)
+    with _abrir_fechando(casa_a, perguntar=lambda _: False, divergencia=True, pasta_base=base, obim_caminho=obim_a) as pr:
+        assert pr.divergencia.caso == "D1"
+        assert pr.lateral.obter("notas", "n1") == {"texto": "par_a"}
+
+    # IFC igual em outra pasta + obim_caminho -> D1
+    pasta_b = tmp_path / "pasta_b"
+    pasta_b.mkdir()
+    casa_b = pasta_b / "Casa.ifc"
+    shutil.copy2(casa_a, casa_b)
+    assert DIV.classificar(casa_b, obim=obim_a).caso == "D1"
+    with _abrir_fechando(casa_b, perguntar=lambda _: False, divergencia=True, pasta_base=base, obim_caminho=obim_a) as pr_b:
+        assert pr_b.divergencia.caso == "D1"
+        assert pr_b.lateral.obter("notas", "n1") == {"texto": "par_a"}
+
+    # IFC v2 (mesmo GlobalId) em outra pasta -> D2; outro projeto -> D5
+    casa_v2, _ = _criar_ifc(tmp_path / "pasta_c", globalid=gid, paredes=((ifcopenshell.guid.new(), "P2"),))
+    assert DIV.classificar(casa_v2, obim=obim_a).caso == "D2"
+    casa_outro, _ = _criar_ifc(tmp_path / "pasta_d")
+    assert DIV.classificar(casa_outro, obim=obim_a).caso == "D5"
