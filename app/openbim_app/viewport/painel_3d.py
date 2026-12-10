@@ -550,6 +550,7 @@ class PainelViewport3D(QWidget):
         self._corte_modo = "caixa"
         self._corte_caixa = None
         self._corte_plano = None
+        self._ultimo_estado_corte = None
         self._limpar_interacao_corte()
         self._aplicar_corte()
         if estava_aguardando:
@@ -1059,7 +1060,10 @@ class PainelViewport3D(QWidget):
         self._corte_historico = historico
         self._corte_lateral = lateral
         self._corte_avisar = avisar
-        self._ultimo_estado_corte = None
+        if sessao is None or historico is None or lateral is None:
+            self._ultimo_estado_corte = None
+        elif self._ultimo_estado_corte != self.estado_corte_completo():
+            self._ultimo_estado_corte = None
 
     def _persistir_corte(self) -> None:
         if self._corte_sessao is None or self._corte_historico is None or self._corte_lateral is None:

@@ -17,9 +17,16 @@ from openbim_app import autosave as A
 from openbim_app.camera_3d import EstadoCamera
 from openbim_app.viewport.viewport_qrhi.carregador import ResumoCarga, montar_lote
 from test_f1_s08_c5_oraculo_a import _acao_por_texto
-from test_f1_s08_c6a2_oraculo_a import _aguardar, _criar_ifc_com_parede, _janela_isolada
+from test_f1_s08_c6a2_oraculo_a import _aguardar, _criar_ifc_com_parede, _janela_isolada, _responder_dialogo
+from test_f1_s08_c6a3_oraculo import _criar_sessao_caida
 from test_f1_s08_c6a_fix_oraculo import _abrir_projeto_pronto
 _CAM_A = EstadoCamera(alvo=(99.0, 88.0, 77.0), distancia=55.0, azimute=123.0, elevacao=44.0, fov=45.0)
+
+
+def _par_obras(tmp_path: Path):
+    casa_a, _, guid_a = _criar_ifc_com_parede(tmp_path / "obra_a", "A.ifc")
+    casa_b, _, guid_b = _criar_ifc_com_parede(tmp_path / "obra_b", "B.ifc")
+    return casa_a, guid_a, casa_b, guid_b
 
 
 def _instalar_adaptador_limpando(w, monkeypatch) -> threading.Event:
@@ -61,6 +68,20 @@ def _conferir_a_preservado_e_funcional(w, casa_a: Path, guid_a: str, snap: dict,
     assert menu_a.actions()
     _acao_por_texto(menu_a, "Mostrar elemento").trigger()
     assert guid_a not in w.controle_visibilidade.vis.ocultos()
+
+
+def test_iso_troca_cancelada_esc_na_recuperacao_preserva_a_inteiro(tmp_path, monkeypatch):
+    casa_a, guid_a, casa_b, _ = _par_obras(tmp_path)
+    _criar_sessao_caida(casa_b, tmp_path / "rec", "PastaRecB")
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        _abrir_projeto_pronto(w, casa_a, guid_a, monkeypatch)
+        snap = _preparar_a_com_estado_na_tela(w, guid_a)
+        vp_b = _instalar_adaptador_limpando(w, monkeypatch)
+        with _responder_dialogo(lambda _b, _btns: "ESC") as vistos:
+            w.abrir_projeto_ui(str(casa_b))
+            assert _aguardar(lambda: len(vistos) >= 1 and w._abertura_em_curso is None, timeout=10.0)
+        assert not vp_b.is_set(), "3D de B nao pode iniciar em troca cancelada"
+        _conferir_a_preservado_e_funcional(w, casa_a, guid_a, snap, "DepoisEscA")
 
 
 def test_iso_troca_com_erro_em_b_preserva_a_inteiro(tmp_path, monkeypatch):
