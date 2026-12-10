@@ -54,7 +54,7 @@ def _ifc_paths(mime):
     """Caminhos locais de arquivos .ifc ou .obim presentes nos dados arrastados."""
     if not mime.hasUrls():
         return []
-    paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+    paths = [os.path.normpath(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
     return [p for p in paths if p.lower().endswith((".ifc", ".obim"))]
 
 
