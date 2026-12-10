@@ -382,3 +382,20 @@ def test_04_fallback_corpus_local_e_descartados_com_motivo(tmp_path, monkeypatch
     assert len(motivos) == 2
     assert "erro-" in motivos["erro-negativo.ifc"]
     assert "falha ao abrir IFC" in motivos["corrompido.ifc"]
+
+
+def test_05_obim_base_tempos_json_inline_arquivo_e_invalido(tmp_path, monkeypatch):
+    monkeypatch.setenv("OBIM_BASE_TEMPOS", '{"casa.ifc": 1.25, "predio": 3.5}')
+    tempos = _carregar_base_tempos()
+    assert _buscar_tempo_base(tempos, "casa.ifc") == 1.25
+    assert _buscar_tempo_base(tempos, "predio.ifc") == 3.5
+    assert _buscar_tempo_base(tempos, "outro.ifc") is None
+
+    arq_json = tmp_path / "base.json"
+    arq_json.write_text('{"casa.ifc": 2.0}', encoding="utf-8")
+    monkeypatch.setenv("OBIM_BASE_TEMPOS", str(arq_json))
+    assert _carregar_base_tempos() == {"casa.ifc": 2.0}
+
+    monkeypatch.setenv("OBIM_BASE_TEMPOS", "{invalido")
+    with pytest.raises(AssertionError, match="OBIM_BASE_TEMPOS invalido"):
+        _carregar_base_tempos()
