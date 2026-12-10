@@ -24,6 +24,7 @@ from test_f1_s08_c6a2_oraculo_a import (
     _botao_contendo,
     _criar_ifc_com_parede,
     _descartar_ao_fechar,
+    _esperar_fechamento,
     _janela_isolada,
     _patch_abrir_projeto,
     _responder_dialogo,
@@ -195,6 +196,7 @@ def test_11_alteracoes_nao_salvas_salvar_descartar_cancelar_e_reabrir_descartado
         assert hasattr(w, "abrir_projeto_ui")
         w.abrir_projeto_ui(str(casa_a))
         assert _aguardar(lambda: getattr(w, "projeto", None) is not None and Path(w.projeto.caminho).resolve() == casa_a.resolve(), timeout=10.0)
+        _esperar_fechamento(w)
         w.painel_modelo.sessao_pastas.criar("NaoSalvaA")
         assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
 
@@ -211,6 +213,7 @@ def test_11_alteracoes_nao_salvas_salvar_descartar_cancelar_e_reabrir_descartado
         with _responder_dialogo(lambda _box, btns: _botao_contendo(btns, "descartar", "discard")) as vistos:
             w.abrir_projeto_ui(str(casa_b))
             assert _aguardar(lambda: Path(w.projeto.caminho).resolve() == casa_b.resolve(), timeout=10.0)
+            _esperar_fechamento(w)
         assert len(vistos) >= 1 and not casa_a.with_suffix(".obim").exists()
 
         # 3) Salvar em B ao abrir projeto C novo -> grava B.obim e abre C
@@ -219,6 +222,7 @@ def test_11_alteracoes_nao_salvas_salvar_descartar_cancelar_e_reabrir_descartado
         with _responder_dialogo(lambda _box, btns: _botao_contendo(btns, "salvar", "save")) as vistos:
             w.abrir_projeto_ui(str(casa_c))
             assert _aguardar(lambda: Path(w.projeto.caminho).resolve() == casa_c.resolve(), timeout=10.0)
+            _esperar_fechamento(w)
         assert len(vistos) >= 1
         obim_b = casa_b.with_suffix(".obim")
         assert obim_b.exists()
@@ -228,6 +232,7 @@ def test_11_alteracoes_nao_salvas_salvar_descartar_cancelar_e_reabrir_descartado
         with _responder_dialogo(lambda _box, btns: _botao_contendo(btns, "não", "nao", "no")) as vistos:
             w.abrir_projeto_ui(str(casa_a))
             assert _aguardar(lambda: Path(w.projeto.caminho).resolve() == casa_a.resolve(), timeout=10.0)
+            _esperar_fechamento(w)
         assert len(vistos) >= 1
         assert re.search(r"Recuperar o trabalho de \d{2}:\d{2}\?", _texto_completo(vistos[0]))
         assert w.projeto.recuperado is False

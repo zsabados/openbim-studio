@@ -49,7 +49,7 @@ def test_07_cancelar_e_reabrir_mesmo_arquivo_com_thread_velha_viva(tmp_path, mon
         return pr
 
     try:
-        with _janela_isolada(tmp_path, monkeypatch) as (w, aberturas_3d):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, aberturas_3d):
             _patch_abrir_projeto(monkeypatch, fake_abrir)
             with _responder_dialogo(lambda _b, btns: btns[0] if btns else None, timeout_ms=5000) as vistos:
                 w.abrir_projeto_ui(str(casa))
@@ -89,7 +89,7 @@ def test_08_salvar_desligado_durante_abertura_e_autosave_so_no_fechamento(tmp_pa
 
     monkeypatch.setattr(arvore_painel, "construir_arvore", fake_construir)
     try:
-        with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
             _patch_abrir_projeto(monkeypatch, fake_abrir)
             w.abrir_projeto_ui(str(casa))
             assert w.abertura_em_curso() is True
@@ -128,7 +128,7 @@ def test_09_botao_cancelar_da_barra_chama_cancelar_abertura(tmp_path, monkeypatc
             terminou.set()
 
     try:
-        with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
             _patch_abrir_projeto(monkeypatch, fake_abrir)
             marcar_cancelado, lotes_apos = _observar_lotes(w)
             avisos = []
@@ -162,7 +162,7 @@ def test_09_botao_cancelar_da_barra_chama_cancelar_abertura(tmp_path, monkeypatc
 
 def test_10_cancelar_abertura_apos_fechamento_retorna_false_sem_mudar_estado(tmp_path, monkeypatch):
     casa, _, _ = _criar_ifc_com_parede(tmp_path / "obra", "Pronto.ifc")
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
         w.abrir_projeto_ui(str(casa))
         assert _aguardar(lambda: w.projeto is not None, timeout=10.0)
         w.viewport_3d.carga_terminou.emit(ResumoCarga("concluido", None))
@@ -210,7 +210,7 @@ def test_12_edicoes_bloqueadas_durante_carga_com_aviso_e_reabertura_limpa(tmp_pa
 
     monkeypatch.setattr(arvore_painel, "construir_arvore", fake_construir)
     try:
-        with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
             avisos = []
             w.viewport_3d.aviso_estado.connect(lambda msg, _ms: avisos.append(msg))
             w.statusBar().messageChanged.connect(lambda msg: avisos.append(msg) if msg else None)
@@ -263,7 +263,7 @@ def test_13_falha_da_arvore_raiz_none_desfaz_com_erro_e_religa_salvar(tmp_path, 
     pasta_proj = D.pasta_projeto(D.chave_local(casa, meta["ifc_project_globalid"]), pasta_base=tmp_path / "rec")
     monkeypatch.setattr(arvore_painel, "construir_arvore", lambda _m: None)
 
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
         w.show_error_dialogs = False
         marcar_cancelado, lotes_apos = _observar_lotes(w)
         w.abrir_projeto_ui(str(casa))
@@ -300,7 +300,7 @@ def test_15_projeto_ja_aberto_e_lateral_incompativel_mantem_s08_e_relogio(tmp_pa
     pasta1 = D.pasta_projeto(D.chave_local(casa1, meta1["ifc_project_globalid"]), pasta_base=base)
     trava_externa = TravaProjeto.adquirir(pasta1, ifc_caminho=casa1)
     try:
-        with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
             inicios, orig = [0], w.barra_estado.iniciar_progresso
             monkeypatch.setattr(w.barra_estado, "iniciar_progresso", lambda *a, **kw: (inicios.__setitem__(0, inicios[0] + 1), orig(*a, **kw))[1])
             with _responder_dialogo(lambda _b, btns: _botao_contendo(btns, "somente leitura"), timeout_ms=5000) as vistos:
@@ -318,7 +318,7 @@ def test_15_projeto_ja_aberto_e_lateral_incompativel_mantem_s08_e_relogio(tmp_pa
     lido = obim_zip.ler(obim2)
     obim_zip.escrever(obim2, lido.lateral, {**lido.manifesto, "format_version": "9.0.0"})
 
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_isolada(tmp_path, monkeypatch, concluir_3d=False) as (w, _):
         w.show_error_dialogs = False
         inicios2, orig2 = [0], w.barra_estado.iniciar_progresso
         monkeypatch.setattr(w.barra_estado, "iniciar_progresso", lambda *a, **kw: (inicios2.__setitem__(0, inicios2[0] + 1), orig2(*a, **kw))[1])
