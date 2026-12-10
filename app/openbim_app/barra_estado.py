@@ -2,9 +2,52 @@
 """Barra de estado do estudio: unidade, dica/aviso, eco de atalho, modo voo e FPS (medidor puro em `calcular_fps`)."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QCoreApplication, QElapsedTimer, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QLabel, QStatusBar
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QStatusBar, QWidget
+
+_TR_CONTEXTO = "BarraEstadoStudio"
+_ORDEM_MODO = {"oculto": 0, "barra": 1, "etapa": 2}
+_TEXTOS_FASE = {
+    "abrindo": "Lendo o arquivo",
+    "listando": "Listando as peças",
+    "caixa": "Simplificando peças lentas",
+}
+
+
+def _tr_etapa(texto: str) -> str:
+    return QCoreApplication.translate(_TR_CONTEXTO, texto)
+
+
+def modo_progresso(decorrido_ms: int) -> str:
+    """Modo visual da barra de progresso conforme o tempo decorrido em ms."""
+    if decorrido_ms < 1000:
+        return "oculto"
+    if decorrido_ms <= 10000:
+        return "barra"
+    return "etapa"
+
+
+def texto_etapa(
+    fase: str | None,
+    feitos: int,
+    total: int,
+    *,
+    projeto_pronto: bool,
+    desenho_pronto: bool,
+) -> str:
+    """Texto legivel da etapa atual do carregamento para a barra de estado."""
+    if desenho_pronto:
+        return _tr_etapa("Montando a árvore" if projeto_pronto else "Abrindo o projeto")
+    if fase == "convertendo":
+        return (
+            _tr_etapa("Gerando o desenho: %1 de %2 peças")
+            .replace("%1", str(feitos))
+            .replace("%2", str(total))
+        )
+    if fase in _TEXTOS_FASE:
+        return _tr_etapa(_TEXTOS_FASE[fase])
+    return _tr_etapa("Abrindo o projeto")
 
 
 def calcular_fps(timestamps_ms, agora_ms: float, janela_ms: float = 1000.0) -> int | None:
@@ -21,6 +64,8 @@ def formatar_fps(fps: int | None) -> str:
 
 
 class BarraEstadoStudio(QObject):
+    cancelar_pedido = Signal()
+
     def __init__(self, barra: QStatusBar, parent=None):
         super().__init__(parent)
         mono = QFont("JetBrains Mono")
@@ -31,18 +76,54 @@ class BarraEstadoStudio(QObject):
         self._fps = QLabel(formatar_fps(None))
         self._voo = QLabel()
         self._eco = QLabel()
+
+        self._progresso_box = QWidget()
+        layout_prog = QHBoxLayout(self._progresso_box)
+        layout_prog.setContentsMargins(0, 0, 0, 0)
+        layout_prog.setSpacing(6)
+        self._etapa_lbl = QLabel()
+        self._progresso_barra = QProgressBar()
+        self._progresso_barra.setTextVisible(False)
+        self._progresso_barra.setFixedWidth(120)
+        self._progresso_barra.setFixedHeight(10)
+        self._progresso_barra.setRange(0, 0)
+        self._btn_cancelar = QPushButton(self.tr("Cancelar"))
+        self._btn_cancelar.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._btn_cancelar.setAccessibleName(self.tr("Cancelar carregamento"))
+        self._btn_cancelar.setAutoDefault(True)
+        self._btn_cancelar.clicked.connect(self.cancelar_pedido.emit)
+        layout_prog.addWidget(self._etapa_lbl)
+        layout_prog.addWidget(self._progresso_barra)
+        layout_prog.addWidget(self._btn_cancelar)
+
         for rot in (self._medida, self._fps, self._eco):
             rot.setFont(mono)
-        for rot in (self._dica_lbl, self._medida, self._eco, self._voo, self._fps, self._unidade):
+        for rot in (
+            self._dica_lbl,
+            self._medida,
+            self._progresso_box,
+            self._eco,
+            self._voo,
+            self._fps,
+            self._unidade,
+        ):
             barra.addPermanentWidget(rot)
         self._medida.hide()
         self._voo.hide()
         self._eco.hide()
         self._dica_lbl.hide()
         self._barra = barra
+        self._relogio = QElapsedTimer()
+        self._timer_progresso = QTimer(self)
+        self._timer_progresso.setInterval(250)
+        self._timer_progresso.timeout.connect(self._reavaliar_modo)
+        self._modo = "oculto"
+        self._cancelavel = True
+        self._aplicar_modo("oculto")
         # aviso = mensagem temporaria da propria barra (expira sozinha); peso 600, cor escura, sem fundo
         barra.setStyleSheet("QStatusBar { font-weight: 600; color: #1E1E1E; background: transparent; }"
-                            " QStatusBar QLabel { font-weight: 400; }")
+                            " QStatusBar QLabel { font-weight: 400; }"
+                            " QStatusBar QPushButton { padding: 1px 8px; }")
 
     def definir_dica(self, texto: str) -> None:
         self._dica_lbl.setText(texto)
@@ -69,3 +150,40 @@ class BarraEstadoStudio(QObject):
     def definir_medida(self, texto: str) -> None:
         self._medida.setText(texto)
         self._medida.setVisible(bool(texto))
+
+    def iniciar_progresso(self, cancelavel: bool = True) -> None:
+        self._cancelavel = bool(cancelavel)
+        self._etapa_lbl.setText("")
+        self._progresso_barra.setRange(0, 0)
+        self._aplicar_modo("oculto")
+        self._relogio.restart()
+        self._timer_progresso.start(250)
+
+    def atualizar_progresso(self, feitos: int, total: int) -> None:
+        if total <= 0:
+            self._progresso_barra.setRange(0, 0)
+            return
+        self._progresso_barra.setRange(0, total)
+        self._progresso_barra.setValue(max(0, min(feitos, total)))
+
+    def definir_etapa(self, texto: str) -> None:
+        self._etapa_lbl.setText(texto)
+
+    def encerrar_progresso(self) -> None:
+        self._timer_progresso.stop()
+        self._etapa_lbl.setText("")
+        self._aplicar_modo("oculto")
+
+    def _reavaliar_modo(self) -> None:
+        novo = modo_progresso(self._relogio.elapsed())
+        if _ORDEM_MODO[novo] > _ORDEM_MODO[self._modo]:
+            self._aplicar_modo(novo)
+
+    def _aplicar_modo(self, modo: str) -> None:
+        self._modo = modo
+        vis_box = modo != "oculto"
+        vis_etapa = modo == "etapa"
+        self._etapa_lbl.setVisible(vis_etapa)
+        self._progresso_barra.setVisible(vis_box)
+        self._btn_cancelar.setVisible(vis_etapa and self._cancelavel)
+        self._progresso_box.setVisible(vis_box)
