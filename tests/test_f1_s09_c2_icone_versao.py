@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Testes do cartao F1-S09-C2: icone e versao unica."""
 import ctypes
+import os
 from pathlib import Path
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -10,7 +12,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 import openbim_app
-from openbim_app import main as mod_main, registro
+from openbim_app import main as mod_main
 from openbim_app.main_window import MainWindow, caminho_icone
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -21,16 +23,43 @@ def qapp():
     return QApplication.instance() or QApplication([])
 
 
-def test_versao_unica_e_aplicacao(qapp, monkeypatch):
+def test_versao_unica_e_aplicacao(tmp_path):
     assert openbim_app.__version__ == "0.1.0"
-    monkeypatch.setenv("OBIM_VISIB_NATIVO", "0")
-    try:
-        assert mod_main.main(["openbim", "--selftest"]) == 0
-        assert qapp.applicationName() == "OpenBIM Studio"
-        assert qapp.applicationVersion() == "0.1.0"
-        assert not qapp.windowIcon().isNull()
-    finally:
-        registro.parar()
+    env = os.environ.copy()
+    env.pop("APPIMAGE", None)
+    env["PYTHONPATH"] = os.pathsep.join([str(RAIZ / "app"), str(RAIZ / "geometria")])
+    env["QT_QPA_PLATFORM"] = "offscreen"
+    env["LC_ALL"] = "C"
+    env["OBIM_VISIB_NATIVO"] = "0"
+    env["OPENBIM_LOG_DIR"] = str(tmp_path / "logs-openbim")
+    env["OBIM_PASTA_CONFIG"] = str(tmp_path / "config-openbim")
+    env["XDG_CONFIG_HOME"] = str(tmp_path / "xdg-config")
+    env["XDG_DATA_HOME"] = str(tmp_path / "xdg-data")
+    env["XDG_STATE_HOME"] = str(tmp_path / "xdg-state")
+    env["XDG_CACHE_HOME"] = str(tmp_path / "xdg-cache")
+    codigo = """
+from PySide6.QtWidgets import QApplication
+from openbim_app import registro
+from openbim_app.main import main
+
+try:
+    assert main(["openbim", "--selftest"]) == 0
+    app = QApplication.instance()
+    assert app is not None
+    assert app.applicationName() == "OpenBIM Studio"
+    assert app.applicationVersion() == "0.1.0"
+    assert not app.windowIcon().isNull()
+finally:
+    registro.parar()
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", codigo],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_janela_tem_icone(qapp):
