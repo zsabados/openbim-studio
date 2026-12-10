@@ -2,17 +2,12 @@
 """Testes F1-S10-C2: barra de progresso na barra de estado (modos, textos, cancelar, timer e prints)."""
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMainWindow
 
 from openbim_app.barra_estado import BarraEstadoStudio, modo_progresso, texto_etapa
-
-RAIZ = Path(__file__).resolve().parent.parent
-PRINTS_DIR = RAIZ / "prints"
 
 
 @pytest.fixture(scope="module")
@@ -177,8 +172,33 @@ def test_encerrar_progresso_esconde_e_para_timer(qapp):
         janela.close()
 
 
-def test_posicao_antes_do_eco_e_gerar_prints(qapp):
-    PRINTS_DIR.mkdir(parents=True, exist_ok=True)
+def test_largura_botao_cancelar_estavel_quando_etapa_encurta(qapp):
+    janela, be = _criar_janela_com_barra(qapp)
+    try:
+        be.iniciar_progresso(cancelavel=True)
+        be._relogio.elapsed = lambda: 12000
+        be._reavaliar_modo()
+
+        be.definir_etapa("Gerando o desenho: 45 de 100 peças")
+        QApplication.processEvents()
+        largura_lbl_longa = be._etapa_lbl.width()
+        largura_btn_antes = be._btn_cancelar.width()
+
+        be.definir_etapa("Abrindo")
+        QApplication.processEvents()
+        largura_lbl_curta = be._etapa_lbl.width()
+        largura_btn_depois = be._btn_cancelar.width()
+
+        assert largura_lbl_curta < largura_lbl_longa
+        assert largura_btn_depois == largura_btn_antes
+    finally:
+        be.encerrar_progresso()
+        janela.close()
+
+
+def test_posicao_antes_do_eco_e_gerar_prints(qapp, tmp_path):
+    prints_dir = tmp_path / "prints"
+    prints_dir.mkdir(parents=True, exist_ok=True)
     janela, be = _criar_janela_com_barra(qapp)
     try:
         be.definir_eco("Z")
@@ -187,14 +207,14 @@ def test_posicao_antes_do_eco_e_gerar_prints(qapp):
         be._reavaliar_modo()
         QApplication.processEvents()
         assert be._progresso_box.x() <= be._eco.x()
-        janela.statusBar().grab().save(str(PRINTS_DIR / "s10_c2_oculto.png"))
+        janela.statusBar().grab().save(str(prints_dir / "s10_c2_oculto.png"))
 
         be._relogio.elapsed = lambda: 2500
         be._reavaliar_modo()
         be.atualizar_progresso(40, 100)
         QApplication.processEvents()
         assert be._progresso_box.x() < be._eco.x()
-        janela.statusBar().grab().save(str(PRINTS_DIR / "s10_c2_barra.png"))
+        janela.statusBar().grab().save(str(prints_dir / "s10_c2_barra.png"))
 
         be._relogio.elapsed = lambda: 12000
         be._reavaliar_modo()
@@ -203,14 +223,14 @@ def test_posicao_antes_do_eco_e_gerar_prints(qapp):
         )
         be.atualizar_progresso(45, 100)
         QApplication.processEvents()
-        janela.statusBar().grab().save(str(PRINTS_DIR / "s10_c2_etapa_cancelar.png"))
+        janela.statusBar().grab().save(str(prints_dir / "s10_c2_etapa_cancelar.png"))
 
         be.definir_etapa(
             texto_etapa("convertendo", 100, 100, projeto_pronto=True, desenho_pronto=True)
         )
         be.atualizar_progresso(0, 0)
         QApplication.processEvents()
-        janela.statusBar().grab().save(str(PRINTS_DIR / "s10_c2_indeterminada.png"))
+        janela.statusBar().grab().save(str(prints_dir / "s10_c2_indeterminada.png"))
     finally:
         be.encerrar_progresso()
         janela.close()

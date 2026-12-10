@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QCoreApplication, QElapsedTimer, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QStatusBar, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStatusBar, QWidget
 
 _TR_CONTEXTO = "BarraEstadoStudio"
 _ORDEM_MODO = {"oculto": 0, "barra": 1, "etapa": 2}
@@ -82,12 +82,14 @@ class BarraEstadoStudio(QObject):
         layout_prog.setContentsMargins(0, 0, 0, 0)
         layout_prog.setSpacing(6)
         self._etapa_lbl = QLabel()
+        self._etapa_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._progresso_barra = QProgressBar()
         self._progresso_barra.setTextVisible(False)
         self._progresso_barra.setFixedWidth(120)
         self._progresso_barra.setFixedHeight(10)
         self._progresso_barra.setRange(0, 0)
         self._btn_cancelar = QPushButton(self.tr("Cancelar"))
+        self._btn_cancelar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._btn_cancelar.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._btn_cancelar.setAccessibleName(self.tr("Cancelar carregamento"))
         self._btn_cancelar.setAutoDefault(True)
