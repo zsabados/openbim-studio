@@ -307,7 +307,8 @@ def test_09_pasta_somente_leitura_e_disco_cheio_preservam_obim_antigo(tmp_path, 
     assert exc.value.motivo == "disco_cheio" and "Casa.obim" in str(exc.value)
     assert obim.read_bytes() == bytes_antigo and not obim.with_name("Casa.obim.tmp").exists()
 
-    eh_root = hasattr(os, "geteuid") and os.geteuid() == 0
+    # guarda: no Windows (e como root) o chmod nao impede gravar; simula a recusa do SO
+    eh_root = sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0)
     if eh_root:
         with monkeypatch.context() as mp:
             mp.setattr(obim_zip, "escrever", lambda *a, **k: (_ for _ in ()).throw(PermissionError(errno.EACCES, "ro")))
