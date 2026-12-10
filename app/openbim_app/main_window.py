@@ -399,12 +399,11 @@ class MainWindow(QMainWindow):
     def _registrar_recente(self, caminho) -> None:
         try:
             atualizada = registrar_recente(caminho)
-        except (FalhaGravacao, ErroCaminho) as exc:
+            if hasattr(self, "preferencias"):
+                self.preferencias.recentes = list(atualizada)
+            self._atualizar_menu_recentes()
+        except Exception as exc:
             registro.log.warning("Nao foi possivel salvar projeto recente: %s", exc)
-            return
-        if hasattr(self, "preferencias"):
-            self.preferencias.recentes = list(atualizada)
-        self._atualizar_menu_recentes()
 
     def _remover_recente(self, caminho) -> None:
         chave = self._chave_recente(caminho)
