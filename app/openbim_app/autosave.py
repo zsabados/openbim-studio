@@ -845,6 +845,14 @@ def _abrir_projeto_interno(
                     candidato_ifc = ifc_cand
                     candidato_lat = lat_bak
 
+        # Candidato 4: base vazia (ex.: D2 "abrir_sem_obim") com o mesmo IFC
+        if base_que_casa is None and base_ifc_sha == ifc_sha_disco and base_obim_sha is not None:
+            lat_vazio = Lateral()
+            if _casa_lateral(base_obim_sha, lat_vazio):
+                base_que_casa = "sem_obim"
+                candidato_ifc = ifc_path
+                candidato_lat = lat_vazio
+
     if regs and base_que_casa is None:
         # Verificar se ha trabalho recuperavel de um IFC anterior trocado na queda (D2 na recuperacao)
         base_reg = regs[0]
@@ -920,19 +928,34 @@ def _abrir_projeto_interno(
                 recuperado = True
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             else:
+                lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+                    classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
+                )
                 _mover_para_descarte(pasta_auto, pasta_proj)
-                d = Diario.abrir(chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base)
+                d = Diario.abrir(
+                    chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base,
+                    ifc_sha256=ifc_sha_disco, ifc_tamanho=ifc_meta["ifc_size"],
+                )
                 arquivo_final = arq_disco
                 lateral_final = lateral_disco
                 recuperado = False
                 diario_obj = d
         else:
+            lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+                classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
+            )
             diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             arquivo_final = arq_disco
             lateral_final = lateral_disco
             recuperado = False
     else:
-        d = Diario.abrir(chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base)
+        lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+            classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
+        )
+        d = Diario.abrir(
+            chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base,
+            ifc_sha256=ifc_sha_disco, ifc_tamanho=ifc_meta["ifc_size"],
+        )
         arquivo_final = arq_disco
         lateral_final = lateral_disco
         recuperado = False

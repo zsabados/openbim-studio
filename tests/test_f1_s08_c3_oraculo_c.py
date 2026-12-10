@@ -148,6 +148,56 @@ def test_07_ifc_sem_project_multiplo_globalid_invalido_e_somente_leitura(tmp_pat
         assert pr_d2.divergencia.caso == "D2"
 
 
+def test_08_abrir_projeto_e_classificar_reusam_arquivo_ifc_e_sha_unicos(tmp_path, monkeypatch):
+    # Spec §4 e §6 (Medio 6): classificar, abrir_projeto e Diario.abrir reusam arquivo_ifc e ifc_sha256 sem reabrir IFC nem recalcular SHA-256.
+    base = tmp_path / "rec"
+    casa, meta = _criar_ifc(tmp_path / "obra")
+    GP.gravar_somente_obim(casa, Lateral({"notas": {"n1": {"texto": "ok"}}}), "lado-1", ifc_meta=meta)
+
+    arq_unico = ifcopenshell.open(str(casa))
+    aberturas = []
+    open_real = ifcopenshell.open
+
+    def contar_open(caminho, *a, **k):
+        aberturas.append(str(caminho))
+        return open_real(caminho, *a, **k)
+
+    monkeypatch.setattr(ifcopenshell, "open", contar_open)
+    monkeypatch.setattr(DIV, "_sha256", lambda p: pytest.fail(f"divergencia recalculou sha256 de {p}"))
+    monkeypatch.setattr(D, "_sha256", lambda p: pytest.fail(f"diario recalculou sha256 de {p}"))
+
+    res = DIV.classificar(casa, arquivo_ifc=arq_unico, ifc_sha256=meta["ifc_sha256"])
+    assert res.caso == "D1" and aberturas == []
+
+    monkeypatch.setattr(A, "_sha256", lambda p: pytest.fail(f"abrir_projeto recalculou sha256 de {p}"))
+    with _abrir_fechando(
+        casa,
+        perguntar=lambda _: False,
+        divergencia=True,
+        pasta_base=base,
+        arquivo_ifc=arq_unico,
+        ifc_sha256=meta["ifc_sha256"],
+    ) as pr:
+        assert pr.arquivo is arq_unico
+        assert pr.divergencia.caso == "D1"
+        assert aberturas == []
+
+    # Sem passar arquivo_ifc nem ifc_sha256: abre IFC e calcula SHA no maximo 1 vez no total
+    shas = []
+    def contar_sha(p):
+        shas.append(str(p))
+        return _sha(Path(p).read_bytes())
+
+    monkeypatch.setattr(A, "_sha256", contar_sha)
+    monkeypatch.setattr(DIV, "_sha256", contar_sha)
+    monkeypatch.setattr(D, "_sha256", contar_sha)
+    aberturas.clear()
+    with _abrir_fechando(casa, perguntar=lambda _: False, divergencia=True, pasta_base=base) as pr2:
+        assert pr2.divergencia.caso == "D1"
+        assert len(aberturas) == 1, f"esperava 1 abertura de IFC, obteve {len(aberturas)}"
+        assert len(shas) == 1, f"esperava 1 calculo de SHA-256, obteve {len(shas)}"
+
+
 def test_09_fluxos_d0_a_d6_e_obim_orfao(tmp_path):
     # Spec §4: mapa completo D0, D1, D3, D4, D5, D6-par-ok e D6-orfao (com nome do IFC no aviso).
     base = tmp_path / "rec"
@@ -221,3 +271,59 @@ def test_09b_obim_caminho_d6_e_ifc_em_outra_pasta(tmp_path):
     assert DIV.classificar(casa_v2, obim=obim_a).caso == "D2"
     casa_outro, _ = _criar_ifc(tmp_path / "pasta_d")
     assert DIV.classificar(casa_outro, obim=obim_a).caso == "D5"
+
+
+def test_10_d2_abertura_e_guid_fora_do_modelo_preservado_ida_e_volta(tmp_path):
+    # Spec §1 e §4: D2 -> usar .obim antigo -> salvar -> restaurar IFC antigo preserva GUIDs ausentes (sem visibilidade/fora_modelo).
+    base = tmp_path / "rec"
+    gid_proj = ifcopenshell.guid.new()
+    guid_a = "1AbC23$456789012345678"
+    guid_b = "2XyZ$9$876543210987654"
+    id_a, id_b = f"elem_{EP.codificar_guid_id(guid_a)}", f"elem_{EP.codificar_guid_id(guid_b)}"
+
+    pasta = tmp_path / "obra_d2"
+    casa, meta_v1 = _criar_ifc(pasta, globalid=gid_proj, paredes=((guid_a, "PA"), (guid_b, "PB")))
+    bytes_v1 = casa.read_bytes()
+    lat_inicial = Lateral({
+        "pastas": {"p1": {"nome": "P1", "ordem": 0, "ifc_guids": [guid_a, guid_b]}},
+        "visibilidade": {id_a: {"guid": guid_a}, id_b: {"guid": guid_b}},
+    })
+    GP.gravar_somente_obim(casa, lat_inicial, "lado-d2", ifc_meta=meta_v1)
+    obim = casa.with_suffix(".obim")
+    bytes_obim_v1 = obim.read_bytes()
+    _, meta_v2 = _criar_ifc(pasta, globalid=gid_proj, paredes=((guid_a, "PA_v2"),))
+
+    # Subcaso A: abrir sem o .obim mantem Lateral vazio e Casa.obim intacto no disco
+    escolhas_a = []
+    with _abrir_fechando(
+        casa, perguntar=lambda _: False, divergencia=True, pasta_base=base,
+        escolher_divergencia=lambda res: (escolhas_a.append(res.caso), "abrir_sem_obim")[1],
+    ) as pr_sem:
+        assert escolhas_a == ["D2"] and pr_sem.lateral.canonico() == b"{}" and obim.read_bytes() == bytes_obim_v1
+
+    # Subcaso B: usar o .obim antigo no IFC novo e salvar -> atualiza hash/size e preserva guid_b
+    escolhas_b = []
+    with _abrir_fechando(
+        casa, perguntar=lambda _: False, divergencia=True, pasta_base=base,
+        escolher_divergencia=lambda res: (escolhas_b.append(res.caso), "usar_obim")[1],
+    ) as pr_usar:
+        assert escolhas_b == ["D2"]
+        assert pr_usar.lateral.obter("pastas", "p1")["ifc_guids"] == [guid_a, guid_b]
+        assert pr_usar.lateral.obter("visibilidade", id_b) == {"guid": guid_b}
+        pr_usar.autosave.gravar_normal_somente_obim()
+
+    lido_v2 = obim_zip.ler(obim)
+    assert lido_v2.manifesto["ifc_sha256"] == meta_v2["ifc_sha256"]
+    assert lido_v2.manifesto["ifc_size"] == meta_v2["ifc_size"]
+    assert lido_v2.lateral.obter("pastas", "p1")["ifc_guids"] == [guid_a, guid_b]
+    assert lido_v2.lateral.obter("visibilidade", id_b) == {"guid": guid_b}
+    assert "fora_modelo" not in lido_v2.lateral.ids("visibilidade")
+
+    # Restaura IFC v1 no disco e reabre -> guid_b continua intacto
+    casa.write_bytes(bytes_v1)
+    with _abrir_fechando(
+        casa, perguntar=lambda _: False, divergencia=True, pasta_base=base,
+        escolher_divergencia=lambda _: "usar_obim",
+    ) as pr_volta:
+        assert pr_volta.lateral.obter("pastas", "p1")["ifc_guids"] == [guid_a, guid_b]
+        assert pr_volta.lateral.obter("visibilidade", id_b) == {"guid": guid_b}
