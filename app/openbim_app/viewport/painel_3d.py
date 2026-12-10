@@ -127,6 +127,7 @@ class PainelViewport3D(QWidget):
         self._corte_lateral = None
         self._corte_avisar = None
         self._ultimo_estado_corte: dict | None = None
+        self._corte_bloqueado = False
         self._dialogo = None
         self._transicao = None  # (origem, destino, t0, duração em s) enquanto anima
         self._cam = EstadoCamera(alvo=(0.0, 0.0, 0.0), distancia=3.2, azimute=-45.0, elevacao=30.0)
@@ -525,7 +526,7 @@ class PainelViewport3D(QWidget):
                 estava_arrastando = self._corte_arrasto is not None
                 self._limpar_interacao_corte()
                 self._atualizar_linhas_corte()
-                if estava_arrastando:
+                if estava_arrastando and not self._corte_bloqueado:
                     self.corte_mudou.emit()
                     self._persistir_corte()
             for s in self._superficies:
@@ -743,6 +744,9 @@ class PainelViewport3D(QWidget):
             self.ligar_corte()
 
     def _selecionar_modo_corte(self, modo: str) -> None:
+        if self._corte_bloqueado:
+            self._avisar_corte_bloqueado()
+            return
         if self._corte_ativo:
             self.ligar_corte(modo)
         elif self._corte_modo != modo:
@@ -801,6 +805,9 @@ class PainelViewport3D(QWidget):
         return corte_3d.ponto_do_clique(raio, ponto_modelo, z_ref)
 
     def _registrar_ponto_plano(self, x: float, y: float) -> None:
+        if self._corte_bloqueado:
+            self._avisar_corte_bloqueado()
+            return
         ponto = self._ponto_em_pos(x, y)
         if ponto is None:
             self.aviso_estado.emit(self.tr("Ponto fora do modelo ou raio horizontal."), 3000)
@@ -904,6 +911,13 @@ class PainelViewport3D(QWidget):
         return norma < 1e-12 or abs(float(d[eixo])) / norma > 0.98
 
     def _encerrar_arrasto_alca(self, ev) -> None:
+        if self._corte_bloqueado:
+            self._corte_arrasto = None
+            self._corte_alca_hover = None
+            self._aplicar_cursor(None)
+            self._atualizar_linhas_corte()
+            self._avisar_corte_bloqueado()
+            return
         self._corte_arrasto = None
         face, _ = self._alca_no_ponto(ev)
         self._corte_alca_hover = face
@@ -929,7 +943,7 @@ class PainelViewport3D(QWidget):
                 estava_arrastando = self._corte_arrasto is not None
                 self._limpar_interacao_corte()
                 self._atualizar_linhas_corte()
-                if estava_arrastando:
+                if estava_arrastando and not self._corte_bloqueado:
                     self.corte_mudou.emit()
                     self._persistir_corte()
             return False
@@ -947,6 +961,9 @@ class PainelViewport3D(QWidget):
             face, raio = self._alca_no_ponto(ev)
             if face is None:
                 return False
+            if self._corte_bloqueado:
+                self._avisar_corte_bloqueado()
+                return True
             self._corte_arrasto = (face, raio, self._corte_caixa)
             self._corte_alca_hover = face
             self._aplicar_cursor(Qt.CursorShape.ClosedHandCursor)
@@ -1058,6 +1075,9 @@ class PainelViewport3D(QWidget):
 
     def redefinir_corte(self) -> None:
         """Redefine a caixa para a caixa inicial do modelo ou limpa o plano de corte."""
+        if self._corte_bloqueado:
+            self._avisar_corte_bloqueado()
+            return
         self._limpar_interacao_corte()
         if self._corte_modo == "caixa":
             caixa = self._caixa_total()
@@ -1069,6 +1089,18 @@ class PainelViewport3D(QWidget):
         self._persistir_corte()
         if self._cena is not None and self._aguardando_pontos_plano():
             self._avisar_passo_plano()
+
+    def _avisar_corte_bloqueado(self) -> None:
+        self.aviso_estado.emit(self.tr("Aguarde terminar de abrir."), 4000)
+
+    def definir_edicao_corte_bloqueada(self, bloqueado: bool) -> None:
+        """Bloqueia ou libera edicoes do corte 3D (menu, alcas e dois cliques)."""
+        self._corte_bloqueado = bool(bloqueado)
+        if shiboken6.isValid(self.botao_corte):
+            menu = self.botao_corte.menu()
+            if menu is not None:
+                for ac in menu.actions():
+                    ac.setEnabled(not self._corte_bloqueado)
 
     def vincular_corte(self, sessao, historico, lateral, *, avisar=None) -> None:
         """Liga o corte 3D ao projeto real (SessaoModelo, Historico, Lateral)."""
