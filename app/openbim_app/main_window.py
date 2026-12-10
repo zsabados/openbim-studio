@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
+import os
 from pathlib import Path
 
 import shiboken6
@@ -27,11 +28,19 @@ from openbim_app.dialogos_projeto import (
     dialogo_erro_salvar,
     dialogo_ifc_alterado_na_sessao,
     dialogo_projeto_travado,
+    dialogo_recente_ausente,
 )
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
-from openbim_app.preferencias import DialogoEscolhaMouseInicial, carregar_preferencias, salvar_preferencias
+from openbim_app.preferencias import (
+    MAX_RECENTES,
+    DialogoEscolhaMouseInicial,
+    carregar_preferencias,
+    limpar_recentes,
+    registrar_recente,
+    salvar_preferencias,
+)
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
@@ -125,6 +134,7 @@ class MainWindow(QMainWindow):
 
         # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
         self.preferencias = carregar_preferencias()
+        self._atualizar_menu_recentes()
         self._prefs_sujas = False
         self._dialogo_mouse = None
         p = self.preferencias
@@ -293,6 +303,8 @@ class MainWindow(QMainWindow):
         self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
         self.action_preferences.triggered.connect(self._abrir_configuracoes)
         file_menu.addAction(self.action_open)
+        self.menu_recentes = file_menu.addMenu(self.tr("Abrir recentes"))
+        self.menu_recentes.aboutToShow.connect(self._atualizar_menu_recentes)
         file_menu.addAction(self.action_preferences)
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
@@ -354,6 +366,75 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.abrir_projeto_ui(path)
+
+    @staticmethod
+    def _chave_recente(caminho) -> str:
+        return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(caminho))))
+
+    def _atualizar_menu_recentes(self):
+        if not hasattr(self, "menu_recentes"):
+            return
+        lista = list(carregar_preferencias().recentes)[:MAX_RECENTES]
+        if hasattr(self, "preferencias"):
+            self.preferencias.recentes = list(lista)
+        self.menu_recentes.clear()
+        if lista:
+            for caminho in lista:
+                acao = QAction(caminho, self)
+                acao.setData(caminho)
+                acao.triggered.connect(lambda _checked=False, c=caminho: self._abrir_recente(c))
+                self.menu_recentes.addAction(acao)
+        else:
+            vazio = QAction(self.tr("Nenhum projeto recente"), self)
+            vazio.setEnabled(False)
+            self.menu_recentes.addAction(vazio)
+        self.menu_recentes.addSeparator()
+        self.action_limpar_recentes = QAction(self.tr("Limpar recentes"), self)
+        self.action_limpar_recentes.setEnabled(bool(lista))
+        self.action_limpar_recentes.triggered.connect(self._limpar_recentes_ui)
+        self.menu_recentes.addAction(self.action_limpar_recentes)
+
+    def _registrar_recente(self, caminho) -> None:
+        try:
+            atualizada = registrar_recente(caminho)
+        except (FalhaGravacao, ErroCaminho) as exc:
+            registro.log.warning("Nao foi possivel salvar projeto recente: %s", exc)
+            return
+        if hasattr(self, "preferencias"):
+            self.preferencias.recentes = list(atualizada)
+        self._atualizar_menu_recentes()
+
+    def _remover_recente(self, caminho) -> None:
+        chave = self._chave_recente(caminho)
+        try:
+            pref = carregar_preferencias()
+            pref.recentes = [item for item in pref.recentes if self._chave_recente(item) != chave]
+            salvar_preferencias(pref)
+        except (FalhaGravacao, ErroCaminho) as exc:
+            registro.log.warning("Nao foi possivel remover projeto recente: %s", exc)
+            return
+        if hasattr(self, "preferencias"):
+            self.preferencias.recentes = list(pref.recentes)
+        self._atualizar_menu_recentes()
+
+    def _limpar_recentes_ui(self) -> None:
+        try:
+            limpar_recentes()
+        except (FalhaGravacao, ErroCaminho) as exc:
+            registro.log.warning("Nao foi possivel limpar recentes: %s", exc)
+            self._aviso_barra(self.tr("Não foi possível limpar a lista de recentes."))
+            return
+        if hasattr(self, "preferencias"):
+            self.preferencias.recentes = []
+        self._atualizar_menu_recentes()
+
+    def _abrir_recente(self, caminho: str):
+        if not Path(caminho).exists():
+            self._aviso_barra(self.tr("Arquivo não encontrado: %1").replace("%1", Path(caminho).name or str(caminho)))
+            if self.show_error_dialogs and dialogo_recente_ausente(self, caminho):
+                self._remover_recente(caminho)
+            return None
+        return self.abrir_projeto_ui(caminho)
 
     def _aviso_barra(self, texto: str, tempo_ms: int = 4000) -> None:
         self.statusBar().showMessage(texto, tempo_ms)
@@ -529,6 +610,7 @@ class MainWindow(QMainWindow):
         pr.extras = extras_orig
         self._caminho_ifc = str(destino_ifc)
         self._atualizar_titulo()
+        self._registrar_recente(destino_ifc)
         self._aviso_barra(self.tr("Projeto salvo como %1.").replace("%1", destino_ifc.name))
         return True
 
@@ -847,6 +929,7 @@ class MainWindow(QMainWindow):
                 self.viewport_3d.aviso_estado.emit(texto_aviso, 6000)
             if trocando:
                 self.viewport_3d.abrir_ifc(str(pr.caminho), resumo=self._resumo)
+            self._registrar_recente(pr.caminho)
         except Exception as exc:
             self._abortar_projeto_por_erro(pr, exc)
 
