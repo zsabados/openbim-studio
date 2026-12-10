@@ -42,6 +42,17 @@ selftest() {  # $1 = rótulo; ambiente sujo e Python isolado (-I), como o atalho
   [ "$dur" -le 10 ] || falha "$1: abriu em ${dur}s (meta: até 10 s)"
 }
 
+limpar_ifc_teste=0
+if ! reg query 'HKCU\Software\Classes\.ifc' /ve >/dev/null 2>&1; then
+  reg add 'HKCU\Software\Classes\.ifc' /ve /t REG_SZ /d 'OutroPrograma.ifc' /f >/dev/null
+  limpar_ifc_teste=1
+fi
+limpar_ifc_openwith=0
+if ! reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' >/dev/null 2>&1; then
+  reg add 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' /t REG_NONE /f >/dev/null
+  limpar_ifc_openwith=1
+fi
+
 passo "pasta que já tem arquivos de outra coisa: nada pode ser apagado"
 DEST_OCUPADA="${DEST}-ocupada"; DO="$(cygpath -u "$DEST_OCUPADA")"
 mkdir -p "$DO/app" "$DO/env" && echo "do usuario" > "$DO/app/meu.txt" && echo "do usuario" > "$DO/env/meu.txt"
@@ -61,6 +72,24 @@ done
 grep -rqi "GNU LESSER GENERAL PUBLIC LICENSE" "$D/licenses/pacotes" || falha "sem texto da LGPL em licenses/pacotes"
 ach=$(find "$D/env" \( -iname 'avcodec*' -o -iname 'avformat*' -o -iname 'x264*' -o -iname 'x265*' -o -iname 'vtk*.dll' -o -iname 'TKIVtk*' -o -iname 'mkl*.dll' \) -not -path '*/conda-meta/*' | head -n 5)
 [ -z "$ach" ] || falha "achou arquivo podado: $ach"
+
+passo "associação de arquivos no registro"
+reg query 'HKCU\Software\Classes\.obim' /ve | grep -q 'OpenBIM\.Studio' || falha ".obim não aponta para OpenBIM.Studio"
+reg query 'HKCU\Software\Classes\OpenBIM.Studio\DefaultIcon' /ve | grep -qi 'openbim-studio\.ico,0' || falha "DefaultIcon sem openbim-studio.ico"
+cmd_reg="$(reg query 'HKCU\Software\Classes\OpenBIM.Studio\shell\open\command' /ve)" || falha "faltou shell\\open\\command"
+printf '%s\n' "$cmd_reg" | grep -qi 'pythonw\.exe' || falha "command sem pythonw.exe"
+printf '%s\n' "$cmd_reg" | grep -q -- '-I' || falha "command sem -I"
+printf '%s\n' "$cmd_reg" | grep -q 'OpenBIM-Studio\.pyw' || falha "command sem OpenBIM-Studio.pyw"
+printf '%s\n' "$cmd_reg" | grep -q '"%1"' || falha 'command sem "%1" entre aspas'
+reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OpenBIM.Studio' >/dev/null || falha "faltou OpenWithProgids para .ifc"
+if [ "$limpar_ifc_openwith" -eq 1 ]; then
+  reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' >/dev/null 2>&1 || falha "instalador apagou OpenWithProgids alheio de .ifc"
+fi
+if [ "$limpar_ifc_teste" -eq 1 ]; then
+  reg query 'HKCU\Software\Classes\.ifc' /ve | grep -q 'OutroPrograma\.ifc' || falha "instalador alterou associação padrão de .ifc"
+elif reg query 'HKCU\Software\Classes\.ifc' /ve 2>/dev/null | grep -q 'OpenBIM\.Studio'; then
+  falha "instalador mudou programa padrão de .ifc para OpenBIM.Studio"
+fi
 
 passo "abrindo o app (isolado, com variáveis de ambiente sujas)"
 selftest "primeira abertura"
@@ -123,6 +152,23 @@ rm -f "$D/Uninstall.exe"
 rm -f "$D/arquivo-do-usuario.txt"
 for x in env app licenses; do [ ! -e "$D/$x" ] || falha "sobrou $x depois de desinstalar"; done
 rmdir "$D" 2>/dev/null
+if reg query 'HKCU\Software\Classes\OpenBIM.Studio' >/dev/null 2>&1; then
+  falha "sobrou ProgID OpenBIM.Studio após desinstalar"
+fi
+if reg query 'HKCU\Software\Classes\.obim' /ve 2>/dev/null | grep -q 'OpenBIM\.Studio'; then
+  falha "sobrou associação de .obim após desinstalar"
+fi
+if reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OpenBIM.Studio' >/dev/null 2>&1; then
+  falha "sobrou OpenWithProgids de .ifc após desinstalar"
+fi
+if [ "$limpar_ifc_openwith" -eq 1 ]; then
+  reg query 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' >/dev/null 2>&1 || falha "desinstalador apagou OpenWithProgids alheio de .ifc"
+  reg delete 'HKCU\Software\Classes\.ifc\OpenWithProgids' /v 'OutroPrograma.ifc' /f >/dev/null 2>&1 || true
+fi
+if [ "$limpar_ifc_teste" -eq 1 ]; then
+  reg query 'HKCU\Software\Classes\.ifc' /ve | grep -q 'OutroPrograma\.ifc' || falha "desinstalador apagou associação .ifc de outro programa"
+  reg delete 'HKCU\Software\Classes\.ifc' /ve /f >/dev/null 2>&1 || true
+fi
 passo "pasta com acento e espaço, IFC acentuado e caminho mais longo"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$REPO/packaging/windows/test_acento.ps1")" \
