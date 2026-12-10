@@ -15,11 +15,12 @@ from types import SimpleNamespace
 
 import ifcopenshell.api
 
+from . import __version__
 from . import gravacao_atomica as GA
 from . import obim_zip
 
 VERSAO_FORMATO = obim_zip.VERSAO_FORMATO
-VERSAO_PROGRAMA = "0.1.0"
+VERSAO_PROGRAMA = __version__
 FORMATO = "obim-lateral"
 _PSET = "OBIM_Project"
 

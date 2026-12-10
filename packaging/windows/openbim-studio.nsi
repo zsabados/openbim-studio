@@ -16,6 +16,8 @@ SetCompressor lzma
 SetCompressorDictSize 64
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "${PASTA_PACOTE}\app\openbim-studio.ico"
+!define MUI_UNICON "${PASTA_PACOTE}\app\openbim-studio.ico"
 !insertmacro MUI_PAGE_LICENSE "${PASTA_PACOTE}\licenses\AGPL-3.0-or-later.txt"
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE PastaLeave
 !insertmacro MUI_PAGE_DIRECTORY
@@ -128,11 +130,12 @@ Section "OpenBIM Studio"
   Delete "$PLUGINSDIR\env.tgz"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\OpenBIM Studio"
-  CreateShortcut "$SMPROGRAMS\OpenBIM Studio\OpenBIM Studio.lnk" "$INSTDIR\env\pythonw.exe" '-I "$INSTDIR\app\OpenBIM-Studio.pyw"' "$INSTDIR\env\pythonw.exe"
-  CreateShortcut "$SMPROGRAMS\OpenBIM Studio\Desinstalar.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\OpenBIM Studio.lnk" "$INSTDIR\env\pythonw.exe" '-I "$INSTDIR\app\OpenBIM-Studio.pyw"' "$INSTDIR\env\pythonw.exe"
+  CreateShortcut "$SMPROGRAMS\OpenBIM Studio\OpenBIM Studio.lnk" "$INSTDIR\env\pythonw.exe" '-I "$INSTDIR\app\OpenBIM-Studio.pyw"' "$INSTDIR\app\openbim-studio.ico"
+  CreateShortcut "$SMPROGRAMS\OpenBIM Studio\Desinstalar.lnk" "$INSTDIR\Uninstall.exe" "" "$INSTDIR\app\openbim-studio.ico"
+  CreateShortcut "$DESKTOP\OpenBIM Studio.lnk" "$INSTDIR\env\pythonw.exe" '-I "$INSTDIR\app\OpenBIM-Studio.pyw"' "$INSTDIR\app\openbim-studio.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "DisplayName" "OpenBIM Studio"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "DisplayVersion" "${VERSAO}"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "DisplayIcon" "$INSTDIR\app\openbim-studio.ico"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenBIM Studio" "InstallLocation" "$INSTDIR"
 SectionEnd
