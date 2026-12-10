@@ -469,7 +469,8 @@ class PainelModelo(QDockWidget):
         self._classes_ativas = set(self._contagem_classes) - {CLASSE_CONEXAO}
         self._reconstruir_menu_filtro()
         self._atualizar_visao()
-        self.sessao_pastas.reiniciar()
+        if not self.sessao_pastas._vinculado:
+            self.sessao_pastas.reiniciar()
         self.painel_pastas.definir_nomes(_mapa_nomes(raiz))
         self.painel_pastas.show()
 
