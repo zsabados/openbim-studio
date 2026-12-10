@@ -948,6 +948,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.restaurar_corte(estado.corte)
         self.viewport_3d.vincular_corte(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
         self.controle_visibilidade.vincular(pr.sessao, pr.historico, pr.lateral, avisar=avisar)
+        self.barra_estado.definir_sem_desenho(len(self._pecas_sem_desenho))
         self.statusBar().clearMessage()
 
     def _fechar_projeto_atual(self):
@@ -1063,6 +1064,8 @@ class MainWindow(QMainWindow):
         ab = self._abertura_s10
         if ab is None:
             return
+        if ab["desenho_pronto"]:  # montando a árvore: não há contagem, barra indeterminada
+            self.barra_estado.atualizar_progresso(0, 0)
         self.barra_estado.definir_etapa(
             texto_etapa(
                 ab["fase"],
@@ -1284,6 +1287,9 @@ class MainWindow(QMainWindow):
         if reiniciar_3d:
             self._preparar_carga_3d(ifc_path)
         elif self.projeto is not None:
+            self.barra_estado.definir_sem_desenho(0)  # o aviso é do anterior; volta em _religar
+            if self._dialogo_sem_desenho is not None:
+                self._dialogo_sem_desenho.hide()
             if self.projeto.autosave is not None:
                 try:
                     self.projeto.autosave.parar()
