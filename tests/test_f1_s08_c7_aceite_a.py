@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Aceite F1-S08-C7 parte A: corpus publico (diferenca zero, audit hook e desempenho <= 10 s).
 
-Roda obrigatoriamente sobre `tests/amostras/` (falha se 0 modelos; sem skip silencioso) e,
-quando a pasta indicada por `OBIM_CORPUS` existir, tambem sobre os modelos validos dela,
-imprimindo relatorio explicito com tempos com e sem `.obim`.
+Roda obrigatoriamente sobre `tests/amostras/` (falha se 0 modelos; sem skip silencioso) e tambem
+sobre o corpus local (`OBIM_CORPUS` — falha se definida e inexistente — ou, sem a variavel,
+`corpus/modelos` ou `corpus` onde `scripts/baixar_corpus.py` grava, se houver modelos).
+Imprime relatorio explicito com descartados+motivo, tempo base opcional (`OBIM_BASE_TEMPOS`)
+e tempos com e sem `.obim`.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import sys
@@ -24,6 +27,8 @@ from openbim_app.main_window import MainWindow
 
 RAIZ = Path(__file__).resolve().parent.parent
 PASTA_AMOSTRAS = RAIZ / "tests" / "amostras"
+PASTA_CORPUS_MODELOS = RAIZ / "corpus" / "modelos"
+PASTA_CORPUS_PADRAO = RAIZ / "corpus"  # destino padrao de scripts/baixar_corpus.py
 LIMITE_PRIMEIRO_DESENHO_S = 10.0
 
 _AUDIT_REGISTRADO = False
@@ -98,30 +103,93 @@ def _descobrir_modelos_amostras(pasta: Path) -> list[Path]:
     return modelos
 
 
-def _eh_ifc_valido_para_corpus(caminho: Path) -> bool:
+def _motivo_descarte_corpus(caminho: Path) -> str | None:
     nome = caminho.name.casefold()
     if nome.startswith("erro-"):
-        return False
+        return "prefixo erro- (modelo negativo de teste)"
     try:
         arq = ifcopenshell.open(str(caminho))
-        projs = arq.by_type("IfcProject")
-        return len(projs) == 1 and bool(getattr(projs[0], "GlobalId", "").strip())
-    except Exception:
-        return False
+    except Exception as exc:
+        return f"falha ao abrir IFC ({type(exc).__name__}: {exc})"
+    projs = arq.by_type("IfcProject")
+    if len(projs) != 1:
+        return f"IfcProject={len(projs)} (esperado 1)"
+    if not str(getattr(projs[0], "GlobalId", "") or "").strip():
+        return "IfcProject sem GlobalId"
+    return None
 
 
-def _descobrir_modelos_corpus_env() -> tuple[Path | None, list[Path]]:
-    valor = os.environ.get("OBIM_CORPUS", "").strip()
-    if not valor:
-        return None, []
-    pasta = Path(valor)
-    if not pasta.exists():
-        return None, []
-    assert pasta.is_dir(), f"OBIM_CORPUS aponta para caminho que nao e pasta: {pasta}"
+def _classificar_modelos_pasta(pasta: Path) -> tuple[list[Path], list[tuple[Path, str]]]:
     candidatos = sorted(p for p in pasta.rglob("*.ifc") if p.is_file())
-    validos = [p for p in candidatos if _eh_ifc_valido_para_corpus(p)]
-    assert len(validos) > 0, f"OBIM_CORPUS existe ({pasta}), mas tem 0 modelos IFC validos"
-    return pasta, validos
+    validos: list[Path] = []
+    descartados: list[tuple[Path, str]] = []
+    for caminho in candidatos:
+        motivo = _motivo_descarte_corpus(caminho)
+        if motivo is None:
+            validos.append(caminho)
+        else:
+            descartados.append((caminho, motivo))
+    return validos, descartados
+
+
+def _descobrir_modelos_corpus_local(
+    pastas_padrao: tuple[Path, ...] = (PASTA_CORPUS_MODELOS, PASTA_CORPUS_PADRAO),
+) -> tuple[str | None, Path | None, list[Path], list[tuple[Path, str]]]:
+    valor = os.environ.get("OBIM_CORPUS")
+    if valor is not None:
+        caminho_str = valor.strip()
+        assert caminho_str, "OBIM_CORPUS definida, mas vazia"
+        pasta = Path(caminho_str)
+        assert pasta.exists(), f"OBIM_CORPUS definida, mas pasta nao existe: {pasta}"
+        assert pasta.is_dir(), f"OBIM_CORPUS aponta para caminho que nao e pasta: {pasta}"
+        validos, descartados = _classificar_modelos_pasta(pasta)
+        assert len(validos) > 0, (
+            f"OBIM_CORPUS existe ({pasta}), mas tem 0 modelos IFC validos (descartados={len(descartados)})"
+        )
+        return "OBIM_CORPUS", pasta, validos, descartados
+
+    for pasta in pastas_padrao:
+        if not pasta.is_dir():
+            continue
+        validos, descartados = _classificar_modelos_pasta(pasta)
+        if validos or descartados:
+            tag = "corpus/modelos" if pasta == PASTA_CORPUS_MODELOS else "corpus"
+            assert len(validos) > 0, (
+                f"Corpus local em {pasta} tem 0 modelos IFC validos (descartados={len(descartados)})"
+            )
+            return tag, pasta, validos, descartados
+
+    return None, None, [], []
+
+
+def _carregar_base_tempos() -> dict[str, float]:
+    bruto = os.environ.get("OBIM_BASE_TEMPOS")
+    if bruto is None or not bruto.strip():
+        return {}
+    texto = bruto.strip()
+    if not texto.startswith("{"):
+        caminho = Path(texto)
+        if caminho.is_file():
+            texto = caminho.read_text(encoding="utf-8")
+    try:
+        dados = json.loads(texto)
+    except json.JSONDecodeError as exc:
+        raise AssertionError(f"OBIM_BASE_TEMPOS invalido (esperado JSON nome->segundos): {exc}") from exc
+    assert isinstance(dados, dict), "OBIM_BASE_TEMPOS deve ser um objeto JSON nome->segundos"
+    tempos: dict[str, float] = {}
+    for nome, seg in dados.items():
+        assert isinstance(nome, str) and nome.strip(), f"Chave invalida em OBIM_BASE_TEMPOS: {nome!r}"
+        assert isinstance(seg, (int, float)) and not isinstance(seg, bool) and seg >= 0, (
+            f"Tempo invalido em OBIM_BASE_TEMPOS para {nome!r}: {seg!r}"
+        )
+        tempos[nome] = float(seg)
+    return tempos
+
+
+def _buscar_tempo_base(base_tempos: dict[str, float], nome_modelo: str) -> float | None:
+    if nome_modelo in base_tempos:
+        return base_tempos[nome_modelo]
+    return base_tempos.get(Path(nome_modelo).stem)
 
 
 def _fechar_janela_limpa(w: MainWindow) -> None:
@@ -240,11 +308,13 @@ def _verificar_modelo_corpus(origem: Path, workdir: Path, monkeypatch) -> dict[s
 
 
 def test_01_corpus_amostras_e_obim_corpus_diferenca_zero_e_tempos(tmp_path, monkeypatch):
-    # Spec secao 8 item 1: obrigatorio rodar tests/amostras/ (falha se 0) e OBIM_CORPUS se existir.
+    # Spec secao 8 item 1: obrigatorio rodar tests/amostras/ (falha se 0) e corpus local/OBIM_CORPUS.
     amostras = _descobrir_modelos_amostras(PASTA_AMOSTRAS)
-    pasta_corpus, extras = _descobrir_modelos_corpus_env()
+    fonte_corpus, pasta_corpus, extras, descartados = _descobrir_modelos_corpus_local()
+    base_tempos = _carregar_base_tempos()
+    tag_corpus = fonte_corpus or "corpus"
     alvos: list[tuple[str, Path]] = [("amostras", p) for p in amostras] + [
-        ("OBIM_CORPUS", p) for p in extras
+        (tag_corpus, p) for p in extras
     ]
 
     relatorio: list[dict[str, object]] = []
@@ -254,14 +324,25 @@ def test_01_corpus_amostras_e_obim_corpus_diferenca_zero_e_tempos(tmp_path, monk
         relatorio.append(res)
 
     print(
-        f"\n[ACEITE-CORPUS] total={len(relatorio)} pulados=0 "
-        f"(amostras={len(amostras)}, OBIM_CORPUS={len(extras)} em {pasta_corpus or 'nao configurado'})"
+        f"\n[ACEITE-CORPUS] executados={len(relatorio)} descartados={len(descartados)} "
+        f"(amostras={len(amostras)}, corpus={len(extras)} via {fonte_corpus or 'nenhum'} "
+        f"em {pasta_corpus or 'nao encontrado'}, base_tempos={len(base_tempos)})"
     )
     for item in relatorio:
+        nome = str(item["modelo"])
+        sem_s = float(item["sem_obim_s"])
+        com_s = float(item["com_obim_s"])
+        base_s = _buscar_tempo_base(base_tempos, nome)
+        if base_s is not None:
+            base_txt = f"base_main={base_s:.3f}s (delta_sem_obim={sem_s - base_s:+.3f}s)"
+        else:
+            base_txt = "base_main=n/d"
         print(
-            f"  - [{item['origem']}] {item['modelo']}: "
-            f"sem_obim={item['sem_obim_s']:.3f}s com_obim={item['com_obim_s']:.3f}s"
+            f"  - [{item['origem']}] {nome}: {base_txt} | "
+            f"sem_obim={sem_s:.3f}s | com_obim={com_s:.3f}s"
         )
+    for caminho_desc, motivo in descartados:
+        print(f"  - [descartado] {caminho_desc.name}: {motivo}")
     assert len(relatorio) == len(alvos) and len(relatorio) >= 1
 
 
@@ -271,3 +352,50 @@ def test_02_falha_explicita_se_pasta_amostras_vazia(tmp_path):
     vazia.mkdir()
     with pytest.raises(AssertionError, match="Zero modelos"):
         _descobrir_modelos_amostras(vazia)
+
+
+def test_03_falha_explicita_se_obim_corpus_definida_nao_existe(tmp_path, monkeypatch):
+    inexistente = tmp_path / "corpus_que_nao_existe"
+    monkeypatch.setenv("OBIM_CORPUS", str(inexistente))
+    with pytest.raises(AssertionError, match="nao existe"):
+        _descobrir_modelos_corpus_local()
+
+
+def test_04_fallback_corpus_local_e_descartados_com_motivo(tmp_path, monkeypatch):
+    monkeypatch.delenv("OBIM_CORPUS", raising=False)
+    amostra_valida = _descobrir_modelos_amostras(PASTA_AMOSTRAS)[0]
+
+    pasta_modelos = tmp_path / "corpus" / "modelos"
+    pasta_padrao = tmp_path / "corpus"
+    pasta_padrao.mkdir(parents=True)
+    shutil.copy2(amostra_valida, pasta_padrao / "valido.ifc")
+    shutil.copy2(amostra_valida, pasta_padrao / "erro-negativo.ifc")
+    (pasta_padrao / "corrompido.ifc").write_text("nao e um ifc valido", encoding="utf-8")
+
+    fonte, pasta, validos, descartados = _descobrir_modelos_corpus_local(
+        pastas_padrao=(pasta_modelos, pasta_padrao)
+    )
+    assert fonte == "corpus"
+    assert pasta == pasta_padrao
+    assert [p.name for p in validos] == ["valido.ifc"]
+    motivos = {p.name: m for p, m in descartados}
+    assert len(motivos) == 2
+    assert "erro-" in motivos["erro-negativo.ifc"]
+    assert "falha ao abrir IFC" in motivos["corrompido.ifc"]
+
+
+def test_05_obim_base_tempos_json_inline_arquivo_e_invalido(tmp_path, monkeypatch):
+    monkeypatch.setenv("OBIM_BASE_TEMPOS", '{"casa.ifc": 1.25, "predio": 3.5}')
+    tempos = _carregar_base_tempos()
+    assert _buscar_tempo_base(tempos, "casa.ifc") == 1.25
+    assert _buscar_tempo_base(tempos, "predio.ifc") == 3.5
+    assert _buscar_tempo_base(tempos, "outro.ifc") is None
+
+    arq_json = tmp_path / "base.json"
+    arq_json.write_text('{"casa.ifc": 2.0}', encoding="utf-8")
+    monkeypatch.setenv("OBIM_BASE_TEMPOS", str(arq_json))
+    assert _carregar_base_tempos() == {"casa.ifc": 2.0}
+
+    monkeypatch.setenv("OBIM_BASE_TEMPOS", "{invalido")
+    with pytest.raises(AssertionError, match="OBIM_BASE_TEMPOS invalido"):
+        _carregar_base_tempos()
