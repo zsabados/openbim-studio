@@ -21,6 +21,7 @@ from test_f1_s08_c5_oraculo_a import _acao_por_texto, _criar_ifc
 from test_f1_s08_c6a2_oraculo_a import (
     _aguardar,
     _criar_ifc_com_parede,
+    _descartar_ao_fechar,
     _janela_isolada,
     _patch_abrir_projeto,
     _responder_dialogo,
@@ -195,6 +196,61 @@ def test_06_erro_na_thread_vira_aviso_sem_trava_presa(tmp_path, monkeypatch):
         assert _trava_esta_livre(pasta_proj, casa)
 
 
+def test_06b_falha_ao_aplicar_estado_apos_thread_avisa_e_nao_prende_trava(tmp_path, monkeypatch):
+    # M10: thread devolve Projeto, mas .obim tem entrada invalida em visibilidade (EstadoProjetoInvalido ao ligar).
+    casa, meta, guid_wall = _criar_ifc_com_parede(tmp_path / "obra")
+    base = tmp_path / "rec"
+    pasta_proj = D.pasta_projeto(D.chave_local(casa, meta["ifc_project_globalid"]), pasta_base=base)
+
+    pr = A.abrir_projeto(casa, perguntar=lambda _m: False, pasta_base=base)
+    try:
+        with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
+            # Entrada propositalmente malformada para disparar EstadoProjetoInvalido em aplicar_estado_salvo
+            t.lado.criar(
+                "visibilidade",
+                f"elem_{ep.codificar_guid_id(guid_wall)}",
+                {"versao": 1, "guid": guid_wall, "oculto": True},
+            )
+        pr.autosave.gravar_normal_somente_obim()
+    finally:
+        pr.diario.fechar()
+        pr.trava.soltar()
+        pr.historico.encerrar()
+
+    obim = casa.with_suffix(".obim")
+    obim_bytes = obim.read_bytes()
+
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        assert hasattr(w, "abrir_projeto_ui")
+        w.show_error_dialogs = False
+        avisos: list[str] = []
+        w.viewport_3d.aviso_estado.connect(lambda msg, _ms: avisos.append(msg))
+        vp_chamado = threading.Event()
+        orig_vp = w.viewport_3d.abrir_ifc
+        monkeypatch.setattr(
+            w.viewport_3d, "abrir_ifc", lambda cam, resumo="": (vp_chamado.set(), orig_vp(cam, resumo=resumo))
+        )
+
+        w.abrir_projeto_ui(str(casa))
+        assert _aguardar(vp_chamado.is_set, timeout=10.0)
+        w.viewport_3d._caixas[guid_wall] = ([0.0, 0.0, 0.0], [2.0, 2.0, 2.0])
+        w.viewport_3d.carga_terminou.emit(ResumoCarga(estado="concluido", erro=None))
+
+        def _status_aviso() -> str:
+            txt = w.statusBar().currentMessage().strip()
+            return "" if txt.casefold() in ("", "pronto") else txt
+
+        assert _aguardar(
+            lambda: bool(avisos) or bool(w.last_error) or bool(_status_aviso()),
+            timeout=10.0,
+        )
+        assert obim.read_bytes() == obim_bytes, ".obim deve permanecer intacto apos falha ao aplicar estado"
+        if getattr(w, "projeto", None) is None:
+            assert _trava_esta_livre(pasta_proj, casa)
+
+    assert _trava_esta_livre(pasta_proj, casa)
+
+
 def test_15_pendencia_d_ctrl_z_pastas_desfaz_visibilidade_e_corte_na_tela(tmp_path, monkeypatch):
     # Pendencia (d) + M5: espera viewport_3d.abrir_ifc antes de emitir carga_terminou; Ctrl+Z desfaz corte e visibilidade.
     casa, _, guid_wall = _criar_ifc_com_parede(tmp_path / "obra")
@@ -229,3 +285,30 @@ def test_15_pendencia_d_ctrl_z_pastas_desfaz_visibilidade_e_corte_na_tela(tmp_pa
         w.painel_modelo.sessao_pastas.desfazer()
         assert guid_wall not in w.controle_visibilidade.vis.ocultos()
         assert guid_wall not in w.viewport_3d._guids_ocultos
+
+
+def test_15b_close_event_fecha_projeto_solta_trava_e_titulo_marca_asterisco(tmp_path, monkeypatch):
+    # Decisao 1 / B5: alteracao marca '*' no titulo e closeEvent fecha diario, Historico e solta trava imediatamente.
+    casa, meta = _criar_ifc(tmp_path / "obra")
+    base = tmp_path / "rec"
+    pasta_proj = D.pasta_projeto(D.chave_local(casa, meta["ifc_project_globalid"]), pasta_base=base)
+
+    diario_fechado, hist_encerrado = threading.Event(), threading.Event()
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        assert hasattr(w, "abrir_projeto_ui")
+        w.abrir_projeto_ui(str(casa))
+        assert _aguardar(lambda: getattr(w, "projeto", None) is not None, timeout=10.0)
+
+        w.painel_modelo.sessao_pastas.criar("AlteracaoTitulo")
+        assert _aguardar(lambda: "*" in w.windowTitle(), timeout=5.0)
+
+        orig_fechar = w.projeto.diario.fechar
+        orig_encerrar = w.projeto.historico.encerrar
+        w.projeto.diario.fechar = lambda: (diario_fechado.set(), orig_fechar())[1]
+        w.projeto.historico.encerrar = lambda: (hist_encerrado.set(), orig_encerrar())[1]
+
+        with _descartar_ao_fechar():
+            w.close()
+        assert diario_fechado.is_set(), "closeEvent deve fechar o diario do projeto"
+        assert hist_encerrado.is_set(), "closeEvent deve encerrar o Historico do projeto"
+        assert _trava_esta_livre(pasta_proj, casa), "closeEvent deve soltar a trava do projeto"
