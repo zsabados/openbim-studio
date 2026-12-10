@@ -143,6 +143,7 @@ class Projeto:
     trava: Any = None
     somente_leitura: bool = False
     extras: dict[str, bytes] | None = None
+    abriu_sem_obim: bool = False
 
     def escolher_lateral(self, opcao: str) -> None:
         if self.lateral_alheio is None:
@@ -411,6 +412,19 @@ class Autosave:
                     seq=seq_val,
                 )
             return True
+
+    def aceitar_ifc_atual(self) -> None:
+        """Recalcula sha256, tamanho e mtime_ns do IFC atual para permitir gravar o .obim."""
+        with self._salvar_lock:
+            st = os.stat(self._ifc_origem)
+            sha = _sha256(self._ifc_origem)
+            meta = dict(self._obter_ifc_meta())
+            meta["ifc_name"] = self._ifc_origem.name
+            meta["ifc_sha256"] = sha
+            meta["ifc_size"] = st.st_size
+            self._ifc_meta = meta
+            self._origem_ifc_size = st.st_size
+            self._origem_ifc_mtime_ns = st.st_mtime_ns
 
     def gravar_normal_somente_obim(self):
         with self._salvar_lock:
@@ -805,10 +819,10 @@ def _aplicar_escolha_d2(classificacao, escolher_divergencia, lateral_disco, lat_
         escolha = escolher_divergencia(classificacao)
         if escolha == "abrir_sem_obim":
             lat_vazio = Lateral()
-            return lat_vazio, hashlib.sha256(lat_vazio.canonico()).hexdigest()
+            return lat_vazio, hashlib.sha256(lat_vazio.canonico()).hexdigest(), True
         if escolha != "usar_obim":
             raise ValueError(f"Opção inválida para divergência: {escolha!r}")
-    return lateral_disco, lat_sha_disco
+    return lateral_disco, lat_sha_disco, False
 
 
 def _abrir_projeto_interno(
@@ -830,6 +844,7 @@ def _abrir_projeto_interno(
     obim_path = obim_path if obim_path is not None else ifc_path.with_suffix(".obim")
     avisos = []
     recuperado = False
+    abriu_sem_obim = False
 
     # 1) Resolver gravação pendente do par do usuário em pasta_projeto(lado_id)
     def ao_concluir_usuario(seq):
@@ -1016,6 +1031,7 @@ def _abrir_projeto_interno(
                 recuperado = True
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             elif escolha_rec == "abrir_sem_obim":
+                abriu_sem_obim = True
                 _mover_para_descarte(pasta_auto, pasta_proj)
                 d = Diario.abrir(
                     chave, ifc_path, obim_sha256=lat_sha_disco, pasta_base=pasta_base,
@@ -1029,7 +1045,7 @@ def _abrir_projeto_interno(
             if lat_trocado is not None:
                 _mover_para_descarte(pasta_auto, pasta_proj)
             avisos.append("base do diário não confere com o modelo atual; diário descartado")
-            lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+            lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
                 classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
             )
             d = Diario.abrir(
@@ -1057,7 +1073,7 @@ def _abrir_projeto_interno(
                 recuperado = True
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             else:
-                lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+                lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
                     classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
                 )
                 _mover_para_descarte(pasta_auto, pasta_proj)
@@ -1070,7 +1086,7 @@ def _abrir_projeto_interno(
                 recuperado = False
                 diario_obj = d
         else:
-            lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+            lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
                 classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
             )
             diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
@@ -1078,7 +1094,7 @@ def _abrir_projeto_interno(
             lateral_final = lateral_disco
             recuperado = False
     else:
-        lateral_disco, lat_sha_disco = _aplicar_escolha_d2(
+        lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
             classificacao, escolher_divergencia, lateral_disco, lat_sha_disco
         )
         d = Diario.abrir(
@@ -1157,5 +1173,6 @@ def _abrir_projeto_interno(
         pendencia=pendencia,
         divergencia=resultado_div,
         lateral_alheio=lateral_alheio,
+        abriu_sem_obim=abriu_sem_obim,
     )
     return pr
