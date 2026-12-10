@@ -18,6 +18,7 @@ class AdaptadorCarga(QObject):
     erro = Signal(str)  # não foi possível iniciar a carga
     etapa = Signal(str)  # fase atual do carregador, sem repetir nem emitir None
     produtos = Signal(object)  # dict guid -> (classe, nome), uma vez antes do 1º lote
+    primeiro_lote = Signal()  # emitido após entregar o 1º lote ao viewport
 
     def __init__(self, viewport, parent=None):
         super().__init__(parent)
@@ -104,6 +105,9 @@ class AdaptadorCarga(QObject):
             self.viewport.adicionar_lote(x)
             if self._primeiro:
                 self._primeiro = False
+                self.primeiro_lote.emit()
+                if self.carregador is not c:
+                    return
                 self.viewport.enquadrar()
             self.progresso.emit(x.produtos_feitos, x.produtos_total)
             if self.carregador is not c:
@@ -113,5 +117,6 @@ class AdaptadorCarga(QObject):
             if x.estado == "concluido" and (not self._emitir_produtos() or self.carregador is not c):
                 return
             self._em_curso = False
-            self.viewport.enquadrar()
             self.terminou.emit(x)
+            if x.estado == "concluido" and self.carregador is c:
+                self.viewport.enquadrar()
