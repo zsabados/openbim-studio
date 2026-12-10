@@ -48,6 +48,7 @@ from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
+from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
 
@@ -143,6 +144,8 @@ class MainWindow(QMainWindow):
         self.controle_visibilidade = ControladorVisibilidade(self.painel_modelo, self.viewport_3d)
         self._vp_pronto = False
         self._primeiro_lote_3d = False
+        self._arvore_iniciada = False
+        self._produtos_3d = {}
         self._sem_desenho_3d = False
         self._arvore_pronta = False
         self._modelo_ifc = None
@@ -151,6 +154,8 @@ class MainWindow(QMainWindow):
         if hasattr(self.viewport_3d, "carga_primeiro_lote"):
             self.viewport_3d.carga_primeiro_lote.connect(self._ao_primeiro_lote)
         self.viewport_3d.carga_terminou.connect(self._carga_terminou)
+        if hasattr(self.viewport_3d, "carga_produtos"):
+            self.viewport_3d.carga_produtos.connect(self._ao_receber_produtos)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
         self.barra_estado.cancelar_pedido.connect(self.cancelar_abertura)
@@ -892,6 +897,8 @@ class MainWindow(QMainWindow):
     def _limpar_interface_projeto(self):
         self._vp_pronto = False
         self._primeiro_lote_3d = False
+        self._arvore_iniciada = False
+        self._produtos_3d = {}
         self._sem_desenho_3d = True
         self._arvore_pronta = False
         self._modelo_ifc = None
@@ -970,11 +977,15 @@ class MainWindow(QMainWindow):
     def _preparar_carga_3d(self, ifc_path, *, limpar_viewport=False, iniciar_viewport=True):
         self._vp_pronto = False
         self._primeiro_lote_3d = False
+        self._arvore_iniciada = False
+        self._produtos_3d = {}
         self._arvore_pronta = False
         self._modelo_ifc = None
         self._estado_inicial_pendente = None
         self._resumo = ""
         self.painel_modelo.limpar()
+        if self._abertura_s10 is not None:
+            self.painel_modelo.mostrar_carregando()
         if limpar_viewport:
             self._sem_desenho_3d = True
             self.viewport_3d.limpar()
@@ -1236,6 +1247,9 @@ class MainWindow(QMainWindow):
             if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):
                 self.viewport_3d.cancelar_carga()
                 self._estado_inicial_pendente = None
+                if not self._arvore_pronta:  # arvore atrasada do anterior nao pode contar para a nova abertura
+                    self.painel_modelo.limpar()
+                    self.painel_modelo.mostrar_carregando()
             trocando = self.projeto is not None or (
                 self._abertura_s10 is not None and self._abertura_s10["trocando"]
             )
@@ -1436,6 +1450,7 @@ class MainWindow(QMainWindow):
                 pr.divergencia = None
             self.projeto = pr
             self._estado_inicial_pendente = estado
+            self._aplicar_visibilidade_cedo()
             avisar = lambda msg: self.viewport_3d.aviso_estado.emit(msg, 4000)
             self._sincronizando_pastas = True
             try:
@@ -1477,6 +1492,30 @@ class MainWindow(QMainWindow):
                 self._tratar_erro_3d_ou_arvore(self._mensagem_erro_usuario(exc))
             elif self.projeto is not None:
                 self._abortar_projeto_por_erro(self.projeto, exc)
+            return
+        self._iniciar_arvore()
+
+    def _iniciar_arvore(self) -> None:
+        """Uma vez por abertura: no primeiro lote ou, sem lote, no concluido."""
+        if not self._arvore_iniciada and self._caminho_ifc:
+            self._arvore_iniciada = True
+            self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+
+    def _ao_receber_produtos(self, produtos) -> None:
+        self._produtos_3d = dict(produtos)
+        try:
+            self._aplicar_visibilidade_cedo()
+        except Exception as exc:  # o estado final ainda vem de definir_modelo
+            registro.log.warning("Visibilidade antecipada indisponivel: %s", exc)
+
+    def _aplicar_visibilidade_cedo(self) -> None:
+        """Ocultos e transparencias salvos antes do 1o lote; a arvore pronta assume depois."""
+        if self.projeto is None or not self._produtos_3d or self.controle_visibilidade.vis is not None:
+            return
+        vis = Visibilidade({g: classe for g, (classe, _) in self._produtos_3d.items()}, self._produtos_3d)
+        ep.aplicar_visibilidade(vis, ep.ler_estado_do_lateral(self.projeto.lateral).visibilidade)
+        self.viewport_3d.definir_ocultos(sorted(vis.ocultos()))
+        self.viewport_3d.definir_transparencias(vis.transparentes())
 
     def _aplicar_estado_3d_pendente(self):
         estado = self._estado_inicial_pendente
@@ -1534,6 +1573,8 @@ class MainWindow(QMainWindow):
         else:
             self._vp_pronto = False
             self._primeiro_lote_3d = False
+            self._arvore_iniciada = False
+            self._produtos_3d = {}
             self._arvore_pronta = False
             self._modelo_ifc = None
             self.controle_visibilidade.limpar()
@@ -1577,8 +1618,7 @@ class MainWindow(QMainWindow):
                 if self.projeto is not None:
                     self._abortar_projeto_por_erro(self.projeto, exc)
                     return
-            if self._caminho_ifc:
-                self.painel_modelo.carregar_arquivo(self._caminho_ifc)
+            self._iniciar_arvore()
             self._tentar_iniciar_visibilidade()
             self._tentar_fechar_abertura()
 
