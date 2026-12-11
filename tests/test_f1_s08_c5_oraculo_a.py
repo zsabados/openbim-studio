@@ -248,7 +248,7 @@ def test_03_visibilidade_preserva_guids_fora_do_modelo_sem_entrada_fora_modelo(t
     # Spec §1: mecanismo unico de GUIDs fora do modelo — sem `visibilidade/fora_modelo`, preservados intactos ao salvar.
     with _cena_projeto(tmp_path) as (casa, _, sessao, hist, lat, _, auto):
         cod_fora = ep.codificar_guid_id(GUID_FORA)
-        with sessao.escrever() as esc, hist.transacao(esc) as t:
+        with sessao.escrever() as esc, hist.transacao(esc, desfazivel=False) as t:
             t.lado.criar("visibilidade", f"elem_{cod_fora}", {"guid": GUID_FORA})
             t.lado.criar("visibilidade", f"transp_{cod_fora}", {"guid": GUID_FORA, "alfa": 0.25})
 
