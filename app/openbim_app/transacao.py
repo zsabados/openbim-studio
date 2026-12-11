@@ -27,6 +27,7 @@ class HistoricoQuebrado(RuntimeError):
 
 
 Resumo = namedtuple("Resumo", "criados alterados apagados lado_criados lado_alterados lado_apagados")  # GlobalId; no lateral, (coleção, id)
+COLECOES_VISTA = frozenset({"visibilidade", "corte", "camera"})  # fora do desfazer
 
 
 class _Sentinela:  # repete o filtro da biblioteca: só entidade com id() diferente de 0 conta (file.py:136 a :149)
@@ -183,6 +184,9 @@ class Historico:
     quebrado = property(lambda s: s._quebrado)
     descartados = property(lambda s: s._descartados)
     revisao = property(lambda s: s._revisao)
+    # o rótulo vive no Transaction do ifcopenshell, que já anda entre history e future junto com _lh e _lf
+    rotulo_desfazer = property(lambda s: s._arquivo.history[-1].rotulo if s._lh and not s._quebrado else None)
+    rotulo_refazer = property(lambda s: s._arquivo.future[-1].rotulo if s._lf and not s._quebrado else None)
 
     @property
     def limite_bytes(self):
@@ -270,11 +274,22 @@ class Historico:
                 self._podar()
 
     @contextmanager
-    def transacao(self, esc):
+    def transacao(self, esc, *, desfazivel=True, rotulo=None):
         with self._aberto(esc) as a:
+            t = SimpleNamespace(ifc=a, lado=_Lado(self._lat), resumo=None)
+            if not desfazivel:  # sem begin_transaction (end_transaction zeraria a.future); a sentinela fica e recusa o IFC
+                try:
+                    yield t
+                    t.resumo = Resumo((), (), (), *_resumo_lado(t.lado.ops, True))
+                    self._anotar and self._anotar("transacao", self._codificar([]) if self._codificar else None, t.lado.ops)
+                except BaseException:
+                    self._lado(t.lado.ops, False)
+                    raise
+                return
             a.transaction = None
             a.begin_transaction()
-            tx, t = a.transaction, SimpleNamespace(ifc=a, lado=_Lado(self._lat), resumo=None)
+            tx = a.transaction
+            tx.rotulo = rotulo
             try:
                 yield t
                 enc = self._codificar(tx.operations) if self._codificar else None
