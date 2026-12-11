@@ -287,7 +287,7 @@ def descartar_sem_nome(caminho_ifc: str | Path) -> None:
     trava presa: `ProjetoJaAberto`. Falha ao apagar so vai ao log; a busca do inicio termina o servico."""
     ifc = Path(caminho_ifc)
     pasta = ifc.parent
-    if (ifc.suffix.lower() != ".ifc" or pasta.is_symlink() or not pasta.is_dir()
+    if (ifc.suffix.lower() != ".ifc" or not ifc.is_file() or ifc.is_symlink() or pasta.is_symlink() or not pasta.is_dir()
             or pasta.name.endswith(".descartado") or pasta.resolve().parent != caminhos.pasta_sem_nome().resolve()):
         raise ValueError(f"nao e um projeto sem nome: {ifc}")
     rec = _recuperacao_de(ifc)
@@ -319,6 +319,8 @@ def sem_nome_pendentes() -> list[Path]:
         if pasta.is_symlink() or not pasta.is_dir():
             continue
         for ifc in sorted(pasta.glob("*.ifc")):
+            if ifc.is_symlink():
+                continue
             rec = _recuperacao_de(ifc)
             try:
                 if rec and rec.is_dir():

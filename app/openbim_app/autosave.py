@@ -550,6 +550,10 @@ class Autosave:
                     proj.Name = nome
             return antes
 
+    def _restaurar_nome(self, nome):  # grava direto (aceita None), fora do Ctrl+Z e do diario
+        with self._sessao.escrever() as esc, self._historico.fora_do_historico(esc):
+            esc.arquivo.by_type("IfcProject")[0].Name = nome
+
     def salvar_como(self, destino_ifc, preparar_lateral=None, *, usar_ifc_atual=False, primeiro_salvar=False):
         """Executa o fluxo completo de Salvar como: trava nova, IFC e .obim no destino e troca de diário.
         IFC limpo: cópia de bytes. IFC sujo: grava o modelo da memória (carimbo e lado novo); a origem não é tocada."""
@@ -566,11 +570,12 @@ class Autosave:
             trava_nova = TravaProjeto.adquirir(pasta_nova, ifc_caminho=destino_ifc)
             diario_novo = None
             carimbo_antes = nome_antes = None
+            trocou = False
             try:
                 if preparar_lateral is not None:
                     preparar_lateral()
                 if primeiro_salvar:  # o nome provisorio sai; grava em modo par mesmo com o IFC limpo
-                    nome_antes = self._nome_projeto(destino_ifc.stem)
+                    nome_antes, trocou = self._nome_projeto(destino_ifc.stem), True
                 origem_ifc = self._ifc_origem
                 obim_origem = origem_ifc.with_suffix(".obim")
                 extras_orig = {}
@@ -680,9 +685,9 @@ class Autosave:
                         diario_novo.fechar()
                     except Exception:
                         pass
-                if nome_antes is not None:
+                if trocou:
                     try:
-                        self._nome_projeto(nome_antes)
+                        self._restaurar_nome(nome_antes)
                     except Exception:
                         pass
                 if carimbo_antes is not None:
