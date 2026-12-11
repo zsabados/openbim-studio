@@ -183,8 +183,8 @@ class CarregadorMalhas:
 
     @property
     def fase(self) -> str | None:
-        """Última fase informada pelo processo filho."""
-        return self._fase
+        """Última fase informada pelo processo filho; "dificeis" enquanto um filho insiste nas peças adiadas."""
+        return "dificeis" if self._isolado else self._fase
 
     def produtos(self) -> dict[str, tuple[str, str]]:
         """Cópia `guid -> (classe, nome)` das peças descobertas em `inicio` (vazio antes)."""
@@ -306,13 +306,16 @@ class CarregadorMalhas:
     # ---- leitura e vigia dos filhos (D3 e D4) ----
     def _ler(self, est):
         """Fase rápida (blocos, várias threads). Peça lenta ou queda do filho no bloco: se o orçamento da carga estourou, as
-        pendentes viram caixa de uma vez; senão vem o modo isolado (1 thread, UM iterador para as pendentes) e, se ele também
+        pendentes viram caixa de uma vez; senão elas viram um grupo adiado (as irmãs de peça-base ficam em espera) e o resto
+        segue no modo normal. Depois, um grupo por vez: modo isolado (1 thread, UM iterador para as pendentes) e, se ele também
         parar, o modo uma peça por vez (um iterador por peça; o filho avisa qual está em conversão). A peça em conversão quando
         esse filho para ou cai é a acusada: ela já estava sozinha no iterador, é a confirmação. Nada supõe a ordem de entrega
         do iterador. A acusada e toda peça ainda pendente do arquivo com o mesmo item mapeado viram caixa. Orçamento (acusadas
         confirmadas ou segundos de espera): conferido em toda falha do modo normal e, nos outros modos, só depois da 1ª acusada.
-        Mais de 20 falhas seguidas sem peça nova resolvida: as pendentes viram caixa (erro só se não houver o que cortar)."""
+        Acabados os grupos, o que sobrou em espera volta ao modo normal, com a mesma regra.
+        Mais de 20 falhas seguidas sem peça nova resolvida (adiar conta como progresso): as pendentes viram caixa."""
         iso, modo, primeiro, seguidos, antes = set(), "normal", True, 0, 0
+        grupos, espera = [], set()
         while True:
             if primeiro:
                 ids, isolado = None, False
@@ -321,9 +324,17 @@ class CarregadorMalhas:
                 if iso:
                     ids, isolado = sorted(iso), True
                 else:
-                    modo = "normal"
-                    ids, isolado = [i for i in sorted(self._produtos) if i not in est["resolvidos"]], False
-                    if not ids:
+                    fora = espera.union(*grupos)
+                    ids, isolado = [i for i in sorted(self._produtos) if i not in est["resolvidos"] and i not in fora], False
+                    if ids:
+                        modo = "normal"
+                    elif grupos:
+                        iso, modo = grupos.pop(0), "iso"
+                        continue
+                    elif espera:
+                        espera = set()
+                        continue
+                    else:
                         return
             falha = self._rodar(est, ids, isolado, isolado and modo == "peca")
             primeiro = False
@@ -348,7 +359,7 @@ class CarregadorMalhas:
                         est["resolvidos"].add(i)
                 seguidos, antes = 0, len(est["resolvidos"])
                 continue
-            seguidos = 0 if progresso else seguidos + 1
+            seguidos = 0 if progresso or not isolado else seguidos + 1
             est["espera"] += falha["seg"]
             pend = [i for i in falha["bloco"] if i not in est["resolvidos"]]
             if not pend:  # o filho caiu depois de entregar tudo: nada a isolar
@@ -362,7 +373,13 @@ class CarregadorMalhas:
                 seguidos, antes = 0, len(est["resolvidos"])
                 continue
             if not isolado:
-                iso, modo = set(pend), "iso"  # várias threads: não dá para saber qual peça travou
+                # várias threads: não dá para saber qual peça travou; o bloco fica para o fim
+                fams = {self._produtos[i][3] for i in pend} - {None}
+                fora = set(pend).union(*grupos)
+                espera.update(i for i, p in self._produtos.items()
+                              if p[3] in fams and i not in fora and i not in est["resolvidos"])
+                grupos.append(set(pend))
+                log.warning("Grupo de %d peça(s) adiado para o fim; %d irmã(s) em espera", len(pend), len(espera))
                 continue
             if modo != "peca":
                 modo = "peca"  # um iterador para várias peças: também não dá para saber; agora uma peça por iterador
@@ -436,6 +453,7 @@ class CarregadorMalhas:
                     lim = limite()
                     seg = time.perf_counter() - ultimo
                     if lim is not None and seg >= lim:
+                        log.warning("Processo de geometria passou do limite (%.1f s sem resposta) e será encerrado", seg)
                         return {"motivo": "limite", "seg": seg}
                     continue
                 try:
@@ -564,7 +582,7 @@ class CarregadorMalhas:
                 raise RuntimeError(dados)
             return tipo == "fim"
 
-        self._fase = None
+        self._fase, self._isolado = None, False
         params = {"caminho": self.caminho, "ids": [i for i, _, _ in itens], "foto": est["foto"]}
         try:
             r = self._executar(est, entrada_caixa, params, receber,
@@ -587,6 +605,9 @@ class CarregadorMalhas:
             lote = montar_lote(est["lotes"], [(i, g, *_malha_caixa(mn, mx))], est["desl"], len(est["resolvidos"]) + 1,
                                 est["produtos_total"])
             est["simp"].append((i, g, c, n, motivo, float(seg)))
+            if motivo.startswith("passou do limite"):  # só a culpada; as irmãs entram na contagem
+                log.warning("Peça %s (%s) mostrada como caixa: %s (mais %d irmã(s) da mesma peça-base)",
+                            i, g, motivo, len(itens) - 1)
             self._contar_lote(est, lote)
             self._colocar(lote)
 
