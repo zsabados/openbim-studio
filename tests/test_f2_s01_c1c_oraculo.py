@@ -4,7 +4,7 @@
 equipamento E.
 - IfcRelAssignsToGroup.RelatedObjects é SET [1:?] nos dois esquemas: relação de grupo vazia nunca fica.
 - IFC2X3: IfcGroup.IsGroupedBy é SET [1:1] (obrigatório). O grupo que perdeu o último membro sai junto, com o que só ele
-  usa (pset, IfcRelServicesBuildings). Sai também o grupo que só tinha esse grupo (subida em grupo dentro de grupo).
+  usa (pset, IfcRelServicesBuildings, documento). Sai também o grupo que só tinha esse grupo (subida em grupo dentro de grupo).
 - IFC4: IsGroupedBy é SET [0:1], grupo sem membro é válido. O grupo FICA: a decisão do PO foi só para o IFC2X3, e apagar
   aqui destruiria dado do usuário (nome, pset, sistema montado antes das peças) que a norma permite. Só a relação vazia sai.
 - Grupo que ainda tem outro membro fica, nos dois. Subtipo conta como grupo (IfcSystem).
@@ -49,28 +49,42 @@ def com_grupos(f):
     ps = f.createIfcPropertySet(G(), OH, "Pset_Sis", None, [f.createIfcPropertySingleValue("x", None, f.createIfcLabel("1"), None)])
     f.createIfcRelDefinesByProperties(G(), OH, "dSis", None, [grupos["sis"]], ps)
     f.createIfcRelServicesBuildings(G(), OH, "srv", None, grupos["sis"], [nomes["Edificio"]])
+    f.createIfcRelAssociatesDocument(G(), OH, "docSo", None, [grupos["gSo"]], f.createIfcDocumentReference(None, "g", "DocG"))
+    return grupos
 
 
 @pytest.fixture(params=ESQUEMAS)
-def m(request, tmp_path):  # como o C1b, com grupos; apaga A e E
+def m(request, tmp_path):
+    yield from abrir(request.param, tmp_path)
+
+
+@pytest.fixture(params=ESQUEMAS)
+def mq(request, tmp_path):
+    yield from abrir(request.param, tmp_path, quebrar=True)
+
+
+def abrir(esq, tmp_path, quebrar=False):  # como o C1b, com grupos; apaga A e E
     R.exigir()
     import ifcopenshell
+    import ifcopenshell.guid
     import openbim_app.edicao as E
     from openbim_app import diario as D
     from openbim_app.lateral import Lateral
     from openbim_app.sessao_modelo import SessaoModelo
     from openbim_app.transacao import Historico
     p = tmp_path / "Casa.ifc"
-    montar(request.param, p)
+    montar(esq, p)
     f = ifcopenshell.open(str(p))
-    com_grupos(f)
+    g = com_grupos(f)
+    if quebrar:  # relação de pai já quebrada no arquivo (RelatingGroup nulo) com gFilho: não é nossa, não pode travar o Apagar
+        f.createIfcRelAssignsToGroup(ifcopenshell.guid.new(), g["gB"].OwnerHistory, "rNulo", None, [g["gFilho"]], None, None)
     f.write(str(p))
     f = ifcopenshell.open(str(p))
-    assert not valido(f), "o modelo sintético nasce válido"
+    assert len(valido(f)) == quebrar, "o modelo sintético nasce válido (fora a relação quebrada de propósito)"
     d = D.Diario.abrir(D.lado_id_de(f, hashlib.sha256(p.read_bytes()).hexdigest()), str(p), pasta_base=str(tmp_path / "d"))
     s, lat = SessaoModelo(f), Lateral()
     h = Historico(s, lat, codificar=D.codificar_ifc, anotar=d.anotar)
-    x = SimpleNamespace(f=f, s=s, h=h, lat=lat, p=p, d=d, D=D, esq=request.param, foto=lambda: R.foto(f, lat))
+    x = SimpleNamespace(f=f, s=s, h=h, lat=lat, p=p, d=d, D=D, esq=esq, foto=lambda: R.foto(f, lat))
     x.antes = x.foto()
     x.r = E.apagar(s, h, [next(e.GlobalId for e in f.by_type("IfcWall") if e.Name == "A"),
                           next(e.GlobalId for e in f.by_type("IfcFlowMovingDevice"))])
@@ -93,16 +107,23 @@ def test_grupo_vazio_sai_no_2x3_e_fica_no_ifc4(m):
     assert grupos(m.f) == (FICAM_2X3 if m.esq == "IFC2X3" else FICAM_4)
 
 
-def test_o_que_so_o_grupo_usa(m):  # IFC2X3: sistema sai com pset e serviço; IFC4: sistema fica com os dois
+def test_o_que_so_o_grupo_usa(m):  # IFC2X3: sistema sai com pset e serviço, docSo sai (revisão C1c, item 2); IFC4: tudo fica
     nomes = {r.Name for r in m.f.by_type("IfcRelationship")}
     psets = {p.Name for p in m.f.by_type("IfcPropertySet")}
     if m.esq == "IFC2X3":
-        assert not {"dSis", "srv"} & nomes and "Pset_Sis" not in psets
+        assert not {"dSis", "srv", "docSo"} & nomes and "Pset_Sis" not in psets
         assert not m.f.by_type("IfcSystem")
     else:
-        assert {"dSis", "srv"} <= nomes and "Pset_Sis" in psets
+        assert {"dSis", "srv", "docSo"} <= nomes and "Pset_Sis" in psets
         sis = m.f.by_type("IfcSystem")[0]
         assert [b.Name for r in sis.ServicesBuildings for b in r.RelatedBuildings] == ["Edificio"]
+
+
+def test_pai_com_relacao_quebrada_nao_trava(mq):  # revisão C1c, item 1
+    assert mq.r.resumo is not None and mq.r.contagem_por_classe == {"IfcWall": 1, "IfcDoor": 1, "IfcFlowMovingDevice": 1}
+    assert ("gFilho" in grupos(mq.f)) == (mq.esq == "IFC4") and not [e for e in mq.f.by_type("IfcWall") if e.Name == "A"]
+    assert grupos(mq.f)["gMae"] == (FICAM_4 if mq.esq == "IFC4" else FICAM_2X3)["gMae"]
+    assert len(valido(mq.f)) <= 1, "só a relação que já veio quebrada pode seguir no validador"
 
 
 def test_contagem_so_de_pecas(m):
