@@ -171,6 +171,7 @@ class Historico:
         )
         self._lh, self._lf, self._ch, self._cf = [], [], [], []  # lateral e custos: histórico e refazer (o IFC guarda as dele)
         self._descartados, self._aberta, self._quebrado, self._poda_pendente, self._revisao = 0, False, False, False, 0
+        self._base_ifc = None
         with sessao.escrever() as esc:  # abre escrever() próprio: dentro de outro escrever() da mesma thread dá ReentradaProibida
             a = self._arquivo = esc.arquivo
             if a.transaction is not None:
@@ -183,6 +184,12 @@ class Historico:
     quebrado = property(lambda s: s._quebrado)
     descartados = property(lambda s: s._descartados)
     revisao = property(lambda s: s._revisao)
+
+    @property
+    def marca_ifc(self):
+        """Passo com operação do IFC no topo da pilha (comparar com `is`); passo só do lateral não conta."""
+        hist = self._arquivo.history if self._arquivo is not None else ()
+        return next((tr for tr in reversed(hist) if tr.operations), self._base_ifc)
 
     @property
     def limite_bytes(self):
@@ -208,7 +215,8 @@ class Historico:
         while len(self._lh) > min_hist and custo_total > self._limite_bytes:
             custo_removido = self._ch.pop(0)
             self._lh.pop(0)
-            a.history.pop(0)
+            if a.history.pop(0).operations:
+                self._base_ifc = object()  # passo do IFC podado: nenhuma marca gravada antes volta a valer
             custo_total -= custo_removido
             self._descartados += 1
 

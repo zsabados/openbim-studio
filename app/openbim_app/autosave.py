@@ -53,6 +53,13 @@ def _revisao_pset(arquivo) -> int:
     return 0
 
 
+class IfcSujo(RuntimeError):
+    """O IFC na memória tem edições não gravadas: gravar só o .obim zeraria o diário e as perderia."""
+
+    def __init__(self):
+        super().__init__("O modelo IFC tem alterações que ainda não foram salvas no arquivo IFC.")
+
+
 class LateralAlheio(ValueError):
     """Gravação do par com lateral de outro projeto pendente de escolha."""
 
@@ -149,6 +156,11 @@ class Projeto:
     ifc_meta: dict[str, Any] | None = None
     modificado_local: bool = False
 
+    @property
+    def ifc_de_fora(self) -> bool:
+        """IFC sem o carimbo OBIM_Project (nunca gravado por nós)."""
+        return bool(self.arquivo.by_type("IfcProject")) and _gravacao_par._pset(self.arquivo)[1] is None
+
     def escolher_lateral(self, opcao: str) -> None:
         if self.lateral_alheio is None:
             raise ValueError("Sem lateral alheio pendente de escolha")
@@ -212,6 +224,8 @@ class Autosave:
         self._max_anotado_seq = 0
         self._seq_salvo = 0
         self._modificado = bool(recuperado)
+        self._marca_ifc_gravada = historico.marca_ifc
+        self._ifc_recuperado = False
 
         self._salvar_lock = threading.RLock()
         self._thread = None
@@ -271,6 +285,12 @@ class Autosave:
         """Indica se ha alteracoes nao salvas no disco do projeto."""
         with self._sujo_lock:
             return self._modificado
+
+    @property
+    def ifc_sujo(self) -> bool:
+        """O IFC na memória pode diferir do disco. Sem `ler()` aqui: é chamado de dentro dele."""
+        h = self._historico
+        return self._ifc_recuperado or h.quebrado or h.marca_ifc is not self._marca_ifc_gravada
 
     def anotar(self, tipo, ifc, lado):
         self._diario.anotar(tipo, ifc, lado)
@@ -342,16 +362,23 @@ class Autosave:
             alheio = self._obter_lateral_alheio()
             if alheio is not None:
                 raise LateralAlheio(alheio)
+            self._conferir_ifc_no_disco()
+            self._obter_ifc_meta()  # fora do ler() do gravar_par: o ao_concluir precisa dele pronto
             seq_salvo = [0]
             sha_lat = [None]
+            marca = [None]
 
             def obter_seq():
                 sha_lat[0] = hashlib.sha256(self._lateral.canonico()).hexdigest()
+                marca[0] = self._historico.marca_ifc
                 s = self._diario.ultimo_seq
                 seq_salvo[0] = s
                 return s
 
             def ao_concluir(seq_final):
+                # o Casa.ifc do disco já é o nosso, mesmo se o zerar falhar: sem isso a guarda o acusaria
+                self.aceitar_ifc_atual()
+                self._revisao = None
                 sha = sha_lat[0]
                 if sha is None:
                     # obter_seq nao rodou (pendencia anterior resolvida antes); usa o Casa.obim ja gravado
@@ -370,6 +397,7 @@ class Autosave:
                 ao_concluir=ao_concluir,
                 autosave=False,
             )
+            self._marca_ifc_gravada, self._ifc_recuperado = marca[0], False
             self.apos_gravacao_normal(seq_salvo[0])
             return g_ifc, g_obim
 
@@ -391,6 +419,8 @@ class Autosave:
             meta = self._obter_ifc_meta()
             rev = self._obter_revisao()
             with self._sessao.ler():
+                if self.ifc_sujo:  # dentro do ler(): nenhuma edição entra entre a conferência e o seq
+                    return False
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq
 
@@ -430,6 +460,17 @@ class Autosave:
             self._origem_ifc_size = st.st_size
             self._origem_ifc_mtime_ns = st.st_mtime_ns
 
+    def _conferir_ifc_no_disco(self) -> None:
+        if self._origem_ifc_size is None or not self._ifc_origem.exists():
+            return
+        st = os.stat(self._ifc_origem)
+        if (st.st_size, st.st_mtime_ns) == (self._origem_ifc_size, self._origem_ifc_mtime_ns):
+            return
+        sha_atual = _sha256(self._ifc_origem)
+        if sha_atual != self._obter_ifc_meta()["ifc_sha256"]:
+            raise IfcAlteradoNaSessao(self._ifc_origem, sha_atual, st.st_size, st.st_mtime_ns)
+        self._origem_ifc_size, self._origem_ifc_mtime_ns = st.st_size, st.st_mtime_ns
+
     def gravar_normal_somente_obim(self):
         with self._salvar_lock:
             alheio = self._obter_lateral_alheio()
@@ -437,15 +478,10 @@ class Autosave:
                 raise LateralAlheio(alheio)
             meta = self._obter_ifc_meta()
             rev = self._obter_revisao()
-            if self._origem_ifc_size is not None and self._ifc_origem.exists():
-                st = os.stat(self._ifc_origem)
-                if (st.st_size, st.st_mtime_ns) != (self._origem_ifc_size, self._origem_ifc_mtime_ns):
-                    sha_atual = _sha256(self._ifc_origem)
-                    if sha_atual != meta["ifc_sha256"]:
-                        raise IfcAlteradoNaSessao(self._ifc_origem, sha_atual, st.st_size, st.st_mtime_ns)
-                    self._origem_ifc_size = st.st_size
-                    self._origem_ifc_mtime_ns = st.st_mtime_ns
+            self._conferir_ifc_no_disco()
             with self._sessao.ler():
+                if self.ifc_sujo:
+                    raise IfcSujo()
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq
 
@@ -475,6 +511,8 @@ class Autosave:
         with self._salvar_lock:
             meta = self._obter_ifc_meta()
             with self._sessao.ler():
+                if self.ifc_sujo:
+                    raise IfcSujo()
                 sha_lat = hashlib.sha256(self._lateral.canonico()).hexdigest()
                 seq_val = self._diario.ultimo_seq if self._diario is not None else 0
                 if self._diario is not None:
@@ -1227,6 +1265,7 @@ def _abrir_projeto_interno(
     auto_ref.append(autosave)
 
     if recuperado and regs:
+        autosave._ifc_recuperado = candidato_ifc != ifc_path or any(r.get("ifc") for r in regs[1:])
         with autosave._sujo_lock:
             autosave._seq_salvo = regs[0].get("seq", 0)
             autosave._max_anotado_seq = regs[-1]["seq"]
