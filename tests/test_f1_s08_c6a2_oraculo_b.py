@@ -255,8 +255,9 @@ def test_06b_falha_ao_aplicar_estado_apos_thread_avisa_e_nao_prende_trava(tmp_pa
     assert _trava_esta_livre(pasta_proj, casa)
 
 
-def test_15_pendencia_d_ctrl_z_pastas_desfaz_visibilidade_e_corte_na_tela(tmp_path, monkeypatch):
-    # Pendencia (d) + M5: espera viewport_3d.abrir_ifc antes de emitir carga_terminou; Ctrl+Z desfaz corte e visibilidade.
+def test_15_pendencia_d_ctrl_z_pastas_nao_desfaz_visibilidade_nem_corte_na_tela(tmp_path, monkeypatch):
+    # Pendencia (d) + M5: espera viewport_3d.abrir_ifc antes de emitir carga_terminou; Ctrl+Z desfaz a pasta,
+    # nao o corte nem a visibilidade (F2-S01 §4.1, decisao 1 do PO).
     casa, _, guid_wall = _criar_ifc_com_parede(tmp_path / "obra")
     with _janela_isolada(tmp_path, monkeypatch) as (w, _):
         assert hasattr(w, "abrir_projeto_ui")
@@ -276,6 +277,8 @@ def test_15_pendencia_d_ctrl_z_pastas_desfaz_visibilidade_e_corte_na_tela(tmp_pa
             timeout=10.0,
         )
 
+        sp = w.painel_modelo.sessao_pastas
+        pid = sp.criar("Pasta C2")
         _acao_por_texto(w.controle_visibilidade.menu([guid_wall]), "Ocultar elemento").trigger()
         assert guid_wall in w.controle_visibilidade.vis.ocultos()
         assert guid_wall in w.viewport_3d._guids_ocultos
@@ -283,12 +286,12 @@ def test_15_pendencia_d_ctrl_z_pastas_desfaz_visibilidade_e_corte_na_tela(tmp_pa
         w.viewport_3d.ligar_corte("caixa")
         assert w.viewport_3d.estado_corte_completo()["ativo"] is True
 
-        w.painel_modelo.sessao_pastas.desfazer()
-        assert w.viewport_3d.estado_corte_completo()["ativo"] is False
-
-        w.painel_modelo.sessao_pastas.desfazer()
-        assert guid_wall not in w.controle_visibilidade.vis.ocultos()
-        assert guid_wall not in w.viewport_3d._guids_ocultos
+        sp.desfazer()  # o topo da fila e a pasta: vista e corte ficam
+        assert pid not in [p.id for p in sp.pastas()]
+        assert w.viewport_3d.estado_corte_completo()["ativo"] is True
+        assert guid_wall in w.controle_visibilidade.vis.ocultos()
+        assert guid_wall in w.viewport_3d._guids_ocultos
+        assert not sp.pode_desfazer
 
 
 def test_15b_close_event_fecha_projeto_solta_trava_e_titulo_marca_asterisco(tmp_path, monkeypatch):
