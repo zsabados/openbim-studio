@@ -15,6 +15,14 @@ Contrato escolhido (opção A, DESFAZER NA HORA; sem pergunta nova na abertura):
   devolve sucesso, como hoje.
   Regra sem teste aqui (para o implementador): se o próprio desfazer falhar, apagar primeiro os .tmp, para que o
   resolvedor da abertura só possa desfazer ou dar destino_alterado, nunca concluir.
+Rodada 2 (item 1 de docs/state/reports/F2-S01-C3c-revisao-opus.md; sondas S2 e S6). Exceção ao item 1 acima:
+  5. Se, quando o resolvedor de dentro de gravar_par levanta, Casa.ifc e Casa.obim JÁ batem os dois com o novo_sha256
+     do gravacao.json (o resolvedor trocou o par; o ao_concluir pode ter rodado no todo ou em parte), gravar_par NÃO
+     desfaz: não volta pelo .bak, não reverte o carimbo, não apaga o gravacao.json; só sobe o erro (ou devolve
+     sucesso; os testes não exigem um nem outro). Logo: disco com a edição (A1) logo depois do erro; o 2o Ctrl+S na
+     mesma sessão grava sem IfcAlteradoNaSessao falso; reabrir (recuperando) termina com A1 no disco e na memória, sem
+     "diário descartado" (nenhum diario-descartado*.obimlog). Gatilhos testados: unlink do gravacao.json preso uma vez
+     depois do ao_concluir (S6, o caso do Windows) e Diario.zerar falhando uma vez, antes ou depois de cortar (S2).
 Fora deste oráculo (pergunta aberta ao líder): erro em etapa "ao_concluir" (os dois arquivos já trocados, o zerar do
   diário falha) e interrupção (KeyboardInterrupt). Falha simulada: PermissionError em gravacao_atomica._trocar (o caso
   real do Windows, arquivo aberto em outro programa); o .tmp fica, como na sonda S1 da revisão."""
@@ -204,3 +212,68 @@ def test_05_linha_de_base_descartar_sem_salvar(tmp_path):
         assert pr.pendencia == "sem_pendencia" and pr.avisos == [] and pr.ifc_de_fora is True
     assert _par(casa) == par0 and _baks(casa) == {}
     assert not os.path.exists(_pasta(casa, base, gid) / "gravacao.json")
+
+
+def _depois_do_resolvedor_concluir(tmp_path, monkeypatch, carimbo, gatilho, seguir):
+    """Item 5: falha 1x ao confirmar o .obim; o resolvedor de dentro de gravar_par troca o par e então `gatilho` falha."""
+    casa, base, gid = _preparar(tmp_path, carimbo)
+    obim0 = _par(casa)[1]
+    pasta_diario = _diario(casa, base, gid).parent
+    with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
+        _renomear(pr, PA, "A1")
+        ctl = _ligar(monkeypatch, casa, "confirmar_obim", vezes=1)
+        cls = type(pr.autosave._diario)
+        zerar0, unlink0 = cls.zerar, os.unlink
+        st = {"zerar": 0, "json": 0}
+
+        def zerar(self, *a, **k):
+            st["zerar"] += 1
+            if gatilho == "zerar_depois" and st["zerar"] == 1:
+                zerar0(self, *a, **k)  # corta e rebaseia o diário, depois falha
+            if gatilho in ("zerar_antes", "zerar_depois") and st["zerar"] == 1:
+                raise OSError("zerar falhou (falha injetada)")
+            return zerar0(self, *a, **k)
+
+        def unlink(p, *a, **k):  # gravacao.json preso uma vez (antivírus) depois do ao_concluir
+            if gatilho == "json_preso" and st["zerar"] and not st["json"] and str(p).endswith("gravacao.json"):
+                st["json"] += 1
+                raise PermissionError(13, "gravacao.json em uso (falha injetada)", str(p))
+            return unlink0(p, *a, **k)
+
+        monkeypatch.setattr(cls, "zerar", zerar)
+        monkeypatch.setattr(os, "unlink", unlink)
+        try:
+            pr.autosave.gravar_normal()
+        except Exception:  # noqa: BLE001  (subir ou não o erro fica livre; o que conta é não desfazer)
+            pass
+        ctl["ligado"] = False
+        assert ctl["resta"] == 0 and st["zerar"] >= 1, "o resolvedor não chegou ao ao_concluir"
+        assert gatilho != "json_preso" or st["json"] == 1, "a falha do gravacao.json não foi exercitada"
+        assert _nome(casa, PA) == "A1" and _par(casa)[1] != obim0, "par já concluído foi desfeito: a edição saiu do disco"
+        if seguir == "ctrl_s":
+            _renomear(pr, PA, "A2")
+            pr.autosave.gravar_normal()  # sem IfcAlteradoNaSessao falso
+            assert pr.autosave.ifc_sujo is False
+    final = "A2" if seguir == "ctrl_s" else "A1"
+    with _abrir_fechando(casa, perguntar=lambda _: True, pasta_base=base) as pr:
+        assert pr.pendencia in ("sem_pendencia", "concluido"), f"reabertura: {pr.pendencia} {pr.avisos}"
+        assert not any("descartado" in str(a) for a in pr.avisos), f"diário descartado: {pr.avisos}"
+        with pr.sessao.ler() as arq:
+            assert arq.by_guid(PA).Name == final, "edição perdida na reabertura"
+    assert _nome(casa, PA) == final
+    assert list(pasta_diario.glob("diario-descartado*")) == [], "o diário foi descartado: edição perdida"
+
+
+@pytest.mark.parametrize("seguir", ["reabrir", "ctrl_s"])
+@pytest.mark.parametrize("carimbo", [True, False], ids=["nosso", "de_fora"])
+def test_06_json_preso_depois_do_resolvedor_concluir_nao_desfaz(tmp_path, monkeypatch, carimbo, seguir):
+    # Sonda S6 da revisão: o caso real do Windows.
+    _depois_do_resolvedor_concluir(tmp_path, monkeypatch, carimbo, "json_preso", seguir)
+
+
+@pytest.mark.parametrize("seguir", ["reabrir", "ctrl_s"])
+@pytest.mark.parametrize("gatilho", ["zerar_antes", "zerar_depois"])
+@pytest.mark.parametrize("carimbo", [True, False], ids=["nosso", "de_fora"])
+def test_07_zerar_falha_depois_do_resolvedor_trocar_nao_desfaz(tmp_path, monkeypatch, carimbo, gatilho, seguir):
+    # Sonda S2 da revisão: aceitar_ifc_atual já rodou; desfazer daria IfcAlteradoNaSessao falso ou diário descartado.
+    _depois_do_resolvedor_concluir(tmp_path, monkeypatch, carimbo, gatilho, seguir)
