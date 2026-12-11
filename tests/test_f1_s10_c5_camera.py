@@ -59,7 +59,7 @@ def _gravar_camera_em_pr(pr, cam: EstadoCamera) -> None:
             preferencias=None,
         ),
     )
-    with pr.sessao.escrever(espera=1.0) as esc, pr.historico.transacao(esc) as t:
+    with pr.sessao.escrever(espera=1.0) as esc, pr.historico.transacao(esc, desfazivel=False) as t:
         for col in lat_ref.colecoes():
             for ident in lat_ref.ids(col):
                 t.lado.criar(col, ident, lat_ref.obter(col, ident))
