@@ -10,6 +10,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import sys
 import uuid
 from dataclasses import dataclass, fields
@@ -25,6 +26,7 @@ from openbim_app.lateral import Lateral
 from openbim_app.registro import log
 from openbim_app.sessao_modelo import SessaoModelo
 from openbim_app.transacao import Historico
+from openbim_app.trava import ProjetoJaAberto, TravaProjeto
 
 PASTA_MODELOS = Path(__file__).parent / "modelos_projeto"
 # lista recomendada de IfcMaterial.Category (buildingSMART)
@@ -185,13 +187,22 @@ def construir(modelo: Modelo, nome_projeto: str, idioma: str) -> ifcopenshell.fi
     return f
 
 
+def _nomes_do_par(destino: Path) -> dict:
+    # `.tmp` e `.bak` tambem contam: podem ser a unica copia de um projeto
+    return {p: [p.with_name(p.name + sufixo) for sufixo in ("", ".tmp", ".bak", ".bak.tmp")]
+            for p in (destino, destino.with_suffix(".obim"))}
+
+
+def destino_ocupado(destino: str | Path) -> bool:
+    return any(os.path.lexists(n) for g in _nomes_do_par(Path(destino)).values() for n in g)
+
+
 def criar_par(modelo: Modelo, destino_ifc: str | Path, idioma: str) -> Path:
     """Grava o `.ifc` e o `.obim` do projeto novo; se falhar, so apaga o que e dele."""
     destino = Path(destino_ifc)
     par = (destino, destino.with_suffix(".obim"))
-    # `.tmp` e `.bak` tambem contam: podem ser a unica copia de um projeto
-    nomes = {p: [p.with_name(p.name + sufixo) for sufixo in ("", ".tmp", ".bak", ".bak.tmp")] for p in par}
-    if any(os.path.lexists(n) for grupo in nomes.values() for n in grupo):
+    nomes = _nomes_do_par(destino)
+    if destino_ocupado(destino):
         raise ProjetoJaExiste(f"ja existe um projeto em {destino}")
     lado = str(uuid.uuid4())
     reservados, pasta, historico = [], None, None
@@ -243,3 +254,76 @@ def _e_nosso(caminho: Path, lado: str) -> bool:
     """Reserva vazia, ou IFC ou `.obim` com o SideId deste projeto."""
     dados = caminho.read_bytes()
     return not dados or lado.encode() in dados or gravacao_par._manifesto_bruto(caminho).get("SideId") == lado
+
+
+def e_sem_nome(caminho: str | Path) -> bool:
+    """O `.ifc` esta dentro da pasta dos sem nome (caminho resolvido); unica marca de \"sem nome\"."""
+    return Path(caminho).resolve().is_relative_to(caminhos.pasta_sem_nome().resolve())
+
+
+def criar_sem_nome(modelo: Modelo, idioma: str, nome: str) -> Path:
+    pasta = caminhos.pasta_sem_nome() / str(uuid.uuid4())
+    pasta.mkdir(parents=True)
+    try:
+        return criar_par(modelo, pasta / f"{nome}.ifc", idioma)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            pasta.rmdir()
+        raise
+
+
+def _recuperacao_de(ifc: Path) -> Path | None:
+    """Pasta de recuperacao do projeto; a chave vem do manifesto do `.obim`, senao do IFC."""
+    try:
+        gid = gravacao_par._manifesto_bruto(ifc.with_suffix(".obim")).get("ifc_project_globalid")
+        gid = gid or ifcopenshell.open(str(ifc)).by_type("IfcProject")[0].GlobalId
+    except Exception:
+        return None
+    return diario.pasta_projeto(diario.chave_local(ifc, gid), pasta_base=caminhos.pasta_recuperacao())
+
+
+def descartar_sem_nome(caminho_ifc: str | Path) -> None:
+    """Apaga um projeto sem nome e a recuperacao dele. Fora da pasta dos sem nome: `ValueError`;
+    trava presa: `ProjetoJaAberto`. Falha ao apagar so vai ao log; a busca do inicio termina o servico."""
+    ifc = Path(caminho_ifc)
+    pasta = ifc.parent
+    if (ifc.suffix.lower() != ".ifc" or pasta.is_symlink() or not pasta.is_dir()
+            or pasta.name.endswith(".descartado") or pasta.resolve().parent != caminhos.pasta_sem_nome().resolve()):
+        raise ValueError(f"nao e um projeto sem nome: {ifc}")
+    rec = _recuperacao_de(ifc)
+    trava = TravaProjeto.adquirir(rec) if rec else None
+    try:
+        lixo = pasta.with_name(pasta.name + ".descartado")
+        os.rename(pasta, lixo)  # atomico: dai em diante a busca ignora a pasta
+    finally:
+        if trava:
+            trava.soltar()
+    for alvo in (lixo, rec):
+        try:
+            if alvo:
+                shutil.rmtree(alvo)
+        except Exception as err:
+            log.warning("Nao foi possivel apagar %s: %s", alvo, err)
+
+
+def sem_nome_pendentes() -> list[Path]:
+    """`.ifc` sem nome que sobraram (queda); pula os abertos em outra janela e apaga os `*.descartado`."""
+    raiz, pendentes = caminhos.pasta_sem_nome(), []
+    if not raiz.is_dir():
+        return pendentes
+    for pasta in sorted(raiz.iterdir()):
+        if pasta.name.endswith(".descartado"):
+            with contextlib.suppress(OSError):
+                pasta.unlink() if pasta.is_symlink() else shutil.rmtree(pasta)
+            continue
+        if pasta.is_symlink() or not pasta.is_dir():
+            continue
+        for ifc in sorted(pasta.glob("*.ifc")):
+            rec = _recuperacao_de(ifc)
+            try:
+                if rec and rec.is_dir():
+                    TravaProjeto.adquirir(rec).soltar()
+            except ProjetoJaAberto:
+                continue
+            pendentes.append(ifc)
+    return pendentes
