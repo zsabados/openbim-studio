@@ -9,6 +9,7 @@ from openbim_app.propriedades_modelo import (
     Ficha, Grupo, Linha, combinar_fichas, ficha_propriedades,
 )
 from openbim_app.propriedades_painel import PainelPropriedades
+from openbim_app.sessao_modelo import ModeloOcupado
 
 LIMITE_COMBINAR = 200
 
@@ -20,23 +21,41 @@ class ControladorPropriedades(QObject):
         super().__init__(parent)
         self._painel = painel
         self._modelo = None
+        self._sessao = None
+        self._txt_vazio = painel.lbl_vazio.text()
 
     def definir_modelo(self, modelo) -> None:
         """Atualiza o modelo IFC ativo e limpa o painel de propriedades."""
-        self._modelo = modelo
+        self._modelo, self._sessao = modelo, None
+        self._painel.limpar()
+
+    def definir_sessao(self, sessao) -> None:
+        """Passa a ler o modelo da sessao (sob ler()); None desliga."""
+        self._modelo, self._sessao = (sessao._arquivo if sessao else None), sessao
+        self._painel.lbl_vazio.setText(self._txt_vazio)
         self._painel.limpar()
 
     def selecao_mudou(self, guids) -> None:
         """Atualiza o painel de propriedades para os GlobalIds selecionados."""
-        if self._modelo is None or not guids:
+        self._painel.lbl_vazio.setText(self._txt_vazio)
+        if (self._modelo is None and self._sessao is None) or not guids:
             self._painel.limpar()
-            return
+        elif self._sessao is None:
+            self._exibir(self._modelo, guids)
+        else:
+            try:
+                with self._sessao.ler(espera=0.5) as modelo:
+                    self._exibir(modelo, guids)
+            except ModeloOcupado:
+                self._painel.limpar()
+                self._painel.lbl_vazio.setText(self._painel.tr("Modelo ocupado, tente de novo."))
 
+    def _exibir(self, modelo, guids) -> None:
         if len(guids) > LIMITE_COMBINAR:
-            self._exibir_resumo_classes(guids)
+            self._exibir_resumo_classes(modelo, guids)
             return
 
-        fichas = [f for f in (ficha_propriedades(self._modelo, g) for g in guids) if f is not None]
+        fichas = [f for f in (ficha_propriedades(modelo, g) for g in guids) if f is not None]
         if not fichas:
             self._painel.limpar()
         elif len(fichas) == 1:
@@ -44,7 +63,7 @@ class ControladorPropriedades(QObject):
         else:
             self._painel.definir_ficha(combinar_fichas(fichas))
 
-    def _exibir_resumo_classes(self, guids) -> None:
+    def _exibir_resumo_classes(self, modelo, guids) -> None:
         """Monta ficha resumida com contagem por classe sem extrair Psets/Qtos."""
         contagem: dict[str, int] = {}
         ultimo_guid: str | None = None
@@ -52,7 +71,7 @@ class ControladorPropriedades(QObject):
 
         for guid in guids:
             try:
-                elem = self._modelo.by_guid(guid)
+                elem = modelo.by_guid(guid)
             except Exception:
                 elem = None
             if elem is None:
@@ -66,7 +85,7 @@ class ControladorPropriedades(QObject):
             self._painel.limpar()
             return
         if total == 1 and ultimo_guid is not None:
-            self._painel.definir_ficha(ficha_propriedades(self._modelo, ultimo_guid))
+            self._painel.definir_ficha(ficha_propriedades(modelo, ultimo_guid))
             return
 
         linhas = tuple(
