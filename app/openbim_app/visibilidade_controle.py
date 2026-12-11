@@ -136,7 +136,7 @@ class ControladorVisibilidade:
                 criar = [(ident, corpo) for ident, corpo in desejado.items() if ident not in atuais]
                 alterar = [(ident, corpo) for ident, corpo in desejado.items() if ident in atuais and atuais[ident] != corpo]
                 if apagar or criar or alterar:
-                    with self._historico.transacao(esc) as t:
+                    with self._historico.transacao(esc, desfazivel=False) as t:
                         for ident in apagar:
                             t.lado.apagar("visibilidade", ident)
                         for ident, corpo in criar:
