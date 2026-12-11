@@ -57,6 +57,8 @@ def construir_arvore(modelo) -> No:
         mae = pai.get(p.id())
         if mae is not None and mae.is_a() not in _ESPACIAIS:
             continue  # parte agregada a elemento
+        if classe == "IfcAnnotation" and p.ObjectType == "DRAWING":
+            continue  # vista de planta, nao e peca do modelo
         vistos.add(p.GlobalId)
         c, passos = conteiner.get(p.id()) or mae, 0  # IfcSpace agregado ao pavimento nao tem conteiner
         while c is not None and not c.is_a("IfcBuildingStorey") and passos < 50:
