@@ -12,6 +12,11 @@ import sys
 from dataclasses import dataclass, fields
 from pathlib import Path
 
+import ifcopenshell
+import ifcopenshell.api
+import numpy
+
+from openbim_app import vistas_ifc
 from openbim_app.estado_projeto import _UNIDADES_COMPRIMENTO
 from openbim_app.registro import log
 
@@ -126,3 +131,45 @@ def listar_modelos(pasta: str | Path | None = None) -> list[Modelo]:
         except ModeloInvalido as err:
             log.warning("Modelo de projeto ignorado: %s", err)
     return modelos
+
+
+def construir(modelo: Modelo, nome_projeto: str, idioma: str) -> ifcopenshell.file:
+    """IFC do projeto novo, em memoria, com GlobalIds novos a cada chamada."""
+    f = ifcopenshell.api.run("project.create_file", version=modelo.schema)
+
+    def api(uso, **kw):
+        return ifcopenshell.api.run(uso, f, **kw)
+
+    def criar(classe, nome, pai=None):
+        obj = api("root.create_entity", ifc_class=classe, name=nome)
+        if pai is not None:
+            api("aggregate.assign_object", products=[obj], relating_object=pai)
+        return obj
+
+    projeto = criar("IfcProject", nome_projeto)
+    por_metro, unidade = {"MILLIMETRE": (1000, "MILLIMETERS"), "METRE": (1, "METERS")}[modelo.length_unit]
+    api("unit.assign_unit", length={"is_metric": True, "raw": unidade})
+    # contextos antes das vistas: `criar_vista` criaria um segundo `Model`
+    raiz = api("context.add_context", context_type="Model")
+    api("context.add_context", context_type="Model", context_identifier="Body",
+        target_view="MODEL_VIEW", parent=raiz)
+    terreno = criar("IfcSite", texto(modelo.site, idioma), projeto)
+    edificio = criar("IfcBuilding", texto(modelo.building, idioma), terreno)
+
+    for material in modelo.materials:
+        api("material.add_material", name=texto(material["name"], idioma), category=material["category"])
+
+    for dados in modelo.storeys:
+        nome, cota = texto(dados["name"], idioma), dados["elevation"]
+        pavimento = criar("IfcBuildingStorey", nome, edificio)
+        pavimento.Elevation = float(cota * por_metro)
+        matriz = numpy.eye(4)
+        matriz[2, 3] = cota  # metros: `is_si` converte para a unidade do arquivo
+        api("geometry.edit_object_placement", product=pavimento, matrix=matriz)
+        gid = vistas_ifc.criar_vista(
+            f, texto(modelo.plan_views["name"], idioma).replace("{storey}", nome), "PLANTA",
+            modelo.plan_views["scale"], origem=(0, 0, pavimento.Elevation),
+            # caixa de 10 x 10 x 3 m, dita na unidade do arquivo
+            tamanho=(10 * por_metro, 10 * por_metro, 3 * por_metro))
+        api("spatial.assign_container", products=[f.by_guid(gid)], relating_structure=pavimento)
+    return f
