@@ -3,6 +3,7 @@
 
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import shiboken6
@@ -629,7 +630,7 @@ class MainWindow(QMainWindow):
         return bool(getattr(pr, "modificado_local", False))
 
     def _obim_confere_com_disco(self, pr, canonico_atual: bytes) -> bool:
-        if pr.recuperado:
+        if pr.recuperado or (pr.autosave is not None and pr.autosave.ifc_sujo):
             return False
         if getattr(getattr(pr, "divergencia", None), "caso", None) == "D2":
             return False
@@ -687,7 +688,10 @@ class MainWindow(QMainWindow):
 
         if self._obim_confere_com_disco(pr, canonico_atual):
             if pr.autosave is not None:
-                pr.autosave.confirmar_confere_disco()
+                try:
+                    pr.autosave.confirmar_confere_disco()
+                except (OSError, autosave.IfcSujo) as exc:
+                    return self._tratar_erro_escrita_salvar(exc)
             else:
                 pr.modificado_local = False
             self._atualizar_titulo()
@@ -701,6 +705,12 @@ class MainWindow(QMainWindow):
                 return self.salvar_projeto_como()
             if escolha_d2 != "substituir":
                 return False
+
+        if pr.autosave is not None and pr.autosave.ifc_sujo:
+            with pr.sessao.ler():
+                de_fora = pr.ifc_de_fora
+            # de fora: o usuário escolhe o destino antes de reescrevermos um IFC que não é nosso
+            return self.salvar_projeto_como() if de_fora else self._gravar_ifc_por_cima(pr)
 
         def _gravar_obim_atual():
             if pr.autosave is not None:
@@ -718,19 +728,42 @@ class MainWindow(QMainWindow):
                 )
             pr.modificado_local = False
 
+        return self._gravar_e_concluir(pr, _gravar_obim_atual)
+
+    @contextmanager
+    def _salvando(self):
+        self._aviso_barra(self.tr("Salvando..."))
+        self.statusBar().repaint()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            _gravar_obim_atual()
+            yield
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def _gravar_ifc_por_cima(self, pr) -> bool:
+        def _gravar_par_atual():
+            with self._salvando():
+                pr.autosave.gravar_normal()
+
+        return self._gravar_e_concluir(pr, _gravar_par_atual)
+
+    def _gravar_e_concluir(self, pr, gravar) -> bool:
+        try:
+            gravar()
         except autosave.IfcAlteradoNaSessao as exc:
             if not self.show_error_dialogs:
                 return self._tratar_erro_escrita_salvar(exc)
-            escolha_ifc = dialogo_ifc_alterado_na_sessao(self, exc.caminho.name, exc.tamanho, exc.mtime_ns)
+            escolha_ifc = dialogo_ifc_alterado_na_sessao(
+                self, exc.caminho.name, exc.tamanho, exc.mtime_ns,
+                sujo=pr.autosave is not None and pr.autosave.ifc_sujo,
+            )
             if escolha_ifc == "salvar_como":
                 return self.salvar_projeto_como()
             if escolha_ifc != "salvar_ifc_novo":
                 return False
             try:
                 pr.autosave.aceitar_ifc_atual()
-                pr.autosave.gravar_normal_somente_obim()
+                gravar()
             except (FalhaGravacao, ErroCaminho, OSError) as exc2:
                 return self._tratar_erro_escrita_salvar(exc2)
             except Exception as exc2:
@@ -774,7 +807,9 @@ class MainWindow(QMainWindow):
         if destino_ifc.suffix.lower() != ".ifc":
             destino_ifc = destino_ifc.with_suffix(".ifc")
 
-        if destino_ifc.resolve() == Path(pr.caminho).resolve():
+        mesmo = destino_ifc.resolve() == Path(pr.caminho).resolve()
+        sujo = pr.autosave.ifc_sujo
+        if mesmo and not sujo:
             return self.salvar_projeto()
 
         def _preparar_camera():
@@ -791,18 +826,24 @@ class MainWindow(QMainWindow):
                 elif cam_atual != cam_dados:
                     pr.lateral._alterar("camera", "atual", cam_dados)
 
+        if mesmo:  # nunca de volta por salvar_projeto(): daria laço com o IFC de fora
+            _preparar_camera()
+            return self._gravar_ifc_por_cima(pr)
+
         trava_antiga = pr.trava
         try:
-            ifc_alterado = pr.autosave.ifc_alterado_no_disco()
+            # com IFC sujo grava a memória: o disco não é copiado, não há o que perguntar
+            ifc_alterado = not sujo and pr.autosave.ifc_alterado_no_disco()
             if ifc_alterado:
                 if not confirmar_salvar_como_ifc_atual(self, Path(pr.caminho).name):
                     return False
 
-            trava_nova, diario_novo, novo_side_id, extras_orig = pr.autosave.salvar_como(
-                destino_ifc,
-                preparar_lateral=_preparar_camera,
-                usar_ifc_atual=ifc_alterado,
-            )
+            with self._salvando():
+                trava_nova, diario_novo, novo_side_id, extras_orig = pr.autosave.salvar_como(
+                    destino_ifc,
+                    preparar_lateral=_preparar_camera,
+                    usar_ifc_atual=ifc_alterado,
+                )
         except ProjetoJaAberto:
             self._registrar_erro_abertura(
                 self.tr("O projeto de destino já está aberto em outra janela. Escolha outro nome ou pasta."),
