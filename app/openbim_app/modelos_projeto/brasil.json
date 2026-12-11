@@ -1,0 +1,27 @@
+{
+  "format": "obim-project-template",
+  "version": 1,
+  "name": {"en": "Brazil (residential)", "pt_BR": "Brasil (residencial)"},
+  "region": "BR",
+  "schema": "IFC4",
+  "length_unit": "MILLIMETRE",
+  "display_unit": "m",
+  "site": "Terreno",
+  "building": "Edificação",
+  "storeys": [
+    {"name": "Térreo", "elevation": 0.0},
+    {"name": "Cobertura", "elevation": 3.0}
+  ],
+  "materials": [
+    {"name": "Concreto", "category": "concrete"},
+    {"name": "Bloco cerâmico", "category": "brick"},
+    {"name": "Bloco de concreto", "category": "block"},
+    {"name": "Gesso", "category": "gypsum"},
+    {"name": "Madeira", "category": "wood"},
+    {"name": "Vidro", "category": "glass"},
+    {"name": "Aço", "category": "steel"},
+    {"name": "Alumínio", "category": "aluminium"},
+    {"name": "Pedra", "category": "stone"}
+  ],
+  "plan_views": {"name": "Planta {storey}", "scale": "1:50"}
+}
