@@ -51,6 +51,14 @@ def _cascata(e, feitas):  # filhas e preenchimentos antes da mãe; `feitas` = {G
         descer(x)
 
 
+def _anexos(p):  # a peça e o que o remove_product leva junto: vão, saliência e porta
+    yield p
+    yield from (r.RelatedOpeningElement for r in getattr(p, "HasOpenings", ()))
+    yield from (r.RelatedFeatureElement for r in getattr(p, "HasProjections", ()))
+    yield from (r.RelatingPort for r in getattr(p, "HasPorts", ()))  # IFC2X3
+    yield from (o for r in getattr(p, "IsNestedBy", ()) for o in r.RelatedObjects if o.is_a("IfcDistributionPort"))
+
+
 def _quebrada(arquivo, rel):  # atributo obrigatório nulo ou lista vazia
     atributos = W.schema_by_name(arquivo.schema_identifier).declaration_by_name(rel.is_a()).all_attributes()
     return any(rel[n] in (None, ()) and not a.optional() for n, a in enumerate(atributos))
@@ -79,7 +87,7 @@ def apagar(sessao, historico, guids):
         _cascata([a.by_guid(g) for g in alvos], feitas)
         contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
         with historico.transacao(esc) as t:
-            inversos = {r for g in feitas for r in a.get_inverse(a.by_guid(g)) if r.is_a("IfcRelationship")}
+            inversos = {r for g in feitas for x in _anexos(a.by_guid(g)) for r in a.get_inverse(x) if r.is_a("IfcRelationship")}
             relacoes = [r.id() for r in inversos if not _quebrada(a, r)]  # a que já veio quebrada não é nossa
             for g in feitas:
                 peca = _por_guid(a, g)
