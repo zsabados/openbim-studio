@@ -230,3 +230,47 @@ def test_07_ctrl_s_do_obim_depois_de_gravar_o_ifc(tmp_path):
         assert pr.lateral.obter("notas", "n1") == {"texto": "ocultar"}
         with pr.sessao.ler() as arq:
             assert not [e for e in arq.by_type("IfcWall") if e.GlobalId == PB]
+
+
+def test_08_recuperacao_d2_usar_obim_so_lateral_fica_limpa(tmp_path):
+    # Revisão Opus item 1: IFC trocado na queda, "usar_obim", só lateral reaplicado: memória = disco, Ctrl+S do .obim grava.
+    casa, base, gid = _casa(tmp_path)
+    with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
+        _tx_nota(pr, "n1", "antes")
+        assert pr.autosave.salvar_somente_obim() is True
+        _tx_nota(pr, "n2", "depois")
+    _criar_ifc(casa.parent, globalid=gid, paredes=((PA, "A_v2"),))  # outro programa trocou o IFC
+    esc = []
+    with _abrir_fechando(casa, perguntar=lambda _: True, pasta_base=base,
+                         escolher_divergencia=lambda r: (esc.append(r.caso), "usar_obim")[1]) as pr:
+        assert esc == ["D2"] and pr.recuperado is True and pr.lateral.obter("notas", "n2") == {"texto": "depois"}
+        assert pr.autosave.ifc_sujo is False, "só o lateral foi reaplicado: IFC limpo"
+        pr.autosave.gravar_normal_somente_obim()
+        assert pr.autosave.modificado is False
+    assert obim_zip.ler(casa.with_suffix(".obim")).lateral.obter("notas", "n2") == {"texto": "depois"}
+
+
+def test_09_poda_do_passo_gravado_fica_sujo(tmp_path):
+    # Revisão Opus item 2 (spec §4.2): a poda tira A da pilha; desfazer B não volta ao disco.
+    casa, base, _ = _casa(tmp_path, carimbo=True)
+    with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
+        _renomear(pr, PA, "A1")
+        _renomear(pr, PB, "B1")
+        pr.historico.limite_bytes = 1
+        assert pr.historico.descartados == 1
+        _mover(pr, True)
+        assert pr.autosave.ifc_sujo is True, "A1 só na memória"
+
+
+def test_10_recuperar_de_autosave_legado_com_ifc_fica_sujo(tmp_path):
+    # Revisão Opus item 3 (spec §4.2): partiu de autosave com IFC (modo par), sem registro novo do IFC no diário.
+    casa, base, gid = _casa(tmp_path, carimbo=True)
+    with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
+        _renomear(pr, PA, "A1")
+        assert pr.autosave.salvar() is True
+    assert (_pasta(casa, base, gid) / "autosave" / "Casa.ifc").exists()
+    with _abrir_fechando(casa, perguntar=lambda _: True, pasta_base=base) as pr:
+        assert pr.recuperado is True
+        with pr.sessao.ler() as arq:
+            assert arq.by_guid(PA).Name == "A1"
+        assert pr.autosave.ifc_sujo is True
