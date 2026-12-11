@@ -970,6 +970,7 @@ def _abrir_projeto_interno(
     obim_path = obim_path if obim_path is not None else ifc_path.with_suffix(".obim")
     avisos = []
     recuperado = False
+    ifc_recuperado = False  # só quando recuperar() reaplica de fato (D2 "usar_obim" repõe só o lateral)
     abriu_sem_obim = False
 
     # 1) Resolver gravação pendente do par do usuário em pasta_projeto(lado_id)
@@ -1198,6 +1199,7 @@ def _abrir_projeto_interno(
                 if av_rec:
                     avisos.extend(av_rec)
                 recuperado = True
+                ifc_recuperado = not mesmo_arq or any(r.get("ifc") for r in regs[1:])
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             else:
                 lateral_disco, lat_sha_disco, abriu_sem_obim = _aplicar_escolha_d2(
@@ -1265,7 +1267,7 @@ def _abrir_projeto_interno(
     auto_ref.append(autosave)
 
     if recuperado and regs:
-        autosave._ifc_recuperado = candidato_ifc != ifc_path or any(r.get("ifc") for r in regs[1:])
+        autosave._ifc_recuperado = ifc_recuperado
         with autosave._sujo_lock:
             autosave._seq_salvo = regs[0].get("seq", 0)
             autosave._max_anotado_seq = regs[-1]["seq"]
