@@ -45,6 +45,12 @@ def texto_etapa(
             .replace("%1", str(feitos))
             .replace("%2", str(total))
         )
+    if fase == "dificeis":
+        return (
+            _tr_etapa("Insistindo em peças difíceis: %1 de %2 peças")
+            .replace("%1", str(feitos))
+            .replace("%2", str(total))
+        )
     if fase in _TEXTOS_FASE:
         return _tr_etapa(_TEXTOS_FASE[fase])
     return _tr_etapa("Abrindo o projeto")
