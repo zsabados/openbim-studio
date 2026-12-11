@@ -14,6 +14,7 @@ import ifcopenshell.util.element as ifc_elem
 import ifcopenshell.util.unit as ifc_unit
 
 from openbim_app.nomes_classes import nome_classe_pt
+from openbim_app.unidades import converter, numero
 
 _UNIDADES_QTO_METRO = {
     "IfcQuantityLength": "m",
@@ -33,6 +34,13 @@ _TIPO_VALOR_PARA_UNIDADE = {
     "IfcPositivePlaneAngleMeasure": "PLANEANGLEUNIT",
     "IfcMassMeasure": "MASSUNIT",
     "IfcTimeMeasure": "TIMEUNIT",
+}
+
+# medida -> potencia do comprimento (o que a unidade escolhida converte)
+_POTENCIA = {
+    "IfcLengthMeasure": 1, "IfcPositiveLengthMeasure": 1, "IfcNonNegativeLengthMeasure": 1, "IfcQuantityLength": 1,
+    "IfcAreaMeasure": 2, "IfcQuantityArea": 2,
+    "IfcVolumeMeasure": 3, "IfcQuantityVolume": 3,
 }
 
 _ORDEM_PRIORITARIA = {
@@ -163,6 +171,18 @@ def _unidade_por_tipo(value_type: str | None, modelo_ou_unidades) -> str:
     return simbolo.replace("m2", "m²").replace("m3", "m³")
 
 
+def _medida(modelo, info: dict, medida: str | None, unidade) -> tuple[str, str] | None:
+    """(valor, simbolo) na unidade escolhida; None se nao ha unidade ou nao e comprimento, area ou volume."""
+    potencia, valor = _POTENCIA.get(medida or ""), info.get("value")
+    if unidade is None or potencia is None or not isinstance(valor, (int, float)):
+        return None
+    simbolo, metros = unidade
+    propria = getattr(modelo.by_id(info["id"]), "Unit", None)  # Unit da propriedade vence a do projeto
+    tipo_unidade = ("LENGTHUNIT", "AREAUNIT", "VOLUMEUNIT")[potencia - 1]
+    origem = ifc_unit.get_unit_scale(propria) if propria else ifc_unit.calculate_unit_scale(modelo, tipo_unidade)
+    return numero(converter(valor, origem, metros**potencia), simbolo), simbolo + ("", "²", "³")[potencia - 1]
+
+
 def _grupo_identificacao(elem, classe: str) -> Grupo:
     """Monta o grupo Identificação com atributos basicos do elemento."""
     linhas = [
@@ -177,7 +197,7 @@ def _grupo_identificacao(elem, classe: str) -> Grupo:
     return Grupo("Identificação", tuple(linhas), "identificacao")
 
 
-def _grupos_psets(elem, tipo, modelo=None) -> list[Grupo]:
+def _grupos_psets(elem, tipo, modelo=None, unidade=None) -> list[Grupo]:
     """Monta grupos de Psets mesclando tipo (base) e elemento (prioritario)."""
     psets_tipo = ifc_elem.get_psets(tipo, psets_only=True, should_inherit=False, verbose=True) if tipo else {}
     psets_elem = ifc_elem.get_psets(elem, psets_only=True, should_inherit=False, verbose=True)
@@ -195,16 +215,17 @@ def _grupos_psets(elem, tipo, modelo=None) -> list[Grupo]:
                     vtype = info.get("value_type")
                     if vtype not in cache_unidades:
                         cache_unidades[vtype] = _unidade_por_tipo(vtype, modelo)
-                    unidade = cache_unidades[vtype]
+                    simbolo = cache_unidades[vtype]
+                    val, simbolo = _medida(modelo, info, vtype, unidade) or (val, simbolo)
                 else:
-                    val, unidade = _formatar_valor(info), ""
-                props[chave] = Linha(chave, val, unidade, origem)
+                    val, simbolo = _formatar_valor(info), ""
+                props[chave] = Linha(chave, val, simbolo, origem)
         if props:
             grupos.append(Grupo(nome_pset, tuple(props.values()), "pset"))
     return grupos
 
 
-def _grupos_qtos(elem, tipo, unidade_proj) -> list[Grupo]:
+def _grupos_qtos(elem, tipo, unidade_proj, modelo=None, unidade=None) -> list[Grupo]:
     """Monta grupos de quantidades (Qto) com suas respectivas unidades."""
     qtos_tipo = ifc_elem.get_psets(tipo, qtos_only=True, should_inherit=False, verbose=True) if tipo else {}
     qtos_elem = ifc_elem.get_psets(elem, qtos_only=True, should_inherit=False, verbose=True)
@@ -218,16 +239,17 @@ def _grupos_qtos(elem, tipo, unidade_proj) -> list[Grupo]:
                     continue
                 if isinstance(info, dict):
                     val = _formatar_valor(info.get("value"))
-                    unidade = _unidade_quantidade(info.get("class"), unidade_proj)
+                    simbolo = _unidade_quantidade(info.get("class"), unidade_proj)
+                    val, simbolo = _medida(modelo, info, info.get("class"), unidade) or (val, simbolo)
                 else:
-                    val, unidade = _formatar_valor(info), ""
-                props[chave] = Linha(chave, val, unidade, origem)
+                    val, simbolo = _formatar_valor(info), ""
+                props[chave] = Linha(chave, val, simbolo, origem)
         if props:
             grupos.append(Grupo(nome_qto, tuple(props.values()), "qto"))
     return grupos
 
 
-def _grupo_material(elem) -> Grupo | None:
+def _grupo_material(elem, modelo=None, unidade=None) -> Grupo | None:
     """Monta o grupo Material a partir do elemento ou herdado do tipo."""
     mat_elem = ifc_elem.get_material(elem, should_skip_usage=True, should_inherit=False)
     mat = mat_elem if mat_elem is not None else ifc_elem.get_material(elem, should_skip_usage=True, should_inherit=True)
@@ -244,8 +266,13 @@ def _grupo_material(elem) -> Grupo | None:
         for idx, camada in enumerate(getattr(mat, "MaterialLayers", None) or (), 1):
             mat_cam = getattr(camada, "Material", None)
             nome_cam = _formatar_valor(getattr(mat_cam, "Name", None) if mat_cam else None)
-            esp = _formatar_valor(getattr(camada, "LayerThickness", None))
-            linhas.append(Linha(f"Camada {idx}", f"{nome_cam}, {esp}", "", origem))
+            bruta = getattr(camada, "LayerThickness", None)
+            esp, simbolo = _formatar_valor(bruta), ""
+            if unidade is not None and bruta is not None:
+                simbolo, metros = unidade
+                esp = numero(converter(bruta, ifc_unit.calculate_unit_scale(modelo), metros), simbolo)
+            # simbolo no campo da unidade: remover_repetidas nao some com camadas que arredondam igual
+            linhas.append(Linha(f"Camada {idx}", f"{nome_cam}, {esp}", simbolo, origem))
     elif mat.is_a("IfcMaterialConstituentSet"):
         if getattr(mat, "Name", None):
             linhas.append(Linha("Nome", _formatar_valor(mat.Name), "", origem))
@@ -268,7 +295,7 @@ def _grupo_material(elem) -> Grupo | None:
     return Grupo("Material", tuple(linhas), "material") if linhas else None
 
 
-def _grupo_posicao(elem) -> Grupo | None:
+def _grupo_posicao(elem, modelo=None, unidade=None) -> Grupo | None:
     """Monta o grupo Posição com pavimento e conteiner espacial."""
     cont = ifc_elem.get_container(elem)
     pav = ifc_elem.get_container(elem, ifc_class="IfcBuildingStorey")
@@ -277,11 +304,20 @@ def _grupo_posicao(elem) -> Grupo | None:
         linhas.append(Linha("Pavimento", _formatar_valor(getattr(pav, "Name", None)), "", "elemento"))
     if cont is not None and not cont.is_a("IfcBuildingStorey"):
         linhas.append(Linha("Contêiner", _formatar_valor(getattr(cont, "Name", None)), "", "elemento"))
+    if unidade is not None and elem.is_a("IfcBuildingStorey") and elem.Elevation is not None:
+        simbolo, metros = unidade
+        cota = numero(converter(elem.Elevation, ifc_unit.calculate_unit_scale(modelo), metros), simbolo)
+        if not cota.startswith("-") and cota.strip("0,"):
+            cota = "+" + cota
+        linhas.append(Linha("Cota", cota, simbolo, "elemento"))
     return Grupo("Posição", tuple(linhas), "posicao") if linhas else None
 
 
-def ficha_propriedades(modelo, guid: str) -> Ficha | None:
-    """Constroi a ficha de propriedades para o elemento identificado por `guid`."""
+def ficha_propriedades(modelo, guid: str, unidade: tuple[str, float] | None = None) -> Ficha | None:
+    """Constroi a ficha de propriedades para o elemento identificado por `guid`.
+
+    `unidade` e o retorno de `unidades.unidade_mostrada`; None mostra os valores como estao no arquivo.
+    """
     try:
         elem = modelo.by_guid(guid)
     except Exception:
@@ -306,13 +342,13 @@ def ficha_propriedades(modelo, guid: str) -> Ficha | None:
             Linha("Classe IFC", tipo.is_a(), "", "tipo"),
         ), "tipo"))
 
-    grupos.extend(_grupos_psets(elem, tipo, modelo))
+    grupos.extend(_grupos_psets(elem, tipo, modelo, unidade))
     unidade_proj = ifc_unit.get_project_unit(modelo, "LENGTHUNIT")
-    grupos.extend(_grupos_qtos(elem, tipo, unidade_proj))
+    grupos.extend(_grupos_qtos(elem, tipo, unidade_proj, modelo, unidade))
 
-    if (g_mat := _grupo_material(elem)) is not None:
+    if (g_mat := _grupo_material(elem, modelo, unidade)) is not None:
         grupos.append(g_mat)
-    if (g_pos := _grupo_posicao(elem)) is not None:
+    if (g_pos := _grupo_posicao(elem, modelo, unidade)) is not None:
         grupos.append(g_pos)
 
     return Ficha(
