@@ -87,7 +87,7 @@ def dialogo_erro_salvar(parent: QWidget, mensagem: str) -> bool:
 
 
 def dialogo_ifc_alterado_na_sessao(
-    parent: QWidget, ifc_nome: str, tamanho: int, mtime_ns: int
+    parent: QWidget, ifc_nome: str, tamanho: int, mtime_ns: int, *, sujo: bool = False
 ) -> str:
     """Informa que o IFC mudou durante a sessao e oferece Salvar no IFC novo, Salvar como ou Cancelar."""
     data_txt = datetime.fromtimestamp(mtime_ns / 1e9).strftime("%d/%m/%Y %H:%M")
@@ -101,7 +101,13 @@ def dialogo_ifc_alterado_na_sessao(
         .replace("%3", data_txt),
         parent=parent,
     )
-    box.setInformativeText(parent.tr("Escolha como deseja salvar suas alterações."))
+    box.setInformativeText(
+        parent.tr(
+            "Salvar no IFC novo grava o modelo deste programa por cima. A versão de fora fica guardada em %1."
+        ).replace("%1", f"{ifc_nome}.bak")
+        if sujo
+        else parent.tr("Escolha como deseja salvar suas alterações.")
+    )
     btn_novo = box.addButton(parent.tr("Salvar no IFC novo"), QMessageBox.ButtonRole.AcceptRole)
     btn_como = box.addButton(parent.tr("Salvar como..."), QMessageBox.ButtonRole.ActionRole)
     box.addButton(parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
