@@ -208,7 +208,7 @@ def test_06b_falha_ao_aplicar_estado_apos_thread_avisa_e_nao_prende_trava(tmp_pa
 
     pr = A.abrir_projeto(casa, perguntar=lambda _m: False, pasta_base=base)
     try:
-        with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
+        with pr.sessao.escrever() as esc, pr.historico.transacao(esc, desfazivel=False) as t:
             # Entrada propositalmente malformada para disparar EstadoProjetoInvalido em aplicar_estado_salvo
             t.lado.criar(
                 "visibilidade",

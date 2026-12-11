@@ -284,9 +284,10 @@ def test_07_guid_dolar_fora_modelo_extras_zip_obim_externo_e_globalid_invalido(t
             camera=None, corte=None, preferencias=None,
         )
         lat_ref = ep.gravar_estado_no_lateral(Lateral(), est)
-        with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
+        with pr.sessao.escrever() as esc, pr.historico.transacao(esc, desfazivel=False) as t:  # vista em passo proprio (F2-S01 §4.1)
             for ident in lat_ref.ids("visibilidade"):
                 t.lado.criar("visibilidade", ident, lat_ref.obter("visibilidade", ident))
+        with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
             pid = pastas_projeto.criar_pasta(t.lado, "Minhas")
             pastas_projeto.adicionar_itens(t.lado, pid, [GUID_DOLAR, GUID_SUMIR])
         pr.autosave.gravar_normal_somente_obim()

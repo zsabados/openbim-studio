@@ -86,7 +86,7 @@ def _preparar_estado_3d(casa: Path, base: Path, guid_wall: str) -> None:
     lat_ref = ep.gravar_estado_no_lateral(Lateral(), estado)
     pr_prep = A.abrir_projeto(casa, perguntar=lambda _m: False, pasta_base=base)
     try:
-        with pr_prep.sessao.escrever() as esc, pr_prep.historico.transacao(esc) as t:
+        with pr_prep.sessao.escrever() as esc, pr_prep.historico.transacao(esc, desfazivel=False) as t:
             for col in lat_ref.colecoes():
                 for ident in lat_ref.ids(col):
                     t.lado.criar(col, ident, lat_ref.obter(col, ident))

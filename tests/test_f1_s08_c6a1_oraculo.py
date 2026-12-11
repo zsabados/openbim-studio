@@ -79,7 +79,7 @@ def _popular_vis_salva(sessao, hist) -> None:
         preferencias=None,
     )
     lat_ref = ep.gravar_estado_no_lateral(Lateral(), estado)
-    with sessao.escrever() as esc, hist.transacao(esc) as t:
+    with sessao.escrever() as esc, hist.transacao(esc, desfazivel=False) as t:
         for ident in lat_ref.ids("visibilidade"):
             t.lado.criar("visibilidade", ident, lat_ref.obter("visibilidade", ident))
 
