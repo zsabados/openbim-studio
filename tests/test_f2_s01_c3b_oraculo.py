@@ -28,11 +28,13 @@ EXTRAS = {"previa/capa.png": b"\x89PNG origem"}
 
 
 def _nome(caminho, guid):
-    return ifcopenshell.open(str(caminho)).by_guid(guid).Name
+    arq = ifcopenshell.open(str(caminho))  # guardar o arquivo: entidade de arquivo solto perde os dados
+    return arq.by_guid(guid).Name
 
 
 def _side_pset(caminho):
-    return UE.get_psets(ifcopenshell.open(str(caminho)).by_type("IfcProject")[0])["OBIM_Project"]["SideId"]
+    arq = ifcopenshell.open(str(caminho))
+    return UE.get_psets(arq.by_type("IfcProject")[0])["OBIM_Project"]["SideId"]
 
 
 def _diario(casa, base, gid):
