@@ -137,6 +137,35 @@ def test_03b_passo_de_projeto_em_colecao_de_vista_da_value_error(tmp_path, col):
         assert _mover(c, desfazer=False) is not None and _parede(c) == "P2"  # o refazer ficou
 
 
+@pytest.mark.parametrize("junto", [False, True])
+def test_03c_passo_de_vista_fora_de_colecao_de_vista_da_value_error(tmp_path, junto):
+    with _cena(tmp_path) as c:  # trava inversa (revisao Opus C2, item 1): vista so mexe em COLECOES_VISTA
+        with c.sessao.escrever() as esc, c.hist.transacao(esc) as t:
+            t.lado.criar("pastas", "p1", {"nome": "A"})
+        _renomear(c, "P2")
+        _mover(c)
+        antes, lado, n = _estado(c), c.lat.canonico(), len(c.anot)
+        with pytest.raises(ValueError):
+            with c.sessao.escrever() as esc, c.hist.transacao(esc, desfazivel=False) as t:
+                if junto:
+                    t.lado.criar("corte", "atual", {"ativo": True})
+                t.lado.alterar("pastas", "p1", {"nome": "B"})
+        assert c.lat.canonico() == lado and _estado(c) == antes and len(c.anot) == n and not c.hist.quebrado
+        assert _mover(c, desfazer=False) is not None and _parede(c) == "P2"  # o refazer ficou
+        n = len(c.anot)
+        with pytest.raises(KeyboardInterrupt):  # nota 1: BaseException no meio tambem volta o lateral
+            with c.sessao.escrever() as esc, c.hist.transacao(esc, desfazivel=False) as t:
+                t.lado.criar("corte", "outro", {"ativo": True})
+                raise KeyboardInterrupt
+        assert c.lat.canonico() == lado and len(c.anot) == n and c.hist.rotulo_desfazer is None
+        _renomear(c, "P3", "Renomear parede")
+        with pytest.raises(T.HistoricoQuebrado):  # nota 1: historico quebrado da rotulo None
+            with c.sessao.escrever() as esc:
+                esc.arquivo.transaction = None
+                c.hist.transacao(esc).__enter__()
+        assert c.hist.quebrado and c.hist.pode_desfazer and (c.hist.rotulo_desfazer, c.hist.rotulo_refazer) == (None, None)
+
+
 @pytest.mark.parametrize("falha", ["excecao", "anotar"])
 def test_04_falha_no_passo_de_vista_volta_o_lateral(tmp_path, falha):
     with _cena(tmp_path) as c:
