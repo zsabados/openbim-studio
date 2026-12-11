@@ -1,0 +1,27 @@
+{
+  "format": "obim-project-template",
+  "version": 1,
+  "name": {"en": "Generic", "pt_BR": "Genérico"},
+  "region": null,
+  "schema": "IFC4",
+  "length_unit": "MILLIMETRE",
+  "display_unit": "m",
+  "site": {"en": "Site", "pt_BR": "Terreno"},
+  "building": {"en": "Building", "pt_BR": "Edificação"},
+  "storeys": [
+    {"name": {"en": "Level 0", "pt_BR": "Nível 0"}, "elevation": 0.0},
+    {"name": {"en": "Level 1", "pt_BR": "Nível 1"}, "elevation": 3.0}
+  ],
+  "materials": [
+    {"name": {"en": "Concrete", "pt_BR": "Concreto"}, "category": "concrete"},
+    {"name": {"en": "Clay brick", "pt_BR": "Bloco cerâmico"}, "category": "brick"},
+    {"name": {"en": "Concrete block", "pt_BR": "Bloco de concreto"}, "category": "block"},
+    {"name": {"en": "Gypsum", "pt_BR": "Gesso"}, "category": "gypsum"},
+    {"name": {"en": "Wood", "pt_BR": "Madeira"}, "category": "wood"},
+    {"name": {"en": "Glass", "pt_BR": "Vidro"}, "category": "glass"},
+    {"name": {"en": "Steel", "pt_BR": "Aço"}, "category": "steel"},
+    {"name": {"en": "Aluminium", "pt_BR": "Alumínio"}, "category": "aluminium"},
+    {"name": {"en": "Stone", "pt_BR": "Pedra"}, "category": "stone"}
+  ],
+  "plan_views": {"name": {"en": "{storey} plan", "pt_BR": "Planta {storey}"}, "scale": "1:50"}
+}
