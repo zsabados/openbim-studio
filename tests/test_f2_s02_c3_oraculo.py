@@ -136,6 +136,10 @@ def _falha_trocar_obim(mp, vezes=None):  # depois do diario: o IFC ja trocou, o 
     mp.setattr(os, "replace", falso)
 
 
+def _recuperacao_vazia():  # nenhuma pasta de recuperacao sobra, nem vazia
+    return not any((_base() / "projetos").glob("*"))
+
+
 def _restos_de_gravacao():
     return [p for p in _base().rglob("*") if p.is_file() and p.name.startswith("gravacao.json")]
 
@@ -150,7 +154,7 @@ def test_falha_na_gravacao_nao_deixa_nada(tmp_path, falha):
         with pytest.raises(Exception, match="simulado"):  # o erro original sobe
             np.criar_par(_modelo(), destino, "pt_BR")
     assert list(pasta.iterdir()) == []
-    assert _restos_de_gravacao() == []
+    assert _restos_de_gravacao() == [] and _recuperacao_vazia()
     np.criar_par(_modelo(), destino, "pt_BR")  # o nome continua livre
     assert destino.is_file() and destino.with_suffix(".obim").is_file()
 
@@ -197,3 +201,58 @@ def test_nome_com_acento_e_pasta_provisoria(tmp_path, onde, nome):
     assert ifcopenshell.open(str(destino)).by_type("IfcProject")[0].Name == nome
     pr, perguntas, _ = _abrir(destino)
     assert perguntas == [] and pr.divergencia.caso == "D1" and pr.avisos == []
+
+
+# Revisao Opus (C3 1-3), so em novo_projeto.py: (1) recusa se existe X.ifc, X.obim ou .tmp/.bak/.bak.tmp deles; (2)
+# reserva X.ifc e X.obim vazios (O_CREAT|O_EXCL, fechados) antes de `construir`; (3) reserva nao vazia antes de gravar
+# = ProjetoJaExiste; (4) limpeza so apaga reserva vazia ou arquivo com nosso SideId; (5) no sucesso, .bak vazio some.
+ALHEIO = b"arquivo de outro programa"
+
+
+@pytest.mark.parametrize("sobra", ["ifc.tmp", "ifc.bak", "ifc.bak.tmp", "obim.tmp", "obim.bak", "obim.bak.tmp"])
+def test_recusa_com_temporario_ou_copia_alheia(tmp_path, sobra):
+    (pasta := tmp_path / "obra").mkdir()
+    (pasta / f"Casa.{sobra}").write_bytes(ALHEIO)
+    with pytest.raises(np.ProjetoJaExiste):
+        np.criar_par(_modelo(), pasta / "Casa.ifc", "pt_BR")
+    assert {p.name: p.read_bytes() for p in pasta.iterdir()} == {f"Casa.{sobra}": ALHEIO}
+    assert not (_base() / "projetos").exists()
+
+
+def _par_alheio(destino):  # outro programa grava por cima, sem criacao exclusiva
+    for p in (destino, destino.with_suffix(".obim")):
+        p.write_bytes(ALHEIO + p.suffix.encode())
+
+
+def test_reserva_os_nomes_antes_de_construir(tmp_path, monkeypatch):
+    destino, real, vistos = tmp_path / "Casa.ifc", np.construir, []
+
+    def espiao(*a, **k):
+        for p in (destino, destino.with_suffix(".obim")):
+            with pytest.raises(FileExistsError):  # outro OpenBIM (criacao exclusiva) e recusado
+                open(p, "xb")
+            vistos.append(p.stat().st_size)
+        return real(*a, **k)
+    monkeypatch.setattr(np, "construir", espiao)
+    np.criar_par(_modelo(), destino, "pt_BR")
+    assert vistos == [0, 0] and sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["Casa.ifc", "Casa.obim"]
+
+
+@pytest.mark.parametrize("quando", ["construir", "preparar"])
+def test_corrida_nunca_apaga_nem_substitui_alheio(tmp_path, monkeypatch, quando):
+    destino, real_c, real_p, erro, padrao = tmp_path / "Casa.ifc", np.construir, GA.preparar, np.ProjetoJaExiste, None
+    if quando == "construir":  # aparece antes do gravar_par: recusa
+        monkeypatch.setattr(np, "construir", lambda *a, **k: (_par_alheio(destino), real_c(*a, **k))[1])
+    else:  # aparece durante a gravacao, que falha antes do diario
+        def falso(alvo, *a, **k):
+            if Path(alvo).suffix == ".obim":
+                _par_alheio(destino)
+                raise OSError("disco cheio (simulado)")
+            return real_p(alvo, *a, **k)
+        monkeypatch.setattr(GA, "preparar", falso)
+        erro, padrao = OSError, "simulado"
+    with pytest.raises(erro, match=padrao):
+        np.criar_par(_modelo(), destino, "pt_BR")
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()} == {
+        "Casa.ifc": ALHEIO + b".ifc", "Casa.obim": ALHEIO + b".obim"}
+    assert _restos_de_gravacao() == [] and _recuperacao_vazia()
