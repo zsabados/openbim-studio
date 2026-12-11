@@ -100,6 +100,7 @@ def test_05_recuperacao_com_ifc_trocado_na_queda_usa_escolher_divergencia(tmp_pa
         with _abrir_fechando(casa, perguntar=lambda _: False, pasta_base=base) as pr:
             with pr.sessao.escrever() as esc, pr.historico.transacao(esc) as t:
                 t.lado.criar("pastas", "p1", {"nome": "P1", "ordem": 0, "ifc_guids": [guid_a, guid_b]})
+            with pr.sessao.escrever() as esc, pr.historico.transacao(esc, desfazivel=False) as t:  # vista em passo proprio (F2-S01 §4.1)
                 t.lado.criar("visibilidade", elem_b, {"guid": guid_b})
             assert pr.autosave.salvar_somente_obim() is True
             _tx_nota(pr, "n_extra", "apos_auto")

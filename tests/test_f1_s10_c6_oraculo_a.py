@@ -84,7 +84,7 @@ def _gravar_vis_em_pr(pr, vis: dict) -> None:
     lat_ref = ep.gravar_estado_no_lateral(
         Lateral(), ep.EstadoProjeto(visibilidade=vis, corte=None, camera=None, preferencias=None)
     )
-    with pr.sessao.escrever(espera=1.0) as esc, pr.historico.transacao(esc) as t:
+    with pr.sessao.escrever(espera=1.0) as esc, pr.historico.transacao(esc, desfazivel=False) as t:
         for col in lat_ref.colecoes():
             for ident in lat_ref.ids(col):
                 t.lado.criar(col, ident, lat_ref.obter(col, ident))
