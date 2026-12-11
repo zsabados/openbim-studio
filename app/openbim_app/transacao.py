@@ -280,6 +280,8 @@ class Historico:
             if not desfazivel:  # sem begin_transaction (end_transaction zeraria a.future); a sentinela fica e recusa o IFC
                 try:
                     yield t
+                    if any(op[0] not in COLECOES_VISTA for op in t.lado.ops):  # o desfazer do projeto sobrescreveria sem aviso
+                        raise ValueError("passo de vista só mexe em coleção de vista")
                     t.resumo = Resumo((), (), (), *_resumo_lado(t.lado.ops, True))
                     self._anotar and self._anotar("transacao", self._codificar([]) if self._codificar else None, t.lado.ops)
                 except BaseException:
