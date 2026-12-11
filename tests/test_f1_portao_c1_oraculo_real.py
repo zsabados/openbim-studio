@@ -2,6 +2,7 @@
 """Oraculo F1-PORTAO-C1 (T3), parte com processo filho DE VERDADE (gancho OBIM_TESTE_PECA_LENTA, limite 1 s).
 
 CONTRATO (nao mudar sem revisao Opus):
+- Modelo com paredes sem item mapeado (familia None): so o bloco da lenta e adiado.
 - Ordem: todo filho de conversao normal (`params["isolado"]` falso) nasce antes do primeiro isolado; toda peca de bloco que
   nao falhou sai (lote) antes de qualquer peca do bloco adiado, inclusive a caixa da lenta.
 - Registro (logger "openbim.viewport", nivel WARNING): (a) ao matar um filho por limite, uma linha com a palavra "limite";
@@ -14,14 +15,20 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_s04_abertura import LENTA_S, _gerar_layout, _laranjas  # noqa: E402
+from test_s04_abertura import LENTA_S, _laranjas  # noqa: E402
+from test_viewport_carregador import _caixa, _novo  # noqa: E402
 from test_viewport_processo import _lentas, _regra_de_ouro, _tempo_carga, sem_filhos_sobrando  # noqa: E402,F401
 
 
 def test_filho_real_resto_antes_da_lenta_e_registro(tmp_path, monkeypatch, caplog):
-    m = _gerar_layout(tmp_path / "portao.ifc", "nSnn" "nnnn" "nnnn")
-    b1, resto = m.ids[:4], m.ids[4:]
-    [(lenta, guid)] = m.lentas
+    f, corpo = _novo()
+    prods = [_caixa(f, corpo, "IfcWall", (k * 4.0, 0.0, 0.0))[0] for k in range(12)]
+    caminho = tmp_path / "portao.ifc"
+    f.write(str(caminho))
+    ids = [p.id() for p in prods]
+    assert ids == sorted(ids)
+    b1, resto = ids[:4], ids[4:]
+    lenta, guid = prods[1].id(), prods[1].GlobalId
     _lentas(monkeypatch, (guid, LENTA_S))
     nasceram, original = [], multiprocessing.context.SpawnProcess.start
 
@@ -33,7 +40,7 @@ def test_filho_real_resto_antes_da_lenta_e_registro(tmp_path, monkeypatch, caplo
 
     with mock.patch.object(multiprocessing.context.SpawnProcess, "start", espiao), \
             caplog.at_level(logging.WARNING, logger="openbim.viewport"):
-        lotes, r, _ = _tempo_carga(m.caminho, limite_peca_s=1.0, tamanho_bloco=4)
+        lotes, r, _ = _tempo_carga(caminho, limite_peca_s=1.0, tamanho_bloco=4)
     assert r.estado == "concluido", f"estado {r.estado}: {r.erro}"
     _regra_de_ouro(r)
     ordem = [int(i) for lt in lotes for i in lt.objetos["id_step"]]

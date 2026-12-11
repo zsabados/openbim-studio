@@ -5,19 +5,20 @@ CONTRATO (nao mudar sem revisao Opus):
 - `CarregadorMalhas._executar(est, alvo, params, ao_receber, limite)` continua sendo o unico ponto que cria filho, tanto o de
   conversao (`params` tem a chave "isolado") quanto o da caixa substituta (sem "isolado"). O teste troca esse metodo NA
   INSTANCIA por um filho falso que fala o mesmo protocolo de `processo_malhas` (fase/inicio/lote/atual/fim; caixa/fim).
-- Ordem: falha (limite) de um bloco no modo normal NAO cria filho isolado na hora. As pendentes daquele bloco ficam adiadas;
-  o modo normal segue com as demais. Nenhum filho normal recebe de novo peca de bloco que falhou. Todo filho isolado ou
-  uma-peca nasce depois do ultimo filho normal e so recebe pecas adiadas. Toda peca de bloco que nao falhou sai (lote)
-  antes de qualquer peca de bloco adiado.
-- Continuam valendo: orcamento (`_estourou`; conferido em toda falha do modo normal), caixas, familia (peca-base, dentro das
-  adiadas), cancelar, regra de ouro (cada peca sai uma vez: lote OU sem_malha; nenhuma perdida).
+- Ordem: falha (limite) de um bloco no modo normal NAO cria filho isolado na hora. Adia um GRUPO = pendentes do bloco + toda
+  peca ainda nao resolvida com a mesma peca-base (familia nao None) de alguma pendente; as irmas saem da fila normal. O modo
+  normal segue com as demais. Nenhum filho normal recebe de novo peca adiada. Todo filho isolado ou uma-peca nasce depois do
+  ultimo filho normal e recebe pecas de UM grupo so. Toda peca nao adiada sai (lote) antes de qualquer peca adiada.
+- Grupos um por vez: o corte por orcamento atinge so o grupo da falha (as vizinhas dos outros grupos seguem reais).
+- Adiar conta como progresso: muitos blocos seguidos falhando no modo normal NAO viram caixa pela regra das 20 falhas.
+- Continuam valendo: orcamento (`_estourou`; conferido em toda falha do modo normal), caixas, familia (peca-base), cancelar,
+  regra de ouro (cada peca sai uma vez: lote OU sem_malha; nenhuma perdida).
 - API NOVA (a menor possivel): enquanto trata as adiadas (filho isolado ou uma-peca, inclusive na releitura do arquivo,
   fases "abrindo"/"listando"/"convertendo" do filho), `CarregadorMalhas.fase == "dificeis"`. Fora disso `fase` segue igual.
   `barra_estado.texto_etapa("dificeis", x, y, ...)` = tr("Insistindo em peças difíceis: %1 de %2 peças") com %1=x, %2=y,
   contexto "BarraEstadoStudio" (mesmo padrao de "Gerando o desenho"). desenho_pronto=True continua mandando.
-  Adaptador e MainWindow nao precisam mudar: o sinal `etapa` ja repete `fase`.
-- Fica em aberto (nao fixado aqui): o que x e y contam (o PO decide; a MainWindow hoje passa feitos/total da carga);
-  a fase mostrada durante o filho da caixa; a regra de 20 falhas sem progresso com adiamento.
+  x e y = totais da carga toda (feitos/total que a MainWindow ja passa). Adaptador e MainWindow nao precisam mudar.
+- Fica em aberto (nao fixado aqui): a fase mostrada durante o filho da caixa; a ordem entre os grupos.
 """
 import threading
 import time
@@ -199,6 +200,7 @@ def test_resto_do_modelo_sai_antes_de_qualquer_filho_isolado(tmp_path, excecoes_
     for _, modo, ids in fs:
         if modo != "normal":
             assert set(ids) <= adiadas, f"filho {modo} recebeu peca que nao foi adiada: {sorted(set(ids) - adiadas)}"
+            assert sum(bool(set(ids) & set(bl)) for bl in b) == 1, f"filho {modo} misturou grupos: {ids}"
     falhos = set()  # nenhum filho normal recebe de novo peca de bloco que ja falhou
     for k, modo, ids in fs:
         if modo != "normal":
@@ -229,19 +231,24 @@ def test_todos_os_blocos_falham_termina_sem_erro(tmp_path, excecoes_em_thread):
 
 
 # ---------- o que continua valendo ----------
-def test_familia_dentro_das_adiadas(tmp_path):
-    """3 lentas da mesma peca-base em blocos diferentes: so a 1a confirmada passa por espera no modo uma-peca; as irmas
-    adiadas viram caixa 'mesma peca-base' sem nova tentativa."""
-    lentas = {103, 125, 147}
-    filho = FilhoFalso(60, lentas, familias={i: 7 for i in lentas})
+def test_familia_adiada_junto(tmp_path):
+    """103 (lenta, bloco 1) tem irmas da mesma peca-base: 125 (lenta, bloco 3) e 155 (NAO lenta, bloco 6). A falha do bloco 1
+    adia as irmas junto: elas saem da fila normal (o bloco 3 passa no modo normal sem a 125), so a 103 passa por espera no
+    modo uma-peca e as irmas viram caixa 'mesma peca-base' sem nova tentativa."""
+    lentas, irmas = {103, 125}, {125, 155}
+    filho = FilhoFalso(60, lentas, familias={103: 7, 125: 7, 155: 7})
     lotes, r = _percorrer(_novo(tmp_path, filho))
     _regra_de_ouro(filho, lotes, r)
+    fs = _filhos(filho)
+    for k, modo, ids in fs[1:]:
+        if modo == "normal":
+            assert not irmas & set(ids), f"irma adiada voltou a fila normal (filho {k}): {sorted(irmas & set(ids))}"
+    paradas = [e for e in filho.eventos if e[0] == "parou"]
+    assert [e[1] for e in paradas].count("normal") == 1, f"a irma lenta fez outro bloco falhar no modo normal: {paradas}"
     s = _simp(r)
-    assert set(s) == lentas
-    assert sum("limite" in m and "peça-base" not in m for m in s.values()) == 1, s
-    assert sum("mesma peça-base" in m for m in s.values()) == 2, s
-    paradas_peca = [e for e in filho.eventos if e[0] == "parou" and e[1] == "peca"]
-    assert len(paradas_peca) == 1, f"irma de peca confirmada foi tentada de novo: {paradas_peca}"
+    assert set(s) == {103} | irmas and "limite" in s[103] and all("mesma peça-base" in s[i] for i in irmas), s
+    assert [e[1] for e in paradas].count("peca") == 1, f"irma de peca confirmada foi tentada de novo: {paradas}"
+    assert not set(s) & (set(range(121, 131)) - {125}), "vizinhas da irma viraram caixa"
 
 
 def test_orcamento_de_espera_conferido_no_modo_normal(tmp_path):
@@ -258,18 +265,39 @@ def test_orcamento_de_espera_conferido_no_modo_normal(tmp_path):
     assert not set(s) & set(b[4] + b[5]), "bloco sem lenta virou caixa"
 
 
-def test_orcamento_de_pecas(tmp_path):
-    """max_pecas_condenadas=1: toda lenta termina em caixa, no maximo 2 confirmadas por limite, o resto cortado de uma vez;
-    blocos sem lenta seguem reais."""
+def test_orcamento_de_pecas_grupo_por_grupo(tmp_path):
+    """max_pecas_condenadas=1, 4 grupos (blocos 1, 2, 3, 5): 2 confirmadas por limite; os grupos seguintes cortados INTEIROS;
+    nos grupos confirmados as vizinhas seguem reais (o corte nao engole outro grupo); blocos sem lenta seguem reais."""
     lentas = {103, 113, 123, 143}
     filho = FilhoFalso(60, lentas)
     lotes, r = _percorrer(_novo(tmp_path, filho, max_pecas_condenadas=1))
     _regra_de_ouro(filho, lotes, r)
     b, s = _blocos(filho), _simp(r)
     assert lentas <= set(s)
-    assert sum("limite" in m for m in s.values()) <= 2, s
-    assert cr.MOTIVO_CORTE in s.values()
+    confirmadas = {i for i, m in s.items() if "limite" in m}
+    assert len(confirmadas) == 2, s
+    grupos = [b[0], b[1], b[2], b[4]]
+    for g in grupos:
+        cortadas = {i for i in g if s.get(i) == cr.MOTIVO_CORTE}
+        if cortadas:
+            assert cortadas == set(g), f"corte parcial do grupo {g[0]}..{g[-1]}: {sorted(cortadas)}"
+        else:
+            assert set(g) & set(s) == set(g) & confirmadas, f"vizinha de grupo confirmado virou caixa: {s}"
+    assert sum(all(s.get(i) == cr.MOTIVO_CORTE for i in g) for g in grupos) == 2
     assert not set(s) & set(b[3] + b[5])
+
+
+def test_muitos_blocos_seguidos_falhando_nao_viram_caixa_pela_regra_das_20(tmp_path):
+    """25 blocos seguidos, cada um com 1 lenta: no modo normal nenhum entrega nada, mas adiar conta como progresso; nenhuma
+    peca e cortada, so as lentas viram caixa (por limite) e as vizinhas saem reais."""
+    lentas = set(range(101, 151, 2))
+    filho = FilhoFalso(50, lentas)
+    lotes, r = _percorrer(_novo(tmp_path, filho, tamanho_bloco=2, max_pecas_condenadas=1000), limite_s=40.0)
+    _regra_de_ouro(filho, lotes, r)
+    s = _simp(r)
+    assert cr.MOTIVO_CORTE not in s.values(), "a regra das 20 falhas cortou pecas"
+    assert set(s) == lentas and all("limite" in m for m in s.values())
+    assert [m for _, m, _ in _filhos(filho)][:25] == ["normal"] * 25
 
 
 def test_cancelar_durante_as_adiadas(tmp_path, excecoes_em_thread):
