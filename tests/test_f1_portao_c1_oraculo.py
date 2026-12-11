@@ -5,10 +5,12 @@ CONTRATO (nao mudar sem revisao Opus):
 - `CarregadorMalhas._executar(est, alvo, params, ao_receber, limite)` continua sendo o unico ponto que cria filho, tanto o de
   conversao (`params` tem a chave "isolado") quanto o da caixa substituta (sem "isolado"). O teste troca esse metodo NA
   INSTANCIA por um filho falso que fala o mesmo protocolo de `processo_malhas` (fase/inicio/lote/atual/fim; caixa/fim).
-- Ordem: falha (limite) de um bloco no modo normal NAO cria filho isolado na hora. Adia um GRUPO = pendentes do bloco + toda
-  peca ainda nao resolvida com a mesma peca-base (familia nao None) de alguma pendente; as irmas saem da fila normal. O modo
-  normal segue com as demais. Nenhum filho normal recebe de novo peca adiada. Todo filho isolado ou uma-peca nasce depois do
-  ultimo filho normal e recebe pecas de UM grupo so. Toda peca nao adiada sai (lote) antes de qualquer peca adiada.
+- Ordem: falha (limite) de um bloco no modo normal NAO cria filho isolado na hora. GRUPO adiado = so as pendentes do bloco.
+  As irmas de peca-base (familia nao None) dessas pendentes, ainda nao resolvidas, vao para ESPERA: saem da fila normal e
+  NAO entram no grupo. Laco: (a) fila normal; (b) um grupo por vez em isolado/uma-peca (culpada confirmada leva as irmas,
+  inclusive as em espera, para caixa); (c) acabados os grupos, as irmas que sobraram em espera voltam ao modo normal; se
+  falhar, vale a mesma regra. Toda peca de bloco que nao falhou sai (lote) antes de qualquer peca adiada. Nenhum filho
+  normal da fase (a) recebe peca adiada ou em espera; filho isolado/uma-peca recebe pecas de UM grupo so, nunca de espera.
 - Grupos um por vez: o corte por orcamento atinge so o grupo da falha (as vizinhas dos outros grupos seguem reais).
 - Adiar conta como progresso: muitos blocos seguidos falhando no modo normal NAO viram caixa pela regra das 20 falhas.
 - Continuam valendo: orcamento (`_estourou`; conferido em toda falha do modo normal), caixas, familia (peca-base), cancelar,
@@ -18,7 +20,7 @@ CONTRATO (nao mudar sem revisao Opus):
   `barra_estado.texto_etapa("dificeis", x, y, ...)` = tr("Insistindo em peças difíceis: %1 de %2 peças") com %1=x, %2=y,
   contexto "BarraEstadoStudio" (mesmo padrao de "Gerando o desenho"). desenho_pronto=True continua mandando.
   x e y = totais da carga toda (feitos/total que a MainWindow ja passa). Adaptador e MainWindow nao precisam mudar.
-- Fica em aberto (nao fixado aqui): a fase mostrada durante o filho da caixa; a ordem entre os grupos.
+- Fica em aberto (nao fixado aqui): a fase mostrada durante o filho da caixa e na volta da espera (c); a ordem entre os grupos.
 """
 import threading
 import time
@@ -231,24 +233,45 @@ def test_todos_os_blocos_falham_termina_sem_erro(tmp_path, excecoes_em_thread):
 
 
 # ---------- o que continua valendo ----------
-def test_familia_adiada_junto(tmp_path):
+def test_irmas_vao_para_espera_e_caixa_com_a_culpada(tmp_path):
     """103 (lenta, bloco 1) tem irmas da mesma peca-base: 125 (lenta, bloco 3) e 155 (NAO lenta, bloco 6). A falha do bloco 1
-    adia as irmas junto: elas saem da fila normal (o bloco 3 passa no modo normal sem a 125), so a 103 passa por espera no
-    modo uma-peca e as irmas viram caixa 'mesma peca-base' sem nova tentativa."""
+    adia SO o bloco 1; as irmas vao para espera (saem da fila normal, o bloco 3 passa sem a 125, e nao entram no grupo).
+    So a 103 passa por espera no modo uma-peca; as irmas viram caixa 'mesma peca-base' sem nova tentativa."""
     lentas, irmas = {103, 125}, {125, 155}
     filho = FilhoFalso(60, lentas, familias={103: 7, 125: 7, 155: 7})
     lotes, r = _percorrer(_novo(tmp_path, filho))
     _regra_de_ouro(filho, lotes, r)
-    fs = _filhos(filho)
-    for k, modo, ids in fs[1:]:
-        if modo == "normal":
-            assert not irmas & set(ids), f"irma adiada voltou a fila normal (filho {k}): {sorted(irmas & set(ids))}"
+    for k, modo, ids in _filhos(filho)[1:]:
+        assert not irmas & set(ids), f"irma em espera foi a um filho {modo} ({k}): {sorted(irmas & set(ids))}"
+        if modo != "normal":
+            assert set(ids) <= set(range(101, 111)), f"grupo cresceu alem do bloco: {ids}"
     paradas = [e for e in filho.eventos if e[0] == "parou"]
     assert [e[1] for e in paradas].count("normal") == 1, f"a irma lenta fez outro bloco falhar no modo normal: {paradas}"
+    assert [e[1] for e in paradas].count("peca") == 1, f"irma de peca confirmada foi tentada de novo: {paradas}"
     s = _simp(r)
     assert set(s) == {103} | irmas and "limite" in s[103] and all("mesma peça-base" in s[i] for i in irmas), s
-    assert [e[1] for e in paradas].count("peca") == 1, f"irma de peca confirmada foi tentada de novo: {paradas}"
     assert not set(s) & (set(range(121, 131)) - {125}), "vizinhas da irma viraram caixa"
+
+
+def test_espera_volta_ao_modo_normal_e_falha_vale_a_mesma_regra(tmp_path):
+    """104 (bloco 1, nao lenta, peca-base 8) e vizinha da lenta 103 (sem peca-base). Irmas da 104: 155 (normal) e 156 (lenta),
+    no bloco 6: vao para espera. A culpada 103 nao tem irmas, entao a espera sobra; acabados os grupos ela volta ao modo
+    normal, falha pela 156, vira grupo e so a 156 vira caixa; 104 e 155 saem reais."""
+    filho = FilhoFalso(60, {103, 156}, familias={104: 8, 155: 8, 156: 8})
+    lotes, r = _percorrer(_novo(tmp_path, filho))
+    _regra_de_ouro(filho, lotes, r)
+    fs = _filhos(filho)
+    modos = [m for _, m, _ in fs]
+    primeiro_iso = next(k for k, m in enumerate(modos) if m != "normal")
+    volta = [(k, ids) for k, (_, m, ids) in enumerate(fs) if m == "normal" and k > primeiro_iso]
+    assert volta, f"a espera nao voltou ao modo normal: {modos}"
+    assert set(volta[0][1]) == {155, 156}, f"a volta ao modo normal tinha de levar so a espera: {volta[0][1]}"
+    assert all(m != "normal" for m in modos[primeiro_iso:volta[0][0]]), "espera voltou antes de acabarem os grupos"
+    for k, ids in volta:
+        assert set(ids) <= {155, 156}
+    depois = [ids for k, (_, m, ids) in enumerate(fs) if m != "normal" and k > volta[0][0]]
+    assert depois and all(set(ids) <= {155, 156} for ids in depois), f"falha na volta nao virou grupo: {fs}"
+    assert {i: m for i, m in _simp(r).items()}.keys() == {103, 156} and all("limite" in m for m in _simp(r).values())
 
 
 def test_orcamento_de_espera_conferido_no_modo_normal(tmp_path):
