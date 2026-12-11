@@ -117,8 +117,8 @@ def _ev_mouse(tipo, x: float, button, buttons) -> QMouseEvent:
     return QMouseEvent(tipo, pt, pt, button, buttons, Qt.KeyboardModifier.NoModifier)
 
 
-def test_05_corte_arraste_consolida_ao_soltar_mouse_e_desfazer_refazer(tmp_path):
-    # Spec §3, §6: arraste de alca consolida 1 transacao no Historico/diario ao soltar o mouse; desfazer/refazer restauram corte.
+def test_05_corte_arraste_consolida_ao_soltar_mouse_fora_do_desfazer(tmp_path):
+    # Spec §3, §6: arraste de alca consolida 1 passo de vista no diario ao soltar o mouse; fora do desfazer (F2-S01 §4.1).
     with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, diario, _), _painel_com_caixa() as painel:
         painel.vincular_corte(sessao, hist, lat)
         painel.ligar_corte("caixa")
@@ -150,16 +150,12 @@ def test_05_corte_arraste_consolida_ao_soltar_mouse_e_desfazer_refazer(tmp_path)
         assert estado_arrastado["caixa"]["max"][0] == pytest.approx(x_face - 5.0, abs=1e-4)
         assert lat.obter("corte", "atual") == estado_arrastado
 
-        # Desfazer volta a caixa inicial; refazer volta a caixa arrastada
+        # F2-S01 §4.1: o passo de corte nao entra no desfazer e esta no diario
+        assert regs_fim[-1]["ifc"] == [] and regs_fim[-1]["lado"] == [["corte", "atual", estado_inicial, estado_arrastado]]
+        assert not hist.pode_desfazer and not hist.pode_refazer
         with sessao.escrever() as esc:
-            hist.desfazer(esc)
-        painel.restaurar_corte(lat.obter("corte", "atual"))
-        assert painel.estado_corte_completo() == estado_inicial
-
-        with sessao.escrever() as esc:
-            hist.refazer(esc)
-        painel.restaurar_corte(lat.obter("corte", "atual"))
-        assert painel.estado_corte_completo() == estado_arrastado
+            assert hist.desfazer(esc) is None
+        assert lat.obter("corte", "atual") == estado_arrastado
 
 
 def test_06_corte_espera_limitada_sessao_ocupada_avisa_modelo_ocupado(tmp_path):
@@ -251,14 +247,14 @@ def test_08_camera_fora_do_historico_e_sem_marcar_modificado(tmp_path):
         regs, avisos = D.ler_diario(str(diario.caminho))
         assert avisos == [] and len(regs) == 1  # apenas registro base
 
-        # Faz passo de corte, move camera de novo, desfaz: corte volta, camera permanece
+        # Faz passo de corte, move camera de novo, desfaz: nada a desfazer (F2-S01 §4.1), corte e camera ficam
         painel.ligar_corte("caixa")
         cam_pos_corte = EstadoCamera(alvo=(4.0, 5.0, 6.0), distancia=20.0, azimute=-30.0, elevacao=40.0)
         painel.aplicar_camera(cam_pos_corte)
         with sessao.escrever() as esc:
-            hist.desfazer(esc)
+            assert hist.desfazer(esc) is None
         painel.restaurar_corte(lat.obter("corte", "atual"))
-        assert painel.estado_corte()["ativo"] is False
+        assert painel.estado_corte()["ativo"] is True
         assert painel.estado_camera().alvo == pytest.approx(cam_pos_corte.alvo)
         assert painel.estado_camera().azimute == pytest.approx(cam_pos_corte.azimute)
 
