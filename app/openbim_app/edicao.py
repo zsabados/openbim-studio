@@ -84,7 +84,7 @@ def _apagar_grupos_vazios(arquivo, grupos):  # só IFC2X3 (IsGroupedBy é [1:1])
         if g is None or g.IsGroupedBy:
             continue
         inversos = [r for r in arquivo.get_inverse(g) if r.is_a("IfcRelationship")]
-        grupos += [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup")]
+        grupos += [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup]
         relacoes += [r.id() for r in inversos if not _quebrada(arquivo, r)]
         ifcopenshell.api.root.remove_product(arquivo, product=g)
     return relacoes
