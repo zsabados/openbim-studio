@@ -365,6 +365,8 @@ class PainelModelo(QDockWidget):
 
     def limpar(self) -> None:
         self._geracao += 1
+        self.sessao_modelo = None  # solta o projeto fechado (pico de memoria: so o atual)
+        self.raiz_pronta = None
         self._raiz_original = None
         self._guids_selecionados = ()
         self._contagem_classes.clear()
