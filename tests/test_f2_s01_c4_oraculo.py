@@ -161,17 +161,19 @@ def test_03_cancelar_nao_grava_e_no_fechar_mantem_a_janela(tmp_path, monkeypatch
         w.show()
         _app().processEvents()
         salvar = lambda _b, btns: _botao_sem(btns, "como", "salvar")
+        n[0] = 0
         with _responder_dialogo(salvar) as vistos:
             w.close()
             assert _aguardar(lambda: len(vistos) >= 1, timeout=10.0)
             _app().processEvents()
-        assert len(vistos) == 1 and len(sel) == 2, "só a pergunta de fechar e um diálogo de arquivo"
+        assert len(vistos) == 1 and len(sel) == 2 and n[0] == 1, "só a pergunta de fechar e um diálogo de arquivo"
         assert w.isVisible() and w.projeto is not None and "*" in w.windowTitle()
         assert casa.read_bytes() == ifc0 and not _trava_esta_livre(_pasta(casa, base, gid), casa)
+        n[0] = 0
         with _responder_dialogo(salvar) as vistos:  # agora escolhe o mesmo nome: grava e fecha
             w.close()
             assert _aguardar(lambda: len(vistos) >= 1 and not w.isVisible(), timeout=10.0)
-        assert len(sel) == 3 and _nome(casa, PA) == "A1" and casa.with_suffix(".ifc.bak").read_bytes() == ifc0
+        assert len(sel) == 3 and n[0] == 1 and _nome(casa, PA) == "A1" and casa.with_suffix(".ifc.bak").read_bytes() == ifc0
 
 
 def test_04_nosso_sujo_grava_direto_e_guarda_ifc_alterado(tmp_path, monkeypatch):
@@ -201,15 +203,12 @@ def test_04_nosso_sujo_grava_direto_e_guarda_ifc_alterado(tmp_path, monkeypatch)
             _app().processEvents()
         assert [v["titulo"] for v in vistos] == ["Modelo alterado fora do programa"]
         assert casa.read_bytes() == ext and "*" in w.windowTitle() and w.projeto.autosave.ifc_sujo is True
-        # "Salvar no IFC novo" com IFC sujo: só a garantia de não perder nada (comportamento exato: PO)
-        escolha = lambda _b, btns: _botao_sem(btns, "como", "ifc novo") or _botao_contendo(btns, "ok", "fechar", "cancelar")
-        with _responder_dialogo(escolha):
-            w.salvar_projeto()
+        # "Salvar no IFC novo" com IFC sujo (padrão adotado): grava a memória por cima; o externo vai ao .bak
+        with _responder_dialogo(lambda _b, btns: _botao_sem(btns, "como", "ifc novo")) as vistos:
+            assert w.salvar_projeto() is True
             _app().processEvents()
-        if w.projeto.autosave.ifc_sujo:
-            assert casa.read_bytes() == ext
-        else:
-            assert _nome(casa, PB) == "B1" and casa.with_suffix(".ifc.bak").read_bytes() == ext
+        assert len(vistos) == 1 and w.projeto.autosave.ifc_sujo is False and "*" not in w.windowTitle()
+        assert _nome(casa, PB) == "B1" and casa.with_suffix(".ifc.bak").read_bytes() == ext
         with w.projeto.sessao.ler() as arq:
             assert arq.by_guid(PB).Name == "B1"
         assert sel == [] and not _espera(w)
