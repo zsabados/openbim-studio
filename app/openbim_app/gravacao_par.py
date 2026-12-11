@@ -240,7 +240,7 @@ def _resolver_antes_de_gravar(destino, pasta, ao_concluir):
 
 
 def gravar_par(sessao, historico, lateral, destino, pasta_projeto, lado_id, seq, carimbo=True, ao_concluir=None,
-               autosave=False, origem_ifc_sha256=None):
+               autosave=False, origem_ifc_sha256=None, extras=None, forcar_lado_id=False):
     """Grava o par; carimba `Revision` + 1 e `SideId` (o definitivo = o provisório). Devolve os dois `Gravado`."""
     destino = Path(destino)
     if destino.name.lower().endswith(".obim"):
@@ -248,14 +248,14 @@ def gravar_par(sessao, historico, lateral, destino, pasta_projeto, lado_id, seq,
     obim, pasta = _obim(destino), Path(pasta_projeto)
     _resolver_antes_de_gravar(destino, pasta, None if autosave else ao_concluir)
     obim_zip.validar(lateral)
-    base_man, extras = _ler_existente(obim)
+    # forcar_lado_id (Salvar como): cópia nova; o .obim que já estiver no destino não conta
+    base_man, extras = ({}, dict(extras or {})) if forcar_lado_id else _ler_existente(obim)
     existia, lado_antes, revisao_antes = _ler_carimbo(sessao)
+    novo_lado = lado_id if forcar_lado_id or lado_antes is None else lado_antes
     if carimbo:
-        novo_lado = lado_antes if lado_antes is not None else lado_id
         nova_revisao = revisao_antes + 1 if isinstance(revisao_antes, int) else 1
         _editar_carimbo(sessao, historico, novo_lado, nova_revisao)
     else:
-        novo_lado = lado_antes if lado_antes is not None else lado_id
         nova_revisao = revisao_antes if isinstance(revisao_antes, int) else 0
     ifc_antigo, obim_antigo = _resumo_ou_nada(destino), _resumo_ou_nada(obim)
     etapa, com_gravacao = "antes", False
