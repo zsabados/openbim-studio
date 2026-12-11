@@ -379,6 +379,7 @@ class CarregadorMalhas:
                 espera.update(i for i, p in self._produtos.items()
                               if p[3] in fams and i not in fora and i not in est["resolvidos"])
                 grupos.append(set(pend))
+                log.warning("Grupo de %d peça(s) adiado para o fim; %d irmã(s) em espera", len(pend), len(espera))
                 continue
             if modo != "peca":
                 modo = "peca"  # um iterador para várias peças: também não dá para saber; agora uma peça por iterador
@@ -604,8 +605,9 @@ class CarregadorMalhas:
             lote = montar_lote(est["lotes"], [(i, g, *_malha_caixa(mn, mx))], est["desl"], len(est["resolvidos"]) + 1,
                                 est["produtos_total"])
             est["simp"].append((i, g, c, n, motivo, float(seg)))
-            if "limite" in motivo:
-                log.warning("Peça %s (%s) mostrada como caixa: %s", i, g, motivo)
+            if motivo.startswith("passou do limite"):  # só a culpada; as irmãs entram na contagem
+                log.warning("Peça %s (%s) mostrada como caixa: %s (mais %d irmã(s) da mesma peça-base)",
+                            i, g, motivo, len(itens) - 1)
             self._contar_lote(est, lote)
             self._colocar(lote)
 
