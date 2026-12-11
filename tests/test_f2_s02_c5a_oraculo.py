@@ -7,12 +7,16 @@ API fixada:
   novo_projeto.criar_sem_nome(modelo, idioma, nome) -> Path = pasta_sem_nome()/<uuid4>/<nome>.ifc (via criar_par).
   novo_projeto.descartar_sem_nome(caminho_ifc): só aceita <pasta_sem_nome() resolvida>/<pasta>/<arquivo>.ifc,
       com a pasta real (não link); fora disso (comum, "..", link, na raiz, mais fundo) ValueError e nada mexe.
+      O .ifc tem que ser arquivo comum: inexistente, pasta ou link (not is_file() or is_symlink()) dá ValueError
+      antes de qualquer trava, nada mexe (rodada 2: nome errado na pasta de projeto aberto; link para obra real).
       Trava presa: trava.ProjetoJaAberto e nada mexe. Renomeia para <pasta>.descartado e apaga com shutil.rmtree
       (o teste troca shutil.rmtree); rmtree falhando não sobe erro. Nunca segue link para fora.
-  novo_projeto.sem_nome_pendentes() -> list[Path]: spec §4.5; não cria pasta; não segue link ao limpar.
+  novo_projeto.sem_nome_pendentes() -> list[Path]: spec §4.5; não cria pasta; não segue link ao limpar;
+      .ifc que é link é ignorado (não lista, não trava, não limpa).
   Autosave.salvar_como(destino, primeiro_salvar=True): destino ocupado, dentro de pasta_sem_nome() ou chegando
       nela por link: novo_projeto.ProjetoJaExiste antes de travar (nada muda no disco). Nome do IfcProject =
-      destino.stem fora do Ctrl+Z e do diário; sempre em modo par; falha na gravação volta o nome e o destino fica vazio.
+      destino.stem fora do Ctrl+Z e do diário; sempre em modo par; falha na gravação volta o nome (mesmo se era None)
+      e o destino fica vazio.
 Os testes só escrevem em tmp_path: OBIM_PASTA_LOCAL e OBIM_PASTA_CONFIG isolados (config.json do usuário não vale)."""
 import os
 import shutil
@@ -300,3 +304,53 @@ def test_09_pendentes_pula_trava_e_limpa_descartado(tmp_path):
     assert _res(np.sem_nome_pendentes()) == _res([a, b])
     assert not lixo.exists(), "*.descartado some"
     assert (fora / "Sem nome.ifc").read_bytes() == a.read_bytes(), "link não é seguido ao limpar"
+
+
+@pytest.mark.parametrize("aberto", [True, False])
+def test_10_descartar_ifc_inexistente_recusa(tmp_path, aberto):
+    a, b = _novo(), _novo()
+    errado = a.parent / "Outro.ifc"  # não existe; a pasta é de um sem nome de verdade
+    if aberto:
+        with _abrir(a):
+            foto = _foto(tmp_path)
+            with pytest.raises((ValueError, ProjetoJaAberto)):
+                np.descartar_sem_nome(errado)
+            assert _foto(tmp_path) == foto and a.exists(), "projeto aberto em outra janela não some"
+    else:
+        foto = _foto(tmp_path)
+        with pytest.raises(ValueError):  # antes de qualquer trava
+            np.descartar_sem_nome(errado)
+        assert _foto(tmp_path) == foto, "nada mexe"
+    assert _res(np.sem_nome_pendentes()) == _res([a, b])
+
+
+def test_11_ifc_link_para_projeto_real(tmp_path):
+    obra, b = _obra(tmp_path), _novo()
+    (rec := _pasta(obra, _gid(obra))).mkdir(parents=True, exist_ok=True)
+    (rec / "sentinela").write_bytes(b"diario da obra")
+    (pasta := caminhos.pasta_sem_nome() / str(uuid.uuid4())).mkdir()
+    try:
+        os.symlink(obra, pasta / "Casa.ifc")
+    except (OSError, NotImplementedError):
+        pytest.skip("sem link simbólico")
+    foto = _foto(tmp_path)
+    with pytest.raises(ValueError):
+        np.descartar_sem_nome(pasta / "Casa.ifc")
+    assert _foto(tmp_path) == foto, "recuperação do projeto real intacta"
+    foto_rec, foto_sn = _foto(rec), _foto(pasta)
+    assert _res(np.sem_nome_pendentes()) == _res([b]), "link não é pendente"
+    assert _foto(rec) == foto_rec and _foto(pasta) == foto_sn, "busca não trava nem limpa pelo link"
+    assert (rec / "sentinela").read_bytes() == b"diario da obra" and obra.is_file()
+
+
+def test_12_falha_volta_nome_none(tmp_path, monkeypatch):
+    p = _novo()
+    dest = tmp_path / "obra" / "Casa.ifc"
+    with _abrir(p) as pr:
+        with pr.sessao.escrever() as esc, pr.historico.fora_do_historico(esc):
+            esc.arquivo.by_type("IfcProject")[0].Name = None
+        with monkeypatch.context() as m:  # nunca monkeypatch.undo()
+            m.setattr(ifcopenshell.file, "write", _boom)
+            with pytest.raises(Exception):
+                pr.autosave.salvar_como(dest, primeiro_salvar=True)
+        assert _mem(pr) == [None], "o nome volta a None"
