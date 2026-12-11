@@ -131,7 +131,7 @@ class CarregadorMalhas:
     # a híbrida tenta a biblioteca rápida e cai na "opencascade" nos recortes de abertura.
     # Curiosidade: has_geometry_library() responde falso para esse nome, mas o iterador o aceita.
     def __init__(self, caminho, threads=None, tamanho_bloco=250, fila_max=4,
-                 excluir=("IfcFeatureElementSubtraction", "IfcSpace"),
+                 excluir=("IfcFeatureElementSubtraction", "IfcSpace", "IfcAnnotation"),
                  biblioteca="hybrid-cgal-simple-opencascade", max_bytes_lote=MAX_BYTES_LOTE, manter_arquivo=False,
                  limite_peca_s=20.0, limite_abrir_s=600.0, max_pecas_condenadas=20, max_espera_s=120.0):
         self.caminho = str(caminho)
