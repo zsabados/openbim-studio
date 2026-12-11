@@ -6,7 +6,7 @@ Contrato exigido (B1):
   trocar para modo `"plano"` sem clicar pontos (ou chamar `redefinir_corte()` no modo
   `"plano"`, limpando o plano) e depois chamar `desligar_corte()` DEVE persistir
   `{**atual, "ativo": False}` em `corte/atual` (preservando demais campos validos) e
-  registrar a transacao no `Historico` (desfazer volta `ativo` para `True`).
+  registrar o passo de vista no diario, fora do desfazer (F2-S01 §4.1).
 
 Contrato exigido (B2):
 - Quando `corte/atual` ja esta salvo e desligado (`ativo: False`, ex. modo `"caixa"`),
@@ -19,12 +19,12 @@ from __future__ import annotations
 import json
 import zipfile
 
-from openbim_app import estado_projeto as ep
+from openbim_app import diario as D, estado_projeto as ep
 from test_f1_s08_c5_oraculo_b import _cena_projeto, _painel_com_caixa
 
 
 def test_01_desligar_corte_apos_trocar_para_plano_sem_pontos_persiste_e_desfaz(tmp_path):
-    with _cena_projeto(tmp_path) as (casa, _, sessao, hist, lat, _, auto), _painel_com_caixa() as painel:
+    with _cena_projeto(tmp_path) as (casa, _, sessao, hist, lat, diario, auto), _painel_com_caixa() as painel:
         painel.vincular_corte(sessao, hist, lat)
         painel.ligar_corte("caixa")
         estado_caixa = painel.estado_corte_completo()
@@ -46,22 +46,21 @@ def test_01_desligar_corte_apos_trocar_para_plano_sem_pontos_persiste_e_desfaz(t
         assert ep.validar_corte(lat.obter("corte", "atual")) == esperado_desligado
         # Historico._aberto incrementa revisao em +1 ao abrir e +1 ao fechar a transacao.
         assert hist.revisao == rev_antes + 2
+        assert D.ler_diario(str(diario.caminho))[0][-1]["lado"] == [["corte", "atual", estado_caixa, esperado_desligado]]
 
         # Salvar e conferir no .obim que reabrir traz corte desligado
         auto.gravar_normal_somente_obim()
         with zipfile.ZipFile(casa.with_suffix(".obim")) as zf:
             assert json.loads(zf.read("corte/atual.json").decode("utf-8")) == esperado_desligado
 
-        # Desfazer no Historico volta ativo para True
+        # Passo de vista (F2-S01 §4.1): fora do desfazer
         with sessao.escrever() as esc:
-            hist.desfazer(esc)
-        assert lat.obter("corte", "atual") == estado_caixa
-        painel.restaurar_corte(lat.obter("corte", "atual"))
-        assert painel.estado_corte()["ativo"] is True
+            assert hist.desfazer(esc) is None
+        assert lat.obter("corte", "atual") == esperado_desligado
 
 
 def test_02_redefinir_corte_em_modo_plano_e_desligar_persiste_e_desfaz(tmp_path):
-    with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, _, _), _painel_com_caixa() as painel:
+    with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, diario, _), _painel_com_caixa() as painel:
         painel.vincular_corte(sessao, hist, lat)
         estado_plano = {
             "versao": 1,
@@ -70,7 +69,7 @@ def test_02_redefinir_corte_em_modo_plano_e_desligar_persiste_e_desfaz(tmp_path)
             "caixa": None,
             "plano": [0.0, 1.0, 0.0, -2.5],
         }
-        with sessao.escrever() as esc, hist.transacao(esc) as t:
+        with sessao.escrever() as esc, hist.transacao(esc, desfazivel=False) as t:
             t.lado.criar("corte", "atual", estado_plano)
         painel.restaurar_corte(estado_plano)
         assert lat.obter("corte", "atual") == estado_plano
@@ -91,13 +90,11 @@ def test_02_redefinir_corte_em_modo_plano_e_desligar_persiste_e_desfaz(tmp_path)
         # Historico._aberto incrementa revisao em +1 ao abrir e +1 ao fechar a transacao.
         assert hist.revisao == rev_antes + 2
 
-        # Desfazer no Historico volta ativo para True com o plano preservado
+        # Passo de vista (F2-S01 §4.1): no diario, fora do desfazer, plano preservado
+        assert D.ler_diario(str(diario.caminho))[0][-1]["lado"] == [["corte", "atual", estado_plano, esperado_desligado]]
         with sessao.escrever() as esc:
-            hist.desfazer(esc)
-        assert lat.obter("corte", "atual") == estado_plano
-        painel.restaurar_corte(lat.obter("corte", "atual"))
-        assert painel.estado_corte()["ativo"] is True
-        assert painel.estado_corte_completo()["plano"] == [0.0, 1.0, 0.0, -2.5]
+            assert hist.desfazer(esc) is None
+        assert lat.obter("corte", "atual")["plano"] == [0.0, 1.0, 0.0, -2.5]
 
 
 def test_03_ligar_plano_sem_pontos_com_corte_salvo_desligado_nao_grava_nada(tmp_path):

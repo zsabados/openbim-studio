@@ -194,8 +194,8 @@ def test_01_sessao_pastas_vincula_ao_lateral_diario_e_preserva_guids_fora_do_mod
             hist2.encerrar()
 
 
-def test_02_visibilidade_granular_no_lateral_diario_e_desfazer_refazer(tmp_path):
-    # Spec §1, §3, §6: visibilidade grava deltas granulares no Lateral e diario; desfazer/refazer restauram visibilidade.
+def test_02_visibilidade_granular_no_lateral_diario_fora_do_desfazer(tmp_path):
+    # Spec §1, §3, §6: visibilidade grava deltas granulares no Lateral e diario; fora do desfazer (F2-S01 §4.1).
     with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, diario, _):
         ctrl, _, vp = _controlador_vis()
         ctrl.vincular(sessao, hist, lat)
@@ -225,23 +225,16 @@ def test_02_visibilidade_granular_no_lateral_diario_e_desfazer_refazer(tmp_path)
         assert lat.obter("visibilidade", "isolamento") is not None
         assert GUID_B not in ctrl.vis.ocultos() and GUID_C in ctrl.vis.ocultos()
 
-        # Desfazer restaura isolamento, categoria e transparencia; refazer reaplica
+        # Passos de vista (F2-S01 §4.1): cada um no diario, nenhum no desfazer; o estado fica
+        regs_fim, avisos = D.ler_diario(str(diario.caminho))
+        assert avisos == [] and len(regs_fim) == len(regs_depois) + 1 and regs_fim[-1]["ifc"] == []
+        assert ("visibilidade", "isolamento") in {(c, i) for c, i, _, _ in regs_fim[-1]["lado"]}
+        assert not hist.pode_desfazer and not hist.pode_refazer
         with sessao.escrever() as esc:
-            hist.desfazer(esc)
+            assert hist.desfazer(esc) is None
         ctrl.aplicar_estado_salvo()
-        assert lat.obter("visibilidade", "isolamento") is None
-        assert set(vp.ocultos) == {GUID_A, GUID_C}
-
-        with sessao.escrever() as esc:
-            hist.desfazer(esc)
-        ctrl.aplicar_estado_salvo()
-        assert lat.obter("visibilidade", "cat_IfcDoor") is None
-        assert set(vp.ocultos) == {GUID_A} and vp.transparencias == {GUID_B: 0.5}
-
-        with sessao.escrever() as esc:
-            hist.refazer(esc)
-        ctrl.aplicar_estado_salvo()
-        assert set(vp.ocultos) == {GUID_A, GUID_C}
+        assert lat.obter("visibilidade", "isolamento") is not None and lat.obter("visibilidade", "cat_IfcDoor") is not None
+        assert vp.transparencias == {GUID_B: 0.5} and GUID_B not in vp.ocultos
 
 
 def test_03_visibilidade_preserva_guids_fora_do_modelo_sem_entrada_fora_modelo(tmp_path):
