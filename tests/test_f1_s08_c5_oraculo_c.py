@@ -148,11 +148,11 @@ def _fechar_projeto(pr) -> None:
 
 def test_10_visibilidade_mostrar_elemento_mostrar_tudo_e_opaco_apagam_sem_tocar_fora_modelo(tmp_path):
     # Spec §1, §3: Mostrar elemento, Mostrar tudo e 100% (opaco) apagam entradas no Lateral e preservam GUIDs fora do modelo.
-    with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, _, _):
+    with _cena_projeto(tmp_path) as (_, _, sessao, hist, lat, diario, _):
         cod_a = ep.codificar_guid_id(GUID_A)
         cod_b = ep.codificar_guid_id(GUID_B)
         cod_fora = ep.codificar_guid_id(GUID_FORA)
-        with sessao.escrever() as esc, hist.transacao(esc) as t:
+        with sessao.escrever() as esc, hist.transacao(esc, desfazivel=False) as t:
             t.lado.criar("visibilidade", f"elem_{cod_fora}", {"guid": GUID_FORA})
             t.lado.criar("visibilidade", f"transp_{cod_fora}", {"guid": GUID_FORA, "alfa": 0.25})
 
@@ -191,12 +191,14 @@ def test_10_visibilidade_mostrar_elemento_mostrar_tudo_e_opaco_apagam_sem_tocar_
         assert lat.obter("visibilidade", f"transp_{cod_fora}") == {"guid": GUID_FORA, "alfa": 0.25}
         assert "fora_modelo" not in lat.ids("visibilidade")
 
-        # Desfazer "Mostrar tudo" comprova que a remocao passou pelo Historico
+        # "Mostrar tudo" e passo de vista (F2-S01 §4.1): fora do desfazer, a remocao esta no diario
+        regs, avisos = D.ler_diario(str(diario.caminho))
+        assert avisos == [] and regs[-1]["ifc"] == []
+        assert {(c, i) for c, i, _, novo in regs[-1]["lado"] if novo is None} == {("visibilidade", f"elem_{cod_a}"), ("visibilidade", "cat_IfcDoor")}
+        assert not hist.pode_desfazer
         with sessao.escrever() as esc:
-            hist.desfazer(esc)
-        ctrl.aplicar_estado_salvo()
-        assert lat.obter("visibilidade", f"elem_{cod_a}") == {"guid": GUID_A}
-        assert lat.obter("visibilidade", "cat_IfcDoor") is not None
+            assert hist.desfazer(esc) is None
+        assert lat.obter("visibilidade", f"elem_{cod_a}") is None
 
 
 def test_11_popover_camadas_grava_delta_granular_no_lateral_e_diario(tmp_path):

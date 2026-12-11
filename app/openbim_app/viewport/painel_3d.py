@@ -1163,7 +1163,7 @@ class PainelViewport3D(QWidget):
                 if atual == estado:
                     self._ultimo_estado_corte = estado
                     return
-                with self._corte_historico.transacao(esc) as t:
+                with self._corte_historico.transacao(esc, desfazivel=False) as t:
                     if atual is None:
                         t.lado.criar("corte", "atual", estado)
                     else:

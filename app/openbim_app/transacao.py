@@ -294,6 +294,8 @@ class Historico:
             tx.rotulo = rotulo
             try:
                 yield t
+                if any(op[0] in COLECOES_VISTA for op in t.lado.ops):  # senão desfazer o projeto desfaria a vista
+                    raise ValueError("coleção de vista só em passo de vista (desfazivel=False)")
                 enc = self._codificar(tx.operations) if self._codificar else None
                 if enc is not None:
                     custo_ifc = enc
