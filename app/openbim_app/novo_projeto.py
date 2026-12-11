@@ -6,9 +6,12 @@ Um texto do modelo e uma string ou um objeto {idioma: texto} com `en`; `texto` e
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import sys
+import uuid
 from dataclasses import dataclass, fields
 from pathlib import Path
 
@@ -16,9 +19,12 @@ import ifcopenshell
 import ifcopenshell.api
 import numpy
 
-from openbim_app import vistas_ifc
-from openbim_app.estado_projeto import _UNIDADES_COMPRIMENTO
+from openbim_app import caminhos, diario, gravacao_atomica, gravacao_par, vistas_ifc
+from openbim_app.estado_projeto import _UNIDADES_COMPRIMENTO, capturar_preferencias_projeto
+from openbim_app.lateral import Lateral
 from openbim_app.registro import log
+from openbim_app.sessao_modelo import SessaoModelo
+from openbim_app.transacao import Historico
 
 PASTA_MODELOS = Path(__file__).parent / "modelos_projeto"
 # lista recomendada de IfcMaterial.Category (buildingSMART)
@@ -28,6 +34,10 @@ _CATEGORIAS = ("concrete", "steel", "aluminium", "block", "brick", "stone", "woo
 
 class ModeloInvalido(ValueError):
     """Arquivo de modelo de projeto ilegivel ou fora do formato."""
+
+
+class ProjetoJaExiste(FileExistsError):
+    """Ja ha `.ifc` ou `.obim` com o nome pedido."""
 
 
 @dataclass(frozen=True)
@@ -173,3 +183,37 @@ def construir(modelo: Modelo, nome_projeto: str, idioma: str) -> ifcopenshell.fi
             tamanho=(10 * por_metro, 10 * por_metro, 3 * por_metro))
         api("spatial.assign_container", products=[f.by_guid(gid)], relating_structure=pavimento)
     return f
+
+
+def criar_par(modelo: Modelo, destino_ifc: str | Path, idioma: str) -> Path:
+    """Grava o `.ifc` e o `.obim` do projeto novo; se falhar, nao deixa nada para tras."""
+    destino = Path(destino_ifc)
+    obim = destino.with_suffix(".obim")
+    # a limpeza abaixo so pode apagar o par porque nenhum dos dois existia
+    if os.path.lexists(destino) or os.path.lexists(obim):
+        raise ProjetoJaExiste(f"ja existe um projeto em {destino}")
+    arquivo = construir(modelo, destino.stem, idioma)
+    gid = arquivo.by_type("IfcProject")[0].GlobalId
+    # mesma regra do `autosave.abrir_projeto`
+    pasta = diario.pasta_projeto(diario.chave_local(destino, gid), pasta_base=caminhos.pasta_recuperacao())
+    pasta.mkdir(parents=True, exist_ok=True)
+    lateral = Lateral({"preferencias_projeto": {"atual": capturar_preferencias_projeto(modelo.display_unit, {})}})
+    sessao = SessaoModelo(arquivo)
+    historico = Historico(sessao, lateral)
+    try:
+        gravacao_par.gravar_par(sessao, historico, lateral, destino, pasta, str(uuid.uuid4()), 0)
+    except BaseException:
+        # o `gravar_par` sozinho pode deixar o IFC novo, temporarios e o `gravacao.json`
+        sobras = [destino, obim, pasta / "gravacao.json.tmp", pasta / "gravacao.json"]
+        for p in (destino, obim):
+            with contextlib.suppress(OSError):
+                gravacao_atomica.limpar_temporarios(p)
+        for p in sobras:
+            with contextlib.suppress(OSError):
+                p.unlink()
+        with contextlib.suppress(OSError):
+            pasta.rmdir()
+        raise
+    finally:
+        historico.encerrar()
+    return destino
