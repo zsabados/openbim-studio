@@ -109,12 +109,13 @@ def _ordem_das_representacoes(layout, ordem):
     return [k for k in todos if layout[k] in "SBL"] + [k for k in todos if layout[k] not in "SBL"]
 
 
-def _gerar_layout(caminho, layout, ordem="ids"):
+def _gerar_layout(caminho, layout, ordem="ids", enchimento_proprio=False):
     """Uma peça por letra, em ordem de id: n normal (todas da mesma família), S lenta (família própria), R sem geometria,
     B lenta com posição ilegível (RefDirection de 2 componentes: o conversor lê, o cálculo da caixa em Python não),
     L lenta da família G e c cópia (não lenta) da mesma família G (uma peça "membro" com muitas cópias), K peça em que o
     conversor cai (OBIM_TESTE_MATAR_FILHO; família própria). Os produtos são criados primeiro (ids crescentes na ordem do
-    layout); as representações vêm depois, na ordem `ordem` (ver `_ordem_das_representacoes`)."""
+    layout); as representações vêm depois, na ordem `ordem` (ver `_ordem_das_representacoes`). `enchimento_proprio`: cada n com
+    peça-base própria (mesmo cubo, mapa separado), para que as n não sejam irmãs umas das outras (F1-PORTAO-C1)."""
     f, corpo = _novo()
     cubo, familia_g, prods = _mapa(f, corpo, 1.0, 1.0, 1.0), _mapa(f, corpo, 3.0, 1.0, 1.0), []
     for k, t in enumerate(layout):
@@ -125,7 +126,7 @@ def _gerar_layout(caminho, layout, ordem="ids"):
         if t == "R":
             _rep_sem_geometria(f, corpo, p)
         else:
-            mapa = cubo if t == "n" else familia_g if t in "Lc" else _mapa(f, corpo, 2.0, 1.0, 3.0)
+            mapa = (_mapa(f, corpo, 1.0, 1.0, 1.0) if enchimento_proprio else cubo) if t == "n" else familia_g if t in "Lc" else _mapa(f, corpo, 2.0, 1.0, 3.0)
             alvo = f.createIfcCartesianTransformationOperator3D(LocalOrigin=f.createIfcCartesianPoint((1.0 * MM, 0.5 * MM, 0.25 * MM)))
             rep = f.createIfcShapeRepresentation(corpo, "Body", "MappedRepresentation", [f.createIfcMappedItem(MappingSource=mapa, MappingTarget=alvo)])
             ifcopenshell.api.run("geometry.assign_representation", f, product=p, representation=rep)
@@ -208,7 +209,7 @@ def test_a0_padroes_20_pecas_e_120_s():
 
 
 def test_a1_passou_de_n_pecas_o_bloco_que_estoura_vira_caixa_de_uma_vez(tmp_path, monkeypatch):
-    m = _gerar_layout(tmp_path / "a1.ifc", "nSnn" "nnnS" "Snnn" "nnnn" "nnSn")
+    m = _gerar_layout(tmp_path / "a1.ifc", "nSnn" "nnnS" "Snnn" "nnnn" "nnSn", enchimento_proprio=True)
     lotes, r, lar, ref = _carga(m, monkeypatch, tamanho_bloco=4, max_pecas_condenadas=1)
     b1, b2, b3, b4, b5 = _blocos(m)
     assert lar & set(b1) == {b1[1]}, "bloco 1 (orçamento intacto): só a acusada vira caixa, as vizinhas ficam reais"
@@ -223,7 +224,7 @@ def test_a1_passou_de_n_pecas_o_bloco_que_estoura_vira_caixa_de_uma_vez(tmp_path
 
 
 def test_a2_passou_de_t_segundos_de_espera(tmp_path, monkeypatch):
-    m = _gerar_layout(tmp_path / "a2.ifc", "nnnS" "nSnn" "nnnn")
+    m = _gerar_layout(tmp_path / "a2.ifc", "nnnS" "nSnn" "nnnn", enchimento_proprio=True)
     lotes, r, lar, ref = _carga(m, monkeypatch, tamanho_bloco=4, max_espera_s=1.5)  # o bloco 1 espera 2 s ou mais
     b1, b2, b3 = _blocos(m)
     assert lar & set(b1) == {b1[3]} and set(b2) <= lar and not lar & set(b3)
@@ -431,7 +432,7 @@ def test_d4_cada_copia_nao_conta_no_orcamento_so_as_acusadas_confirmadas(tmp_pat
 def test_d5_peca_sem_geometria_dentro_de_bloco_cortado_vira_caixa(tmp_path, monkeypatch):
     """e) COMPORTAMENTO ATUAL, registrado como comportamento atual: o bloco cortado pelo orçamento vira caixa inteiro, inclusive a
     peça sem geometria (ela NÃO vai para `sem_malha`). Fora de um bloco cortado ela continua indo para `sem_malha`."""
-    m = _gerar_layout(tmp_path / "d5.ifc", "nSnn" "nnnS" "SnRn" "nRnn")
+    m = _gerar_layout(tmp_path / "d5.ifc", "nSnn" "nnnS" "SnRn" "nRnn", enchimento_proprio=True)
     lotes, r, lar, ref = _carga(m, monkeypatch, tamanho_bloco=4, max_pecas_condenadas=1)
     b1, b2, b3, b4 = _blocos(m)
     r3, r4 = m.por_tipo("R")
@@ -445,7 +446,7 @@ def test_d5_peca_sem_geometria_dentro_de_bloco_cortado_vira_caixa(tmp_path, monk
 def test_d6_texto_do_resumo_em_portugues_simples_com_as_tres_causas(tmp_path, monkeypatch):
     """f) Limite, queda do conversor e corte do orçamento no mesmo arquivo: uma linha por causa, com o número exato, sem jargão
     (nada de bloco, isolado, iterador, thread, reiniciar, lote)."""
-    m = _gerar_layout(tmp_path / "d6.ifc", "nSnn" "nKnn" "SnSn")
+    m = _gerar_layout(tmp_path / "d6.ifc", "nSnn" "nKnn" "SnSn", enchimento_proprio=True)
     [(_, guid_k)] = m.caidas
     lotes, r, lar, ref = _carga(m, monkeypatch, tamanho_bloco=4, max_pecas_condenadas=1, matar=guid_k)
     b1, b2, b3 = _blocos(m)
