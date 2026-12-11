@@ -186,34 +186,60 @@ def construir(modelo: Modelo, nome_projeto: str, idioma: str) -> ifcopenshell.fi
 
 
 def criar_par(modelo: Modelo, destino_ifc: str | Path, idioma: str) -> Path:
-    """Grava o `.ifc` e o `.obim` do projeto novo; se falhar, nao deixa nada para tras."""
+    """Grava o `.ifc` e o `.obim` do projeto novo; se falhar, so apaga o que e dele."""
     destino = Path(destino_ifc)
-    obim = destino.with_suffix(".obim")
-    # a limpeza abaixo so pode apagar o par porque nenhum dos dois existia
-    if os.path.lexists(destino) or os.path.lexists(obim):
+    par = (destino, destino.with_suffix(".obim"))
+    # `.tmp` e `.bak` tambem contam: podem ser a unica copia de um projeto
+    nomes = {p: [p.with_name(p.name + sufixo) for sufixo in ("", ".tmp", ".bak", ".bak.tmp")] for p in par}
+    if any(os.path.lexists(n) for grupo in nomes.values() for n in grupo):
         raise ProjetoJaExiste(f"ja existe um projeto em {destino}")
-    arquivo = construir(modelo, destino.stem, idioma)
-    gid = arquivo.by_type("IfcProject")[0].GlobalId
-    # mesma regra do `autosave.abrir_projeto`
-    pasta = diario.pasta_projeto(diario.chave_local(destino, gid), pasta_base=caminhos.pasta_recuperacao())
-    pasta.mkdir(parents=True, exist_ok=True)
-    lateral = Lateral({"preferencias_projeto": {"atual": capturar_preferencias_projeto(modelo.display_unit, {})}})
-    sessao = SessaoModelo(arquivo)
-    historico = Historico(sessao, lateral)
+    lado = str(uuid.uuid4())
+    reservados, pasta, historico = [], None, None
     try:
-        gravacao_par.gravar_par(sessao, historico, lateral, destino, pasta, str(uuid.uuid4()), 0)
+        # shortcut: se o processo morrer aqui, sobram arquivos vazios e o nome fica ocupado
+        for p in par:
+            try:
+                os.close(os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+            except FileExistsError as err:
+                raise ProjetoJaExiste(f"ja existe um projeto em {destino}") from err
+            reservados.append(p)
+        arquivo = construir(modelo, destino.stem, idioma)
+        if any(p.stat().st_size for p in par):
+            raise ProjetoJaExiste(f"outro programa gravou em {destino}")
+        # mesma regra do `autosave.abrir_projeto`
+        gid = arquivo.by_type("IfcProject")[0].GlobalId
+        pasta = diario.pasta_projeto(diario.chave_local(destino, gid), pasta_base=caminhos.pasta_recuperacao())
+        pasta.mkdir(parents=True, exist_ok=True)
+        lateral = Lateral({"preferencias_projeto": {"atual": capturar_preferencias_projeto(modelo.display_unit, {})}})
+        sessao = SessaoModelo(arquivo)
+        historico = Historico(sessao, lateral)
+        gravacao_par.gravar_par(sessao, historico, lateral, destino, pasta, lado, 0)
     except BaseException:
         # o `gravar_par` sozinho pode deixar o IFC novo, temporarios e o `gravacao.json`
-        sobras = [destino, obim, pasta / "gravacao.json.tmp", pasta / "gravacao.json"]
-        for p in (destino, obim):
+        for n in (n for p in reservados for n in nomes[p]):
             with contextlib.suppress(OSError):
-                gravacao_atomica.limpar_temporarios(p)
-        for p in sobras:
+                if _e_nosso(n, lado):
+                    n.unlink()
+        if pasta is not None:
+            for nome in ("gravacao.json.tmp", "gravacao.json"):
+                with contextlib.suppress(OSError):
+                    (pasta / nome).unlink()
             with contextlib.suppress(OSError):
-                p.unlink()
-        with contextlib.suppress(OSError):
-            pasta.rmdir()
+                pasta.rmdir()
         raise
     finally:
-        historico.encerrar()
+        if historico is not None:
+            historico.encerrar()
+    # a troca atomica guardou a reserva vazia como `.bak`
+    for p in par:
+        bak = nomes[p][2]
+        with contextlib.suppress(OSError):
+            if not bak.stat().st_size:
+                bak.unlink()
     return destino
+
+
+def _e_nosso(caminho: Path, lado: str) -> bool:
+    """Reserva vazia, ou IFC ou `.obim` com o SideId deste projeto."""
+    dados = caminho.read_bytes()
+    return not dados or lado.encode() in dados or gravacao_par._manifesto_bruto(caminho).get("SideId") == lado
