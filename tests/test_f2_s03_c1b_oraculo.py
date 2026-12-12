@@ -89,3 +89,29 @@ def test_plano_que_vai_e_volta_sem_passo(m):  # 5
     assert aplicar(m, mc(m, "N1", 4.0), mc(m, "N1", 3.0)) is None
     assert aplicar(m, mc(m, "N1", 4.0, acima=True), mc(m, "N1", 3.0, acima=True)) is None
     igual_sem_passo(m, antes)
+
+
+@pytest.mark.parametrize("dono", ["N1", "N0", "Ed"])
+def test_grade_de_peca_parada_segue_o_nivel_da_grade(novo, dono):  # 6: §2.2 grade contida no nível é dependente
+    """Coluna de N0 com IfcGridPlacement nos eixos de G. G em N1 (move): a coluna subiria junto sem ser dependente,
+    então recusa com "grade" e arquivo igual. G em N0 ou no Ed (parada): aplica, G e coluna paradas.
+    Guia: em niveis._mover, antes do `continue` da peça parada fora de IfcLocalPlacement, pegar as grades dos eixos
+    (PartOfU/V/W) de PlacementLocation.IntersectingAxes e de PlacementRefDirection, se houver, e `raise grade` se
+    alguma grade está em `mexe` ou se `real(grade.ObjectPlacement)` não é 0."""
+    import ifcopenshell.util.placement as U
+    f = montar(1000)
+    g = _peca(f, "IfcGrid", "G", dono, z=0.0, rel=next(s for s in f.by_type("IfcSpatialElement") if s.Name == dono).ObjectPlacement)
+    eixo = lambda n, p: f.createIfcGridAxis(n, f.createIfcPolyline([f.createIfcCartesianPoint((0.0, 0.0)), f.createIfcCartesianPoint(p)]), True)  # noqa: E731
+    g.UAxes, g.VAxes = [eixo("A", (10000.0, 0.0))], [eixo("1", (0.0, 10000.0))]
+    col = _peca(f, "IfcColumn", "Cg", "N0")
+    col.ObjectPlacement = gp = f.createIfcGridPlacement(f.createIfcVirtualGridIntersection([g.UAxes[0], g.VAxes[0]], (0.0, 0.0, 0.0)), None)
+    m = novo(f)
+    antes, zg = m.foto(), U.get_local_placement(g.ObjectPlacement)[2, 3]
+    if dono == "N1":
+        with pytest.raises(_nv().NivelInvalido, match="grade"):
+            aplicar(m, mc(m, "N1", 4.0))
+        return igual_sem_passo(m, antes)
+    assert aplicar(m, mc(m, "N1", 4.0)) is not None
+    assert {n.nome: n.cota for n in _nv().ler_niveis(f)} == pytest.approx({"N0": 0.0, "N1": 4000.0, "N2": 6000.0})
+    assert U.get_local_placement(g.ObjectPlacement)[2, 3] == pytest.approx(zg, abs=1e-6), "grade parada andou"
+    assert col.ObjectPlacement == gp and gp.PlacementLocation.OffsetDistances == (0.0, 0.0, 0.0), "coluna parada mexida"
