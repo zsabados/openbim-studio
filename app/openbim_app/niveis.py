@@ -136,6 +136,12 @@ def _mover(f, movem, dz):  # invariante §2.3: dz nos movidos e dependentes, 0 n
         if not pl.is_a("IfcLocalPlacement"):
             if p.GlobalId in mexe:
                 raise grade
+            if pl.is_a("IfcGridPlacement"):  # peça parada: a grade dos eixos não pode andar
+                ref = pl.PlacementRefDirection
+                eixos = [*pl.PlacementLocation.IntersectingAxes, *(ref.IntersectingAxes if ref and ref.is_a("IfcVirtualGridIntersection") else ())]
+                for gr in {g for e in eixos for g in (*e.PartOfU, *e.PartOfV, *e.PartOfW)}:
+                    if gr.GlobalId in mexe or abs(real(gr.ObjectPlacement)) > 1e-12:
+                        raise grade
             continue
         corr = real(pl) - real(pl.PlacementRelTo)
         if abs(corr) > 1e-12 and not local(pl):
