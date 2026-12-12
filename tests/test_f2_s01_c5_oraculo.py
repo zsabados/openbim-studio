@@ -14,10 +14,15 @@ Critério 5: contrato LIMITE (não pedaços): um ler() durante construir_arvore 
   arvore_modelo.py (fora dos permitidos) e um apagar entre pedaços invalida entidades guardadas (árvore rasgada ou
   queda). Na abertura edição está desligada e a visibilidade nasce com a árvore; colidem só corte e pastas (espera 0,2,
   já avisam) e autosave (thread). 20 mil paredes = 0,25 s (> 0,2 s): limite real, vai ao PO. Exige-se: escrita curta não
-  trava a tela (> 1 s), leitores convivem, ler() solto no fim mesmo com erro."""
+  trava a tela (> 1 s), leitores convivem, ler() solto no fim mesmo com erro.
+Rodada 2 (revisão Opus item 1): PainelModelo.limpar() e fechar o projeto soltam a sessão (weakref morre após gc), já na
+  entrada de abrir_projeto(B): pico de memória nunca soma A+B."""
+import gc
+import logging
 import threading
 import time
 import traceback
+import weakref
 from pathlib import Path
 
 import ifcopenshell
@@ -25,14 +30,14 @@ import ifcopenshell.api.root
 import ifcopenshell.util.unit
 import pytest
 
-from openbim_app import arvore_painel as AP, edicao as E, main_window as mw_mod, propriedades_ligacao as PL
+from openbim_app import arvore_painel as AP, autosave as A, edicao as E, main_window as mw_mod, propriedades_ligacao as PL
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado, SessaoModelo
 from test_f1_s08_c3_oraculo_a import _abrir_fechando
 from test_f1_s08_c5_oraculo_a import _app
-from test_f1_s08_c6a2_oraculo_a import _aguardar, _criar_ifc_com_parede, _janela_isolada
+from test_f1_s08_c6a2_oraculo_a import _aguardar, _criar_ifc_com_parede, _janela_isolada, _patch_abrir_projeto
 from test_f1_s08_c6a_fix_oraculo import _abrir_projeto_pronto
 from test_f2_s01_c3a_oraculo import PA, PB, _casa
 
@@ -284,3 +289,39 @@ def test_08_janela_sem_segundo_open_e_leituras_sob_trava(tmp_path, monkeypatch):
         w._ctrl_propriedades.selecao_mudou((guid,))
         assert w.painel_propriedades.lbl_titulo.text() == "Nova", "ficha não lê a sessão do projeto"
 
+
+
+def _soltar_logs():
+    # registros do pytest guardam a exceção do aviso de unidade (o IFC de teste não tem unidade) e, nela, a sessão
+    for h in logging.getLogger().handlers:
+        getattr(h, "records", []).clear()
+
+
+def test_09_limpar_solta_a_sessao(tmp_path):
+    s = _sessao(tmp_path)
+    p, refs = PainelModelo(), [weakref.ref(s), weakref.ref(s._arquivo)]
+    _carregar(p, s)
+    assert _aguardar(lambda: not p.esta_vazio() and s.estado()["leitores"] == 0, timeout=10.0)
+    with s.ler():
+        p.sessao_modelo, p.raiz_pronta = s, AP.construir_arvore(s._arquivo)  # como a janela deixa ao abrir
+    p.limpar()
+    assert (p.sessao_modelo, p.raiz_pronta) == (None, None)
+    del s
+    gc.collect()
+    assert [r() is None for r in refs] == [True, True], "painel limpo ainda segura a sessão/modelo do projeto fechado"
+
+
+def test_10_fechar_a_solta_a_sessao_antes_de_abrir_b(tmp_path, monkeypatch):
+    casa_a, _, ga = _criar_ifc_com_parede(tmp_path / "a", "A.ifc")
+    casa_b, _, gb = _criar_ifc_com_parede(tmp_path / "b", "B.ifc")
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        _abrir_projeto_pronto(w, casa_a, ga, monkeypatch)
+        ref, vivas, real = weakref.ref(w.projeto.sessao), [], A.abrir_projeto
+        w._fechar_projeto_atual()
+        w._limpar_interface_projeto()
+        _soltar_logs()
+        gc.collect()
+        vivas.append(ref() is not None)
+        _patch_abrir_projeto(monkeypatch, lambda *a, **k: (_soltar_logs(), gc.collect(), vivas.append(ref() is not None), real(*a, **k))[3])
+        _abrir_projeto_pronto(w, casa_b, gb, monkeypatch)
+        assert vivas[:2] == [False, False], f"sessão de A viva [após fechar, na abertura de B]: {vivas}"
