@@ -2,6 +2,7 @@
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
 import os
+from datetime import datetime
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -1133,6 +1134,28 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(texto)
         except (OSError, ValueError) as exc:  # trava presa (ProjetoJaAberto) ou pasta fora do padrao: nada apagado
             registro.log.warning("Projeto sem nome mantido: %s", exc)
+
+    def oferecer_recuperacao_sem_nome(self) -> None:
+        """Ao iniciar sem arquivo: 1 aviso por projeto sem nome que sobrou de queda (Abrir/Apagar/Depois)."""
+        for ifc in novo_projeto.sem_nome_pendentes():
+            quando = QLocale().toString(datetime.fromtimestamp(ifc.stat().st_mtime), QLocale.FormatType.ShortFormat)
+            box = QMessageBox(QMessageBox.Icon.Question, self.tr("Projeto sem nome"), self.tr(
+                "Um projeto sem nome não foi salvo (criado em %1). O que fazer?").replace("%1", quando), parent=self)
+            b_abrir = box.addButton(self.tr("Abrir"), QMessageBox.ButtonRole.AcceptRole)
+            b_apagar = box.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
+            box.addButton(self.tr("Depois"), QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_abrir:
+                self.abrir_projeto_ui(ifc)
+                return
+            if box.clickedButton() is b_apagar:
+                conf = QMessageBox(QMessageBox.Icon.Warning, self.tr("Apagar projeto sem nome"), self.tr(
+                    "Apagar de vez este projeto sem nome? Não dá para desfazer."), parent=self)
+                b_ok = conf.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
+                conf.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+                conf.exec()
+                if conf.clickedButton() is b_ok:
+                    self._descartar_sem_nome(ifc)
 
     def _atualizar_titulo(self):
         base = self.tr("OpenBIM Studio")
