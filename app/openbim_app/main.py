@@ -156,6 +156,8 @@ def main(argv=None) -> int:
     window.show()
     if arquivo is not None:
         QTimer.singleShot(0, lambda: window.abrir_argumento(arquivo))
+    else:
+        QTimer.singleShot(0, window.oferecer_recuperacao_sem_nome)
     rc = app.exec()
     fim = time.monotonic() + 10.0
     outras = [
