@@ -7,6 +7,8 @@ import ifcopenshell.api.root
 import ifcopenshell.ifcopenshell_wrapper as W
 import ifcopenshell.util.element
 
+from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
+
 
 class NomeInvalido(ValueError):
     """Nome vazio, longo demais ou item que não existe."""
@@ -90,6 +92,21 @@ def _apagar_grupos_vazios(arquivo, grupos):  # só IFC2X3 (IsGroupedBy é [1:1])
     return relacoes
 
 
+def rotulo_apagar(contagem):
+    """'Apagar 1 parede e 2 portas' a partir de {classe IFC: n}; ordem da tabela, classe fora dela no fim."""
+    por_nome = Counter()
+    for c, n in contagem.items():
+        por_nome[nome_classe_pt(c)] += n
+    ordem = list(dict.fromkeys(NOMES_CLASSES_PT.values()))
+    itens = []
+    for nome in sorted(por_nome, key=lambda x: ordem.index(x) if x in ordem else len(ordem)):
+        n, nome = por_nome[nome], nome.lower()
+        if n == 1:  # singular: ões -> ão, senão tira o s final (Mobiliário e Outros ficam como a tabela traz)
+            nome = nome[:-3] + "ão" if nome.endswith("ões") else nome.removesuffix("s")
+        itens.append(f"{n} {nome}")
+    return "Apagar " + (", ".join(itens[:-1]) + " e " if len(itens) > 1 else "") + itens[-1]
+
+
 def apagar(sessao, historico, guids):
     with sessao.escrever(espera=0.2) as esc:
         a = esc.arquivo
@@ -99,7 +116,7 @@ def apagar(sessao, historico, guids):
         feitas = {}
         _cascata([a.by_guid(g) for g in alvos], feitas)
         contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
-        with historico.transacao(esc) as t:
+        with historico.transacao(esc, rotulo=rotulo_apagar(contagem)) as t:
             inversos = {r for g in feitas for x in _anexos(a.by_guid(g)) for r in a.get_inverse(x) if r.is_a("IfcRelationship")}
             relacoes = [r.id() for r in inversos if not _quebrada(a, r)]  # a que já veio quebrada não é nossa
             grupos = [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup]
@@ -126,6 +143,6 @@ def renomear(sessao, historico, guid, nome):
             raise NomeInvalido("item não encontrado no modelo")
         if e.Name == nome:
             return None
-        with historico.transacao(esc) as t:
+        with historico.transacao(esc, rotulo=f"Renomear {e.Name}") as t:
             e.Name = nome  # sem attribute.edit_attributes: ele também reescreve PredefinedType e ObjectType
     return t.resumo
