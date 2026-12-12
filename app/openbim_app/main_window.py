@@ -574,21 +574,38 @@ class MainWindow(QMainWindow):
     def _aplicar_resumo(self, resumo=None, *, cancelar: bool = False, _tentativa: int = 0) -> None:
         """Reflete a sessão no 3D sem rereler o arquivo: peças do 3D que não existem mais somem."""
         pr = self.projeto
-        if pr is not None and self._produtos_3d:
+        arvore = mapa_elementos(self.painel_modelo._raiz_original) if self.painel_modelo._raiz_original else {}
+        if pr is not None and (self._produtos_3d or arvore):
             try:
                 with pr.sessao.ler(espera=0) as a:
-                    apagados = set()
+                    apagados, nomes = set(), {}
                     for g in self._produtos_3d:
                         try:
                             a.by_guid(g)
                         except RuntimeError:
                             apagados.add(g)
+                    raiz = self.painel_modelo._raiz_original
+                    if raiz is not None and raiz.guid:  # nome do projeto (no raiz)
+                        novo = a.by_guid(raiz.guid).Name or "Sem nome"
+                        if novo != raiz.nome:
+                            nomes[raiz.guid] = novo
+                    for g, (nome, classe) in arvore.items():  # arvore, pastas, ficha e camadas
+                        try:
+                            novo = a.by_guid(g).Name or classe
+                        except RuntimeError:
+                            apagados.add(g)
+                        else:
+                            if novo != nome:
+                                nomes[g] = novo
             except ModeloOcupado:  # autosave ou gravação segurando a trava: tenta de novo logo
                 apagados = None
                 if _tentativa < 10:
                     QTimer.singleShot(150, lambda: self._aplicar_resumo(_tentativa=_tentativa + 1))
             if apagados is not None:
                 self.viewport_3d.definir_apagados(apagados)
+                self.controle_visibilidade.apagados = frozenset(apagados)
+                self.painel_modelo.aplicar_edicao(apagados, nomes)
+                self._ctrl_propriedades.refrescar()
         if cancelar:
             self.viewport_3d.limpar_selecao()
             self.viewport_3d._medicao_ctrl.limpar()
@@ -1954,6 +1971,7 @@ class MainWindow(QMainWindow):
         if self._abertura_s10 is not None:
             self._abertura_s10["arvore_pronta"] = True
         self._tentar_iniciar_visibilidade()
+        self._aplicar_resumo()  # recuperacao: nomes e apagados da sessao na arvore recem-montada
         self._tentar_fechar_abertura()
 
     def _ao_receber_modelo_ifc(self, modelo):

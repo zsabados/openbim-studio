@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from openbim_app import registro
-from openbim_app.arvore_modelo import No, construir_arvore, filtrar_classes, guids_do_no
+from openbim_app.arvore_modelo import No, construir_arvore, editar_arvore, filtrar_classes, guids_do_no
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
@@ -282,6 +282,8 @@ class PainelModelo(QDockWidget):
         self._geracao = 0
         self._sincronizando = False
         self._guids_selecionados: tuple = ()
+        self._apagados: frozenset = frozenset()  # edicoes da sessao refletidas sem remontar a arvore
+        self._nomes_novos: dict[str, str] = {}
 
         conteudo = QWidget(self)
         layout = QVBoxLayout(conteudo)
@@ -369,6 +371,7 @@ class PainelModelo(QDockWidget):
         self.raiz_pronta = None
         self._raiz_original = None
         self._guids_selecionados = ()
+        self._apagados, self._nomes_novos = frozenset(), {}
         self._contagem_classes.clear()
         self._classes_ativas.clear()
         self._acoes_classe.clear()
@@ -508,8 +511,41 @@ class PainelModelo(QDockWidget):
         self._atualizar_visao()
         if not self.sessao_pastas._vinculado:
             self.sessao_pastas.reiniciar()
-        self.painel_pastas.definir_nomes(_mapa_nomes(raiz))
+        self._nomes_pastas()
         self.painel_pastas.show()
+
+    def _nomes_pastas(self) -> None:
+        nomes = {g: n for g, n in _mapa_nomes(self._raiz_original).items() if g not in self._apagados}
+        self.painel_pastas.definir_nomes(nomes | self._nomes_novos)
+
+    def aplicar_edicao(self, apagados, nomes) -> None:
+        """Tira os apagados e troca nomes por GUID, sem remontar a arvore; guarda expansao e selecao."""
+        apagados = frozenset(apagados)
+        if self._raiz_original is None or (apagados, nomes) == (self._apagados, self._nomes_novos):
+            return
+        self._apagados, self._nomes_novos = apagados, dict(nomes)
+        aberto = self._caminhos_expandidos()
+        self._atualizar_visao()
+        self._caminhos_expandidos(aberto)
+        self._nomes_pastas()
+
+    def _caminhos_expandidos(self, restaurar=None) -> set:
+        achados = set()
+
+        def anda(pai, caminho):
+            for r in range(self._modelo.rowCount(pai)):
+                idx = self._modelo.index(r, 0, pai)
+                no = idx.internalPointer()
+                c = (*caminho, (no.tipo, no.classe or no.nome))
+                if restaurar is None and self.arvore_view.isExpanded(idx):
+                    achados.add(c)
+                elif restaurar is not None and c in restaurar:
+                    self.arvore_view.expand(idx)
+                if no.tipo != "elemento":
+                    anda(idx, c)
+
+        anda(QModelIndex(), ())
+        return achados
 
     def _reconstruir_menu_filtro(self) -> None:
         self.menu_filtro.clear()
@@ -560,7 +596,7 @@ class PainelModelo(QDockWidget):
         else:
             self.aviso_conexoes.hide()
 
-        filtrado = filtrar_classes(self._raiz_original, self._classes_ativas)
+        filtrado = filtrar_classes(editar_arvore(self._raiz_original, self._apagados, self._nomes_novos), self._classes_ativas)
         termo = _normalizar(self.campo_busca.text().strip())
         busca_ativa = bool(termo)
         if busca_ativa:
