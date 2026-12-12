@@ -62,4 +62,5 @@ def escolhas(preferencias, arquivo) -> dict[str, tuple[str, float, int | None]]:
         s = pref.get(f"unidade_{nome}")
         por[nome] = (s, _SUP[s]) if s in _SUP else (simbolo + sufixo, metros**potencia)
     casas = pref.get("casas") or {}
-    return {n: (s, f, c if (c := casas.get(n)) is not None else _CASAS.get(s)) for n, (s, f) in por.items()}
+    ok = lambda c: type(c) is int and 0 <= c <= 6  # noqa: E731
+    return {n: (s, f, c if ok(c := casas.get(n)) else _CASAS.get(s)) for n, (s, f) in por.items()}

@@ -60,6 +60,7 @@ class ControladorMedicao(QObject):
         self._cap = medicao_captura.MotorCaptura()
         self._ferramenta = "selecionar"
         self._unidade_simbolo: str | None = "m"
+        self._casas: int | None = None
         self._metros_por_unidade: float | None = 1.0
         self._ultimo_mods = Qt.KeyboardModifier.NoModifier
         self._press_guardado: QMouseEvent | None = None
@@ -136,8 +137,8 @@ class ControladorMedicao(QObject):
             self._limpar_interacao()
             self._sincronizar_ui(instrucao=True, limpar_barra=True)
 
-    def definir_unidade(self, simbolo: str | None, metros_por_unidade: float | None) -> None:
-        self._unidade_simbolo, self._metros_por_unidade = simbolo, metros_por_unidade
+    def definir_unidade(self, simbolo: str | None, metros_por_unidade: float | None, casas: int | None = None) -> None:
+        self._unidade_simbolo, self._metros_por_unidade, self._casas = simbolo, metros_por_unidade, casas
         if self.ativo():
             self._sincronizar_ui(atualizar_linhas=False)
 
@@ -239,7 +240,7 @@ class ControladorMedicao(QObject):
         else:
             previa = self._cap.ponto_em_curso if self._p0_atual() is not None else None
             res = medicao.resultado(self._med.pontos, previa, self._med.modo)
-            self._emitir_medida(medicao.texto_barra(res, self._unidade_simbolo, self._metros_por_unidade))
+            self._emitir_medida(medicao.texto_barra(res, self._unidade_simbolo, self._metros_por_unidade, self._casas))
         self.reposicionar_flutuantes()
         if atualizar_linhas:
             self._painel._atualizar_linhas()
