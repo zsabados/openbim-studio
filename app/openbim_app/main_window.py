@@ -7,11 +7,11 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import shiboken6
-from PySide6.QtCore import QEvent, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
 
-from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, menu_linux, obim_zip, registro
+from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
@@ -23,6 +23,7 @@ from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
 from openbim_app.dialogos_projeto import (
     AberturaCancelada,
+    DialogoNovoProjeto,
     PonteDialogosAbertura,
     confirmar_alteracoes_nao_salvas,
     confirmar_salvar_como_ifc_atual,
@@ -458,6 +459,9 @@ class MainWindow(QMainWindow):
 
     def _build_menus(self):
         file_menu = self.menuBar().addMenu(self.tr("&Arquivo"))
+        self.action_new = QAction(self.tr("Novo projeto…"), self)
+        self.action_new.setShortcut(QKeySequence.StandardKey.New)
+        self.action_new.triggered.connect(lambda _checked=False: self._novo_projeto())
         self.action_open = QAction(self.tr("Abrir projeto…"), self)
         self.action_open.setShortcut(QKeySequence.StandardKey.Open)
         self.action_open.triggered.connect(self._choose_and_open)
@@ -475,6 +479,7 @@ class MainWindow(QMainWindow):
         self.action_preferences = QAction(self.tr("Preferências…"), self)
         self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
         self.action_preferences.triggered.connect(self._abrir_configuracoes)
+        file_menu.addAction(self.action_new)
         file_menu.addAction(self.action_open)
         self.menu_recentes = file_menu.addMenu(self.tr("Abrir recentes"))
         self.menu_recentes.aboutToShow.connect(self._atualizar_menu_recentes)
@@ -549,6 +554,44 @@ class MainWindow(QMainWindow):
             self.abrir_projeto_ui(path)
 
     @staticmethod
+    def _e_sem_nome(caminho) -> bool:
+        try:
+            return novo_projeto.e_sem_nome(caminho)
+        except ErroCaminho:  # sem pasta de dados nao ha projeto sem nome
+            return False
+
+    def _regiao_sistema(self) -> str | None:
+        return QLocale.system().name().partition("_")[2] or None
+
+    def _modelos_novo_projeto(self):
+        return novo_projeto.listar_modelos()
+
+    def _novo_projeto(self):
+        """Ctrl+N: pergunta da saida, escolha do modelo e abertura de um projeto sem nome."""
+        if self.projeto is not None and self._projeto_modificado(self.projeto) and not self.projeto.somente_leitura:
+            acao = confirmar_alteracoes_nao_salvas(self, Path(self.projeto.caminho).name)
+            if acao == "cancelar" or (acao == "salvar" and not self.salvar_projeto()):
+                return
+        modelos = self._modelos_novo_projeto()
+        if not modelos:
+            return self._registrar_erro_abertura(self.tr("Nenhum modelo de projeto disponível."))
+        if len(modelos) > 1:
+            dialogo = DialogoNovoProjeto(modelos, self._regiao_sistema(), "pt_BR", self)
+            if not dialogo.exec():
+                return
+            modelo = dialogo.modelo_escolhido()
+        else:
+            modelo = modelos[0]
+        try:
+            caminho = novo_projeto.criar_sem_nome(modelo, "pt_BR", self.tr("Sem nome"))
+        except Exception as exc:
+            return self._registrar_erro_abertura(
+                self.tr("Não foi possível criar o projeto: %1").replace("%1", str(exc)),
+                titulo=self.tr("Erro ao criar projeto"),
+            )
+        self.abrir_projeto_ui(caminho, ja_confirmado=True)
+
+    @staticmethod
     def _chave_recente(caminho) -> str:
         return os.path.normcase(os.path.normpath(os.path.abspath(os.fspath(caminho))))
 
@@ -576,6 +619,8 @@ class MainWindow(QMainWindow):
         self.menu_recentes.addAction(self.action_limpar_recentes)
 
     def _registrar_recente(self, caminho) -> None:
+        if self._e_sem_nome(caminho):
+            return
         try:
             atualizada = registrar_recente(caminho)
             if hasattr(self, "preferencias"):
@@ -840,7 +885,8 @@ class MainWindow(QMainWindow):
     def _atualizar_titulo(self):
         base = self.tr("OpenBIM Studio")
         if self._caminho_ifc:
-            nome = Path(self._caminho_ifc).name
+            sem_nome = self._e_sem_nome(self._caminho_ifc)
+            nome = Path(self._caminho_ifc).stem if sem_nome else Path(self._caminho_ifc).name
             mod = self._projeto_modificado(self.projeto)
             self._titulo_modificado = mod
             prefixo = "*" if mod else ""
@@ -1332,7 +1378,7 @@ class MainWindow(QMainWindow):
             return None
         return self.abrir_projeto_ui(p)
 
-    def abrir_projeto_ui(self, caminho):
+    def abrir_projeto_ui(self, caminho, ja_confirmado=False):
         """Abre um projeto (.ifc ou .obim) em thread fora da UI com carga 3D independente."""
         p = Path(caminho)
         if p.suffix.lower() == ".obim":
@@ -1349,7 +1395,8 @@ class MainWindow(QMainWindow):
             self.cancelar_abertura()
 
         if (
-            self.projeto is not None
+            not ja_confirmado
+            and self.projeto is not None
             and self._projeto_modificado(self.projeto)
             and not self.projeto.somente_leitura
         ):

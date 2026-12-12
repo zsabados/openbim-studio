@@ -9,7 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QMessageBox, QWidget
+from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget
 
 
 class AberturaCancelada(Exception):
@@ -280,3 +280,35 @@ class PonteDialogosAbertura(QObject):
         box.addButton(self._parent.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(btn_usar)
         self._abrir_caixa(box, pedido, {btn_usar: "usar_obim", btn_sem: "abrir_sem_obim"})
+
+
+class DialogoNovoProjeto(QDialog):
+    """Escolha do modelo do projeto novo; vem marcado o do pais do sistema, senao o sem pais."""
+
+    def __init__(self, modelos, regiao: str | None, idioma: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from openbim_app import novo_projeto
+
+        self.setWindowTitle(self.tr("Novo projeto"))
+        self._modelos = list(modelos)
+        self.lista = QListWidget(self)
+        for m in self._modelos:
+            self.lista.addItem(novo_projeto.texto(m.name, idioma))
+        regioes = [m.region for m in self._modelos]
+        self.lista.setCurrentRow(regioes.index(regiao) if regiao in regioes and regiao else max(regioes.index(None), 0) if None in regioes else 0)
+        self.botao_criar = QPushButton(self.tr("Criar"), self)
+        self.botao_criar.setDefault(True)
+        self.botao_cancelar = QPushButton(self.tr("Cancelar"), self)
+        self.botao_criar.clicked.connect(self.accept)
+        self.botao_cancelar.clicked.connect(self.reject)
+        self.lista.itemDoubleClicked.connect(lambda _i: self.accept())
+        botoes = QHBoxLayout()
+        botoes.addStretch()
+        botoes.addWidget(self.botao_cancelar)
+        botoes.addWidget(self.botao_criar)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.lista)
+        layout.addLayout(botoes)
+
+    def modelo_escolhido(self):
+        return self._modelos[self.lista.currentRow()]
