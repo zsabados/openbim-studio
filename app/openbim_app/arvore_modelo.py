@@ -92,8 +92,8 @@ def construir_arvore(modelo) -> No:
 
 
 def filtrar_classes(raiz: No, classes) -> No:
-    if classes is None:
-        return raiz
+    if classes is None or not guids_do_no(raiz):
+        return raiz  # modelo sem nenhum elemento: a estrutura espacial vazia fica visivel
 
     def f(no):
         if no.tipo == "elemento":
