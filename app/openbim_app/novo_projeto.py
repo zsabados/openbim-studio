@@ -42,6 +42,10 @@ class ProjetoJaExiste(FileExistsError):
     """Ja ha `.ifc` ou `.obim` com o nome pedido."""
 
 
+class DescarteFalhou(OSError):
+    """Nao foi possivel renomear a pasta do projeto sem nome para descarte (permissao, antivirus)."""
+
+
 @dataclass(frozen=True)
 class Modelo:
     format: str
@@ -295,11 +299,17 @@ def descartar_sem_nome(caminho_ifc: str | Path) -> None:
     if (ifc.suffix.lower() != ".ifc" or not ifc.is_file() or ifc.is_symlink() or pasta.is_symlink() or not pasta.is_dir()
             or pasta.name.endswith(".descartado") or pasta.resolve().parent != caminhos.pasta_sem_nome().resolve()):
         raise ValueError(f"nao e um projeto sem nome: {ifc}")
+    # o descarte apaga a pasta inteira: um 2o `.ifc` (posto a mao) pode ser projeto aberto
+    if sum(q.name.lower().endswith(".ifc") for q in pasta.iterdir()) > 1:
+        raise ValueError(f"a pasta tem mais de um .ifc: {pasta}")
     rec = _recuperacao_de(ifc)
     trava = TravaProjeto.adquirir(rec) if rec else None
     try:
         lixo = pasta.with_name(pasta.name + ".descartado")
-        os.rename(pasta, lixo)  # atomico: dai em diante a busca ignora a pasta
+        try:
+            os.rename(pasta, lixo)  # atomico: dai em diante a busca ignora a pasta
+        except OSError as err:
+            raise DescarteFalhou(f"Nao foi possivel descartar o projeto sem nome: {err}") from err
     finally:
         if trava:
             trava.soltar()
@@ -324,11 +334,11 @@ def sem_nome_pendentes() -> list[Path]:
         if pasta.is_symlink() or not pasta.is_dir():
             continue
         for ifc in sorted(pasta.glob("*.ifc")):
-            if ifc.is_symlink():
+            if ifc.is_symlink() or not ifc.is_file():
                 continue
             rec = _recuperacao_de(ifc)
             try:
-                if rec and rec.is_dir():
+                if rec and (rec / "trava.lock").exists():  # sem o arquivo ninguem segura a trava: nao cria
                     TravaProjeto.adquirir(rec).soltar()
             except ProjetoJaAberto:
                 continue
