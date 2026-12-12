@@ -11,6 +11,8 @@ Contrato (nomes exatos, mesmo padrao do oraculo F2-S01-C4):
     Dialogo cancelado ("", ""): desiste, nada gravado, projeto continua sem nome e funcionando.
   Certo: trava antiga solta, depois novo_projeto.descartar_sem_nome(caminho antigo); titulo "Casa", sem "*";
     "Casa" nos recentes (preferencias.carregar_preferencias().recentes); proximo Ctrl+S = "Nenhuma alteração".
+  Ctrl+N num sem nome tambem e saida (spec §4.4): o provisorio anterior some depois que o novo abriu; nada acumula.
+  Destino do 1o Salvar dentro da pasta provisoria (o proprio .ifc ou outro): mesma recusa do nome ocupado, nada gravado.
   Saidas (closeEvent, abrir_projeto_ui): a pasta provisoria e a de recuperacao so somem no _encerrar_projeto normal.
     Alterado: confirmar_alteracoes_nao_salvas (botao "Descartar" = nao salvar); sem alteracao: nenhuma pergunta e some;
     "Salvar" + dialogo de arquivo cancelado: saida cancelada, nada some. Abrir outro que falha: volta ao sem nome,
@@ -199,3 +201,41 @@ def test_06_sem_nome_so_leitura_nunca_apaga(tmp_path, monkeypatch):
             assert w.projeto is None and ifc.is_file() and rec.exists()
         finally:
             externa.soltar()
+
+
+def test_07_ctrl_n_repetido_nao_acumula_provisorios(tmp_path, monkeypatch):
+    seletor = _seletor(monkeypatch)
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        ifc, rec = _sem_nome_aberto(w, monkeypatch)
+        velhos = [(ifc, rec)]
+        for _ in range(3):
+            anterior = Path(w.projeto.caminho)
+            with _responder_dialogo(lambda _b, btns: btns[0]) as vistos:
+                w.action_new.trigger()
+                assert _aguardar(lambda: w.projeto is not None and Path(w.projeto.caminho) != anterior
+                                 and not w.abertura_em_curso(), 15.0)
+            assert vistos == []  # sem alteracao: nenhuma pergunta
+            atual = Path(w.projeto.caminho)
+            assert NP.e_sem_nome(atual) and _restos() == [atual.parent]
+            velhos.append((atual, NP._recuperacao_de(atual)))
+        assert all(not i.parent.exists() and not r.exists() for i, r in velhos[:-1]) and velhos[-1][1].exists()
+        assert seletor == []
+
+
+@pytest.mark.parametrize("editado", [False, True])
+@pytest.mark.parametrize("alvo", ["proprio", "outro"])
+def test_08_destino_dentro_da_pasta_provisoria_e_recusado(tmp_path, monkeypatch, alvo, editado):
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        ifc, rec = _sem_nome_aberto(w, monkeypatch)
+        if editado:
+            _editar(w)
+        destino = ifc if alvo == "proprio" else ifc.parent / "Outro.ifc"
+        seletor = _seletor(monkeypatch, (str(destino), ""), ("", ""))  # 1a: o caminho; 2a: cancela (sem laco)
+        bytes_ifc, nomes = ifc.read_bytes(), sorted(p.name for p in ifc.parent.iterdir())
+        w.action_save_as.trigger()
+        _app().processEvents()
+        assert len(seletor) == 2  # recusou, abriu de novo uma vez, cancelou
+        assert "já existe um projeto" in (w.last_error or "").casefold()
+        assert ifc.read_bytes() == bytes_ifc and sorted(p.name for p in ifc.parent.iterdir()) == nomes
+        assert Path(w.projeto.caminho) == ifc and NP.e_sem_nome(w.projeto.caminho) and "Sem nome" in w.windowTitle()
+        assert rec.exists() and _restos() == [ifc.parent]
