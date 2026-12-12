@@ -4,7 +4,7 @@ Ref = copia congelada pre-FM2; compara dtype/shape/array_equal e ativa benchmark
 """
 from __future__ import annotations
 
-import ast, hashlib, inspect, math, statistics, time
+import ast, hashlib, inspect, math, time
 import numpy as np
 import pytest
 
@@ -329,7 +329,8 @@ def test_caixas_degeneradas_e_coordenadas_enormes_negativas():
 
 @pytest.mark.skipif(not _codigo_fm2_ativo(), reason="codigo FM2 ainda nao aplicado; passa hoje e ativa com FM2")
 def test_desempenho_largo_fm2():
-    """Desempenho largo da spec: mediana(novo) <= 0.5 * mediana(antigo) em 300k pols x 700 grupos."""
+    """Desempenho largo da spec: min(novo) <= 0.5 * min(antigo) em 300k pols x 700 grupos.
+    F1-CI-TEMPO: 7 pares alternados e o minimo de cada lado (tira pausa do runner); a 1a chamada de cada (equivalencia) aquece."""
     rng = np.random.default_rng(20260413)
     grupos = [[_quad(gx, gy, gx + 0.2, gy + 0.2)] for i in range(175) for t in (i * (99.0 / 175.0),)
               for gx, gy in ((t, 0.0), (t, 99.8), (0.0, t), (99.8, t))]
@@ -337,12 +338,12 @@ def test_desempenho_largo_fm2():
     pols = list(np.stack([pts, pts + np.array([0.05, 0.02])], axis=1))
     assert len(recorte.recortar_fora_dos_aneis(pols, grupos, encolher=5e-4)) == len(_ref_recortar_fora_dos_aneis(pols, grupos, encolher=5e-4))
     t_ant, t_nov = [], []
-    for _ in range(3):
+    for _ in range(7):
         t0 = time.perf_counter()
         _ref_recortar_fora_dos_aneis(pols, grupos, encolher=5e-4)
         t_ant.append(time.perf_counter() - t0)
         t0 = time.perf_counter()
         recorte.recortar_fora_dos_aneis(pols, grupos, encolher=5e-4)
         t_nov.append(time.perf_counter() - t0)
-    med_ant, med_nov = statistics.median(t_ant), statistics.median(t_nov)
-    assert med_nov <= 0.5 * med_ant, f"FM2 lento: novo={med_nov:.3f}s > 0.5 * antigo={med_ant:.3f}s"
+    min_ant, min_nov = min(t_ant), min(t_nov)
+    assert min_nov <= 0.5 * min_ant, f"FM2 lento: novo={min_nov:.3f}s > 0.5 * antigo={min_ant:.3f}s (min de 7)"

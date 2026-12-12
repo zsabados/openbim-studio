@@ -97,13 +97,19 @@ def test_estado_falhas_e_lote_max_padrao_64(cena, novo, tmp_path):  # mutante 10
 
 def test_pedido_corta_a_espera_do_banco_ocupado(cena, novo, tmp_path):  # B: poll(1.0), nao sleep(1.0)
     salvo, _ = cena
-    ctor = Falso(range(12), dorme=0.05, falhar=lambda n, reg: _banco_ocupado(n, reg) if n == 1 else None)
-    fi = novo(ctor)
-    fi.pedir("construir", arquivo=str(salvo), pasta_cache=str(tmp_path), lote_max=3)
-    esperar(lambda: ctor.lotes)
-    time.sleep(0.15)  # dentro da espera de 1 s
-    fi.pedir("abrir", arquivo=str(salvo))
-    assert fi.ultimo_t <= 0.4, f"pedido esperou o banco ocupado: {fi.ultimo_t:.2f}s"
+    tempos = []
+    for i in range(3):  # F1-CI-TEMPO: ate 3 tentativas, vale o melhor tempo (o mutante sleep(1.0) espera ~0,85 s em todas)
+        ctor = Falso(range(12), dorme=0.05, falhar=lambda n, reg: _banco_ocupado(n, reg) if n == 1 else None)
+        fi = novo(ctor)
+        fi.pedir("construir", arquivo=str(salvo), pasta_cache=str(tmp_path / f"r{i}"), lote_max=3)
+        esperar(lambda: ctor.lotes)
+        time.sleep(0.15)  # dentro da espera de 1 s
+        fi.pedir("abrir", arquivo=str(salvo))
+        tempos.append(fi.ultimo_t)
+        fi.fim()  # sem filho em segundo plano disputando o GIL na proxima tentativa
+        if min(tempos) <= 0.4:
+            break
+    assert min(tempos) <= 0.4, f"pedido esperou o banco ocupado: {', '.join(f'{t:.2f}' for t in tempos)}s"
 
 
 @pytest.mark.parametrize("msg", ["cache fechado", "disk I/O error"])

@@ -6,7 +6,6 @@ import hashlib
 import math
 import os
 import pickle
-import statistics
 import sys
 import time
 import tracemalloc
@@ -41,7 +40,8 @@ from test_s06_t24q_grade_2o_nivel_oraculo_b import _cantos_dominio, _cena_aresta
 
 
 def test_desempenho_sem_peca_densa_nao_piora(monkeypatch):
-    """Em cena sem peca densa, ligada leva <= 1,05x da desligada e devolve os mesmos bits."""
+    """Em cena sem peca densa, ligada leva <= 1,05x da desligada e devolve os mesmos bits.
+    F1-CI-TEMPO: 7 pares alternados e o minimo de cada lado (o ruido do runner so soma tempo)."""
     pecas = _cena_benchmark_sem_densa()
     # Aquecimento
     ref = _rodar(monkeypatch, pecas, subgrade="0", trabalhadores=1)
@@ -50,7 +50,7 @@ def test_desempenho_sem_peca_densa_nao_piora(monkeypatch):
 
     t_off: list[float] = []
     t_on: list[float] = []
-    for _ in range(3):
+    for _ in range(7):
         t0 = time.perf_counter()
         _rodar(monkeypatch, pecas, subgrade="0", trabalhadores=1)
         t_off.append(time.perf_counter() - t0)
@@ -59,11 +59,11 @@ def test_desempenho_sem_peca_densa_nao_piora(monkeypatch):
         _rodar(monkeypatch, pecas, subgrade="1", trabalhadores=1)
         t_on.append(time.perf_counter() - t0)
 
-    med_off = statistics.median(t_off)
-    med_on = statistics.median(t_on)
-    razao = med_on / med_off if med_off > 0.0 else math.inf
-    assert med_on <= 1.05 * med_off, (
-        f"regressao em cena sem peca densa: ligada={med_on:.3f}s desligada={med_off:.3f}s "
+    min_off = min(t_off)
+    min_on = min(t_on)
+    razao = min_on / min_off if min_off > 0.0 else math.inf
+    assert min_on <= 1.05 * min_off, (
+        f"regressao em cena sem peca densa (min de 7): ligada={min_on:.3f}s desligada={min_off:.3f}s "
         f"({razao:.3f}x > 1.05x)"
     )
 
