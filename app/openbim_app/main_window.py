@@ -568,7 +568,29 @@ class MainWindow(QMainWindow):
         if self.projeto is not None and not self.abertura_em_curso():
             sp = self.painel_modelo.sessao_pastas
             (sp.refazer if refazer else sp.desfazer)()
-            self._atualizar_titulo()
+            self._aplicar_resumo()
+        self._atualizar_menu_editar()
+
+    def _aplicar_resumo(self, resumo=None, *, cancelar: bool = False) -> None:
+        """Reflete a sessão no 3D sem rereler o arquivo: peças do 3D que não existem mais somem."""
+        pr = self.projeto
+        if pr is not None and self._produtos_3d:
+            try:
+                with pr.sessao.ler(espera=0) as a:
+                    apagados = set()
+                    for g in self._produtos_3d:
+                        try:
+                            a.by_guid(g)
+                        except RuntimeError:
+                            apagados.add(g)
+            except ModeloOcupado:
+                apagados = None
+            if apagados is not None:
+                self.viewport_3d.definir_apagados(apagados)
+        if cancelar:
+            self.viewport_3d.limpar_selecao()
+            self.viewport_3d._medicao_ctrl.limpar()
+        self._atualizar_titulo()
         self._atualizar_menu_editar()
 
     def _foco_em_texto(self) -> bool:
@@ -606,8 +628,7 @@ class MainWindow(QMainWindow):
         if r.resumo is None:
             return self._avisar_edicao(self.tr("Este item não pode ser apagado."))
         self.barra_estado.mostrar_apagado(self._texto_apagado(r.contagem_por_classe))
-        self._atualizar_titulo()
-        self._atualizar_menu_editar()
+        self._aplicar_resumo(cancelar=True)
 
     def renomear_guid(self, guid: str) -> None:
         if not self._edicao_ligada():
@@ -627,8 +648,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, self.tr("Nome inválido"), str(exc).capitalize() + ".")
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-        self._atualizar_titulo()
-        self._atualizar_menu_editar()
+        self._aplicar_resumo()
 
     def _add_view_action(self, menu, texto, chave):
         acao = QAction(texto, self)
@@ -1737,6 +1757,10 @@ class MainWindow(QMainWindow):
 
     def _ao_receber_produtos(self, produtos) -> None:
         self._produtos_3d = dict(produtos)
+        try:
+            self._aplicar_resumo()
+        except Exception as exc:
+            registro.log.warning("Apagados no 3D indisponiveis: %s", exc)
         try:
             self._aplicar_visibilidade_cedo()
         except Exception as exc:  # o estado final ainda vem de definir_modelo

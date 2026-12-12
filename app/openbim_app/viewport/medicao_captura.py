@@ -155,10 +155,11 @@ class MotorCaptura:
             self.ponto_em_curso = cap.ponto if cap is not None else None
 
     def processar_posicao(
-        self, cena, pos_px: tuple[float, float], p0: tuple[float, float, float] | None, shift: bool
+        self, cena, pos_px: tuple[float, float], p0: tuple[float, float, float] | None, shift: bool,
+        escondidos=frozenset(),
     ) -> None:
         """Recalcula a pilha de capturas para o cursor e atualiza o ponto em curso."""
-        acertos = cena.acertos(_pixels_amostra(*pos_px))
+        acertos = [a for a in cena.acertos(_pixels_amostra(*pos_px)) if a is None or a[0] not in escondidos]
         ponto_face = acertos[0][1] if acertos and acertos[0] is not None else None
         guids = list(dict.fromkeys(item[0] for item in acertos if item is not None))
         geoms = [g for guid in guids if (g := self._obter_geometria(cena, guid)) is not None]
@@ -178,7 +179,8 @@ class MotorCaptura:
         self.atualizar_ponto_em_curso(cena, pos_px, p0, shift)
 
     def ponto_para_clique(
-        self, cena, pos_px: tuple[float, float], p0: tuple[float, float, float] | None, shift: bool
+        self, cena, pos_px: tuple[float, float], p0: tuple[float, float, float] | None, shift: bool,
+        escondidos=frozenset(),
     ) -> tuple[float, float, float] | None:
         """Garante captura atualizada no pixel do clique e retorna o ponto ativo."""
         self.ultima_pos_px = pos_px
@@ -187,7 +189,7 @@ class MotorCaptura:
             or math.hypot(pos_px[0] - self._pos_processada_px[0], pos_px[1] - self._pos_processada_px[1]) > 1e-6
         )
         if self._camera_suja or mudou_pos:
-            self.processar_posicao(cena, pos_px, p0, shift)
+            self.processar_posicao(cena, pos_px, p0, shift, escondidos)
         else:
             self.atualizar_ponto_em_curso(cena, pos_px, p0, shift)
         if p0 is not None:

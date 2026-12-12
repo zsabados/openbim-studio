@@ -250,7 +250,7 @@ class ControladorMedicao(QObject):
             return
         if self._cap.ultima_pos_px is not None:
             shift = bool(self._ultimo_mods & Qt.KeyboardModifier.ShiftModifier)
-            self._cap.processar_posicao(self._painel._cena, self._cap.ultima_pos_px, self._p0_atual(), shift)
+            self._cap.processar_posicao(self._painel._cena, self._cap.ultima_pos_px, self._p0_atual(), shift, self._painel.escondidos())
             self._sincronizar_ui()
         elif len(self._med.pontos) >= 2:
             self.reposicionar_flutuantes()
@@ -261,7 +261,7 @@ class ControladorMedicao(QObject):
             self._timer_hover.stop()
             self._ultimo_mods = mods
             shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-            if (ponto := self._cap.ponto_para_clique(self._painel._cena, pos_px, self._p0_atual(), shift)) is None:
+            if (ponto := self._cap.ponto_para_clique(self._painel._cena, pos_px, self._p0_atual(), shift, self._painel.escondidos())) is None:
                 return self._painel.aviso_estado.emit("Sem ponto do modelo aqui.", 3000)
         if not duplo and self._med.estado == medicao.CAMINHO and len(self._med.pontos) >= medicao.MAX_SEGMENTOS:
             return self._painel.aviso_estado.emit("Limite de trechos atingido.", 3000)
