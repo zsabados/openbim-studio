@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from PySide6.QtCore import QByteArray, QMimeData, QModelIndex, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QBrush, QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QInputDialog, QMenu, QMessageBox, QPushButton, QTreeView, QVBoxLayout, QWidget,
 )
@@ -148,14 +148,6 @@ class PainelPastas(QWidget):
         self.arvore.customContextMenuRequested.connect(self._abrir_menu_contexto)
         self.arvore.selectionModel().selectionChanged.connect(self._ao_mudar_selecao)
         layout.addWidget(self.arvore, 1)
-
-        self._atalho_desfazer = QShortcut(QKeySequence("Ctrl+Z"), self)
-        self._atalho_desfazer.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self._atalho_desfazer.activated.connect(lambda: self._sessao.pode_desfazer and self._sessao.desfazer())
-
-        self._atalho_refazer = QShortcut(QKeySequence("Ctrl+Y"), self)
-        self._atalho_refazer.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-        self._atalho_refazer.activated.connect(lambda: self._sessao.pode_refazer and self._sessao.refazer())
 
         self._atualizar()
 
