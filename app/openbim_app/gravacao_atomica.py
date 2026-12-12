@@ -149,6 +149,7 @@ def _fazer_bak(destino, bak, btmp):
         with open(btmp, "rb+") as f:
             os.fsync(f.fileno())
     os.replace(btmp, bak)
+    _apagar(btmp)  # rename entre links do mesmo arquivo nao faz nada e deixa o .tmp (C3c)
 
 
 def _trocar(origem, destino):

@@ -101,16 +101,32 @@ def test_r4_lado_id_do_pset_vence_o_dado(tmp_path, base_ifc):  # noqa: F811
     p.h.encerrar()
 
 
+class Queda(BaseException):
+    """Queda simulada (o programa morre no meio): BaseException, como KeyboardInterrupt; `gravar_par` não desfaz na hora (F2-S01-C3c)."""
+
+
+class QuedaNaTroca(TrocaRecusada):
+    """Como `TrocaRecusada`, mas a 1a troca para `alvo` é uma queda; as seguintes (as do resolvedor) seguem recusadas."""
+    def __call__(self, *a, **k):
+        try:
+            return super().__call__(*a, **k)
+        except PermissionError:
+            if self.tentativas == 1:
+                raise Queda() from None
+            raise
+
+
 def _pendente(proj, monkeypatch):
-    """Segunda gravação com a troca do lateral sempre recusada: fica IFC novo (Revisao 2), lateral antigo, `Casa.obim.tmp` e `gravacao.json`."""
+    """Segunda gravação que cai na troca do lateral (que segue recusada): fica IFC novo (Revisao 2), lateral antigo, `Casa.obim.tmp` e
+    `gravacao.json`. F2-S01-C3c: antes era falha própria persistente; pelo contrato novo ela desfaz na hora, então a pendência nasce de uma queda."""
     proj.gravar()
     um = proj.antigo()
     proj.tx(2)
     dois = proj.novo(2)
     proj.chamadas.clear()
     monkeypatch.setattr(time, "sleep", lambda s: None)
-    with pytest.MonkeyPatch.context() as mp, pytest.raises(Exception):
-        mp.setattr(os, "replace", TrocaRecusada(proj.destino.with_suffix(".obim"), 10**6))
+    with pytest.MonkeyPatch.context() as mp, pytest.raises(Queda):
+        mp.setattr(os, "replace", QuedaNaTroca(proj.destino.with_suffix(".obim"), 10**6))
         proj.gravar()
     assert (proj.pasta / "gravacao.json").exists() and proj.chamadas == []
     return um, dois
