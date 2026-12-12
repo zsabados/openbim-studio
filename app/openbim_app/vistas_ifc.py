@@ -192,6 +192,18 @@ def _anotacao(ifc, gid):
     return a
 
 
+def renomear_vista(ifc, gid, nome):  # anotação, grupo DRAWING e documento; Location não muda
+    a = _anotacao(ifc, gid)
+    a.Name = nome
+    for r in a.HasAssignments:
+        if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup.ObjectType == "DRAWING":
+            r.RelatingGroup.Name = nome
+    for r in a.HasAssociations:
+        if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference"):
+            ref = r.RelatingDocument
+            (ref.ReferenceToDocument[0] if _e2x3(ifc) else ref.ReferencedDocument).Name = nome
+
+
 def criar_vista(ifc, nome, tipo, escala="1:100", origem=(0, 0, 0), tamanho=(10.0, 10.0, 3.0)):
     if not isinstance(nome, str) or not nome.strip():
         raise ValueError(f"nome de vista inválido: {nome!r}")
