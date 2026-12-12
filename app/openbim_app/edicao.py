@@ -77,6 +77,19 @@ def _limpar_relacoes(arquivo, ids):  # remove_product deixa classificação, rev
                 ifcopenshell.util.element.remove_deep2(arquivo, dono)
 
 
+def _apagar_grupos_vazios(arquivo, grupos):  # só IFC2X3 (IsGroupedBy é [1:1]); sobe em grupo dentro de grupo
+    relacoes = []
+    while grupos:
+        g = _por_guid(arquivo, grupos.pop())
+        if g is None or g.IsGroupedBy:
+            continue
+        inversos = [r for r in arquivo.get_inverse(g) if r.is_a("IfcRelationship")]
+        grupos += [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup]
+        relacoes += [r.id() for r in inversos if not _quebrada(arquivo, r)]
+        ifcopenshell.api.root.remove_product(arquivo, product=g)
+    return relacoes
+
+
 def apagar(sessao, historico, guids):
     with sessao.escrever(espera=0.2) as esc:
         a = esc.arquivo
@@ -89,6 +102,7 @@ def apagar(sessao, historico, guids):
         with historico.transacao(esc) as t:
             inversos = {r for g in feitas for x in _anexos(a.by_guid(g)) for r in a.get_inverse(x) if r.is_a("IfcRelationship")}
             relacoes = [r.id() for r in inversos if not _quebrada(a, r)]  # a que já veio quebrada não é nossa
+            grupos = [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup]
             for g in feitas:
                 peca = _por_guid(a, g)
                 if peca is None:
@@ -96,7 +110,9 @@ def apagar(sessao, historico, guids):
                 for rel in getattr(peca, "HasProjections", ()):
                     ifcopenshell.api.feature.remove_feature(a, feature=rel.RelatedFeatureElement)
                 ifcopenshell.api.root.remove_product(a, product=peca)
-            _limpar_relacoes(a, sorted(relacoes))
+            if a.schema == "IFC2X3":
+                relacoes += _apagar_grupos_vazios(a, grupos)
+            _limpar_relacoes(a, sorted(set(relacoes)))
     return ResultadoApagar(t.resumo, dict(contagem), recusados)
 
 

@@ -18,6 +18,7 @@ import ifcopenshell
 from . import divergencia as _divergencia
 from . import gravacao_atomica as _gravacao_atomica
 from . import gravacao_par as _gravacao_par
+from . import novo_projeto as _novo_projeto
 from . import obim_zip as _obim_zip
 from .diario import Diario, _aplicar_lado, chave_local, codificar_ifc, lado_id_de, ler_diario, pasta_projeto, recuperar
 from .gravacao_par import gravar_par, resolver_gravacao_pendente
@@ -540,10 +541,25 @@ class Autosave:
             self._origem_ifc_mtime_ns = st.st_mtime_ns
             return False
 
-    def salvar_como(self, destino_ifc, preparar_lateral=None, *, usar_ifc_atual=False):
+    def _nome_projeto(self, nome=None):  # fora do Ctrl+Z e do diario; sem `nome` so le
+        with self._sessao.escrever() as esc:
+            proj = esc.arquivo.by_type("IfcProject")[0]
+            antes = proj.Name
+            if nome is not None:
+                with self._historico.fora_do_historico(esc):
+                    proj.Name = nome
+            return antes
+
+    def _restaurar_nome(self, nome):  # grava direto (aceita None), fora do Ctrl+Z e do diario
+        with self._sessao.escrever() as esc, self._historico.fora_do_historico(esc):
+            esc.arquivo.by_type("IfcProject")[0].Name = nome
+
+    def salvar_como(self, destino_ifc, preparar_lateral=None, *, usar_ifc_atual=False, primeiro_salvar=False):
         """Executa o fluxo completo de Salvar como: trava nova, IFC e .obim no destino e troca de diário.
         IFC limpo: cópia de bytes. IFC sujo: grava o modelo da memória (carimbo e lado novo); a origem não é tocada."""
         destino_ifc = Path(destino_ifc)
+        if primeiro_salvar and (_novo_projeto.destino_ocupado(destino_ifc) or _novo_projeto.e_sem_nome(destino_ifc)):
+            raise _novo_projeto.ProjetoJaExiste(f"ja existe um projeto em {destino_ifc}")
         with self._salvar_lock:
             meta_origem = self._obter_ifc_meta()
             gid = meta_origem.get("ifc_project_globalid")
@@ -553,10 +569,13 @@ class Autosave:
             pasta_nova = pasta_projeto(chave_nova, pasta_base=self._pasta_base)
             trava_nova = TravaProjeto.adquirir(pasta_nova, ifc_caminho=destino_ifc)
             diario_novo = None
-            carimbo_antes = None
+            carimbo_antes = nome_antes = None
+            trocou = False
             try:
                 if preparar_lateral is not None:
                     preparar_lateral()
+                if primeiro_salvar:  # o nome provisorio sai; grava em modo par mesmo com o IFC limpo
+                    nome_antes, trocou = self._nome_projeto(destino_ifc.stem), True
                 origem_ifc = self._ifc_origem
                 obim_origem = origem_ifc.with_suffix(".obim")
                 extras_orig = {}
@@ -569,7 +588,7 @@ class Autosave:
                 novo_side_id = str(uuid.uuid4())
                 destino_ifc.parent.mkdir(parents=True, exist_ok=True)
 
-                sujo = self.ifc_sujo
+                sujo = self.ifc_sujo or primeiro_salvar
                 if sujo:
                     carimbo_antes = _gravacao_par._ler_carimbo(self._sessao)
                     marca, sha_mem = [None], [None]
@@ -664,6 +683,11 @@ class Autosave:
                 if diario_novo is not None:
                     try:
                         diario_novo.fechar()
+                    except Exception:
+                        pass
+                if trocou:
+                    try:
+                        self._restaurar_nome(nome_antes)
                     except Exception:
                         pass
                 if carimbo_antes is not None:

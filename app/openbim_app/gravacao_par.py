@@ -5,6 +5,7 @@ o `gravacao.json` entra por troca atômica e só então os dois são confirmados
 dele o resolvedor roda na hora. Sem Qt, sem `obimcore` e sem importar `diario.py`."""
 import hashlib
 import json
+import logging
 import os
 import shutil
 import zipfile
@@ -301,6 +302,7 @@ def gravar_par(sessao, historico, lateral, destino, pasta_projeto, lado_id, seq,
         except BaseException as erro_resolvedor:
             if interrupcao:
                 raise erro from erro_resolvedor
+            _desfazer_na_hora(sessao, historico, pasta, destino, obim, carimbo, existia, lado_antes, revisao_antes)
             raise erro_resolvedor from erro
         if interrupcao:
             raise erro
@@ -310,6 +312,24 @@ def gravar_par(sessao, historico, lateral, destino, pasta_projeto, lado_id, seq,
             _reverter_carimbo(sessao, historico, existia, lado_antes, revisao_antes)
         raise
     return gravado_ifc, gravado_obim
+
+
+def _desfazer_na_hora(sessao, historico, pasta, destino, obim, carimbo, existia, lado_antes, revisao_antes):
+    """Resolvedor falhou também: .tmp primeiro (a abertura nunca conclui), volta pelo .bak, zera o diário e o carimbo (C3c)."""
+    GA.limpar_temporarios(destino)
+    GA.limpar_temporarios(obim)
+    try:
+        dados = json.loads((pasta / "gravacao.json").read_text(encoding="utf-8"))
+        if all(a.exists() and _sha(a) == dados[c]["novo_sha256"] for a, c in ((destino, "ifc"), (obim, "obim"))):
+            return  # par já concluído pelo resolvedor: não desfaz, só o erro sobe
+        for alvo, chave in ((destino, "ifc"), (obim, "obim")):
+            if alvo.exists() and _sha(alvo) == dados[chave]["novo_sha256"] and not _voltar(alvo, dados[chave]):
+                return  # sem .bak desta gravação: deixa o diário para a abertura (destino_alterado)
+        os.unlink(str(pasta / "gravacao.json"))
+        if carimbo:
+            _reverter_carimbo(sessao, historico, existia, lado_antes, revisao_antes)
+    except Exception:  # noqa: BLE001  (o erro original do resolvedor é o que sobe)
+        logging.getLogger(__name__).exception("desfazer na hora falhou")
 
 
 def _validar_meta_ifc(destino, ifc_meta):
