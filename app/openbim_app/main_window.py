@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QWidget,
 )
 
-from openbim_app import __version__, autosave, caminhos, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
+from openbim_app import __version__, autosave, caminhos, unidades, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
@@ -170,6 +170,7 @@ class MainWindow(QMainWindow):
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
         self.barra_estado.cancelar_pedido.connect(self.cancelar_abertura)
         self.barra_estado.sem_desenho_pedido.connect(self._abrir_pecas_sem_desenho)
+        self.barra_estado.unidade_pedida.connect(lambda: self.abrir_configuracoes("Unidades"))
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.dica_mudou.connect(self.barra_estado.definir_dica)
@@ -407,8 +408,12 @@ class MainWindow(QMainWindow):
             d.velocidade_voo_escolhida.connect(self.viewport_3d.navegacao.definir_velocidade_voo)
             d.atalhos_alterados.connect(self._atalhos_alterados)
             d.tampa_corte_alterada.connect(self._tampa_corte_alterada)
+            d.unidades_alteradas.connect(self._unidades_alteradas)
             d.destroyed.connect(lambda _=None, alvo=d: self._cfg_destruida(alvo))
         d.sincronizar_preferencias(self.preferencias)
+        pr = self.projeto
+        d.sincronizar_unidades(ep.ler_unidades(pr.lateral) if pr is not None else None,
+                               editavel=pr is not None and not pr.somente_leitura)
         d.selecionar_secao(secao)
         d.show()
         d.raise_()
@@ -1241,7 +1246,7 @@ class MainWindow(QMainWindow):
         self._encerrar_projeto(pr)
         self._limpar_interface_projeto()
         self._soltar_estado_abertura()
-        self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao abrir projeto"))
+        self._registrar_erro_abertura(self._mensagem_erro_usuario(exc), titulo=self.tr("Erro ao abrir projeto"))
 
     def _mensagem_erro_usuario(self, exc):
         if isinstance(exc, IfcInvalido):
@@ -1254,6 +1259,8 @@ class MainWindow(QMainWindow):
             )
         if isinstance(exc, autosave.LateralAlheio):
             return self.tr("O arquivo de documentação pertence a outro projeto e não pode ser sobrescrito.")
+        if isinstance(exc, ep.EstadoProjetoInvalido):
+            return self.tr("Versão incompatível do arquivo.")
         return str(exc)
 
     def _preparar_carga_3d(self, ifc_path, *, limpar_viewport=False, iniciar_viewport=True):
@@ -1994,18 +2001,34 @@ class MainWindow(QMainWindow):
         self._tratar_erro_3d_ou_arvore(self.tr("Não foi possível carregar a árvore do modelo."))
 
     def _aplicar_unidade(self, modelo, sessao=None):
-        """Le a unidade de comprimento do projeto e repassa ao 3D e a barra de estado; sem unidade, nao mexe."""
+        """Aplica as unidades do projeto (preferencia, senao a do IFC, senao m) na barra, no 3D e nas fichas."""
+        prefs = ep.ler_unidades(self.projeto.lateral) if self.projeto is not None else None
         try:
-            import ifcopenshell.util.unit as u
             with sessao.ler(espera=1.0) if sessao is not None else nullcontext():
-                unidade = u.get_project_unit(modelo, "LENGTHUNIT")
-                simbolo, escala = u.get_unit_symbol(unidade), u.calculate_unit_scale(modelo)  # None: AttributeError, cai no except
-        except Exception as e:  # modelo sem unidade ou de outra forma: a barra mantem o padrao
-            registro.log.warning("Unidade de comprimento ilegivel: %s", e)
+                esc = unidades.escolhas(prefs, modelo)
+        except Exception as e:  # modelo ocupado ou ilegivel: mantem o que a tela ja tem
+            registro.log.warning("Unidades ilegiveis: %s", e)
             return
-        if hasattr(self.viewport_3d, "definir_unidade_comprimento"):  # nasce na N6a
-            self.viewport_3d.definir_unidade_comprimento(simbolo, escala)
+        simbolo, mpu, casas = esc["comprimento"]
         self.barra_estado.definir_unidade(simbolo)
+        self.viewport_3d.definir_unidade_comprimento(simbolo, mpu, casas)
+        self._ctrl_propriedades.definir_unidades(esc)
+
+    def _reaplicar_unidades(self):
+        if self._modelo_ifc is not None:
+            self._aplicar_unidade(self._modelo_ifc, self.painel_modelo.sessao_modelo)
+
+    def _unidades_alteradas(self, mapa):
+        pr = self.projeto
+        if pr is None or pr.somente_leitura:
+            return
+        try:
+            with pr.sessao.escrever(espera=1.0) as esc:
+                ep.definir_unidades(pr.historico, esc, pr.lateral, mapa)
+        except (ModeloOcupado, ep.EstadoProjetoInvalido) as e:
+            registro.log.warning("Unidades nao gravadas: %s", e)
+            return
+        self._reaplicar_unidades()
 
     def _tentar_iniciar_visibilidade(self):
         if not (self._vp_pronto and self._arvore_pronta and self._modelo_ifc is not None):
