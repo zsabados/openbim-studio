@@ -2,8 +2,10 @@
 """Eixos (`IfcGrid`) no IFC (spec F2-S03 §2.7). Sem Qt; escrita só dentro de `Historico.transacao`."""
 from collections import namedtuple
 from itertools import count
+from math import isfinite
 
 import ifcopenshell.guid
+import numpy as np
 import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement as UP
 import ifcopenshell.util.unit as UU
@@ -48,7 +50,7 @@ def ler_grade(arquivo):
         saida = []
         for e in eixos or ():
             p = _pts(e)
-            if p is None or len(p) != 2 or abs(p[0][fixa] - p[1][fixa]) > _EPS / s:
+            if e.HasIntersections or p is None or len(p) != 2 or abs(p[0][fixa] - p[1][fixa]) > _EPS / s:
                 ok, pos = False, None
             else:
                 pos = p[0][fixa] * s
@@ -64,15 +66,22 @@ def aplicar_grade(sessao, historico, eixos_u, eixos_v):
     nomes = [n for n, _ in u + v]
     if not u or not v or len(set(nomes)) != len(nomes):
         raise GradeInvalida("direção vazia ou nome repetido")
+    if not all(isfinite(p) for _, p in u + v):
+        raise GradeInvalida("posição não finita")
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         atual = ler_grade(f)
         if atual is not None and not atual.editavel:
             raise GradeInvalida("grade existente não é retangular")
         s = UU.calculate_unit_scale(f)
-        ed = f.by_type("IfcBuilding")[0]
-        with historico.transacao(esc, rotulo="Editar grade" if atual else "Criar grade") as t:
+        ed = next(iter(f.by_type("IfcBuilding")), None)
+        if ed is None:
+            raise GradeInvalida("arquivo sem edifício")
+        try:
             kw = _kw(f)
+        except ValueError:
+            raise GradeInvalida("IFC2X3 sem IfcOwnerHistory: não dá para gravar a grade") from None
+        with historico.transacao(esc, rotulo="Editar grade" if atual else "Criar grade") as t:
             if atual:
                 g = f.by_guid(atual.guid)
                 velhos = list(g.UAxes) + list(g.VAxes)
@@ -105,12 +114,12 @@ def _mundo(m, pt, s):  # (x, y) locais em unidades do arquivo -> (x, y, z) em me
 def segmentos(arquivo):
     s, saida = UU.calculate_unit_scale(arquivo), []
     for g in arquivo.by_type("IfcGrid"):
-        m = UP.get_local_placement(g.ObjectPlacement) if g.ObjectPlacement else UP.np.eye(4)
+        m = UP.get_local_placement(g.ObjectPlacement) if g.ObjectPlacement else np.eye(4)
         cont = next((r.RelatingStructure for r in g.ContainedInStructure), None)
         niveis = [None]
         if cont is not None and cont.is_a("IfcBuilding"):  # repete em cada nível: z do placement do nível, no mundo
             niveis = [n for r in cont.IsDecomposedBy for n in r.RelatedObjects if n.is_a("IfcBuildingStorey")]
-            niveis = [float(UP.get_local_placement(n.ObjectPlacement)[2][3]) * s for n in niveis]
+            niveis = [float(UP.get_local_placement(n.ObjectPlacement)[2][3]) * s for n in niveis] or [None]
         for e in list(g.UAxes or ()) + list(g.VAxes or ()) + list(g.WAxes or ()):
             p = _pts(e)
             for z in niveis:
