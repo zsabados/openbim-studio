@@ -23,6 +23,11 @@ class ControladorPropriedades(QObject):
         self._modelo = None
         self._sessao = None
         self._txt_vazio = painel.lbl_vazio.text()
+        self._unidade = None
+
+    def definir_unidades(self, escolhas) -> None:
+        """Guarda as unidades (retorno de `unidades.escolhas`) usadas nas proximas fichas."""
+        self._unidade = escolhas
 
     def definir_modelo(self, modelo) -> None:
         """Atualiza o modelo IFC ativo e limpa o painel de propriedades."""
@@ -55,7 +60,7 @@ class ControladorPropriedades(QObject):
             self._exibir_resumo_classes(modelo, guids)
             return
 
-        fichas = [f for f in (ficha_propriedades(modelo, g) for g in guids) if f is not None]
+        fichas = [f for f in (ficha_propriedades(modelo, g, self._unidade) for g in guids) if f is not None]
         if not fichas:
             self._painel.limpar()
         elif len(fichas) == 1:
@@ -85,7 +90,7 @@ class ControladorPropriedades(QObject):
             self._painel.limpar()
             return
         if total == 1 and ultimo_guid is not None:
-            self._painel.definir_ficha(ficha_propriedades(modelo, ultimo_guid))
+            self._painel.definir_ficha(ficha_propriedades(modelo, ultimo_guid, self._unidade))
             return
 
         linhas = tuple(
