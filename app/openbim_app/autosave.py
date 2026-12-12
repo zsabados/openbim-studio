@@ -1209,6 +1209,10 @@ def _abrir_projeto_interno(
                 arquivo_final = arq_disco
                 lateral_final = lat_trocado
                 recuperado = True
+                if any(r.get("ifc") for r in regs[1:]):  # o 1o salvar zera o diário: guarda a cópia antes
+                    guardado = pasta_proj / f"diario-descartado-{uuid.uuid4().hex[:8]}.obimlog"
+                    shutil.copy2(diario_caminho, guardado)
+                    avisos.append(f"As alterações do modelo não voltam. Elas ficaram guardadas em {guardado}")
                 diario_obj = Diario.continuar(diario_caminho, chave, regs[0], regs[-1]["seq"])
             elif escolha_rec == "abrir_sem_obim":
                 abriu_sem_obim = True
