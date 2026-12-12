@@ -16,8 +16,14 @@ Contrato (nomes exatos):
 - `propriedades_modelo.ficha_propriedades(modelo, guid, unidade=None)` aceita tambem esse dict: comprimento (psets,
   quantidades, camada, cota), area e volume cada um com sua unidade e suas casas (a tupla de `unidade_mostrada` do
   C7 continua valendo).
+- Rodada 2 (revisao Opus, item 1): `numero` nunca levanta por tamanho. Finito grande sai com todos os digitos, sem
+  notacao cientifica, a partir do decimal escrito (repr) e com as casas pedidas: numero(1e30, "m", 2) = "1" + 30
+  zeros + ",00". Nao finito sai como o `str` do Python, igual ao main antes do C8a2: "inf", "-inf", "nan"
+  (minusculo). A ficha com IFCLENGTHMEASURE(1.E30) ou (1.E308) (sentinela de exportador) sai sem erro.
 """
 import dataclasses
+import math
+import re
 from pathlib import Path
 
 import ifcopenshell
@@ -136,3 +142,29 @@ def test_cota_do_pavimento_com_casas(casas, cotas):
     assert obtidas == [(c, "m") for c in cotas]
 
 
+
+
+# ------------------------------------------------------------------ rodada 2: valor grande e nao finito
+@pytest.mark.parametrize("valor, simbolo, casas, esperado", [
+    (1e30, "m", 2, "1" + "0" * 30 + ",00"), (1e26, "m", 2, "1" + "0" * 26 + ",00"), (1e28, "m", 0, "1" + "0" * 28),
+    (3.4e38, "mm", 3, "34" + "0" * 37 + ",000"), (-1e30, "m", 2, "-1" + "0" * 30 + ",00"),
+    (1e308, "m", None, "1" + "0" * 308 + ",00"),
+])
+def test_numero_grande_sai_com_todos_os_digitos(valor, simbolo, casas, esperado):
+    assert _u().numero(valor, simbolo, casas) == esperado
+
+
+@pytest.mark.parametrize("valor, esperado", [(math.inf, "inf"), (-math.inf, "-inf"), (math.nan, "nan")])
+@pytest.mark.parametrize("casas", [None, 0, 2])
+def test_numero_nao_finito_nao_levanta(valor, esperado, casas):
+    assert _u().numero(valor, "m", casas) == esperado
+
+
+@pytest.mark.parametrize("largura", [1e30, 1e308])
+@pytest.mark.parametrize("unidade", ["tupla_mm", "tupla_m", "dict"])
+def test_ficha_com_medida_sentinela_nao_quebra(largura, unidade):
+    f = _arquivo()
+    guid = _parede(f, largura)
+    unidade = {"tupla_mm": ("mm", 0.001), "tupla_m": ("m", 1.0)}.get(unidade) or _u().escolhas(_v2(comprimento=2), f)
+    valor, simbolo = _linhas(ficha_propriedades(f, guid, unidade=unidade))["Width"]
+    assert simbolo in ("mm", "m") and re.fullmatch(r"\d+(,\d+)?|inf", valor)
