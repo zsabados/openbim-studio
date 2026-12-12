@@ -533,8 +533,10 @@ class PainelViewport3D(QWidget):
     def definir_modo_medicao(self, modo: str) -> None:
         self._medicao_ctrl.definir_modo(modo)
 
-    def definir_unidade_comprimento(self, simbolo: str | None, metros_por_unidade: float | None) -> None:
-        self._medicao_ctrl.definir_unidade(simbolo, metros_por_unidade)
+    def definir_unidade_comprimento(
+        self, simbolo: str | None, metros_por_unidade: float | None, casas: int | None = None
+    ) -> None:
+        self._medicao_ctrl.definir_unidade(simbolo, metros_por_unidade, casas)
 
     def _sincronizar_mouse_tracking(self) -> None:
         ativo = (

@@ -8,6 +8,7 @@ from typing import Sequence
 
 import numpy as np
 
+from openbim_app import unidades
 from openbim_app.propriedades_modelo import _formatar_valor
 
 OCIOSO = "OCIOSO"
@@ -192,8 +193,12 @@ def _resolver_unidade(simbolo: str | None, metros_por_unidade: float | None) -> 
     return (simbolo, float(metros_por_unidade))
 
 
-def _formatar_numero(metros: float, simbolo: str | None, metros_por_unidade: float | None) -> tuple[str, str]:
+def _formatar_numero(
+    metros: float, simbolo: str | None, metros_por_unidade: float | None, casas: int | None = None
+) -> tuple[str, str]:
     simb, mpu = _resolver_unidade(simbolo, metros_por_unidade)
+    if casas is not None:
+        return (unidades.numero(float(metros) / mpu, simb, casas), simb)
     casas = max(0, round(math.log10(mpu / 0.001)))
     valor = round(float(metros) / mpu, casas)
     if valor == 0.0:
@@ -205,9 +210,10 @@ def formatar_comprimento(
     metros: float,
     simbolo: str | None,
     metros_por_unidade: float | None,
+    casas: int | None = None,
 ) -> str:
     """Formata comprimento em metros na unidade metrica do projeto com precisao de 1 mm."""
-    numero, simb = _formatar_numero(metros, simbolo, metros_por_unidade)
+    numero, simb = _formatar_numero(metros, simbolo, metros_por_unidade, casas)
     return f"{numero} {simb}"
 
 
@@ -215,19 +221,20 @@ def texto_barra(
     res: ResultadoMedicao | None,
     simbolo: str | None,
     metros_por_unidade: float | None,
+    casas: int | None = None,
 ) -> str:
     """Monta texto da barra de estado para o resultado da medicao."""
     if res is None:
         return ""
     if res.modo == "soma":
-        total_txt = formatar_comprimento(res.total, simbolo, metros_por_unidade)
-        trecho_txt = formatar_comprimento(res.trecho, simbolo, metros_por_unidade)
+        total_txt = formatar_comprimento(res.total, simbolo, metros_por_unidade, casas)
+        trecho_txt = formatar_comprimento(res.trecho, simbolo, metros_por_unidade, casas)
         return f"Total {total_txt}  Trecho {trecho_txt}  ({res.n_pontos} pontos)"
 
-    dist_txt = formatar_comprimento(res.distancia, simbolo, metros_por_unidade)
-    dx_txt, _ = _formatar_numero(res.delta[0], simbolo, metros_por_unidade)
-    dy_txt, _ = _formatar_numero(res.delta[1], simbolo, metros_por_unidade)
-    dz_txt, _ = _formatar_numero(res.delta[2], simbolo, metros_por_unidade)
+    dist_txt = formatar_comprimento(res.distancia, simbolo, metros_por_unidade, casas)
+    dx_txt, _ = _formatar_numero(res.delta[0], simbolo, metros_por_unidade, casas)
+    dy_txt, _ = _formatar_numero(res.delta[1], simbolo, metros_por_unidade, casas)
+    dz_txt, _ = _formatar_numero(res.delta[2], simbolo, metros_por_unidade, casas)
     return f"Distância {dist_txt}  ΔX {dx_txt}  ΔY {dy_txt}  ΔZ {dz_txt}"
 
 
