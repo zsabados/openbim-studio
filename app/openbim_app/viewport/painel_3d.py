@@ -113,6 +113,7 @@ class PainelViewport3D(QWidget):
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
         self._guids_sel = ()
         self._guids_ocultos = ()
+        self._guids_apagados = frozenset()
         self._transparencias = {}
         self._corte_ativo = False
         self._corte_modo = "caixa"
@@ -503,6 +504,7 @@ class PainelViewport3D(QWidget):
         self._camera_salva_aplicada = False
         self._caixas.clear()
         self._guids_ocultos = ()
+        self._guids_apagados = frozenset()
         self._transparencias = {}
         return ok
 
@@ -575,7 +577,7 @@ class PainelViewport3D(QWidget):
             if g in self._caixas:  # peca em varios lotes: une as caixas
                 mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
             self._caixas[g] = (mn, mx)
-        if self._guids_ocultos:
+        if self._guids_ocultos or self._guids_apagados:
             self._aplicar_ocultos()
         if self._transparencias:
             self._aplicar_transparencias()
@@ -585,6 +587,7 @@ class PainelViewport3D(QWidget):
         self._medicao_ctrl.limpar()
         self._caixas.clear()
         self._guids_ocultos = ()
+        self._guids_apagados = frozenset()
         self._transparencias = {}
         estava_aguardando = self._aguardando_pontos_plano()
         mudou = (
@@ -674,6 +677,10 @@ class PainelViewport3D(QWidget):
         return self._superficies[0] if self._superficies and isinstance(self._superficies[0], QWidget) else self
 
     def _pick_em(self, x: float, y: float):
+        r = self._pick_cena(x, y)
+        return None if r in self._guids_apagados else r
+
+    def _pick_cena(self, x: float, y: float):
         s = self._superficie_principal()
         w, h = s.width(), s.height()
         if not (math.isfinite(x) and math.isfinite(y) and w > 0 and h > 0 and 0.0 <= x < w and 0.0 <= y < h):
@@ -704,6 +711,8 @@ class PainelViewport3D(QWidget):
             self._registrar_ponto_plano(x, y)
             return True
         r = self._pick_em(x, y)
+        if r in self._guids_apagados:  # defesa: o pick pode ser trocado/atrasado
+            r = None
         if r is None:
             if not somar:
                 self._definir_sel(())
@@ -736,7 +745,7 @@ class PainelViewport3D(QWidget):
         if not guids:
             self._definir_sel(())
             return
-        validos = tuple(dict.fromkeys(g for g in guids if g in self._caixas))
+        validos = tuple(dict.fromkeys(g for g in guids if g in self._caixas and g not in self._guids_apagados))
         if not validos:
             self.aviso_estado.emit(self.tr("Sem desenho no 3D"), 4000)
             return
@@ -745,11 +754,27 @@ class PainelViewport3D(QWidget):
     def _aplicar_ocultos(self) -> None:
         if self._cena is None or not hasattr(self._cena, "definir_ocultos"):
             return
-        visiveis_ocultar = [g for g in self._guids_ocultos if g in self._caixas]
+        visiveis_ocultar = [g for g in dict.fromkeys((*self._guids_ocultos, *sorted(self._guids_apagados))) if g in self._caixas]
         try:
             self._cena.definir_ocultos(visiveis_ocultar)
         except ValueError as exc:
             registro.log.warning("ocultos recusados: %s", exc)
+
+    def escondidos(self) -> frozenset:
+        return frozenset(self._guids_ocultos) | self._guids_apagados
+
+    def guids_apagados(self) -> tuple:
+        return tuple(sorted(self._guids_apagados))
+
+    def definir_apagados(self, guids) -> None:
+        """Peças apagadas no modelo: somem do 3D sem reler o arquivo; entram na união com os ocultos."""
+        novos = frozenset(guids)
+        if novos == self._guids_apagados:
+            return
+        self._guids_apagados = novos
+        self._aplicar_ocultos()
+        if novos & set(self._guids_sel):
+            self._definir_sel(tuple(g for g in self._guids_sel if g not in novos))
 
     def definir_ocultos(self, guids) -> None:
         """Define o conjunto de GUIDs ocultos na cena 3D."""
@@ -1266,9 +1291,9 @@ class PainelViewport3D(QWidget):
         return (np.min([a for a, _ in v], axis=0), np.max([b for _, b in v], axis=0)) if v else None
 
     def _caixa_total(self):
-        if not self._caixas:
+        v = [c for g, c in self._caixas.items() if g not in self._guids_apagados]
+        if not v:
             return None
-        v = list(self._caixas.values())
         return np.min([a for a, _ in v], axis=0), np.max([b for _, b in v], axis=0)
 
     def pivo_atual(self) -> np.ndarray:
@@ -1286,11 +1311,11 @@ class PainelViewport3D(QWidget):
             self._dialogo = None
 
     def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150, _automatico: bool = False) -> None:
-        if not self._aberto or not self._caixas:
+        v = [c for g, c in self._caixas.items() if g not in self._guids_apagados]
+        if not self._aberto or not v:
             return
         if not _automatico:
             self._navegou_na_carga = True
-        v = list(self._caixas.values())
         an = analisar_elementos_distantes(np.array([a for a, _ in v]), np.array([b for _, b in v]))
         if not an.tem_distantes:
             return self._enquadrar_caixa(an.caixa_total, duracao_ms)
