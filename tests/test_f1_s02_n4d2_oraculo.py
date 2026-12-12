@@ -393,7 +393,10 @@ def test_m_n6a_2_salvar_conferir_rejeita_tmp_corrompido_ou_nan(cfg, monkeypatch,
 
 
 def _botao_cfg(d, rotulo): return next(b for b in d.findChildren(QAbstractButton) if b.isCheckable() and rotulo in b.text())  # noqa: E704
-def _spin_cfg(d): return d.findChildren(QAbstractSpinBox)[0]  # noqa: E704
+def _spin_cfg(d):
+    # guarda: os spins "casas_*" da pagina Unidades (C8b2) nao sao a velocidade
+    (spin,) = [s for s in d.findChildren(QAbstractSpinBox) if not s.objectName().startswith("casas_")]
+    return spin
 
 
 def test_n6a_3_abrir_configuracoes_preserva_sessao_suja_e_rele_disco_limpo(janelas, monkeypatch):

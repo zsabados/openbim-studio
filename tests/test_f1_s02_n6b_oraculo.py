@@ -63,7 +63,8 @@ def _botao(d, rotulo):
 
 
 def _spin(d):
-    achados = d.findChildren(QAbstractSpinBox)
+    # guarda: os spins "casas_*" da pagina Unidades (C8b2) nao sao a velocidade
+    achados = [s for s in d.findChildren(QAbstractSpinBox) if not s.objectName().startswith("casas_")]
     assert len(achados) == 1, "esperava 1 campo numerico (velocidade_voo)"
     return achados[0]
 
