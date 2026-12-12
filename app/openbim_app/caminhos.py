@@ -95,6 +95,11 @@ def pasta_recuperacao() -> Path:
     return _resolver("OBIM_PASTA_RECUPERACAO", "pasta_recuperacao", diario.pasta_base)
 
 
+def pasta_sem_nome() -> Path:
+    """Pasta dos projetos sem nome ainda nao salvos; nao a cria."""
+    return pasta_recuperacao() / "sem_nome"
+
+
 def garantir(pasta: str | os.PathLike[str]) -> Path:
     """Garante que `pasta` exista (criando pais se necessario) e devolve o `Path`."""
     alvo = Path(pasta)

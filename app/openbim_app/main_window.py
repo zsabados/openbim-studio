@@ -3,7 +3,7 @@
 
 import os
 import sys
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import shiboken6
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLine
 
 from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, menu_linux, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
-from openbim_app.arvore_painel import PainelModelo, mapa_elementos
+from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_estado import BarraEstadoStudio, texto_etapa
 from openbim_app.caminhos import ErroCaminho
@@ -184,7 +184,6 @@ class MainWindow(QMainWindow):
                 menu_corte.aboutToShow.connect(self._ao_abrir_menu_corte)
         self.painel_modelo.menu_contexto_pedido.disconnect(self.controle_visibilidade._ao_pedir_menu)
         self.painel_modelo.menu_contexto_pedido.connect(self._pedir_menu_arvore)
-        self.painel_modelo.modelo_ifc_pronto.connect(self._ctrl_propriedades.definir_modelo)
         self.painel_modelo.modelo_ifc_pronto.connect(self._ao_receber_modelo_ifc)
         self.painel_modelo.arvore_pronta.connect(self._ao_ficar_arvore_pronta)
         self.painel_modelo._carga_concluida.connect(self._ao_concluir_arvore_bruta)
@@ -1254,11 +1253,21 @@ class MainWindow(QMainWindow):
         if erro:
             self._registrar_erro_abertura(erro, titulo=self.tr("Erro ao abrir projeto"))
 
+    def _abrir_com_arvore(self, *args, **kwargs):
+        """Thread da abertura: se o 3D ja chegou ao 1o lote (a arvore ja teria comecado), monta a arvore aqui."""
+        pr = autosave.abrir_projeto(*args, **kwargs)
+        ab = self._abertura_s10
+        if getattr(pr, "sessao", None) is not None and ab is not None and not ab["trocando"] and (
+            self._vp_pronto or self._primeiro_lote_3d
+        ):
+            pr.raiz_arvore = montar_arvore_sessao(pr.sessao)
+        return pr
+
     def _disparar_ponte_abertura(self, geracao: int, ifc_path: Path, obim_path: Path | None, somente_leitura: bool) -> None:
         self._ponte_abertura.iniciar(
             geracao,
             ifc_path,
-            fn_abrir=autosave.abrir_projeto,
+            fn_abrir=self._abrir_com_arvore,
             obim_caminho=obim_path,
             perguntar=self._dialogos_abertura.perguntar_recuperacao,
             escolher_divergencia=self._dialogos_abertura.escolher_divergencia,
@@ -1528,6 +1537,8 @@ class MainWindow(QMainWindow):
             self._registrar_recente(pr.caminho)
             if self._abertura_s10 is not None:
                 self._abertura_s10["projeto_pronto"] = True
+                if self._vp_pronto or self._primeiro_lote_3d:
+                    self._iniciar_arvore()
                 self._atualizar_etapa_barra()
                 self._tentar_fechar_abertura()
             elif pr.autosave is not None and not pr.somente_leitura:
@@ -1552,8 +1563,15 @@ class MainWindow(QMainWindow):
 
     def _iniciar_arvore(self) -> None:
         """Uma vez por abertura: no primeiro lote ou, sem lote, no concluido."""
+        ab = self._abertura_s10
+        if ab is not None and not ab.get("projeto_pronto"):
+            return  # a arvore le a sessao do projeto novo: espera _ligar_projeto
         if not self._arvore_iniciada and self._caminho_ifc:
             self._arvore_iniciada = True
+            self.painel_modelo.sessao_modelo = self.projeto.sessao if self.projeto is not None else None
+            self.painel_modelo.raiz_pronta = getattr(self.projeto, "raiz_arvore", None)
+            if self.projeto is not None:
+                self.projeto.raiz_arvore = None  # so vale na 1a vez: depois a sessao pode ter mudado
             self.painel_modelo.carregar_arquivo(self._caminho_ifc)
 
     def _ao_receber_produtos(self, produtos) -> None:
@@ -1714,10 +1732,15 @@ class MainWindow(QMainWindow):
 
     def _ao_receber_modelo_ifc(self, modelo):
         self._modelo_ifc = modelo
+        sessao = self.painel_modelo.sessao_modelo
+        if sessao is not None and modelo is not None:
+            self._ctrl_propriedades.definir_sessao(sessao)
+        else:
+            self._ctrl_propriedades.definir_modelo(modelo)
         if modelo is not None:
             if self._abertura_s10 is not None:
                 self._abertura_s10["modelo_pronto"] = True
-            self._aplicar_unidade(modelo)
+            self._aplicar_unidade(modelo, sessao)
             self._tentar_iniciar_visibilidade()
             self._tentar_fechar_abertura()
 
@@ -1726,12 +1749,13 @@ class MainWindow(QMainWindow):
             return
         self._tratar_erro_3d_ou_arvore(self.tr("Não foi possível carregar a árvore do modelo."))
 
-    def _aplicar_unidade(self, modelo):
+    def _aplicar_unidade(self, modelo, sessao=None):
         """Le a unidade de comprimento do projeto e repassa ao 3D e a barra de estado; sem unidade, nao mexe."""
         try:
             import ifcopenshell.util.unit as u
-            unidade = u.get_project_unit(modelo, "LENGTHUNIT")
-            simbolo, escala = u.get_unit_symbol(unidade), u.calculate_unit_scale(modelo)  # None: AttributeError, cai no except
+            with sessao.ler(espera=1.0) if sessao is not None else nullcontext():
+                unidade = u.get_project_unit(modelo, "LENGTHUNIT")
+                simbolo, escala = u.get_unit_symbol(unidade), u.calculate_unit_scale(modelo)  # None: AttributeError, cai no except
         except Exception as e:  # modelo sem unidade ou de outra forma: a barra mantem o padrao
             registro.log.warning("Unidade de comprimento ilegivel: %s", e)
             return
@@ -1747,8 +1771,10 @@ class MainWindow(QMainWindow):
             return
         elementos = mapa_elementos(raiz)
         com_desenho = set(getattr(self.viewport_3d, "_caixas", ()))
-        partes = mapa_partes(self._modelo_ifc, set(elementos))
+        sessao = self.painel_modelo.sessao_modelo
         try:
+            with sessao.ler(espera=1.0) if sessao is not None else nullcontext():
+                partes = mapa_partes(self._modelo_ifc, set(elementos))
             self.controle_visibilidade.definir_modelo(elementos, com_desenho, partes=partes)
         except Exception as exc:
             if self._abertura_s10 is not None:

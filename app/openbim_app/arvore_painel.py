@@ -250,6 +250,16 @@ class DelegateArvore(QStyledItemDelegate):
         option.text = f"{base_cortada}{MARCADOR_OCULTO}"
 
 
+def montar_arvore_sessao(sessao):
+    """Arvore do modelo da sessao sob ler(); None se falhar (nunca levanta)."""
+    try:
+        with sessao.ler():
+            return construir_arvore(sessao._arquivo)
+    except Exception as exc:
+        registro.log.warning("árvore do modelo indisponível: %s", exc)
+        return None
+
+
 class PainelModelo(QDockWidget):
     """Painel lateral esquerdo 'Modelo' com filtro por classe, busca e arvore virtual."""
 
@@ -264,6 +274,8 @@ class PainelModelo(QDockWidget):
         super().__init__(self.tr("Modelo"), parent)
         self.setObjectName("PainelModelo")
         self._raiz_original: No | None = None
+        self.raiz_pronta = None  # arvore ja montada na thread da abertura
+        self.sessao_modelo = None  # a janela poe a sessao do projeto aqui; None = IFC solto
         self._contagem_classes: dict[str, int] = {}
         self._classes_ativas: set[str] = set()
         self._acoes_classe: dict[str, QAction] = {}
@@ -353,6 +365,8 @@ class PainelModelo(QDockWidget):
 
     def limpar(self) -> None:
         self._geracao += 1
+        self.sessao_modelo = None  # solta o projeto fechado (pico de memoria: so o atual)
+        self.raiz_pronta = None
         self._raiz_original = None
         self._guids_selecionados = ()
         self._contagem_classes.clear()
@@ -444,8 +458,27 @@ class PainelModelo(QDockWidget):
         self.lbl_vazio.setText(self.tr("Carregando a árvore..."))
         self._pilha.setCurrentWidget(self.lbl_vazio)
 
+    def carregar_sessao(self, sessao, raiz=None) -> None:
+        """Monta a arvore sob ler() da sessao, sem reabrir o IFC (limite: um ler() durante a montagem).
+
+        `raiz` ja montada (na thread da abertura) so e entregue; sem ela, monta em thread."""
+        self._geracao += 1
+        gen = self._geracao
+        if raiz is not None:
+            self._carga_concluida.emit(gen, raiz, sessao._arquivo)
+            return
+
+        def trabalho() -> None:
+            raiz = montar_arvore_sessao(sessao)
+            self._carga_concluida.emit(gen, raiz, sessao._arquivo)
+
+        threading.Thread(target=trabalho, daemon=True).start()
+
     def carregar_arquivo(self, caminho: str) -> None:
         """Abre o IFC fora da thread de UI para montar a arvore sem travar a janela."""
+        if self.sessao_modelo is not None:  # projeto aberto: usa a sessao, nao reabre
+            raiz, self.raiz_pronta = self.raiz_pronta, None
+            return self.carregar_sessao(self.sessao_modelo, raiz)
         self._geracao += 1
         gen = self._geracao
 
