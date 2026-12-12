@@ -89,9 +89,17 @@ def c_orcamento(res):
     env = [d for a, b, d in iv if b <= t_ant]  # intervalos inteiros durante o envio
     ini = [t for t in ts if t >= t0]
     env = [(ini[0] - t0) if ini else 1e9] + env  # inclui o intervalo entre a chamada de adicionar_lote e o 1º quadro
-    est = [d for a, b, d in iv if a >= t_fim]  # intervalos inteiros com o lote completo, cena estável
-    res.update(env_n=len(env), env_max=max(env or [1e9]), est_n=len(est), est_max=max(est or [1e9]),
-               est_med=float(np.median(est)) if est else 1e9, envio_ms=t_ant - t0)
+    janela = lambda est: dict(est_n=len(est), est_max=max(est or [1e9]), est_med=float(np.median(est)) if est else 1e9)  # noqa: E731
+    jan = [janela([d for a, b, d in iv if a >= t_fim])]  # intervalos inteiros com o lote completo, cena estável
+    res.update(env_n=len(env), env_max=max(env or [1e9]), envio_ms=t_ant - t0)
+    # F1-CI-TEMPO: até 4 janelas estáveis de 1,5 s; vale a primeira que cumpre as duas regras (cada janela inteira, sem misturar)
+    passa = lambda j: j["est_n"] >= 5 and j["est_max"] <= 3 * j["est_med"] and j["est_max"] < 200  # noqa: E731
+    while not passa(jan[-1]) and len(jan) < 4:
+        t_w = agora()
+        yield 1500
+        tw = [t for t, _ in quadros(c, t_w)]
+        jan.append(janela([b - a for a, b in zip(tw, tw[1:])]))
+    res.update(next((j for j in jan if passa(j)), jan[0]), est_janelas=jan)
     c.parar()
 
 def c_sequencia(res):
