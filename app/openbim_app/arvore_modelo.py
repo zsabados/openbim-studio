@@ -104,6 +104,24 @@ def filtrar_classes(raiz: No, classes) -> No:
     return f(raiz) or replace(raiz, filhos=(), contagem=0)
 
 
+def editar_arvore(raiz: No, apagados, nomes) -> No:
+    """Tira os elementos apagados e troca nomes por GUID, sem reler o modelo (contagens refeitas)."""
+    if not apagados and not nomes:
+        return raiz
+
+    def f(no):
+        if no.tipo == "elemento":
+            if no.guid in apagados:
+                return None
+            return replace(no, nome=nomes[no.guid]) if no.guid in nomes else no
+        fs = tuple(x for x in map(f, no.filhos) if x is not None)
+        if not fs and no.tipo in ("categoria", "sem_pavimento"):
+            return None  # categoria esvaziada some; a estrutura espacial fica
+        return replace(no, nome=nomes.get(no.guid, no.nome), filhos=fs, contagem=sum(x.contagem for x in fs))
+
+    return f(raiz)
+
+
 def guids_do_no(no: No) -> tuple:
     """GlobalIds dos elementos sob `no`, na ordem da arvore, sem repetir."""
     vistos: dict = {}
