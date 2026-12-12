@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QWidget,
 )
 
-from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
+from openbim_app import __version__, autosave, caminhos, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
@@ -848,6 +848,8 @@ class MainWindow(QMainWindow):
         if pr.somente_leitura:
             self._aviso_barra(self.tr("Este projeto está em modo somente leitura e não pode ser salvo."))
             return False
+        if self._e_sem_nome(pr.caminho):  # antes do "Nenhuma alteração": o 1º Salvar pede o nome
+            return self.salvar_projeto_como()
 
         cam_ref = self._camera_anterior if self._camera_anterior is not None else (
             None if self._sem_desenho_3d else self.viewport_3d.estado_camera()
@@ -974,11 +976,14 @@ class MainWindow(QMainWindow):
         if pr is None or pr.autosave is None:
             return False
 
+        sem_nome = self._e_sem_nome(pr.caminho)
+        if sem_nome:
+            inicial = str(caminhos.pasta_projetos() / self.tr("Projeto novo"))
+            extra = {"options": QFileDialog.Option.DontConfirmOverwrite}  # o nome ocupado e avisado por nós
+        else:
+            inicial, extra = str(pr.caminho), {}
         caminho, _ = QFileDialog.getSaveFileName(
-            self,
-            self.tr("Salvar projeto como"),
-            str(pr.caminho),
-            self.tr("Arquivos IFC (*.ifc)"),
+            self, self.tr("Salvar projeto como"), inicial, self.tr("Arquivos IFC (*.ifc)"), **extra
         )
         if not caminho:
             return False
@@ -987,6 +992,12 @@ class MainWindow(QMainWindow):
         if destino_ifc.suffix.lower() != ".ifc":
             destino_ifc = destino_ifc.with_suffix(".ifc")
 
+        if sem_nome and destino_ifc.resolve().is_relative_to(caminhos.pasta_sem_nome().resolve()):
+            self._registrar_erro_abertura(  # inclui o proprio provisorio: nunca grava por cima
+                self.tr("Já existe um projeto com este nome nesta pasta. Escolha outro nome."),
+                titulo=self.tr("Erro ao salvar projeto"),
+            )
+            return self.salvar_projeto_como()  # abre o dialogo de novo; cancelar desiste
         mesmo = destino_ifc.resolve() == Path(pr.caminho).resolve()
         sujo = pr.autosave.ifc_sujo
         if mesmo and not sujo:
@@ -1013,7 +1024,7 @@ class MainWindow(QMainWindow):
         trava_antiga = pr.trava
         try:
             # com IFC sujo grava a memória: o disco não é copiado, não há o que perguntar
-            ifc_alterado = not sujo and pr.autosave.ifc_alterado_no_disco()
+            ifc_alterado = not sujo and not sem_nome and pr.autosave.ifc_alterado_no_disco()
             if ifc_alterado:
                 if not confirmar_salvar_como_ifc_atual(self, Path(pr.caminho).name):
                     return False
@@ -1023,7 +1034,14 @@ class MainWindow(QMainWindow):
                     destino_ifc,
                     preparar_lateral=_preparar_camera,
                     usar_ifc_atual=ifc_alterado,
+                    primeiro_salvar=sem_nome,
                 )
+        except novo_projeto.ProjetoJaExiste:
+            self._registrar_erro_abertura(
+                self.tr("Já existe um projeto com este nome nesta pasta. Escolha outro nome."),
+                titulo=self.tr("Erro ao salvar projeto"),
+            )
+            return self.salvar_projeto_como()  # abre o dialogo de novo; cancelar desiste
         except ProjetoJaAberto:
             self._registrar_erro_abertura(
                 self.tr("O projeto de destino já está aberto em outra janela. Escolha outro nome ou pasta."),
@@ -1043,6 +1061,7 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 registro.log.warning("Erro ao soltar trava antiga: %s", exc)
 
+        antigo = Path(pr.caminho)
         pr.caminho = destino_ifc
         pr.lado_id = novo_side_id
         pr.diario = diario_novo
@@ -1055,8 +1074,25 @@ class MainWindow(QMainWindow):
         self._caminho_ifc = str(destino_ifc)
         self._atualizar_titulo()
         self._registrar_recente(destino_ifc)
+        if sem_nome:
+            self._descartar_sem_nome(antigo)
         self._aviso_barra(self.tr("Projeto salvo como %1.").replace("%1", destino_ifc.name))
         return True
+
+    def _descartar_sem_nome(self, caminho) -> None:
+        """Apaga a pasta provisoria e a recuperacao de um projeto sem nome que saiu normalmente."""
+        if not self._e_sem_nome(caminho):
+            return
+        try:
+            novo_projeto.descartar_sem_nome(caminho)
+        except novo_projeto.DescarteFalhou as exc:  # antes do OSError: e subclasse dele
+            # sem caixa filha: pode estar no closeEvent (janela fechando); a pasta fica (seguro)
+            texto = self.tr("Não foi possível descartar o projeto sem nome. A pasta foi mantida.")
+            registro.log.warning("%s (%s)", texto, exc)
+            self.last_error = texto
+            self.statusBar().showMessage(texto)
+        except (OSError, ValueError) as exc:  # trava presa (ProjetoJaAberto) ou pasta fora do padrao: nada apagado
+            registro.log.warning("Projeto sem nome mantido: %s", exc)
 
     def _atualizar_titulo(self):
         base = self.tr("OpenBIM Studio")
@@ -1331,7 +1367,10 @@ class MainWindow(QMainWindow):
             return
         if not (ab["projeto_pronto"] and ab["desenho_pronto"] and ab["arvore_pronta"] and ab["modelo_pronto"]):
             return
+        anterior = self._projeto_anterior
         self._soltar_estado_abertura()
+        if anterior is not None and not anterior.somente_leitura and anterior is not self.projeto:
+            self._descartar_sem_nome(anterior.caminho)  # o outro abriu: o provisorio sai
 
     def _iniciar_recarga_anterior(self, pr, cam_ant) -> None:
         self._abertura_s10 = {
@@ -2080,6 +2119,8 @@ class MainWindow(QMainWindow):
         self._estado_inicial_pendente = None
         self._camera_anterior = None
         self._fechar_projeto_atual()
+        if not fechando_troca and pr is not None and not pr.somente_leitura:
+            self._descartar_sem_nome(pr.caminho)
         self._vp_pronto = False
         self._arvore_pronta = False
         self._modelo_ifc = None
