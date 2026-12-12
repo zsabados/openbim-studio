@@ -138,6 +138,7 @@ class ControladorMedicao(QObject):
             self._sincronizar_ui(instrucao=True, limpar_barra=True)
 
     def definir_unidade(self, simbolo: str | None, metros_por_unidade: float | None, casas: int | None = None) -> None:
+        casas = casas if type(casas) is int and 0 <= casas <= 6 else None
         self._unidade_simbolo, self._metros_por_unidade, self._casas = simbolo, metros_por_unidade, casas
         if self.ativo():
             self._sincronizar_ui(atualizar_linhas=False)

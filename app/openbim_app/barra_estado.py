@@ -72,6 +72,7 @@ def formatar_fps(fps: int | None) -> str:
 class BarraEstadoStudio(QObject):
     cancelar_pedido = Signal()
     sem_desenho_pedido = Signal()
+    unidade_pedida = Signal()
 
     def __init__(self, barra: QStatusBar, parent=None):
         super().__init__(parent)
@@ -80,6 +81,8 @@ class BarraEstadoStudio(QObject):
         self._dica_lbl = QLabel()
         self._medida = QLabel()
         self._unidade = QLabel("Unidade: m")
+        self._unidade.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._unidade.mousePressEvent = lambda _e: self.unidade_pedida.emit()
         self._fps = QLabel(formatar_fps(None))
         self._voo = QLabel()
         self._eco = QLabel()
