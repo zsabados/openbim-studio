@@ -1,4 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Ajuste 2026-12-12 (lider, revisao do C5c): test_02/04/05 supunham que o provisorio anterior fica apos Ctrl+N,
+# contra a spec §4.4 (Ctrl+N e saida: sem alteracao ou "Nao salvar" descarta, so depois que o novo abriu).
+# Mudou so a contagem de pastas e o primeiro.is_file(); nenhum outro caso afrouxado.
 """Oraculo F2-S02-C5b (sonnet; so o autor edita): tela do Novo projeto. Spec F2-S02 §4.6, criterios 1 a 5.
 Contrato (nomes exatos):
   MainWindow.action_new: QAction "Novo projeto…", atalho QKeySequence.StandardKey.New (Ctrl+N), 1o item de Arquivo.
@@ -73,6 +76,22 @@ def _linhas(modelo, idx=QModelIndex(), nivel=0):
     return saida
 
 
+def _espiar_descarte(monkeypatch, w):
+    """Registra (caminho descartado, caminho do projeto aberto naquele momento)."""
+    feitos: list = []
+    original = NP.descartar_sem_nome
+
+    def espia(caminho, *a, **k):
+        feitos.append((Path(caminho), Path(w.projeto.caminho) if w.projeto is not None else None))
+        return original(caminho, *a, **k)
+    monkeypatch.setattr(NP, "descartar_sem_nome", espia)
+    return feitos
+
+
+def _trocou(w, anterior):
+    return w.projeto is not None and Path(w.projeto.caminho) != anterior and not w.abertura_em_curso()
+
+
 def _pergunta_saida(escolha):
     """Responde a pergunta de saida com o botao `escolha` e conta quantas vezes ela abriu."""
     return _responder_dialogo(lambda _b, btns: _botao_contendo(btns, *escolha))
@@ -122,15 +141,18 @@ def test_02_saida_do_projeto_alterado_cancelar_descartar_salvar(tmp_path, monkey
         assert len(vistos) == 1 and chamadas == [] and salvos == [] and len(_pastas()) == 1
         assert Path(w.projeto.caminho) == anterior
         _dialogo_aceita(monkeypatch, [])
+        descartes = _espiar_descarte(monkeypatch, w)
         with _pergunta_saida(("descartar", "não salvar", "nao salvar")) as vistos:
             w.action_new.trigger()
-            assert _aguardar(lambda: len(_pastas()) == 2 and not w.abertura_em_curso(), 15.0)
-        assert len(vistos) == 1 and salvos == [] and Path(w.projeto.caminho) != anterior
+            assert _aguardar(lambda: _trocou(w, anterior) and len(_pastas()) == 1, 15.0)
+        assert len(vistos) == 1 and salvos == [] and not anterior.parent.exists()
+        segundo = Path(w.projeto.caminho)
+        assert descartes == [(anterior, segundo)]  # "Nao salvar": descarta so depois que o novo abriu
         w._projeto_modificado = lambda pr=None: True
         with _pergunta_saida(("salvar",)) as vistos:
             w.action_new.trigger()
-            assert _aguardar(lambda: len(_pastas()) == 3 and not w.abertura_em_curso(), 15.0)
-        assert len(vistos) == 1 and salvos == [2]  # gravou o anterior antes de criar o novo
+            assert _aguardar(lambda: _trocou(w, segundo), 15.0)
+        assert len(vistos) == 1 and salvos == [1]  # gravou o anterior antes de criar o novo
 
 
 def test_03_cancelar_escolha_do_modelo_nao_cria_nada(tmp_path, monkeypatch):
@@ -158,8 +180,9 @@ def test_04_modelo_marcado_pelo_pais_e_um_modelo_so(tmp_path, monkeypatch):
         _novo_e_esperar(w)
         assert [m.region for m in escolhidos] == [None]
         w._modelos_novo_projeto = lambda: [m for m in modelos if m.region == "BR"]
+        anterior = Path(w.projeto.caminho)
         w.action_new.trigger()  # com 1 modelo so, o dialogo nao abre
-        assert _aguardar(lambda: len(_pastas()) == 2 and not w.abertura_em_curso(), 15.0)
+        assert _aguardar(lambda: _trocou(w, anterior) and len(_pastas()) == 1, 15.0)
         assert len(escolhidos) == 1
 
 
@@ -171,9 +194,10 @@ def test_05_ctrl_n_duas_vezes_gera_pastas_diferentes(tmp_path, monkeypatch):
         primeiro = Path(w.projeto.caminho)
         with _responder_dialogo(lambda _b, btns: btns[0]) as vistos:
             w.action_new.trigger()
-            assert _aguardar(lambda: len(_pastas()) == 2 and not w.abertura_em_curso(), 15.0)
+            assert _aguardar(lambda: _trocou(w, primeiro) and len(_pastas()) == 1, 15.0)
         segundo = Path(w.projeto.caminho)
-        assert vistos == [] and segundo.parent != primeiro.parent and primeiro.is_file()  # descarte e do C5c
+        assert vistos == [] and segundo.parent != primeiro.parent and segundo.is_file()
+        assert not primeiro.parent.exists() and _pastas() == [segundo.parent]  # sem alteracao: o anterior some (spec §4.4)
 
 
 def test_06_erro_ao_gravar_mostra_mensagem_e_nao_abre(tmp_path, monkeypatch):
