@@ -197,6 +197,7 @@ def _formatar_numero(
     metros: float, simbolo: str | None, metros_por_unidade: float | None, casas: int | None = None
 ) -> tuple[str, str]:
     simb, mpu = _resolver_unidade(simbolo, metros_por_unidade)
+    casas = casas if type(casas) is int and 0 <= casas <= 6 else None
     if casas is not None:
         return (unidades.numero(float(metros) / mpu, simb, casas), simb)
     casas = max(0, round(math.log10(mpu / 0.001)))

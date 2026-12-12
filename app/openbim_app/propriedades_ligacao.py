@@ -34,6 +34,8 @@ class ControladorPropriedades(QObject):
     def definir_unidades(self, escolhas) -> None:
         """Guarda as unidades (retorno de `unidades.escolhas`) usadas nas proximas fichas."""
         self._unidade = escolhas
+        if self._guids:
+            self.selecao_mudou(self._guids)
 
     def definir_modelo(self, modelo) -> None:
         """Atualiza o modelo IFC ativo e limpa o painel de propriedades."""
@@ -48,6 +50,7 @@ class ControladorPropriedades(QObject):
 
     def selecao_mudou(self, guids) -> None:
         """Atualiza o painel de propriedades para os GlobalIds selecionados."""
+        self._guids = tuple(guids)
         self._painel.lbl_vazio.setText(self._txt_vazio)
         self._guids = tuple(guids)
         if (self._modelo is None and self._sessao is None) or not guids:
