@@ -127,11 +127,12 @@ class JanelaConfiguracoes(QDialog):
     def _pagina_unidades(self):
         pagina = QWidget()
         form = QFormLayout(pagina)
-        self._un_prefs = {"unidade_area": None, "unidade_volume": None}  # area e volume seguem a de comprimento por ora
+        self._un_prefs = {"unidade_comprimento": None, "unidade_area": None, "unidade_volume": None}  # area e volume seguem a de comprimento por ora
         self._un_comp = QComboBox()
         self._un_comp.setObjectName("unidade_comprimento")
-        self._un_comp.addItems(["mm", "cm", "m"])
+        self._un_comp.addItems(["mm", "cm", "m"])  # dm e km entram so quando em uso (oraculo c8b2 fixa estes tres)
         self._un_comp.currentTextChanged.connect(self._emitir_unidades)
+        self._un_comp.textActivated.connect(self._emitir_unidades)  # clique no mesmo texto (IFC mm, pref vazia)
         form.addRow(self.tr("Unidade de comprimento"), self._un_comp)
         self._un_casas, self._un_tocadas = {}, set()
         for g, rotulo in (("comprimento", self.tr("Casas de comprimento")), ("area", self.tr("Casas de área")),
@@ -145,21 +146,27 @@ class JanelaConfiguracoes(QDialog):
 
     def _emitir_unidades(self, _=None):
         self._un_tocadas |= {g for g, sp in self._un_casas.items() if sp is self.sender()}
+        if self.sender() is self._un_comp:
+            self._un_prefs["unidade_comprimento"] = self._un_comp.currentText()
         self.unidades_alteradas.emit({
-            "unidade_comprimento": self._un_comp.currentText(), **self._un_prefs,
+            **self._un_prefs,
             "casas": {g: sp.value() if g in self._un_tocadas else None for g, sp in self._un_casas.items()}})
 
-    def sincronizar_unidades(self, prefs, editavel=True):
+    def sincronizar_unidades(self, prefs, editavel=True, escolhas=None):
         """Reflete as unidades do projeto nos campos sem emitir sinais; sem projeto ou so leitura, desligados."""
         prefs = prefs or {}
-        self._un_prefs = {k: prefs.get(k) for k in ("unidade_area", "unidade_volume")}
+        self._un_prefs = {k: prefs.get(k) for k in ("unidade_comprimento", "unidade_area", "unidade_volume")}
         casas = prefs.get("casas") or {}
+        esc = escolhas or {}
         self._un_tocadas = {g for g in self._un_casas if casas.get(g) is not None}
         for w in (self._un_comp, *self._un_casas.values()):
             w.blockSignals(True)
-        self._un_comp.setCurrentText(prefs.get("unidade_comprimento") or "m")
+        atual = esc["comprimento"][0] if esc else prefs.get("unidade_comprimento") or "m"
+        self._un_comp.clear()
+        self._un_comp.addItems(["mm", "cm", "m"] + ([atual] if atual not in ("mm", "cm", "m") else []))
+        self._un_comp.setCurrentText(atual)
         for g, sp in self._un_casas.items():
-            sp.setValue(casas.get(g) if casas.get(g) is not None else 2)
+            sp.setValue(casas.get(g) if casas.get(g) is not None else esc[g][2] if esc and esc[g][2] is not None else 2)
         for w in (self._un_comp, *self._un_casas.values()):
             w.blockSignals(False)
             w.setEnabled(bool(editavel))
