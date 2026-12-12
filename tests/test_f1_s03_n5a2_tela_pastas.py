@@ -133,18 +133,22 @@ def test_desfazer_refazer_ctrl_z_ctrl_y(qapp):
     pp._apagar_pasta(p.sessao_pastas.pastas()[0])
     assert pp.modelo.rowCount() == 0
 
-    QTest.keyClick(pp.arvore, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    # F2-S01-C6: Ctrl+Z/Ctrl+Y saíram do painel e viraram atalho global da MainWindow
+    # (coberto em tests/test_f2_s01_c6_oraculo.py); aqui o gatilho é a sessão, e a UI
+    # do painel continua sendo conferida a cada passo.
+    sp = p.sessao_pastas
+    sp.desfazer()
     assert pp.modelo.rowCount() == 1 and pp.modelo.item(0).text() == "Renomeada (0)"
-    QTest.keyClick(pp.arvore, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    sp.desfazer()
     assert pp.modelo.item(0).text() == "Temp (0)"
-    QTest.keyClick(pp.arvore, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    sp.desfazer()
     assert pp.modelo.rowCount() == 0
 
-    QTest.keyClick(pp.arvore, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    sp.refazer()
     assert pp.modelo.item(0).text() == "Temp (0)"
-    QTest.keyClick(pp.arvore, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    sp.refazer()
     assert pp.modelo.item(0).text() == "Renomeada (0)"
-    QTest.keyClick(pp.arvore, Qt.Key.Key_Y, Qt.KeyboardModifier.ControlModifier)
+    sp.refazer()
     assert pp.modelo.rowCount() == 0
     p.close()
 
