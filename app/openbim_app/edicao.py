@@ -116,7 +116,7 @@ def apagar(sessao, historico, guids):
         feitas = {}
         _cascata([a.by_guid(g) for g in alvos], feitas)
         contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
-        with historico.transacao(esc, rotulo=rotulo_apagar(contagem)) as t:
+        with historico.transacao(esc, rotulo=rotulo_apagar(contagem) if contagem else None) as t:
             inversos = {r for g in feitas for x in _anexos(a.by_guid(g)) for r in a.get_inverse(x) if r.is_a("IfcRelationship")}
             relacoes = [r.id() for r in inversos if not _quebrada(a, r)]  # a que já veio quebrada não é nossa
             grupos = [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup]
@@ -143,6 +143,6 @@ def renomear(sessao, historico, guid, nome):
             raise NomeInvalido("item não encontrado no modelo")
         if e.Name == nome:
             return None
-        with historico.transacao(esc, rotulo=f"Renomear {e.Name}") as t:
+        with historico.transacao(esc, rotulo=f"Renomear {e.Name}" if e.Name else None) as t:
             e.Name = nome  # sem attribute.edit_attributes: ele também reescreve PredefinedType e ObjectType
     return t.resumo
