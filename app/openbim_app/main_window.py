@@ -397,6 +397,26 @@ class MainWindow(QMainWindow):
         self.preferencias.modo_mouse = modo
         self._salvar()
 
+    def _prefs_unidades(self):
+        """Bloco de unidades da lateral; invalido conta como sem preferencia."""
+        if self.projeto is None:
+            return None
+        try:
+            return ep.ler_unidades(self.projeto.lateral)
+        except ep.EstadoProjetoInvalido as e:
+            registro.log.warning("Unidades invalidas, ignorando: %s", e)
+            return None
+
+    def _sincronizar_dialogo_unidades(self, d):
+        pr = self.projeto
+        prefs = self._prefs_unidades()
+        try:
+            esc = unidades.escolhas(prefs, pr.arquivo) if pr is not None else None
+        except Exception as e:  # IFC ilegivel: o dialogo cai no padrao
+            registro.log.warning("Unidades ilegiveis: %s", e)
+            esc = None
+        d.sincronizar_unidades(prefs, editavel=pr is not None and not pr.somente_leitura, escolhas=esc)
+
     def abrir_configuracoes(self, secao="Mouse e 3D"):
         """Abre (ou reaproveita) a janela de Configurações, sem bloquear. Relê o disco antes."""
         if not self._prefs_sujas:
@@ -411,9 +431,7 @@ class MainWindow(QMainWindow):
             d.unidades_alteradas.connect(self._unidades_alteradas)
             d.destroyed.connect(lambda _=None, alvo=d: self._cfg_destruida(alvo))
         d.sincronizar_preferencias(self.preferencias)
-        pr = self.projeto
-        d.sincronizar_unidades(ep.ler_unidades(pr.lateral) if pr is not None else None,
-                               editavel=pr is not None and not pr.somente_leitura)
+        self._sincronizar_dialogo_unidades(d)
         d.selecionar_secao(secao)
         d.show()
         d.raise_()
@@ -2002,7 +2020,7 @@ class MainWindow(QMainWindow):
 
     def _aplicar_unidade(self, modelo, sessao=None):
         """Aplica as unidades do projeto (preferencia, senao a do IFC, senao m) na barra, no 3D e nas fichas."""
-        prefs = ep.ler_unidades(self.projeto.lateral) if self.projeto is not None else None
+        prefs = self._prefs_unidades()
         try:
             with sessao.ler(espera=1.0) if sessao is not None else nullcontext():
                 esc = unidades.escolhas(prefs, modelo)
@@ -2027,6 +2045,10 @@ class MainWindow(QMainWindow):
                 ep.definir_unidades(pr.historico, esc, pr.lateral, mapa)
         except (ModeloOcupado, ep.EstadoProjetoInvalido) as e:
             registro.log.warning("Unidades nao gravadas: %s", e)
+            if isinstance(e, ModeloOcupado):
+                self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            if self._janela_cfg is not None and shiboken6.isValid(self._janela_cfg):
+                self._sincronizar_dialogo_unidades(self._janela_cfg)  # volta ao valor gravado
             return
         self._reaplicar_unidades()
 
