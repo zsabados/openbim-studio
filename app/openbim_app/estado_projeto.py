@@ -28,6 +28,12 @@ _CHAVES_CAIXA = frozenset({"min", "max"})
 _MODOS_CORTE = frozenset({"caixa", "plano"})
 _CHAVES_PREFERENCIAS = frozenset({"versao", "unidade_comprimento", "atalhos"})
 _UNIDADES_COMPRIMENTO = frozenset({"mm", "cm", "dm", "m", "km"})
+_UNIDADES_AREA = frozenset({"m²", "cm²", "mm²"})
+_UNIDADES_VOLUME = frozenset({"m³", "cm³", "mm³"})
+_GRANDEZAS = ("comprimento", "area", "volume")
+_CHAVES_PREFERENCIAS_V2 = frozenset(
+    {"versao", "unidade_comprimento", "unidade_area", "unidade_volume", "casas", "atalhos"}
+)
 
 
 class EstadoProjetoInvalido(ValueError):
@@ -382,6 +388,29 @@ def _normalizar_preferencias_projeto(
     }
 
 
+def _normalizar_preferencias(dados: Any) -> dict[str, Any]:
+    """Aceita v1 e v2 e devolve cada uma no formato em que veio."""
+    versao = dados.get("versao") if isinstance(dados, dict) else None
+    if type(versao) is not int or versao != 2:
+        _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
+        return _normalizar_preferencias_projeto(dados["unidade_comprimento"], dados["atalhos"])
+    if set(dados) != _CHAVES_PREFERENCIAS_V2:
+        raise EstadoProjetoInvalido("chaves de preferencias v2 invalidas")
+    for chave, validas in (("unidade_area", _UNIDADES_AREA), ("unidade_volume", _UNIDADES_VOLUME)):
+        if dados[chave] is not None and (not isinstance(dados[chave], str) or dados[chave] not in validas):
+            raise EstadoProjetoInvalido(f"{chave} invalida: {dados[chave]!r}")
+    casas = dados["casas"]
+    if not isinstance(casas, dict) or set(casas) != set(_GRANDEZAS):
+        raise EstadoProjetoInvalido("casas deve ter comprimento, area e volume")
+    for g, n in casas.items():
+        if n is not None and (type(n) is not int or not 0 <= n <= 6):
+            raise EstadoProjetoInvalido(f"casas[{g}] deve ser int 0..6 ou None: {n!r}")
+    v1 = _normalizar_preferencias_projeto(dados["unidade_comprimento"], dados["atalhos"])
+    return {"versao": 2, "unidade_comprimento": v1["unidade_comprimento"], "unidade_area": dados["unidade_area"],
+            "unidade_volume": dados["unidade_volume"], "casas": {g: casas[g] for g in _GRANDEZAS},
+            "atalhos": v1["atalhos"]}
+
+
 def capturar_preferencias_projeto(
     unidade_comprimento: str | None, atalhos: dict[str, str]
 ) -> dict[str, Any]:
@@ -393,10 +422,7 @@ def validar_preferencias_projeto(
     dados: dict[str, Any], *, globais: dict[str, str]
 ) -> dict[str, Any]:
     """Valida preferencias do projeto contra o mapa de atalhos globais."""
-    _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
-    norm = _normalizar_preferencias_projeto(
-        dados["unidade_comprimento"], dados["atalhos"]
-    )
+    norm = _normalizar_preferencias(dados)
     if not isinstance(globais, dict):
         raise EstadoProjetoInvalido("globais deve ser dict")
     for cmd in norm["atalhos"]:
@@ -428,10 +454,7 @@ class EstadoProjeto:
 
 
 def _validar_preferencias_estrutural(dados: Any) -> dict[str, Any]:
-    _validar_versao_e_chaves(dados, _CHAVES_PREFERENCIAS, "preferencias")
-    norm = _normalizar_preferencias_projeto(
-        dados["unidade_comprimento"], dados["atalhos"]
-    )
+    norm = _normalizar_preferencias(dados)
     vistos: set[str] = set()
     for cod in norm["atalhos"].values():
         if cod in vistos:
@@ -618,3 +641,22 @@ def ler_estado_do_lateral(
         guids_fora_modelo=guids_fora,
         avisos=avisos,
     )
+
+
+def ler_unidades(lateral: Lateral) -> dict[str, Any]:
+    """Unidades e casas do projeto (v1 migra com area, volume e casas None; sem bloco, tudo None)."""
+    bruto = _ler_bloco_atual(lateral, "preferencias_projeto")
+    p = {} if bruto is None else _normalizar_preferencias(bruto)
+    return {"unidade_comprimento": p.get("unidade_comprimento"), "unidade_area": p.get("unidade_area"),
+            "unidade_volume": p.get("unidade_volume"), "casas": p.get("casas", dict.fromkeys(_GRANDEZAS))}
+
+
+def definir_unidades(historico: Any, esc: Any, lateral: Lateral, unidades: dict[str, Any]) -> dict[str, Any]:
+    """Grava o bloco v2 (atalhos preservados) num passo fora do Ctrl+Z; invalido nao muda nada."""
+    if not isinstance(unidades, dict) or set(unidades) != {"unidade_comprimento", "unidade_area", "unidade_volume", "casas"}:
+        raise EstadoProjetoInvalido("unidades deve ter unidade_comprimento, unidade_area, unidade_volume e casas")
+    atual = lateral.obter("preferencias_projeto", "atual")
+    novo = _normalizar_preferencias({**unidades, "versao": 2, "atalhos": (atual or {}).get("atalhos", {})})
+    with historico.transacao(esc, desfazivel=False) as t:
+        (t.lado.criar if atual is None else t.lado.alterar)("preferencias_projeto", "atual", novo)
+    return unidades
