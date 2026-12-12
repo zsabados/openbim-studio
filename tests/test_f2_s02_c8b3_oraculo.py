@@ -26,7 +26,6 @@ PREF_CM = {"unidade_comprimento": "cm", "unidade_area": None, "unidade_volume": 
 BLOCO_RUIM = {"versao": 2, "unidade_comprimento": "cm", "unidade_area": None, "unidade_volume": None,
               "casas": {"comprimento": -1, "area": None, "volume": None}, "atalhos": {}}
 
-
 def _criar_obim(tmp_path, bloco=None, unidades_=None, mm=False):
     """Casa.ifc (opcionalmente em mm) + Casa.obim; `bloco` grava o bloco cru, `unidades_` usa definir_unidades."""
     casa, _meta, _g = _criar_ifc_com_parede(tmp_path / "obra")
