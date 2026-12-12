@@ -4,8 +4,9 @@
 BUG 2. A troca de UM dos arquivos do par falha (ex.: `.obim` em uso, depois de esgotar as tentativas de `gravacao_atomica`), mas o resolvedor, que
 `gravar_par` chama na hora, CONCLUI o par (`Casa.ifc` e `Casa.obim` novos). Isso é SUCESSO: `gravar_par` NÃO levanta; devolve os dois `Gravado` (caminho,
 sha256 e tamanho dos arquivos que estão no disco); `ao_concluir(seq)` roda UMA vez, com o `gravacao.json` ainda lá; depois o `gravacao.json` some; o
-carimbo (`Revisao` + 1) fica; nada de temporário. Vale para a troca do IFC e para a do `.obim`. Se o resolvedor NÃO conclui (troca recusada de vez), vale
-o contrato antigo (levanta citando o temporário; `gravacao.json` fica; teste 09 da S05).
+carimbo (`Revisao` + 1) fica; nada de temporário. Vale para a troca do IFC e para a do `.obim`. Se o resolvedor NÃO conclui (troca recusada de vez),
+levanta citando o temporário e, desde o F2-S01-C3c, desfaz na hora (par de antes, sem `gravacao.json` nem temporário; teste 09 da S05; antes o
+`gravacao.json` ficava).
 BUG 4. `ao_concluir` do usuário (no autosave: `Diario.zerar`) pode levantar quando é chamado de dentro do `except` de `gravar_par` (resolvedor na hora).
 Contrato: (a) o erro do callback NÃO pode sumir: `gravar_par` levanta e o erro do callback está na exceção levantada ou na sua cadeia
 (`__cause__`/`__context__`), nunca engolido; (b) o par fica novo e o `gravacao.json` fica, para o resolvedor da próxima abertura terminar (o carimbo não
@@ -93,8 +94,9 @@ def test_02_sucesso_pela_via_do_resolvedor_na_primeira_gravacao_do_par(proj, mon
     assert [c[0] for c in proj.chamadas] == [SEQ] and proj.pset() == (LADO, 1)
 
 
-def test_03_troca_recusada_de_vez_continua_levantando_e_mantem_o_diario(proj, monkeypatch):  # noqa: F811  (cumprido hoje; trava a regra antiga)
+def test_03_troca_recusada_de_vez_continua_levantando_e_desfaz_na_hora(proj, monkeypatch):  # noqa: F811  (F2-S01-C3c: antes mantinha o diário)
     proj.gravar()
+    um = proj.antigo()
     proj.tx(2)
     proj.chamadas.clear()
     monkeypatch.setattr(time, "sleep", lambda s: None)
@@ -102,7 +104,7 @@ def test_03_troca_recusada_de_vez_continua_levantando_e_mantem_o_diario(proj, mo
         mp.setattr(__import__("os"), "replace", TrocaRecusada(proj.destino.with_suffix(".obim"), 10**6))
         proj.gravar()
     assert "Casa.obim.tmp" in str(ei.value)
-    assert (proj.pasta / "gravacao.json").exists() and proj.chamadas == []
+    assert X.estado_par(proj.destino, um, proj.novo(2), proj.pasta) == ("antigo", []) and proj.chamadas == [], "C3c: falha própria desfaz na hora"
 
 
 # ---------- bug 4: gravar_par ----------

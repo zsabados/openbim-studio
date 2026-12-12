@@ -77,8 +77,8 @@ def test_08b_pendencia_do_autosave_resolvida_na_abertura(fabrica, abre, monkeypa
 
     def conf_falha(prep):
         n["c"] += 1
-        if n["c"] == 2:
-            raise OSError(5, "falha simulada na troca do .obim do autosave")
+        if n["c"] == 2:  # F2-S01-C3c: queda (não OSError); falha própria persistente agora desfaz na hora e não deixa pendência
+            raise _Morte()
         return conf(prep)
 
     def res_morre(*a, **k):

@@ -18,8 +18,9 @@ CONTRATO de `app/openbim_app/gravacao_par.py` (sem Qt, sem obimcore). O ADR-002 
 4. `Casa.obim` = ZIP com `manifest.json` (`formato` "obim-lateral", `versao_formato` "0.1.0", `provisorio` true, `LadoId`, `Revisao`, `ifc_nome`,
    `ifc_sha256`, `ifc_tamanho`, `ifc_projeto_globalid`, `programa_versao`, `data`) e um `<coleção>/<id>.json` por objeto, nada mais.
 5. Falha: sobe uma exceção com `str` em português que cita o arquivo. Antes do `gravacao.json`: temporários apagados, par de antes intacto,
-   carimbo de volta ao valor anterior, `ao_concluir` não é chamado. Depois dele: o resolvedor roda na hora (ADR-002 §4.5); se não conseguir, o
-   `gravacao.json` fica e a mensagem diz onde está o temporário.
+   carimbo de volta ao valor anterior, `ao_concluir` não é chamado. Depois dele: o resolvedor roda na hora (ADR-002 §4.5); se não conseguir
+   (falha própria persistente), F2-S01-C3c: desfaz na hora (par de antes, sem `gravacao.json` nem temporário, carimbo de volta) e a mensagem
+   cita o temporário; só uma queda (interrupção, morte) deixa o `gravacao.json` para a abertura. Antes do C3c o `gravacao.json` ficava.
 6. `resolver_gravacao_pendente(pasta_projeto=, destino=, ao_concluir=None)`: estados E1 a E10 do ADR-002 §4.5 (parte 2). O valor devolvido não é
    conferido (o "avisa" do E9/E10 está em PERGUNTA_LIDER); o teste confere o disco e as chamadas de `ao_concluir`. Depois de concluir ou
    desfazer não sobra `Casa.*.tmp`, `Casa.*.bak.tmp` nem `gravacao*` (o resolvedor limpa com `limpar_temporarios`; `confirmar` de novo com o
@@ -262,9 +263,13 @@ def test_09_troca_do_lateral_recusada_com_o_programa_vivo(proj, monkeypatch):
         mp.setattr(os, "replace", TrocaRecusada(proj.destino.with_suffix(".obim"), 10**6))
         proj.gravar()
     assert "Casa.obim.tmp" in str(ei.value), f"G2: a mensagem não diz onde está o temporário: {ei.value}"
-    assert (proj.pasta / "gravacao.json").exists() and proj.destino.with_name("Casa.obim.tmp").exists() and proj.chamadas == []
-    t = Traco(monkeypatch, proj.s)
+    # F2-S01-C3c (contrato novo): falha própria persistente desfaz na hora; antes o gravacao.json e o .tmp ficavam e o resolvedor concluía depois
+    assert X.estado_par(proj.destino, um, novo, proj.pasta) == ("antigo", []), "C3c: falha própria desfaz na hora (par antigo, sem gravacao.json nem .tmp)"
+    assert proj.chamadas == [] and proj.pset() == (LADO, 1), f"C3c: ao_concluir rodou ou o carimbo não voltou: {proj.pset()}"
     gp().resolver_gravacao_pendente(pasta_projeto=proj.pasta, destino=proj.destino, ao_concluir=proj.ao)
+    assert proj.chamadas == [] and X.estado_par(proj.destino, um, novo, proj.pasta) == ("antigo", []), "C3c: sem pendência o resolvedor mexeu"
+    t = Traco(monkeypatch, proj.s)
+    proj.gravar()  # troca liberada: a edição, que seguiu na memória, vai ao disco
     assert X.estado_par(proj.destino, um, novo, proj.pasta) == ("novo", [])
     assert [c[:2] for c in proj.chamadas] == [(SEQ, True)]
     assert [e for e in t.ev if e[0] in ("replace", "unlink")][-1] == ("unlink", "gravacao.json"), t.ev
