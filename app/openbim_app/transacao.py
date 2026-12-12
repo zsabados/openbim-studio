@@ -28,6 +28,7 @@ class HistoricoQuebrado(RuntimeError):
 
 Resumo = namedtuple("Resumo", "criados alterados apagados lado_criados lado_alterados lado_apagados")  # GlobalId; no lateral, (coleção, id)
 COLECOES_VISTA = frozenset({"visibilidade", "corte", "camera"})  # fora do desfazer
+_FORA_DO_DESFAZER = COLECOES_VISTA | {"preferencias_projeto"}  # aceitas só no passo fora do desfazer
 
 
 class _Sentinela:  # repete o filtro da biblioteca: só entidade com id() diferente de 0 conta (file.py:136 a :149)
@@ -288,7 +289,7 @@ class Historico:
             if not desfazivel:  # sem begin_transaction (end_transaction zeraria a.future); a sentinela fica e recusa o IFC
                 try:
                     yield t
-                    if any(op[0] not in COLECOES_VISTA for op in t.lado.ops):  # o desfazer do projeto sobrescreveria sem aviso
+                    if any(op[0] not in _FORA_DO_DESFAZER for op in t.lado.ops):  # o desfazer do projeto sobrescreveria sem aviso
                         raise ValueError("passo de vista só mexe em coleção de vista")
                     t.resumo = Resumo((), (), (), *_resumo_lado(t.lado.ops, True))
                     self._anotar and self._anotar("transacao", self._codificar([]) if self._codificar else None, t.lado.ops)
@@ -302,7 +303,7 @@ class Historico:
             tx.rotulo = rotulo
             try:
                 yield t
-                if any(op[0] in COLECOES_VISTA for op in t.lado.ops):  # senão desfazer o projeto desfaria a vista
+                if any(op[0] in _FORA_DO_DESFAZER for op in t.lado.ops):  # senão desfazer o projeto desfaria a vista
                     raise ValueError("coleção de vista só em passo de vista (desfazivel=False)")
                 enc = self._codificar(tx.operations) if self._codificar else None
                 if enc is not None:

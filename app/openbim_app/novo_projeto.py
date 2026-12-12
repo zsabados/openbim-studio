@@ -21,7 +21,7 @@ import ifcopenshell.api
 import numpy
 
 from openbim_app import caminhos, diario, gravacao_atomica, gravacao_par, vistas_ifc
-from openbim_app.estado_projeto import _UNIDADES_COMPRIMENTO, capturar_preferencias_projeto
+from openbim_app.estado_projeto import _UNIDADES_AREA, _UNIDADES_COMPRIMENTO, _UNIDADES_VOLUME
 from openbim_app.lateral import Lateral
 from openbim_app.registro import log
 from openbim_app.sessao_modelo import SessaoModelo
@@ -221,7 +221,12 @@ def criar_par(modelo: Modelo, destino_ifc: str | Path, idioma: str) -> Path:
         gid = arquivo.by_type("IfcProject")[0].GlobalId
         pasta = diario.pasta_projeto(diario.chave_local(destino, gid), pasta_base=caminhos.pasta_recuperacao())
         pasta.mkdir(parents=True, exist_ok=True)
-        lateral = Lateral({"preferencias_projeto": {"atual": capturar_preferencias_projeto(modelo.display_unit, {})}})
+        un = modelo.display_unit
+        casas = {"mm": 0, "cm": 1}.get(un, 2)
+        lateral = Lateral({"preferencias_projeto": {"atual": {
+            "versao": 2, "unidade_comprimento": un, "unidade_area": un + "²" if un + "²" in _UNIDADES_AREA else None,  # dm e km: padrao
+            "unidade_volume": un + "³" if un + "³" in _UNIDADES_VOLUME else None,
+            "casas": dict.fromkeys(("comprimento", "area", "volume"), casas), "atalhos": {}}}})
         sessao = SessaoModelo(arquivo)
         historico = Historico(sessao, lateral)
         gravacao_par.gravar_par(sessao, historico, lateral, destino, pasta, lado, 0)
