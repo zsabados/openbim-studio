@@ -206,11 +206,13 @@ def test_iso_pastas_e_ctrl_z(tmp_path, monkeypatch):
         _trocar_para_b(w, casa_b, guid_b, monkeypatch, ao_meio=lambda: _mutar_paineis_e_conferir_a_intacto(w, pr_a, lat_a, seq_a, guid_b))
         assert [p.nome for p in w.painel_modelo.sessao_pastas.pastas()] == []
         assert w.painel_modelo.sessao_pastas.pode_desfazer is False
-        w.painel_modelo.painel_pastas._atalho_desfazer.activated.emit()
+        w._atualizar_menu_editar()  # mesmo que abrir o menu Editar: habilita a acao conforme o historico
+        w.action_desfazer.trigger()
         assert [p.nome for p in w.painel_modelo.sessao_pastas.pastas()] == []
         w.painel_modelo.sessao_pastas.criar("PastaB")
         assert [p.nome for p in w.painel_modelo.sessao_pastas.pastas()] == ["PastaB"]
-        w.painel_modelo.painel_pastas._atalho_desfazer.activated.emit()
+        w._atualizar_menu_editar()  # mesmo que abrir o menu Editar: habilita a acao conforme o historico
+        w.action_desfazer.trigger()
         assert [p.nome for p in w.painel_modelo.sessao_pastas.pastas()] == []
         assert pr_a.lateral.canonico() == lat_a and pr_a.diario.ultimo_seq == seq_a
 
