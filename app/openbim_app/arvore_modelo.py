@@ -52,7 +52,7 @@ def construir_arvore(modelo) -> No:
     vistos = set()
     for p in modelo.by_type("IfcProduct"):
         classe = p.is_a()
-        if classe in _ESPACIAIS or p.is_a("IfcOpeningElement") or p.GlobalId in vistos:
+        if classe in _ESPACIAIS or classe == "IfcGrid" or p.is_a("IfcOpeningElement") or p.GlobalId in vistos:
             continue
         mae = pai.get(p.id())
         if mae is not None and mae.is_a() not in _ESPACIAIS:
