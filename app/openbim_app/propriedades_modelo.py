@@ -176,11 +176,11 @@ def _medida(modelo, info: dict, medida: str | None, unidade) -> tuple[str, str] 
     potencia, valor = _POTENCIA.get(medida or ""), info.get("value")
     if unidade is None or potencia is None or not isinstance(valor, (int, float)):
         return None
-    simbolo, metros = unidade
+    simbolo, fator, casas = unidade[("comprimento", "area", "volume")[potencia - 1]]
     propria = getattr(modelo.by_id(info["id"]), "Unit", None)  # Unit da propriedade vence a do projeto
     tipo_unidade = ("LENGTHUNIT", "AREAUNIT", "VOLUMEUNIT")[potencia - 1]
     origem = ifc_unit.get_unit_scale(propria) if propria else ifc_unit.calculate_unit_scale(modelo, tipo_unidade)
-    return numero(converter(valor, origem, metros**potencia), simbolo), simbolo + ("", "²", "³")[potencia - 1]
+    return numero(converter(valor, origem, fator), simbolo, casas), simbolo
 
 
 def _grupo_identificacao(elem, classe: str) -> Grupo:
@@ -269,8 +269,8 @@ def _grupo_material(elem, modelo=None, unidade=None) -> Grupo | None:
             bruta = getattr(camada, "LayerThickness", None)
             esp, simbolo = _formatar_valor(bruta), ""
             if unidade is not None and bruta is not None:
-                simbolo, metros = unidade
-                esp = numero(converter(bruta, ifc_unit.calculate_unit_scale(modelo), metros), simbolo)
+                simbolo, metros, casas = unidade["comprimento"]
+                esp = numero(converter(bruta, ifc_unit.calculate_unit_scale(modelo), metros), simbolo, casas)
             # simbolo no campo da unidade: remover_repetidas nao some com camadas que arredondam igual
             linhas.append(Linha(f"Camada {idx}", f"{nome_cam}, {esp}", simbolo, origem))
     elif mat.is_a("IfcMaterialConstituentSet"):
@@ -305,19 +305,23 @@ def _grupo_posicao(elem, modelo=None, unidade=None) -> Grupo | None:
     if cont is not None and not cont.is_a("IfcBuildingStorey"):
         linhas.append(Linha("Contêiner", _formatar_valor(getattr(cont, "Name", None)), "", "elemento"))
     if unidade is not None and elem.is_a("IfcBuildingStorey") and elem.Elevation is not None:
-        simbolo, metros = unidade
-        cota = numero(converter(elem.Elevation, ifc_unit.calculate_unit_scale(modelo), metros), simbolo)
+        simbolo, metros, casas = unidade["comprimento"]
+        cota = numero(converter(elem.Elevation, ifc_unit.calculate_unit_scale(modelo), metros), simbolo, casas)
         if not cota.startswith("-") and cota.strip("0,"):
             cota = "+" + cota
         linhas.append(Linha("Cota", cota, simbolo, "elemento"))
     return Grupo("Posição", tuple(linhas), "posicao") if linhas else None
 
 
-def ficha_propriedades(modelo, guid: str, unidade: tuple[str, float] | None = None) -> Ficha | None:
+def ficha_propriedades(modelo, guid: str, unidade: tuple[str, float] | dict | None = None) -> Ficha | None:
     """Constroi a ficha de propriedades para o elemento identificado por `guid`.
 
-    `unidade` e o retorno de `unidades.unidade_mostrada`; None mostra os valores como estao no arquivo.
+    `unidade`: retorno de `unidades.escolhas` (comprimento, area e volume com unidade e casas) ou de
+    `unidades.unidade_mostrada` (so comprimento; area e volume na mesma unidade, casas padrao); None = como no arquivo.
     """
+    if isinstance(unidade, tuple):
+        s, m = unidade
+        unidade = {"comprimento": (s, m, None), "area": (s + "²", m**2, None), "volume": (s + "³", m**3, None)}
     try:
         elem = modelo.by_guid(guid)
     except Exception:
