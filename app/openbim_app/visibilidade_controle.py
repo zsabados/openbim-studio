@@ -51,6 +51,7 @@ class ControladorVisibilidade:
         self._filhos_por_pai: dict[str, list[str]] = {}
         self._vis: Visibilidade | None = None
         self._popover: PopoverCamadas | None = None
+        self.apagados: frozenset = frozenset()  # fora da contagem das camadas
         self._sessao = None
         self._historico = None
         self._lateral = None
@@ -197,7 +198,7 @@ class ControladorVisibilidade:
         """Cria o popover Camadas ligado a mesma instancia de Visibilidade."""
         if self._vis is None:
             return None
-        pop = PopoverCamadas(self._vis, self._elementos, parent=parent)
+        pop = PopoverCamadas(self._vis, {g: v for g, v in self._elementos.items() if g not in self.apagados}, parent=parent)
         pop.mudou.connect(self.aplicar)
         return pop
 

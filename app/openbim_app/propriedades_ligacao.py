@@ -24,6 +24,12 @@ class ControladorPropriedades(QObject):
         self._sessao = None
         self._txt_vazio = painel.lbl_vazio.text()
         self._unidade = None
+        self._guids: tuple = ()
+
+    def refrescar(self) -> None:
+        """Refaz a ficha da selecao atual (renomeou) ou limpa se a peca sumiu (apagou)."""
+        if self._guids:
+            self.selecao_mudou(self._guids)
 
     def definir_unidades(self, escolhas) -> None:
         """Guarda as unidades (retorno de `unidades.escolhas`) usadas nas proximas fichas."""
@@ -43,6 +49,7 @@ class ControladorPropriedades(QObject):
     def selecao_mudou(self, guids) -> None:
         """Atualiza o painel de propriedades para os GlobalIds selecionados."""
         self._painel.lbl_vazio.setText(self._txt_vazio)
+        self._guids = tuple(guids)
         if (self._modelo is None and self._sessao is None) or not guids:
             self._painel.limpar()
         elif self._sessao is None:
