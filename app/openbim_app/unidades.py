@@ -2,7 +2,8 @@
 """Unidade de comprimento mostrada na tela e conversao (sem Qt). O arquivo IFC nunca muda."""
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal
+import math
+from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 import ifcopenshell.util.unit as ifc_unit
 
@@ -31,7 +32,11 @@ def numero(valor: float, simbolo: str, casas: int | None = None) -> str:
     Sem `casas`: padrao da unidade; fora da tabela, ate 4 casas sem zeros a direita.
     """
     casas = _CASAS.get(simbolo) if casas is None else casas
-    d = Decimal(repr(float(valor))).quantize(Decimal(1).scaleb(-(4 if casas is None else casas)), ROUND_HALF_UP)
+    if not math.isfinite(valor):
+        return str(float(valor))
+    with localcontext() as ctx:
+        ctx.prec = 400  # 1e308 com casas cabe folgado; nunca levanta por tamanho
+        d = Decimal(repr(float(valor))).quantize(Decimal(1).scaleb(-(4 if casas is None else casas)), ROUND_HALF_UP)
     texto = format(d, "f")
     if casas is None:
         texto = texto.rstrip("0").rstrip(".")
