@@ -23,8 +23,9 @@ import pytest, openbim_app.diario as D, openbim_app.gravacao_atomica as GA, open
 from openbim_app.lateral import Lateral; from openbim_app.sessao_modelo import SessaoModelo; from openbim_app.transacao import Historico  # noqa: E702
 import s05_conteudo_aux as R, s05_t05_aux as X5, s05_t07_aux as X7  # noqa: E401
 from s05_conteudo_aux import _limpa, base_ifc, exigir  # noqa: F401
-from s05_t05_aux import LADO, igual, sha; from test_s05_t06_gravacao_atomica_oraculo import TrocaRecusada  # noqa: E702
+from s05_t05_aux import LADO, igual, sha
 from test_s05_t05_diario_oraculo import _sem_injecao, local  # noqa: F401
+from test_s05_t07_reforco_oraculo import Queda, QuedaNaTroca
 
 def mod():  # primeira linha dos casos @AINDA_NAO: falha aqui enquanto o módulo não existir
     import openbim_app.autosave as A; return A  # noqa: E702
@@ -322,8 +323,8 @@ def test_11_pendencia_isolada_entre_autosave_e_gravacao_normal(fabrica, monkeypa
     monkeypatch.setattr(time, "sleep", lambda s: None)  # só encurta as novas tentativas da troca recusada
     c = fabrica(); c.tx(1); sha_origem_1 = sha(c.casa)  # noqa: E702
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(os, "replace", TrocaRecusada(c.auto_obim, 10**6))
-        with pytest.raises(Exception): c.auto.salvar()  # noqa: E701
+        mp.setattr(os, "replace", QuedaNaTroca(c.auto_obim, 10**6))  # F2-S01-C3c: falha própria desfaz na hora; a pendência nasce de queda
+        with pytest.raises(Queda): c.auto.salvar()  # noqa: E701
         assert (c.pasta_auto / "gravacao.json").exists() and not (c.pasta_proj / "gravacao.json").exists()
         _gravar_normal(c)
         assert c.pset() == (c.lado_id, 2) and (c.pasta_auto / "gravacao.json").exists()
@@ -331,8 +332,8 @@ def test_11_pendencia_isolada_entre_autosave_e_gravacao_normal(fabrica, monkeypa
     assert X7.ler_obim(c.auto_obim)[0]["origem_ifc_sha256"] == sha(c.casa) != sha_origem_1, "origem velha (lida antes da gravação normal)"
     c.tx(3)
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(os, "replace", TrocaRecusada(c.obim, 10**6))
-        with pytest.raises(Exception): _gravar_normal(c)  # noqa: E701
+        mp.setattr(os, "replace", QuedaNaTroca(c.obim, 10**6))
+        with pytest.raises(Queda): _gravar_normal(c)  # noqa: E701
         assert (c.pasta_proj / "gravacao.json").exists() and not (c.pasta_auto / "gravacao.json").exists()
         c.tx(4); assert c.auto.salvar() is True and c.auto_ifc.exists()  # noqa: E702
         assert not (c.pasta_auto / "gravacao.json").exists() and (c.pasta_proj / "gravacao.json").exists()

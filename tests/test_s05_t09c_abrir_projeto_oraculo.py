@@ -203,8 +203,8 @@ def _morrer_gravando(c, monkeypatch, estado):  # gravação normal da cena morre
 
     def conf_falha(prep):
         n["c"] += 1
-        if n["c"] == 2:
-            raise OSError(5, "falha simulada na troca do .obim")
+        if n["c"] == 2:  # F2-S01-C3c: queda (não OSError); falha própria persistente agora desfaz na hora e não deixa pendência
+            raise _Morte()
         return conf(prep)
 
     def res_morre(*a, **k):
