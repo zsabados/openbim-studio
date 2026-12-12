@@ -571,7 +571,7 @@ class MainWindow(QMainWindow):
             self._aplicar_resumo()
         self._atualizar_menu_editar()
 
-    def _aplicar_resumo(self, resumo=None, *, cancelar: bool = False) -> None:
+    def _aplicar_resumo(self, resumo=None, *, cancelar: bool = False, _tentativa: int = 0) -> None:
         """Reflete a sessão no 3D sem rereler o arquivo: peças do 3D que não existem mais somem."""
         pr = self.projeto
         if pr is not None and self._produtos_3d:
@@ -583,8 +583,10 @@ class MainWindow(QMainWindow):
                             a.by_guid(g)
                         except RuntimeError:
                             apagados.add(g)
-            except ModeloOcupado:
+            except ModeloOcupado:  # autosave ou gravação segurando a trava: tenta de novo logo
                 apagados = None
+                if _tentativa < 10:
+                    QTimer.singleShot(150, lambda: self._aplicar_resumo(_tentativa=_tentativa + 1))
             if apagados is not None:
                 self.viewport_3d.definir_apagados(apagados)
         if cancelar:
@@ -1955,7 +1957,7 @@ class MainWindow(QMainWindow):
         if raiz is None:
             return
         elementos = mapa_elementos(raiz)
-        com_desenho = set(getattr(self.viewport_3d, "_caixas", ()))
+        com_desenho = set(getattr(self.viewport_3d, "_caixas", ())) - set(self.viewport_3d.guids_apagados())
         sessao = self.painel_modelo.sessao_modelo
         try:
             with sessao.ler(espera=1.0) if sessao is not None else nullcontext():
