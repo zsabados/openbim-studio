@@ -56,6 +56,9 @@ class ControladorVisibilidade:
         self._lateral = None
         self._avisar: Callable[[str], None] | None = None
         self._ultimo_estado_vis: dict | None = None
+        self.ao_apagar: Callable[[tuple[str, ...]], None] | None = None  # a janela liga: Apagar e Renomear do menu
+        self.ao_renomear: Callable[[str], None] | None = None
+        self.edicao_ligada: Callable[[], bool] = lambda: False
         self._painel.menu_contexto_pedido.connect(self._ao_pedir_menu)
         corte_mudou = getattr(self._viewport, "corte_mudou", None)
         if corte_mudou is not None:
@@ -178,7 +181,17 @@ class ControladorVisibilidade:
         alvos = self._resolver_guids(guids)
         if not alvos:
             return QMenu(parent)
-        return menu_contexto(self._vis, self._elementos, alvos, ao_mudar=self.aplicar, parent=parent)
+        menu = menu_contexto(self._vis, self._elementos, alvos, ao_mudar=self.aplicar, parent=parent)
+        if self.ao_apagar is not None and self.ao_renomear is not None:
+            alvos, ligada = tuple(alvos), self.edicao_ligada()
+            menu.addSeparator()
+            ac = menu.addAction("Apagar")
+            ac.setEnabled(ligada)
+            ac.triggered.connect(lambda: self.ao_apagar(alvos))
+            ac = menu.addAction("Renomear")
+            ac.setEnabled(ligada and len(alvos) == 1)
+            ac.triggered.connect(lambda: self.ao_renomear(alvos[0]))
+        return menu
 
     def popover(self, parent: QWidget | None = None) -> PopoverCamadas | None:
         """Cria o popover Camadas ligado a mesma instancia de Visibilidade."""

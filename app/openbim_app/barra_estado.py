@@ -113,6 +113,12 @@ class BarraEstadoStudio(QObject):
         self._btn_sem_desenho.setStyleSheet("text-decoration: underline;")
         self._btn_sem_desenho.clicked.connect(self.sem_desenho_pedido.emit)
 
+        self.botao_desfazer = QPushButton(self.tr("Desfazer"))  # vale enquanto a mensagem de Apagado estiver na barra
+        self.botao_desfazer.setFlat(True)
+        self.botao_desfazer.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.botao_desfazer.clicked.connect(self.botao_desfazer.hide)
+        self._msg_desfazer = ""
+
         for rot in (self._medida, self._fps, self._eco):
             rot.setFont(mono)
         for rot in (
@@ -120,6 +126,7 @@ class BarraEstadoStudio(QObject):
             self._medida,
             self._progresso_box,
             self._btn_sem_desenho,
+            self.botao_desfazer,
             self._eco,
             self._voo,
             self._fps,
@@ -131,7 +138,9 @@ class BarraEstadoStudio(QObject):
         self._eco.hide()
         self._dica_lbl.hide()
         self._btn_sem_desenho.hide()
+        self.botao_desfazer.hide()
         self._barra = barra
+        barra.messageChanged.connect(lambda t: t != self._msg_desfazer and self.botao_desfazer.hide())
         self._relogio = QElapsedTimer()
         self._timer_progresso = QTimer(self)
         self._timer_progresso.setInterval(250)
@@ -150,6 +159,11 @@ class BarraEstadoStudio(QObject):
 
     def mostrar_aviso(self, texto: str, duracao_ms: int = 4000) -> None:
         self._barra.showMessage(texto, duracao_ms)
+
+    def mostrar_apagado(self, texto: str, duracao_ms: int = 8000) -> None:
+        self._msg_desfazer = texto
+        self._barra.showMessage(texto, duracao_ms)
+        self.botao_desfazer.show()
 
     def definir_eco(self, texto: str) -> None:
         self._eco.setText(texto)
