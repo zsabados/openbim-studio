@@ -2,11 +2,16 @@
 """Mudar a cota do nível, motor sem Qt (spec F2-S03 §2.1 a §2.4 e §2.6). Unidade sempre a do arquivo."""
 from collections import namedtuple
 
+import ifcopenshell.guid
 import ifcopenshell.util.placement as U
 import numpy
 
+from openbim_app import vistas_ifc as V
+
 Nivel = namedtuple("Nivel", "guid nome cota")
 MudarCota = namedtuple("MudarCota", "nivel cota acima")
+Inserir = namedtuple("Inserir", "vizinho acima nome cota")
+Renomear = namedtuple("Renomear", "nivel nome")
 Previa = namedtuple("Previa", "movidos")
 
 
@@ -56,10 +61,52 @@ def dependentes(arquivo, guid_nivel):
     return achados
 
 
-def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; [(guids movidos, dz)] por operação com mudança
-    cotas = {n.guid: n.cota for n in ler_niveis(arquivo)}
-    inicio, passos = dict(cotas), []
-    for op in plano:
+def sugerir_cota(niveis, vizinho, acima, por_metro):  # meio até o próximo do lado; na ponta, o último intervalo (um só nível: 3 m)
+    ns = sorted(niveis, key=lambda n: n.cota)
+    i = next((i for i, n in enumerate(ns) if n.guid == vizinho), None)
+    if i is None:
+        raise NivelInvalido("nível não encontrado")
+    c, j, k = ns[i].cota, i + (1 if acima else -1), i - (1 if acima else -1)
+    if 0 <= j < len(ns):
+        return (c + ns[j].cota) / 2
+    d = abs(c - ns[k].cota) if 0 <= k < len(ns) else 3.0 * por_metro
+    return c + d if acima else c - d
+
+
+def _nome(nomes, chave, nome):
+    nome = (nome or "").strip()
+    if not 0 < len(nome) <= 255 or any(k != chave and v == nome for k, v in nomes.items()):
+        raise NivelInvalido("nome vazio ou repetido")
+    return nome
+
+
+def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mover", chaves, dz) | ("inserir", chave, op) | ("renomear", chave, nome)
+    ns = ler_niveis(arquivo)
+    cotas, nomes = {n.guid: n.cota for n in ns}, {n.guid: n.nome for n in ns}
+    inicio, nomes0, passos = dict(cotas), dict(nomes), []
+    for i, op in enumerate(plano):
+        if isinstance(op, Renomear):
+            if op.nivel not in nomes:
+                raise NivelInvalido("nível não encontrado")
+            nome = _nome(nomes, op.nivel, op.nome)
+            if nome != nomes[op.nivel]:
+                nomes[op.nivel] = nome
+                passos.append(("renomear", op.nivel, nome))
+            continue
+        if isinstance(op, Inserir):
+            if op.vizinho not in cotas:
+                raise NivelInvalido("nível não encontrado")
+            c, chave = cotas[op.vizinho], ("novo", i)
+            lado = [x for x in cotas.values() if (x > c if op.acima else x < c)]
+            if op.acima:
+                ok = op.cota > c and (not lado or op.cota < min(lado))
+            else:
+                ok = op.cota < c and (not lado or op.cota > max(lado))
+            if not ok:
+                raise NivelInvalido("a cota nova fica do outro lado, passa ou empata com outro nível")
+            nomes[chave], cotas[chave] = _nome(nomes, chave, op.nome), float(op.cota)
+            passos.append(("inserir", chave, op._replace(nome=nomes[chave])))
+            continue
         if op.nivel not in cotas:
             raise NivelInvalido("nível não encontrado")
         antes = cotas[op.nivel]
@@ -78,12 +125,48 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; [(guids movi
         if abs(dz) >= 1e-9:
             for g in movem:
                 cotas[g] += dz
-            passos.append((movem, dz))
-    return passos if any(abs(cotas[g] - inicio[g]) >= 1e-9 for g in cotas) else []
+            passos.append(("mover", movem, dz))
+    mudou = any(p[0] == "inserir" for p in passos) or nomes != nomes0 or any(abs(cotas[g] - inicio[g]) >= 1e-9 for g in inicio)
+    return passos if mudou else []
 
 
-def previa(arquivo, plano):
-    return Previa({g: len(dependentes(arquivo, g)) for movem, _ in _planejar(arquivo, plano) for g in movem})
+def previa(arquivo, plano):  # só níveis que já existem (chave str)
+    return Previa({g: len(dependentes(arquivo, g)) for p in _planejar(arquivo, plano) if p[0] == "mover" for g in p[1] if isinstance(g, str)})
+
+
+def _plantas(f, nivel):
+    from openbim_app.desenho.selecao import _resolver_pavimento
+    return [a for a in f.by_type("IfcAnnotation") if a.ObjectType == "DRAWING" and _resolver_pavimento(f, a, None) == nivel
+            and V.ler_vista(f, a.GlobalId)["tipo"] == "PLANTA"]
+
+
+def seguir_nome(f, nivel, antigo, novo):  # planta cujo nome termina com o nome antigo do nível passa a terminar com o novo
+    for a in _plantas(f, nivel):
+        if antigo and a.Name.endswith(antigo):
+            V.renomear_vista(f, a.GlobalId, a.Name[:-len(antigo)] + novo)
+
+
+def _inserir(f, op):
+    kw, viz = V._kw(f), f.by_guid(op.vizinho)
+    cota_viz = next(n.cota for n in ler_niveis(f) if n.guid == op.vizinho)
+    dz, pl = op.cota - cota_viz, viz.ObjectPlacement
+    ap = pl.RelativePlacement
+    r = U.get_local_placement(pl.PlacementRelTo)[:3, :3] if pl.PlacementRelTo else numpy.eye(3)
+    loc = (numpy.array(ap.Location.Coordinates) if ap else numpy.zeros(3)) + r.T @ (0.0, 0.0, dz)
+    eixo = f.create_entity("IfcAxis2Placement3D", Location=f.create_entity("IfcCartesianPoint", Coordinates=tuple(float(c) for c in loc)),
+                           Axis=ap.Axis if ap else None, RefDirection=ap.RefDirection if ap else None)
+    n = f.create_entity("IfcBuildingStorey", GlobalId=ifcopenshell.guid.new(), Name=op.nome, CompositionType="ELEMENT",
+                        Elevation=float(op.cota), ObjectPlacement=f.create_entity("IfcLocalPlacement", PlacementRelTo=pl.PlacementRelTo, RelativePlacement=eixo), **kw)
+    rel = viz.Decomposes[0]
+    rel.RelatedObjects = (*rel.RelatedObjects, n)
+    if modelo := next(iter(_plantas(f, viz)), None):  # vizinho sem planta: sem planta
+        v = V.ler_vista(f, modelo.GlobalId)
+        nome = op.nome
+        if viz.Name and v["nome"].endswith(viz.Name):
+            nome = v["nome"][:-len(viz.Name)] + op.nome
+        gid = V.criar_vista(f, nome, "PLANTA", v["escala"], (*v["origem"][:2], v["origem"][2] + dz), v["tamanho"])
+        f.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), RelatedElements=[f.by_guid(gid)], RelatingStructure=n, **kw)
+    return n.GlobalId
 
 
 def _somar(f, pl, v):  # soma v ao ponto da posição relativa, copiando ponto e eixo que outros donos usam
@@ -163,7 +246,15 @@ def aplicar(sessao, historico, plano):
         passos = _planejar(a, plano)
         if not passos:
             return None
+        novos = {}  # chave do nível inserido -> GlobalId
         with historico.transacao(esc, rotulo="Editar níveis") as t:
-            for movem, dz in passos:
-                _mover(a, movem, dz)
+            for tipo, x, y in passos:
+                if tipo == "mover":
+                    _mover(a, [novos.get(g, g) for g in x], y)
+                elif tipo == "inserir":
+                    novos[x] = _inserir(a, y)
+                else:
+                    n = a.by_guid(novos.get(x, x))
+                    antigo, n.Name = n.Name, y
+                    seguir_nome(a, n, antigo, y)
     return t.resumo

@@ -144,5 +144,8 @@ def renomear(sessao, historico, guid, nome):
         if e.Name == nome:
             return None
         with historico.transacao(esc, rotulo=f"Renomear {e.Name}" if e.Name else None) as t:
-            e.Name = nome  # sem attribute.edit_attributes: ele também reescreve PredefinedType e ObjectType
+            antigo, e.Name = e.Name, nome  # sem attribute.edit_attributes: ele também reescreve PredefinedType e ObjectType
+            if e.is_a("IfcBuildingStorey"):
+                from openbim_app import niveis
+                niveis.seguir_nome(esc.arquivo, e, antigo, nome)
     return t.resumo
