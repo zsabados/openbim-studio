@@ -9,7 +9,9 @@ from pathlib import Path
 import shiboken6
 from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
-from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFileDialog, QLineEdit, QMainWindow, QMessageBox, QWidget
+from PySide6.QtWidgets import (
+    QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QWidget,
+)
 
 from openbim_app import __version__, autosave, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
@@ -34,9 +36,11 @@ from openbim_app.dialogos_projeto import (
     dialogo_projeto_travado,
     dialogo_recente_ausente,
 )
+from openbim_app import edicao
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
+from openbim_app.nomes_classes import NOMES_CLASSES_PT
 from openbim_app.pecas_sem_desenho import listar_pecas_sem_desenho
 from openbim_app.pecas_sem_desenho_ui import DialogoPecasSemDesenho
 from openbim_app.preferencias import (
@@ -452,6 +456,7 @@ class MainWindow(QMainWindow):
 
     def _atualizar_fps(self):  # so le o relogio: nunca pede quadro novo (update)
         self.barra_estado.atualizar_fps(*self.viewport_3d.amostras_relogio_ms())
+        self._atualizar_menu_editar()
         if self.projeto is not None:
             mod = self._projeto_modificado(self.projeto)
             if mod != self._titulo_modificado:
@@ -489,6 +494,23 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
 
+        self.menu_editar = self.menuBar().addMenu(self.tr("&Editar"))
+        self.menu_editar.aboutToShow.connect(self._atualizar_menu_editar)
+        self.action_desfazer, self.action_refazer, self.action_apagar, self.action_renomear = (
+            self._acao_editar(self.tr(t), teclas, fn) for t, teclas, fn in (
+                ("Desfazer", ("Ctrl+Z",), self.desfazer_global),
+                ("Refazer", ("Ctrl+Y", "Ctrl+Shift+Z"), lambda: self.desfazer_global(refazer=True)),
+                ("Apagar", ("Delete",), self.apagar_selecao),
+                ("Renomear", ("F2",), self.renomear_selecao),
+            )
+        )
+        self.menu_editar.insertSeparator(self.action_apagar)
+        self.controle_visibilidade.ao_apagar = self.apagar_guids
+        self.controle_visibilidade.ao_renomear = self.renomear_guid
+        self.controle_visibilidade.edicao_ligada = self._edicao_ligada
+        self.barra_estado.botao_desfazer.clicked.connect(self.desfazer_global)
+        self.viewport_3d.selecao_mudou.connect(lambda _g: self._atualizar_menu_editar())
+
         view_menu = self.menuBar().addMenu(self.tr("&Vista"))
         for nome in FACES_PT:
             self._add_view_action(view_menu, nome, nome)
@@ -515,6 +537,98 @@ class MainWindow(QMainWindow):
             self.action_menu_linux.triggered.connect(self._alternar_menu_linux)
             help_menu.addAction(self.action_menu_linux)
             self._atualizar_acao_menu_linux()
+
+    def _acao_editar(self, texto, teclas, fn):
+        ac = QAction(texto, self)
+        ac.setShortcuts([QKeySequence(t) for t in teclas])
+        ac.triggered.connect(lambda _checked=False: fn())
+        self.menu_editar.addAction(ac)
+        self.addAction(ac)  # o atalho vale com o menu fechado
+        return ac
+
+    def _edicao_ligada(self) -> bool:
+        pr = self.projeto
+        return pr is not None and not self.abertura_em_curso() and not pr.somente_leitura and pr.autosave is not None
+
+    def _atualizar_menu_editar(self) -> None:
+        pr = self.projeto
+        h = pr.historico if pr is not None and not self.abertura_em_curso() else None
+        for ac, base, rotulo, pode in (
+            (self.action_desfazer, "Desfazer", h and h.rotulo_desfazer, h and h.pode_desfazer),
+            (self.action_refazer, "Refazer", h and h.rotulo_refazer, h and h.pode_refazer),
+        ):
+            ac.setText(self.tr(base) + (f": {rotulo}" if rotulo else ""))
+            ac.setEnabled(bool(pode))
+        sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
+        self.action_apagar.setEnabled(sel > 0)
+        self.action_renomear.setEnabled(sel == 1)
+
+    def desfazer_global(self, refazer: bool = False) -> None:
+        """Ctrl+Z e Ctrl+Y do projeto inteiro (modelo e pastas); a sessão das pastas guarda o mesmo histórico e avisa os ouvintes."""
+        if self.projeto is not None and not self.abertura_em_curso():
+            sp = self.painel_modelo.sessao_pastas
+            (sp.refazer if refazer else sp.desfazer)()
+            self._atualizar_titulo()
+        self._atualizar_menu_editar()
+
+    def _foco_em_texto(self) -> bool:
+        return isinstance(QApplication.focusWidget(), QLineEdit)
+
+    def apagar_selecao(self) -> None:
+        if not self._foco_em_texto():
+            self.apagar_guids(self.viewport_3d.guids_selecionados())
+
+    def renomear_selecao(self) -> None:
+        sel = self.viewport_3d.guids_selecionados()
+        if len(sel) == 1 and not self._foco_em_texto():
+            self.renomear_guid(sel[0])
+
+    def _avisar_edicao(self, msg: str) -> None:
+        self.viewport_3d.aviso_estado.emit(msg, 4000)
+
+    def _texto_apagado(self, contagem: dict) -> str:
+        partes, ordem = [], list(NOMES_CLASSES_PT)  # ordem da tabela: parede antes de porta
+        for classe, n in sorted(contagem.items(), key=lambda kv: ordem.index(kv[0]) if kv[0] in ordem else len(ordem)):
+            nome = NOMES_CLASSES_PT.get(classe, classe)
+            if n == 1 and classe in NOMES_CLASSES_PT:  # plural da tabela vira singular
+                nome = {"Pilares": "Pilar", "Anotações": "Anotação"}.get(nome, nome.removesuffix("s"))
+            partes.append(f"{n} {nome.lower() if classe in NOMES_CLASSES_PT else nome}")
+        return self.tr("Apagado: %1.").replace("%1", partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + self.tr(" e ") + partes[-1])
+
+    def apagar_guids(self, guids) -> None:
+        if not guids or not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            r = edicao.apagar(pr.sessao, pr.historico, guids)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        if r.resumo is None:
+            return self._avisar_edicao(self.tr("Este item não pode ser apagado."))
+        self.barra_estado.mostrar_apagado(self._texto_apagado(r.contagem_por_classe))
+        self._atualizar_titulo()
+        self._atualizar_menu_editar()
+
+    def renomear_guid(self, guid: str) -> None:
+        if not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            with pr.sessao.ler() as a:
+                atual = a.by_guid(guid).Name or ""
+        except RuntimeError:
+            return
+        nome, ok = QInputDialog.getText(self, self.tr("Renomear"), self.tr("Novo nome:"), QLineEdit.EchoMode.Normal, atual)
+        if not ok:
+            return
+        try:
+            edicao.renomear(pr.sessao, pr.historico, guid, nome)
+        except edicao.NomeInvalido as exc:
+            QMessageBox.warning(self, self.tr("Nome inválido"), str(exc).capitalize() + ".")
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        self._atualizar_titulo()
+        self._atualizar_menu_editar()
 
     def _add_view_action(self, menu, texto, chave):
         acao = QAction(texto, self)
