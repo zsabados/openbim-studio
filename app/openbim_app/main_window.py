@@ -116,7 +116,6 @@ class MainWindow(QMainWindow):
         self._caminho_ifc = None
         self.projeto = None
         self._projeto_anterior = None
-        self._ctrl_n = False  # Ctrl+N mantem o provisorio anterior; so abrir e fechar descartam
         self._camera_anterior = None
         self._geracao_abertura = 0
         self._abertura_em_curso = None
@@ -993,6 +992,12 @@ class MainWindow(QMainWindow):
         if destino_ifc.suffix.lower() != ".ifc":
             destino_ifc = destino_ifc.with_suffix(".ifc")
 
+        if sem_nome and destino_ifc.resolve().is_relative_to(caminhos.pasta_sem_nome().resolve()):
+            self._registrar_erro_abertura(  # inclui o proprio provisorio: nunca grava por cima
+                self.tr("Já existe um projeto com este nome nesta pasta. Escolha outro nome."),
+                titulo=self.tr("Erro ao salvar projeto"),
+            )
+            return self.salvar_projeto_como()  # abre o dialogo de novo; cancelar desiste
         mesmo = destino_ifc.resolve() == Path(pr.caminho).resolve()
         sujo = pr.autosave.ifc_sujo
         if mesmo and not sujo:
@@ -1033,7 +1038,7 @@ class MainWindow(QMainWindow):
                 )
         except novo_projeto.ProjetoJaExiste:
             self._registrar_erro_abertura(
-                self.tr("Já existe um projeto com esse nome. Escolha outro nome ou pasta."),
+                self.tr("Já existe um projeto com este nome nesta pasta. Escolha outro nome."),
                 titulo=self.tr("Erro ao salvar projeto"),
             )
             return self.salvar_projeto_como()  # abre o dialogo de novo; cancelar desiste
@@ -1081,7 +1086,11 @@ class MainWindow(QMainWindow):
         try:
             novo_projeto.descartar_sem_nome(caminho)
         except novo_projeto.DescarteFalhou as exc:  # antes do OSError: e subclasse dele
-            self._registrar_erro_abertura(str(exc), titulo=self.tr("Erro ao descartar projeto"))
+            # sem caixa filha: pode estar no closeEvent (janela fechando); a pasta fica (seguro)
+            texto = self.tr("Não foi possível descartar o projeto sem nome. A pasta foi mantida.")
+            registro.log.warning("%s (%s)", texto, exc)
+            self.last_error = texto
+            self.statusBar().showMessage(texto)
         except (OSError, ValueError) as exc:  # trava presa (ProjetoJaAberto) ou pasta fora do padrao: nada apagado
             registro.log.warning("Projeto sem nome mantido: %s", exc)
 
@@ -1360,7 +1369,7 @@ class MainWindow(QMainWindow):
             return
         anterior = self._projeto_anterior
         self._soltar_estado_abertura()
-        if anterior is not None and not self._ctrl_n and not anterior.somente_leitura and anterior is not self.projeto:
+        if anterior is not None and not anterior.somente_leitura and anterior is not self.projeto:
             self._descartar_sem_nome(anterior.caminho)  # o outro abriu: o provisorio sai
 
     def _iniciar_recarga_anterior(self, pr, cam_ant) -> None:
@@ -1633,7 +1642,6 @@ class MainWindow(QMainWindow):
                 self.cancelar_abertura()
 
         self._dialogos_abertura.cancelar_pendentes()
-        self._ctrl_n = ja_confirmado
         if (
             self.projeto is not None
             and Path(self.projeto.caminho).resolve() == ifc_path.resolve()
