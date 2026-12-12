@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QByteArray, QMimeData, QModelIndex, Qt, Signal
+from PySide6.QtCore import QByteArray, QEvent, QMimeData, QModelIndex, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QInputDialog, QMenu, QMessageBox, QPushButton, QTreeView, QVBoxLayout, QWidget,
@@ -48,6 +48,12 @@ class _ArvorePastas(QTreeView):
     def __init__(self, painel: PainelPastas, parent=None) -> None:
         super().__init__(parent)
         self._painel = painel
+
+    def event(self, e) -> bool:
+        if e.type() == QEvent.Type.ShortcutOverride and e.key() == Qt.Key.Key_Delete:
+            e.accept()  # Delete aqui só tira o item da pasta: o atalho Apagar da janela não pode vencer
+            return True
+        return super().event(e)
 
     def _pasta_alvo(self, idx: QModelIndex) -> str | None:
         if not idx.isValid():
