@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QLocale
 
 from openbim_app import main as principal, novo_projeto as NP
 from openbim_app.main_window import MainWindow
@@ -58,6 +59,15 @@ def _avisos(vistos):
 
 
 def test_01_um_aviso_por_pendente_em_sequencia_com_data_e_tres_botoes(tmp_path, monkeypatch):
+    padrao = QLocale()  # guarda: hora 24 h fixa (CI do Windows usa en-US: 7:08 AM)
+    QLocale.setDefault(QLocale(QLocale.Language.Portuguese, QLocale.Country.Brazil))
+    try:
+        _corpo_01(tmp_path, monkeypatch)
+    finally:
+        QLocale.setDefault(padrao)
+
+
+def _corpo_01(tmp_path, monkeypatch):
     with _janela_isolada(tmp_path, monkeypatch) as (w, _):
         a, _ra = _pendente(2021, "07:08")
         b, _rb = _pendente(2022, "09:10")
