@@ -1,21 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Oráculo F2-S01-C6 (sonnet, sessão própria; o implementador não edita): menu Editar, Ctrl+Z global, Delete e F2.
-Regras: spec F2-S01 §4.5 e §4.6, cartão F2-S01-C6 (+ criterio extra da revisao Opus do C4). Modelo: o sintético do C1.
-Contrato fixado (MainWindow; testes só tocam estes nomes):
+Regras: spec F2-S01 §4.5 e §4.6, cartão F2-S01-C6 (+ criterio extra da revisao Opus do C4). Modelo: o sintético do C1. Contrato fixado (MainWindow):
   w.menu_editar (QMenu) entre "Arquivo" e "Vista" na barra; `aboutToShow` chama w._atualizar_menu_editar() (os testes também a chamam).
   w.action_desfazer: texto "Desfazer" ou "Desfazer: <historico.rotulo_desfazer>"; atalho Ctrl+Z; ligada = historico.pode_desfazer.
   w.action_refazer: texto começa com "Refazer"; atalhos Ctrl+Y e Ctrl+Shift+Z; ligada = historico.pode_refazer.
-  w.action_apagar: "Apagar", Delete; w.action_renomear: "Renomear", F2. Ligadas só com projeto, sem carga (w.abertura_em_curso()),
-      sem somente_leitura, com autosave (pasta de recuperação; senão Ctrl+S gravaria o par) e seleção (Renomear: exatamente 1).
-  w.apagar_selecao() / w.renomear_selecao(): os slots das ações; sozinhos já recusam (não fazem nada) nos casos desligados
-      e com foco num QLineEdit (QApplication.focusWidget()). Seleção = w.viewport_3d.guids_selecionados().
+  w.action_apagar: "Apagar", Delete; w.action_renomear: "Renomear", F2. Ligadas só com projeto, sem carga (w.abertura_em_curso()), sem somente_leitura, com autosave (pasta de recuperação; senão Ctrl+S gravaria o par) e seleção (Renomear: exatamente 1).
+  w.apagar_selecao() / w.renomear_selecao(): os slots das ações; sozinhos já recusam (não fazem nada) nos casos desligados e com foco num QLineEdit (QApplication.focusWidget()). Seleção = w.viewport_3d.guids_selecionados().
   Renomear: QInputDialog.getText (classe, trocado por função) com o nome atual; NomeInvalido sai em pt-BR (QMessageBox ou barra).
-  Apagar: motor C1 (edicao.apagar); barra de estado "Apagado: 1 parede e 2 portas." + w.barra_estado.botao_desfazer (QPushButton
-      "Desfazer", visível enquanto a mensagem vale, clicar desfaz e esconde). Item não apagável: "Este item não pode ser apagado.".
+  Apagar: motor C1 (edicao.apagar); barra de estado "Apagado: 1 parede e 2 portas." + w.barra_estado.botao_desfazer (QPushButton "Desfazer", visível enquanto a mensagem vale, clicar desfaz e esconde). Item não apagável: "Este item não pode ser apagado.".
   w.controle_visibilidade.menu(guids) tem as entradas "Apagar" e "Renomear" (Renomear só com 1 guid); acioná-las age sobre os guids.
   pastas_painel sem QShortcut local; SessaoPastas (ouvintes) é avisada quando o desfazer global muda as pastas.
-Fora (avisar o líder): prints, atalho real por teclado (QShortcut offscreen não é confiável), choque com DespachanteAtalhos,
-  _aplicar_resumo/C7a."""
+Fora (avisar o líder): prints, atalho real por teclado (QShortcut offscreen não é confiável), choque com DespachanteAtalhos, _aplicar_resumo/C7a."""
 import pytest
 from PySide6.QtCore import QPoint
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -66,8 +61,7 @@ class _Tela:
 @pytest.fixture
 def tela(tmp_path, monkeypatch):
     casa = tmp_path / "obra" / "Casa.ifc"
-    casa.parent.mkdir()
-    montar(casa)
+    casa.parent.mkdir(); montar(casa)  # noqa: E702
     with _janela_c6b(tmp_path, monkeypatch) as (w, avisos):
         _abrir_e_esperar(w, casa)
         assert _aguardar(lambda: w.controle_visibilidade.vis is not None, timeout=10.0)
@@ -116,8 +110,7 @@ def test_02_itens_ligados_pelo_estado(tela, monkeypatch):
 
 def test_03_delete_apaga_ctrl_z_volta_ctrl_y_refaz_com_rotulo(tela):
     w, g = tela.w, tela.g
-    tela.sel("A")
-    w.action_apagar.trigger()
+    tela.sel("A"); w.action_apagar.trigger()  # noqa: E702
     assert tela.nome(g["A"]) is None and tela.nome(g["Porta1"]) is None and tela.nome(g["Porta2"]) is None
     ligadas = tela.estado()
     assert ligadas[0] and not ligadas[1] and w.action_desfazer.text().startswith("Desfazer")
@@ -135,8 +128,7 @@ def test_03_delete_apaga_ctrl_z_volta_ctrl_y_refaz_com_rotulo(tela):
 
 def test_04_ctrl_z_nao_desfaz_ocultar_nem_corte(tela):
     w, g = tela.w, tela.g
-    tela.sel("B")
-    w.action_apagar.trigger()  # passo desfazível de baixo
+    tela.sel("B"); w.action_apagar.trigger()  # passo desfazível de baixo
     with w.projeto.sessao.escrever() as esc, w.projeto.historico.transacao(esc, desfazivel=False) as t:
         t.lado.criar("visibilidade", "elem_" + g["C"], {"guid": g["C"], "oculto": True})  # o que Ocultar grava
     assert tela.estado()[0], "o Apagar segue no topo"
@@ -177,32 +169,24 @@ def test_06_barra_apagado_com_botao_desfazer(tela):
     assert b.text() == "Desfazer" and b.isVisibleTo(w)
     b.click()
     assert tela.nome(g["A"]) == "A" and not b.isVisibleTo(w)
-    tela.sel("Sala")  # IfcSpace não se apaga (spec §4.5)
-    w.apagar_selecao()
+    tela.sel("Sala"); w.apagar_selecao()  # IfcSpace não se apaga (spec §4.5)  # noqa: E702
     assert "Este item não pode ser apagado." in tela.barra() and tela.nome(g["Sala"]) == "Sala" and not tela.estado()[0]
 
 
 def test_07_foco_na_busca_nao_apaga_nem_renomeia(tela, monkeypatch):
-    w = tela.w
-    tela.sel("B")
+    w = tela.w; tela.sel("B")  # noqa: E702
     monkeypatch.setattr(QApplication, "focusWidget", staticmethod(lambda: w.painel_modelo.campo_busca))
     chamadas = _renomear_texto(monkeypatch, ("Y", True))
     w.apagar_selecao(), w.renomear_selecao()
     assert tela.nome(tela.g["B"]) == "B" and chamadas == [] and not tela.estado()[0]
 
 
-def _capturar_menu(monkeypatch):
-    achados = []
-    monkeypatch.setattr(QMenu, "popup", lambda self, *a, **k: achados.append(self))
-    return achados
-
-
 def test_08_menu_de_contexto_arvore_e_3d_com_apagar_e_renomear(tela, monkeypatch):
     w, g = tela.w, tela.g
     tela.sel("B")
-    achados = _capturar_menu(monkeypatch)
-    w._pedir_menu_arvore((g["B"],), QPoint(5, 5))
-    w._pedir_menu_contexto((g["B"],), QPoint(5, 5))
+    achados = []
+    monkeypatch.setattr(QMenu, "popup", lambda self, *a, **k: achados.append(self))
+    w._pedir_menu_arvore((g["B"],), QPoint(5, 5)); w._pedir_menu_contexto((g["B"],), QPoint(5, 5))  # noqa: E702
     assert len(achados) == 2
     for m in achados:
         tx = {a.text().replace("&", ""): a for a in m.actions()}
@@ -224,8 +208,7 @@ def test_09_ctrl_z_das_pastas_e_o_global(tela):
     sp.ouvintes.append(lambda: avisos.append(1))
     sp.criar("Pasta nova")
     assert len(sp.pastas()) == 1 and tela.estado()[0]
-    avisos.clear()
-    w.action_desfazer.trigger()
+    avisos.clear(); w.action_desfazer.trigger()  # noqa: E702
     assert sp.pastas() == [] and avisos, "o desfazer global avisa as pastas (pelo Resumo)"
     w.action_refazer.trigger()
     assert len(sp.pastas()) == 1
@@ -237,8 +220,7 @@ def test_10_sem_pasta_de_recuperacao_edicao_do_modelo_desligada(tmp_path, monkey
 
     monkeypatch.setattr(A, "_pasta_base_padrao", sem_pasta)
     casa = tmp_path / "obra" / "Casa.ifc"
-    casa.parent.mkdir()
-    montar(casa)
+    casa.parent.mkdir(); montar(casa)  # noqa: E702
     with _janela_c6b(tmp_path, monkeypatch) as (w, avisos):
         _abrir_e_esperar(w, casa)
         t = _Tela(w, avisos)
