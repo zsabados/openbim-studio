@@ -326,10 +326,15 @@ def test_n4a_2_mw_perda_de_foco_no_arrasto_para_camera_e_restaura_cursor(janelas
         QTest.mouseRelease(wh, botao, SEM, pt2)
 
 
+def _spins_velocidade(d):
+    # guarda: os spins "casas_*" da pagina Unidades (C8b2) nao sao a velocidade
+    return [s for s in d.findChildren(QAbstractSpinBox) if not s.objectName().startswith("casas_")]
+
+
 def test_n6b_1_digitar_velocidade_decimal_com_virgula_na_main_window(janelas, qapp):
     w = janelas(localidade_app=True)
     assert numerico_ok() is True
-    (spin,) = w.abrir_configuracoes("Mouse e 3D").findChildren(QAbstractSpinBox)
+    (spin,) = _spins_velocidade(w.abrir_configuracoes("Mouse e 3D"))
     assert "," in spin.text(), f"esperava virgula decimal na localidade do app, veio {spin.text()!r}"
     for texto, esperado in (("7,5", 7.5), ("12,5", 12.5)):
         spin.setFocus(), spin.selectAll(), QTest.keyClicks(spin, texto), qapp.processEvents()
@@ -340,7 +345,7 @@ def test_n6b_1_digitar_velocidade_decimal_com_virgula_na_main_window(janelas, qa
 def test_n6b_1_aba_atalhos_nao_reinicia_quando_so_velocidade_muda(janelas, qapp):
     w = janelas(localidade_app=True)
     d = w.abrir_configuracoes("Atalhos")
-    (spin,) = d.findChildren(QAbstractSpinBox)
+    (spin,) = _spins_velocidade(d)
     ed_tudo, ed_voar = d.findChild(QLineEdit, "gravador_enquadrar_tudo"), d.findChild(QLineEdit, "gravador_voar")
     aviso = d.findChild(QLabel, "aviso_conflito")
     trocar = next(b for b in d.findChildren(QPushButton) if b.text().replace("&", "") == "Trocar os dois")

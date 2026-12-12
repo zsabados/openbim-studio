@@ -3,8 +3,8 @@
 
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-    QPushButton, QRadioButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
+    QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from openbim_app.atalhos import atribuir_atalho
@@ -12,6 +12,7 @@ from openbim_app.preferencias import ATALHOS_FABRICA
 
 SECAO_MOUSE = "Mouse e 3D"
 SECAO_ATALHOS = "Atalhos"
+SECAO_UNIDADES = "Unidades"
 _ESTILO = """
 JanelaConfiguracoes, #lateral { background: #f7f7f5; color: #222; }
 QListWidget { background: #efeeea; border: none; color: #222; }
@@ -27,6 +28,7 @@ class JanelaConfiguracoes(QDialog):
     velocidade_voo_escolhida = Signal(float)
     atalhos_alterados = Signal(dict)
     tampa_corte_alterada = Signal(bool)
+    unidades_alteradas = Signal(dict)
 
     def __init__(self, preferencias, parent=None):
         super().__init__(parent)
@@ -50,6 +52,7 @@ class JanelaConfiguracoes(QDialog):
         self._categorias = QListWidget()
         self._categorias.addItem(SECAO_MOUSE)
         self._categorias.addItem(SECAO_ATALHOS)
+        self._categorias.addItem(SECAO_UNIDADES)
         self._categorias.setCurrentRow(0)
         lateral = QWidget()
         lateral.setObjectName("lateral")
@@ -82,6 +85,7 @@ class JanelaConfiguracoes(QDialog):
         pilha.addWidget(self._pagina_atalhos())
         self._categorias.currentRowChanged.connect(pilha.setCurrentIndex)
         pilha.setCurrentIndex(self._categorias.currentRow())
+        pilha.addWidget(self._pagina_unidades())
         corpo.addWidget(pilha, 1)
 
         self.sincronizar_preferencias(preferencias)
@@ -119,6 +123,53 @@ class JanelaConfiguracoes(QDialog):
         linha.addStretch(1)
         lay.addLayout(linha)
         return pagina
+
+    def _pagina_unidades(self):
+        pagina = QWidget()
+        form = QFormLayout(pagina)
+        self._un_prefs = {"unidade_comprimento": None, "unidade_area": None, "unidade_volume": None}  # area e volume seguem a de comprimento por ora
+        self._un_comp = QComboBox()
+        self._un_comp.setObjectName("unidade_comprimento")
+        self._un_comp.addItems(["mm", "cm", "m"])  # dm e km entram so quando em uso (oraculo c8b2 fixa estes tres)
+        self._un_comp.currentTextChanged.connect(self._emitir_unidades)
+        self._un_comp.textActivated.connect(self._emitir_unidades)  # clique no mesmo texto (IFC mm, pref vazia)
+        form.addRow(self.tr("Unidade de comprimento"), self._un_comp)
+        self._un_casas, self._un_tocadas = {}, set()
+        for g, rotulo in (("comprimento", self.tr("Casas de comprimento")), ("area", self.tr("Casas de área")),
+                          ("volume", self.tr("Casas de volume"))):
+            sp = self._un_casas[g] = QSpinBox()
+            sp.setObjectName(f"casas_{g}")
+            sp.setRange(0, 6)
+            sp.valueChanged.connect(self._emitir_unidades)
+            form.addRow(rotulo, sp)
+        return pagina
+
+    def _emitir_unidades(self, _=None):
+        self._un_tocadas |= {g for g, sp in self._un_casas.items() if sp is self.sender()}
+        if self.sender() is self._un_comp:
+            self._un_prefs["unidade_comprimento"] = self._un_comp.currentText()
+        self.unidades_alteradas.emit({
+            **self._un_prefs,
+            "casas": {g: sp.value() if g in self._un_tocadas else None for g, sp in self._un_casas.items()}})
+
+    def sincronizar_unidades(self, prefs, editavel=True, escolhas=None):
+        """Reflete as unidades do projeto nos campos sem emitir sinais; sem projeto ou so leitura, desligados."""
+        prefs = prefs or {}
+        self._un_prefs = {k: prefs.get(k) for k in ("unidade_comprimento", "unidade_area", "unidade_volume")}
+        casas = prefs.get("casas") or {}
+        esc = escolhas or {}
+        self._un_tocadas = {g for g in self._un_casas if casas.get(g) is not None}
+        for w in (self._un_comp, *self._un_casas.values()):
+            w.blockSignals(True)
+        atual = esc["comprimento"][0] if esc else prefs.get("unidade_comprimento") or "m"
+        self._un_comp.clear()
+        self._un_comp.addItems(["mm", "cm", "m"] + ([atual] if atual not in ("mm", "cm", "m") else []))
+        self._un_comp.setCurrentText(atual)
+        for g, sp in self._un_casas.items():
+            sp.setValue(casas.get(g) if casas.get(g) is not None else esc[g][2] if esc and esc[g][2] is not None else 2)
+        for w in (self._un_comp, *self._un_casas.values()):
+            w.blockSignals(False)
+            w.setEnabled(bool(editavel))
 
     def _mostrar_aviso(self, texto=""):
         self._aviso.setText(texto)
