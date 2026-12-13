@@ -159,6 +159,7 @@ def main(argv=None) -> int:
     else:
         QTimer.singleShot(0, window.oferecer_recuperacao_sem_nome)
     rc = app.exec()
+    window.aguardar_gravacoes(60.0)  # copias de gravacao terminam e se apagam antes do os._exit
     fim = time.monotonic() + 10.0
     outras = [
         t for t in threading.enumerate()
