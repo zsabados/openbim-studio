@@ -1115,6 +1115,14 @@ class PainelViewport3D(QWidget):
         return list(self._eixos_rot) if self._eixos_vis else []
 
     def _linhas_eixos(self) -> tuple[np.ndarray, np.ndarray]:
+        """Tracejado em cache: só regera quando eixos, deslocamento ou visibilidade mudam."""
+        chave = (id(self._eixos), self._eixos_vis, self._eixos_desl.tobytes())
+        c = self.__dict__.get("_traco_cache")
+        if c is None or c[0] != chave:
+            c = self.__dict__["_traco_cache"] = (chave, self._gerar_tracejado_eixos())
+        return c[1]
+
+    def _gerar_tracejado_eixos(self) -> tuple[np.ndarray, np.ndarray]:
         """Eixos tracejados (traço 0,50 m, vão 0,25 m), já sem o deslocamento da cena."""
         pedacos = []
         if self._eixos_vis:
@@ -1142,6 +1150,9 @@ class PainelViewport3D(QWidget):
             pool.append(_criar_flutuante(self, self.font(), "1px 4px"))
         for i, w in enumerate(pool):
             if i < len(rot) and np.isfinite(proj[i, :2]).all():
+                if not self._superficies[0].rect().contains(round(float(proj[i, 0])), round(float(proj[i, 1]))):
+                    w.hide()
+                    continue
                 w.setText(rot[i][0])
                 w.adjustSize()
                 g = self._superficies[0].mapToGlobal(QPoint(round(float(proj[i, 0])), round(float(proj[i, 1]))))
@@ -1429,6 +1440,8 @@ class PainelViewport3D(QWidget):
         if not self._aberto:
             return
         self._aberto = False
+        for w in self.__dict__.get("_rotulos_w", []):
+            w.hide()
         self._medicao_ctrl.fechar()
         self._timer_cam.stop()
         self._timer_voo.stop()
