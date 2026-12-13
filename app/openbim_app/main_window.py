@@ -44,7 +44,8 @@ from openbim_app.dialogos_projeto import (
     dialogo_projeto_travado,
     dialogo_recente_ausente,
 )
-from openbim_app import edicao, niveis as nv
+from openbim_app import edicao, eixos, niveis as nv
+import ifcopenshell.util.unit as UU
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
@@ -167,6 +168,7 @@ class MainWindow(QMainWindow):
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
         self._produtos_3d = {}
+        self._eixos_ult = None
         self._niveis = self._recarga = self._da_copia = None  # base dos níveis (projeto, lista); estado e cópia da recarga do 3D
         self._fora_copia = frozenset()  # peças da sessão que a cópia da recarga não tem
         self._grav_pendente = None
@@ -572,6 +574,12 @@ class MainWindow(QMainWindow):
         sel = QAction("Enquadrar seleção", self)
         sel.triggered.connect(self._enquadrar_selecao)
         view_menu.addAction(sel)
+        view_menu.addSeparator()
+        self.acao_grade_eixos = QAction(self.tr("Grade de eixos"), self)
+        self.acao_grade_eixos.setCheckable(True)
+        self.acao_grade_eixos.setChecked(True)
+        self.acao_grade_eixos.toggled.connect(lambda v: self.viewport_3d.definir_eixos_visiveis(v))
+        view_menu.addAction(self.acao_grade_eixos)
 
         help_menu = self.menuBar().addMenu(self.tr("A&juda"))
         self.action_about = QAction(self.tr("Sobre"), self)
@@ -673,6 +681,7 @@ class MainWindow(QMainWindow):
             with pr.sessao.ler(espera=0) as a:
                 lista, base = nv.ler_niveis(a), self._niveis
                 self._niveis = (pr, lista)
+                self._enviar_eixos(a, lista)
                 if base is None or base[0] is not pr or self.abertura_em_curso():
                     return
                 voltou = any(self._existe(a, g) for g in self._fora_copia)
@@ -700,6 +709,28 @@ class MainWindow(QMainWindow):
         self.painel_modelo.carregar_sessao(pr.sessao)
         if lista != base[1]:
             self.niveis_mudaram.emit()  # fora do ler(): quem ouve lê a sessão
+
+    def _enviar_eixos(self, a, lista) -> None:
+        """Grade e cotas (metros) para o 3D; só quando mudam."""
+        esc = UU.calculate_unit_scale(a)
+        novo = (eixos.segmentos(a), sorted(round(n.cota * esc, 6) for n in lista))
+        if novo != self._eixos_ult:
+            self._eixos_ult = novo
+            self.viewport_3d.definir_eixos(*novo)
+
+    def _eixos_ao_abrir(self, _tentativa: int = 0) -> None:
+        pr = self.projeto
+        if pr is None:
+            return
+        self._eixos_ult = None
+        try:
+            with pr.sessao.ler(espera=0) as a:
+                self._enviar_eixos(a, nv.ler_niveis(a))
+        except ModeloOcupado:
+            if _tentativa < 10:
+                QTimer.singleShot(150, lambda: self._eixos_ao_abrir(_tentativa + 1))
+        except nv.NivelInvalido:
+            pass
 
     @staticmethod
     def _existe(a, guid) -> bool:
@@ -2088,6 +2119,7 @@ class MainWindow(QMainWindow):
             if trocando:
                 self.viewport_3d.abrir_ifc(str(pr.caminho), resumo=self._resumo)
             self._registrar_recente(pr.caminho)
+            self._eixos_ao_abrir()
             if self._abertura_s10 is not None:
                 self._abertura_s10["projeto_pronto"] = True
                 if self._vp_pronto or self._primeiro_lote_3d:
