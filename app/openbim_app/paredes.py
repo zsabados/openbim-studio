@@ -129,7 +129,12 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
 
 
 def _nivel_ok(n):  # nível com posição, não singular e não inclinado
-    if n.ObjectPlacement is None or not n.ObjectPlacement.is_a("IfcLocalPlacement"):
+    p = n.ObjectPlacement
+    while p is not None:  # grade (ou outro elo) na cadeia: recusa sem exceção
+        if not p.is_a("IfcLocalPlacement"):
+            return False
+        p = p.PlacementRelTo
+    if n.ObjectPlacement is None:
         return False
     m = U.get_local_placement(n.ObjectPlacement)
     return abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 and numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6)
@@ -210,14 +215,14 @@ def _analisar(f, guid):  # (motivo, dados)
     tol = TOL_MM * k
     if w.is_a("IfcCurtainWall") or w.is_a("IfcWallElementedCase") or any(r.RelatedObjects for r in (w.IsDecomposedBy or ())):
         return "partes", None
-    cont = [r.RelatingStructure for r in (w.ContainedInStructure or ())]
-    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey") or w.ObjectPlacement is None or not _nivel_ok(cont[0]):
-        return "sem_nivel", None
     p = w.ObjectPlacement
     while p is not None:
         if not p.is_a("IfcLocalPlacement"):
             return "grade", None
         p = p.PlacementRelTo
+    cont = [r.RelatingStructure for r in (w.ContainedInStructure or ())]
+    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey") or w.ObjectPlacement is None or not _nivel_ok(cont[0]):
+        return "sem_nivel", None
     reps = w.Representation.Representations if w.Representation else ()
     bd = [r for r in reps if r.RepresentationIdentifier == "Body"]
     if len(bd) != 1 or len(bd[0].Items) != 1 or bd[0].Items[0].is_a() != "IfcExtrudedAreaSolid":
