@@ -60,7 +60,7 @@ def _num(v, o):
 
 
 def _txt(v, o):  # texto de 1 a 255 caracteres sem controle; devolve cortado nas pontas
-    if not isinstance(v, str) or any(c < " " for c in v) or not 1 <= len(v.strip()) <= 255:
+    if not isinstance(v, str) or not v.isprintable() or not 1 <= len(v.strip()) <= 255:
         raise ParedeInvalida(f"{o} vazio, longo ou inválido")
     return v.strip()
 
@@ -128,6 +128,10 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
 
 
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
+    if topo_preso:
+        raise ParedeInvalida("topo preso é do C4")
+    if not isinstance(geo, Geo):
+        raise ParedeInvalida("geo inválido")
     if fabrica is not None and (not isinstance(fabrica, (tuple, list)) or len(fabrica) != 2):
         raise ParedeInvalida("fábrica inválida")
     tx = _validar(geo.espessura, pts=(geo.p1, geo.p2), base=geo.base, altura=geo.altura, linha=geo.linha,
@@ -138,6 +142,11 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
+        m = None if n.ObjectPlacement is None else U.get_local_placement(n.ObjectPlacement)
+        if m is None or not abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 or not numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6):
+            raise ParedeInvalida("nível sem posição, singular ou inclinado")
+        if not round(geo.altura * _k(f), 6) > 0:
+            raise ParedeInvalida("altura some na unidade do arquivo")
         if geo.tipo is not None:
             tp = _ent(f, geo.tipo, "IfcWallType", "tipo")
             if abs(_esp(f, tp) - geo.espessura) > 1e-6:
@@ -165,19 +174,6 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
 
 
 def criar_tipo(sessao, historico, nome, espessura, material):
-    with sessao.escrever(espera=0.2) as esc:
-        _material_ok(material)
-        if nome is not None and not isinstance(nome, str):
-            raise ParedeInvalida("nome inválido")
-        f, nome = esc.arquivo, (nome or "").strip()
-        if not 1 <= len(nome) <= 255 or nome in {t.Name for t in f.by_type("IfcWallType")}:
-            raise ParedeInvalida("nome vazio, longo ou repetido")
-        _espessura_ok(espessura)
-        with historico.transacao(esc, rotulo="Criar tipo de parede"):
-            return _novo_tipo(f, nome, espessura, material).GlobalId
-
-
-def criar_tipo(sessao, historico, nome, espessura, material):
     nome, material = _validar(espessura, textos=((nome, "nome"), (material, "material")))
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
@@ -188,14 +184,26 @@ def criar_tipo(sessao, historico, nome, espessura, material):
 
 
 def ler(arquivo, guid):
+    try:
+        return _ler(arquivo, guid)
+    except (IndexError, StopIteration, AttributeError, KeyError, TypeError) as e:  # forma que o criar não grava
+        raise ParedeInvalida("parede fora da forma do motor") from e
+
+
+def _ler(arquivo, guid):
     f, k = arquivo, _k(arquivo)
     w = _ent(f, guid, "IfcWall", "parede")
+    if w.is_a() != "IfcWall":
+        raise ParedeInvalida("parede de subtipo")
     n = w.ContainedInStructure[0].RelatingStructure
     tp = next(r.RelatingType for r in f.by_type("IfcRelDefinesByType") if w in r.RelatedObjects)  # IFC2X3 e IFC4 nomeiam o inverso diferente
     t = _esp(f, tp)
     rep = {r.RepresentationIdentifier: r for r in w.Representation.Representations}
     L = rep["Axis"].Items[0].Points[1].Coordinates[0] / k
-    off = next(r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")).OffsetFromReferenceLine / k
+    us = next(r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial"))
+    if not us.is_a("IfcMaterialLayerSetUsage") or (us.LayerSetDirection, us.DirectionSense) != ("AXIS2", "POSITIVE"):
+        raise ParedeInvalida("usage fora do padrão")
+    off = us.OffsetFromReferenceLine / k
     m = U.get_local_placement(w.ObjectPlacement)
     p1 = (m[0, 3] / k, m[1, 3] / k)
     zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
