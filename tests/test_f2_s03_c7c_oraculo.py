@@ -121,6 +121,7 @@ def test_04_tracejado_so_regera_quando_algo_muda(pn, monkeypatch):
 
 def test_05_fechar_esconde_rotulos(pn):
     pn.definir_eixos(seg((0.0,)), [0.0])
+    pn._cena.projetar = lambda p: np.full((len(p), 2), 50.0)  # todos dentro da superfície
     pn._reposicionar_rotulos_eixos()
     assert len(visiveis(pn)) == 7
     pn._cena.parar = lambda: None  # duble sem parar()
