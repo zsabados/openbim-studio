@@ -48,7 +48,8 @@ class DialogoEixos(QDialog):
         if self.modo == "criar":
             self.tabela_eixos.hide()
             form = QFormLayout()
-            for campo, rot, txt in zip(CAMPOS, (self.tr("Letras: quantidade"), self.tr("Letras: espaçamento (%1)"), self.tr("Números: quantidade"), self.tr("Números: espaçamento (%1)")), ("3", "", "3", "")):
+            numero_m = lambda v: unidades.numero(v / self._mpu, simbolo)
+            for campo, rot, txt in zip(CAMPOS, (self.tr("Letras: quantidade"), self.tr("Letras: espaçamento (%1)"), self.tr("Números: quantidade"), self.tr("Números: espaçamento (%1)")), ("3", numero_m(4.0), "3", numero_m(3.5))):
                 e = QLineEdit(txt)
                 e.setObjectName(campo)
                 e.textChanged.connect(lambda _t: self._atualizar())
@@ -74,6 +75,7 @@ class DialogoEixos(QDialog):
         base.addWidget(self.btn_ok)
         base.addWidget(self.btn_cancelar)
         lay.addLayout(base)
+        self.setMinimumSize(360, 340)
         self.resize(640, 360)
         self.tabela_eixos.setCurrentItem(None)
         self._atualizar()
@@ -94,6 +96,8 @@ class DialogoEixos(QDialog):
         tab.insertRow(l)
         for c, t in enumerate((direcao, nome, unidades.numero(valor, self._simbolo))):
             it = QTableWidgetItem(t)
+            if c == POS:
+                it.setData(Qt.ItemDataRole.UserRole, (t, valor))  # texto mostrado e valor exato: só relê o texto se o usuário mexeu
             it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | (Qt.ItemFlag.ItemIsEditable if c else Qt.ItemFlag(0)))
             tab.setItem(l, c, it)
         self._bloq = False
@@ -151,8 +155,15 @@ class DialogoEixos(QDialog):
                 motivos += [m] if m else []
         if self.modo == "criar":
             motivos += [m for c in CAMPOS if (m := self.motivo(c))]
-        self.rotulo_motivo.setText(motivos[0] if motivos else "")
         fora = self.modo == "fora"
+        if fora:
+            motivos.append(self.tr("A grade veio de outro programa e não pode ser editada aqui."))
+        elif self.modo == "editar":
+            if len({self._direcao(l) for l in range(tab.rowCount())}) < 2:
+                motivos.append(self.tr("Cada direção precisa de ao menos um eixo."))
+        elif not any(self.motivo(c) for c in CAMPOS) and "0" in (self.qtd_letras.text().strip(), self.qtd_numeros.text().strip()):
+            motivos.append(self.tr("Cada direção precisa de ao menos um eixo."))
+        self.rotulo_motivo.setText(motivos[0] if motivos else "")
         self.btn_ok.setEnabled(not motivos and not fora)
         for w in (tab, self.btn_acrescentar, self.btn_apagar_eixo):
             w.setEnabled(not fora)
@@ -170,7 +181,10 @@ class DialogoEixos(QDialog):
         tab, saida = self.tabela_eixos, ([], [])
         for l in range(tab.rowCount()):
             k = 0 if self._direcao(l) == "u" else 1
-            saida[k].append((tab.item(l, NOME).text().strip(), self._base[k] + unidades.ler_comprimento(tab.item(l, POS).text(), self._simbolo) * self._mpu))
+            it = tab.item(l, POS)
+            ini = it.data(Qt.ItemDataRole.UserRole)
+            v = ini[1] if ini and it.text() == ini[0] else unidades.ler_comprimento(it.text(), self._simbolo)
+            saida[k].append((tab.item(l, NOME).text().strip(), self._base[k] + v * self._mpu))
         return saida
 
     def _ok(self):
@@ -179,5 +193,5 @@ class DialogoEixos(QDialog):
         except ModeloOcupado:
             return self._avisar(self.tr("Modelo ocupado, tente novamente"))
         except eixos.GradeInvalida as e:
-            return self._avisar(self.tr(str(e)))
+            return self._avisar(str(e))
         self.accept()
