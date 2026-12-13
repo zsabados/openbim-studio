@@ -111,7 +111,19 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 raise NivelInvalido("não dá para apagar o último nível do edifício")
             if d is None and isinstance(op.nivel, str) and _grade_presa(arquivo, op.nivel):
                 raise NivelInvalido("peça de outro nível em grade (IfcGridPlacement) nos eixos deste nível")
+            if d is not None and isinstance(op.nivel, str) and isinstance(d, str):  # destino preso à posição do apagado
+                alvo, pl = arquivo.by_guid(op.nivel).ObjectPlacement, arquivo.by_guid(d).ObjectPlacement
+                while pl is not None and pl.is_a("IfcLocalPlacement"):
+                    if pl == alvo:
+                        raise NivelInvalido("a posição do destino depende da do nível apagado")
+                    pl = pl.PlacementRelTo
             del cotas[op.nivel], nomes[op.nivel]
+            if type(op.nivel) is tuple and not any(p[0] == "inserir" and p[2].vizinho == op.nivel for p in passos):
+                # inserido neste plano e sem filho: some o par, sem passo
+                passos[:] = [p for p in passos if p[1] != op.nivel or p[0] == "mover"]
+                passos[:] = [(*p[:1], [g for g in p[1] if g != op.nivel], *p[2:]) if p[0] == "mover" else p for p in passos]
+                passos[:] = [p for p in passos if p[0] != "mover" or p[1]]
+                continue
             destinos.add(d)
             passos.append(("apagar", op.nivel, d))
             continue
