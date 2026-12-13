@@ -107,6 +107,22 @@ def rotulo_apagar(contagem):
     return "Apagar " + (", ".join(itens[:-1]) + " e " if len(itens) > 1 else "") + itens[-1]
 
 
+def _remover(a, feitas):  # apaga o que a _cascata juntou, sem transação própria
+    inversos = {r for g in feitas for x in _anexos(a.by_guid(g)) for r in a.get_inverse(x) if r.is_a("IfcRelationship")}
+    relacoes = [r.id() for r in inversos if not _quebrada(a, r)]  # a que já veio quebrada não é nossa
+    grupos = [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup]
+    for g in feitas:
+        peca = _por_guid(a, g)
+        if peca is None:
+            continue
+        for rel in getattr(peca, "HasProjections", ()):
+            ifcopenshell.api.feature.remove_feature(a, feature=rel.RelatedFeatureElement)
+        ifcopenshell.api.root.remove_product(a, product=peca)
+    if a.schema == "IFC2X3":
+        relacoes += _apagar_grupos_vazios(a, grupos)
+    _limpar_relacoes(a, sorted(set(relacoes)))
+
+
 def apagar(sessao, historico, guids):
     with sessao.escrever(espera=0.2) as esc:
         a = esc.arquivo
@@ -117,19 +133,7 @@ def apagar(sessao, historico, guids):
         _cascata([a.by_guid(g) for g in alvos], feitas)
         contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
         with historico.transacao(esc, rotulo=rotulo_apagar(contagem) if contagem else None) as t:
-            inversos = {r for g in feitas for x in _anexos(a.by_guid(g)) for r in a.get_inverse(x) if r.is_a("IfcRelationship")}
-            relacoes = [r.id() for r in inversos if not _quebrada(a, r)]  # a que já veio quebrada não é nossa
-            grupos = [r.RelatingGroup.GlobalId for r in inversos if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup]
-            for g in feitas:
-                peca = _por_guid(a, g)
-                if peca is None:
-                    continue
-                for rel in getattr(peca, "HasProjections", ()):
-                    ifcopenshell.api.feature.remove_feature(a, feature=rel.RelatedFeatureElement)
-                ifcopenshell.api.root.remove_product(a, product=peca)
-            if a.schema == "IFC2X3":
-                relacoes += _apagar_grupos_vazios(a, grupos)
-            _limpar_relacoes(a, sorted(set(relacoes)))
+            _remover(a, feitas)
     return ResultadoApagar(t.resumo, dict(contagem), recusados)
 
 
