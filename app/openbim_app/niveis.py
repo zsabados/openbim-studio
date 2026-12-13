@@ -94,8 +94,11 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 passos.append(("renomear", op.nivel, nome))
             continue
         if isinstance(op, Inserir):
-            if op.vizinho not in cotas:
+            v = op.vizinho
+            if not (isinstance(v, str) or (type(v) is tuple and len(v) == 2 and v[0] == "novo" and type(v[1]) is int)) or v not in cotas:
                 raise NivelInvalido("nível não encontrado")
+            if isinstance(v, str) and not arquivo.by_guid(v).Decomposes:
+                raise NivelInvalido("nível fora de um edifício")
             c, chave = cotas[op.vizinho], ("novo", i)
             lado = [x for x in cotas.values() if (x > c if op.acima else x < c)]
             if op.acima:
@@ -142,7 +145,7 @@ def _plantas(f, nivel):
 
 def seguir_nome(f, nivel, antigo, novo):  # planta cujo nome termina com o nome antigo do nível passa a terminar com o novo
     for a in _plantas(f, nivel):
-        if antigo and a.Name.endswith(antigo):
+        if antigo and (a.Name == antigo or a.Name.endswith(" " + antigo)):
             V.renomear_vista(f, a.GlobalId, a.Name[:-len(antigo)] + novo)
 
 
@@ -162,7 +165,7 @@ def _inserir(f, op):
     if modelo := next(iter(_plantas(f, viz)), None):  # vizinho sem planta: sem planta
         v = V.ler_vista(f, modelo.GlobalId)
         nome = op.nome
-        if viz.Name and v["nome"].endswith(viz.Name):
+        if viz.Name and (v["nome"] == viz.Name or v["nome"].endswith(" " + viz.Name)):
             nome = v["nome"][:-len(viz.Name)] + op.nome
         gid = V.criar_vista(f, nome, "PLANTA", v["escala"], (*v["origem"][:2], v["origem"][2] + dz), v["tamanho"])
         f.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), RelatedElements=[f.by_guid(gid)], RelatingStructure=n, **kw)
@@ -252,7 +255,7 @@ def aplicar(sessao, historico, plano):
                 if tipo == "mover":
                     _mover(a, [novos.get(g, g) for g in x], y)
                 elif tipo == "inserir":
-                    novos[x] = _inserir(a, y)
+                    novos[x] = _inserir(a, y._replace(vizinho=novos.get(y.vizinho, y.vizinho)))
                 else:
                     n = a.by_guid(novos.get(x, x))
                     antigo, n.Name = n.Name, y

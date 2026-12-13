@@ -143,6 +143,8 @@ def renomear(sessao, historico, guid, nome):
             raise NomeInvalido("item não encontrado no modelo")
         if e.Name == nome:
             return None
+        if e.is_a("IfcBuildingStorey") and any(s.Name == nome for s in esc.arquivo.by_type("IfcBuildingStorey") if s != e):
+            raise NomeInvalido("já existe outro nível com esse nome")
         with historico.transacao(esc, rotulo=f"Renomear {e.Name}" if e.Name else None) as t:
             antigo, e.Name = e.Name, nome  # sem attribute.edit_attributes: ele também reescreve PredefinedType e ObjectType
             if e.is_a("IfcBuildingStorey"):
