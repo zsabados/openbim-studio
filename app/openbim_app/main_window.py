@@ -164,6 +164,7 @@ class MainWindow(QMainWindow):
         self._produtos_3d = {}
         self._niveis = self._recarga = self._da_copia = None  # base dos níveis (projeto, lista); estado e cópia da recarga do 3D
         self._fora_copia = frozenset()  # peças da sessão que a cópia da recarga não tem
+        self._fora_arvore = frozenset()  # peças fora da árvore atual e fora da sessão (apagadas); se voltam, a árvore remonta
         self._sem_desenho_3d = False
         self._arvore_pronta = False
         self._modelo_ifc = None
@@ -659,9 +660,14 @@ class MainWindow(QMainWindow):
                 if base is None or base[0] is not pr or self.abertura_em_curso():
                     return
                 voltou = any(self._existe(a, g) for g in self._fora_copia)
+                volta_arvore = any(self._existe(a, g) for g in self._fora_arvore)
+                raiz = self.painel_modelo._raiz_original
+                fora_arvore = frozenset(
+                    g for g in (set(mapa_elementos(raiz) if raiz else ()) | self._fora_arvore) if not self._existe(a, g)
+                )
                 antigas = {n.guid: n.cota for n in base[1]}
                 cota = bool(self._produtos_3d) and any(n.guid in antigas and antigas[n.guid] != n.cota for n in lista)
-                if lista == base[1] and not voltou:
+                if lista == base[1] and not voltou and not volta_arvore:
                     return
                 if cota or voltou:
                     try:
@@ -674,6 +680,7 @@ class MainWindow(QMainWindow):
             return
         except nv.NivelInvalido:
             return
+        self._fora_arvore = fora_arvore
         self.painel_modelo.carregar_sessao(pr.sessao)
         if lista != base[1]:
             self.niveis_mudaram.emit()  # fora do ler(): quem ouve lê a sessão
@@ -697,21 +704,24 @@ class MainWindow(QMainWindow):
         except Exception:
             self._apagar(copia)
             raise
-        self._apagar(self._da_copia)
         self._fora_copia = frozenset(g for g in set(self._produtos_3d) | self._fora_copia if not self._existe(a, g))
         r = self._recarga or {}
         if "cam" not in r:  # recarga ainda sem 1º lote guarda a vista de antes da primeira
             r.update(cam=v.estado_camera(), desl=ad.deslocamento.copy(), corte=v.estado_corte_completo())
         r.setdefault("sel", v.guids_selecionados())
-        self._recarga, self._da_copia = r, copia
+        self._recarga = r
         self._vp_pronto = self._primeiro_lote_3d = False
-        v.abrir_ifc(copia, resumo=self._resumo)
+        antiga, self._da_copia = self._da_copia, copia
+        v.abrir_ifc(copia, resumo=self._resumo)  # cancela e espera a carga velha: só então a cópia velha pode sair
+        self._apagar(antiga)
         v.definir_camera_salva_aplicada(True)
         ad._ultimo = None  # a cópia some: perda de contexto reabre pela sessão
 
     def _reabrir_da_sessao(self) -> None:
         pr = self.projeto
         if pr is None or self.abertura_em_curso() or not self._produtos_3d:
+            return
+        if self.viewport_3d._adaptador._ultimo is not None:
             return
         try:
             with pr.sessao.ler(espera=0) as a:
@@ -732,6 +742,7 @@ class MainWindow(QMainWindow):
         if c["plano"]:
             c = {**c, "plano": [*c["plano"][:3], c["plano"][3] - float(np.dot(c["plano"][:3], d))]}
         v.restaurar_corte(c)
+        v._persistir_corte()
 
     def _apagar(self, caminho) -> None:
         try:
@@ -746,7 +757,7 @@ class MainWindow(QMainWindow):
             self.viewport_3d._adaptador.cancelar()
         self._apagar(self._da_copia)
         self._niveis = self._recarga = self._da_copia = None
-        self._fora_copia = frozenset()
+        self._fora_copia = self._fora_arvore = frozenset()
 
     def _foco_em_texto(self) -> bool:
         return isinstance(QApplication.focusWidget(), QLineEdit)
@@ -1386,6 +1397,7 @@ class MainWindow(QMainWindow):
         self.statusBar().clearMessage()
 
     def _fechar_projeto_atual(self):
+        self._soltar_recarga()
         pr = self.projeto
         self.projeto = None
         self._estado_inicial_pendente = None
@@ -1418,6 +1430,7 @@ class MainWindow(QMainWindow):
         return str(exc)
 
     def _preparar_carga_3d(self, ifc_path, *, limpar_viewport=False, iniciar_viewport=True):
+        self._soltar_recarga()
         self._vp_pronto = False
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
@@ -1711,6 +1724,9 @@ class MainWindow(QMainWindow):
                 if not self._arvore_pronta:  # arvore atrasada do anterior nao pode contar para a nova abertura
                     self.painel_modelo.limpar()
                     self.painel_modelo.mostrar_carregando()
+            if self.projeto is not None and self._da_copia is not None:
+                self._soltar_recarga()
+                redesenhar_ant = True
             trocando = self.projeto is not None or (
                 self._abertura_s10 is not None and self._abertura_s10["trocando"]
             )
