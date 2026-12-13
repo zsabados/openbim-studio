@@ -2,18 +2,58 @@
 """Ponto de entrada do processo auxiliar de geometria."""
 import json
 import os
+import threading
 import time
 import traceback
 
 PROTOCOLO = 1
 
 
-def entrada_malhas(tx, params):
-    """Ponto de entrada do filho de malhas (spawn): delega para `processo_malhas.entrada`.
+BATIMENTO_S = 2.0  # sinal de vida do filho durante chamada C++ bloqueante (peca longa)
 
-    O import e lazy para o processo pai nao carregar nada pesado antes do spawn."""
+
+def iniciar_batimento(enviar, intervalo_s=BATIMENTO_S, evento=None):
+    """Thread daemon que chama `enviar("batimento", None)` a cada `intervalo_s`. Devolve `parar()` (set + join)."""
+    ev = evento or threading.Event()
+
+    def laco():
+        try:
+            while not ev.wait(intervalo_s):
+                enviar("batimento", None)
+        except Exception:  # canal quebrado: o pai ja cuida da queda
+            pass
+
+    th = threading.Thread(target=laco, name="obim-batimento", daemon=True)
+    th.start()
+
+    def parar():
+        ev.set()
+        th.join()
+    return parar
+
+
+def entrada_malhas(tx, params):
+    """Ponto de entrada do filho de malhas (spawn): delega para `processo_malhas.entrada`, com batimento.
+
+    O import e lazy para o processo pai nao carregar nada pesado antes do spawn. Envios normais e batimento
+    dividem uma trava (o canal nao aceita dois `send` ao mesmo tempo)."""
     from . import processo_malhas
-    return processo_malhas.entrada(tx, params)
+    trava = threading.Lock()
+
+    class _Tx:
+        def send(self, m):
+            with trava:
+                tx.send(m)
+
+        def __getattr__(self, n):
+            return getattr(tx, n)
+
+    t = _Tx()
+    parar = iniciar_batimento(lambda a, b: t.send((a, b)), BATIMENTO_S)
+    try:
+        return processo_malhas.entrada(t, params)
+    finally:
+        parar()
 
 
 def entrada_caixa(tx, params):
