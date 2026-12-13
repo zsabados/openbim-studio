@@ -6,6 +6,7 @@ from collections import namedtuple
 
 import ifcopenshell.api.context
 import ifcopenshell.guid
+import ifcopenshell.util.element
 import ifcopenshell.util.placement as U
 import ifcopenshell.util.unit as UU
 import numpy
@@ -127,6 +128,13 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
          RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS2", "POSITIVE", off))
 
 
+def _nivel_ok(n):  # nível com posição, não singular e não inclinado
+    if n.ObjectPlacement is None or not n.ObjectPlacement.is_a("IfcLocalPlacement"):
+        return False
+    m = U.get_local_placement(n.ObjectPlacement)
+    return abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 and numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6)
+
+
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
     if topo_preso:
         raise ParedeInvalida("topo preso é do C4")
@@ -142,8 +150,7 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
-        m = U.get_local_placement(n.ObjectPlacement) if n.ObjectPlacement is not None and n.ObjectPlacement.is_a("IfcLocalPlacement") else None
-        if m is None or not abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 or not numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6):
+        if not _nivel_ok(n):
             raise ParedeInvalida("nível sem posição, singular ou inclinado")
         if not round(geo.altura * _k(f), 6) > 0:
             raise ParedeInvalida("altura some na unidade do arquivo")
@@ -204,11 +211,9 @@ def _analisar(f, guid):  # (motivo, dados)
     if w.is_a("IfcCurtainWall") or w.is_a("IfcWallElementedCase") or any(r.RelatedObjects for r in (w.IsDecomposedBy or ())):
         return "partes", None
     cont = [r.RelatingStructure for r in (w.ContainedInStructure or ())]
-    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey"):
+    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey") or w.ObjectPlacement is None or not _nivel_ok(cont[0]):
         return "sem_nivel", None
     p = w.ObjectPlacement
-    if p is None:
-        return "sem_nivel", None
     while p is not None:
         if not p.is_a("IfcLocalPlacement"):
             return "grade", None
@@ -218,6 +223,8 @@ def _analisar(f, guid):  # (motivo, dados)
     if len(bd) != 1 or len(bd[0].Items) != 1 or bd[0].Items[0].is_a() != "IfcExtrudedAreaSolid":
         return "corpo", None
     ex = bd[0].Items[0]
+    if ex.Depth <= 0:
+        return "corpo", None
     pr = ex.SweptArea
     if pr.is_a() == "IfcRectangleProfileDef":
         X, Y = pr.XDim / 2, pr.YDim / 2
@@ -246,12 +253,12 @@ def _analisar(f, guid):  # (motivo, dados)
         Mw = U.get_local_placement(w.ObjectPlacement)
         Ms = U.get_axis2placement(ex.Position) if ex.Position else numpy.eye(4)
         if any(len(q.Location.Coordinates) != 3 for q in (w.ObjectPlacement.RelativePlacement, ex.Position) if q):
-            return "posicao", None
+            return "sem_nivel", None
     except Exception:
-        return "posicao", None
+        return "sem_nivel", None
     R3 = (Mw @ Ms)[:3, :3]
     if not numpy.all(numpy.isfinite(Mw)) or not numpy.allclose(R3.T @ R3, numpy.eye(3), atol=1e-6) or numpy.linalg.det(R3) < 0.5:
-        return "posicao", None
+        return "sem_nivel", None
     d = (Mw @ Ms)[:3, :3] @ numpy.array(ex.ExtrudedDirection.DirectionRatios, float)
     if d[2] <= 0 or _ang(d) > TOL_ANG or _ang(Mw[:3, 2]) > TOL_ANG or _ang((Mw @ Ms)[:3, 2]) > TOL_ANG:
         return "inclinada", None
@@ -263,15 +270,17 @@ def _analisar(f, guid):  # (motivo, dados)
     x1, y1 = loc.max(0)
     if x1 - x0 <= y1 - y0:
         return "orientacao", None
-    t = y1 - y0
+    t = float(y1 - y0)
+    if not 0.01 * k - tol <= t <= 2.0 * k + tol:
+        return "perfil", None
     if w.HasOpenings:
         return "abertura", None
-    tp = next((r.RelatingType for r in f.by_type("IfcRelDefinesByType") if w in r.RelatedObjects), None)
+    tp = ifcopenshell.util.element.get_type(w)
     if tp is not None:
         lt = [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
         if any(x.is_a("IfcMaterialLayerSet") and len(x.MaterialLayers) > 1 for x in lt):
             return "camadas", None
-        if any(x.is_a("IfcMaterialLayerSet") and abs(x.MaterialLayers[0].LayerThickness - t) > tol for x in lt):
+        if any(x.is_a("IfcMaterialLayerSet") and (len(x.MaterialLayers) != 1 or abs(x.MaterialLayers[0].LayerThickness - t) > tol) for x in lt):
             return "material", None
     mats = [r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
     us = None
@@ -282,7 +291,7 @@ def _analisar(f, guid):  # (motivo, dados)
         if mt.is_a("IfcMaterialLayerSetUsage"):
             if len(mt.ForLayerSet.MaterialLayers) > 1:
                 return "camadas", None
-            if mt.LayerSetDirection != "AXIS2" or abs(mt.ForLayerSet.MaterialLayers[0].LayerThickness - t) > tol:
+            if mt.LayerSetDirection != "AXIS2" or len(mt.ForLayerSet.MaterialLayers) != 1 or abs(mt.ForLayerSet.MaterialLayers[0].LayerThickness - t) > tol:
                 return "material", None
             us = mt
         elif not mt.is_a("IfcMaterial"):
@@ -290,9 +299,16 @@ def _analisar(f, guid):  # (motivo, dados)
     ax = [r for r in reps if r.RepresentationIdentifier == "Axis"]
     if ax:
         it = ax[0].Items
-        if len(ax) != 1 or len(it) != 1 or not it[0].is_a("IfcPolyline") or len(it[0].Points) != 2:
+        c = it[0] if len(ax) == 1 and len(it) == 1 else None
+        if c is not None and c.is_a("IfcPolyline"):
+            ap = [q.Coordinates[:2] for q in c.Points]
+        elif c is not None and c.is_a("IfcIndexedPolyCurve") and not c.Segments:
+            ap = [q[:2] for q in c.Points.CoordList]
+        else:
+            ap = ()
+        if len(ap) != 2:
             return "eixo", None
-        (a0, b0), (a1, b1) = [q.Coordinates[:2] for q in it[0].Points]
+        (a0, b0), (a1, b1) = ap
         if abs(a0) > tol or abs(b0) > tol or abs(b1 - b0) > tol or a1 <= a0 or abs(a0 - x0) > tol or abs((a1 - a0) - (x1 - x0)) > tol:
             return "eixo", None
         yr = b0
@@ -310,7 +326,7 @@ def _analisar(f, guid):  # (motivo, dados)
     M = Mw @ Ms
     q1, q2 = M @ (x0, yr, 0.0, 1.0), M @ (x1, yr, 0.0, 1.0)
     zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
-    return None, Geo(n.GlobalId, (q1[0] / k, q1[1] / k), (q2[0] / k, q2[1] / k), (q1[2] - zn) / k, ex.Depth / k, t / k, ln,
+    return None, Geo(n.GlobalId, (float(q1[0] / k), float(q1[1] / k)), (float(q2[0] / k), float(q2[1] / k)), float((q1[2] - zn) / k), ex.Depth / k, t / k, ln,
                      tp.GlobalId if tp else None)
 
 
