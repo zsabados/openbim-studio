@@ -23,7 +23,7 @@ class DialogoNiveis(QDialog):
         self.setModal(True)
         self._sessao, self._historico, self._simbolo = sessao, historico, simbolo
         self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Níveis"), t))
-        self._confirmar = confirmar or (lambda t: QMessageBox.question(self, self.tr("Níveis"), t) == QMessageBox.StandardButton.Yes)
+        self._confirmar = confirmar or self._caixa_confirmar
         self._escolher = escolher_destino or self._perguntar_destino
         with sessao.ler() as f:
             escala, ns = ifc_unit.calculate_unit_scale(f), niveis.ler_niveis(f)
@@ -218,13 +218,20 @@ class DialogoNiveis(QDialog):
         self._render()
         self.tabela_niveis.selectRow(min(l, len(self._rows) - 1))
 
+    def _caixa_confirmar(self, t):
+        cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), t, parent=self)
+        cx.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.AcceptRole)
+        cx.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+        cx.exec()
+        return cx.buttonRole(cx.clickedButton()) == QMessageBox.ButtonRole.AcceptRole
+
     def _perguntar_destino(self, nome, n, destinos):
         d = QDialog(self)
         d.setWindowTitle(self.tr("Níveis"))
         caixa = QComboBox()
         caixa.addItems(destinos)
         resp = []
-        lay = QVBoxLayout(d)
+        lay = QVBoxLayout(d)  # Cancelar aqui só volta ao painel: a linha apagada segue fora da tabela até o Cancelar do painel desfazer tudo
         lay.addWidget(QLabel((self.tr("O nível %1 tem %2 peças.") if n != 1 else self.tr("O nível %1 tem %2 peça.")).replace("%1", nome).replace("%2", str(n))))
         lay.addWidget(QLabel(self.tr("Mover as %1 peças para:").replace("%1", str(n)) if n != 1 else self.tr("Mover a peça para:")))
         lay.addWidget(caixa)
@@ -274,7 +281,8 @@ class DialogoNiveis(QDialog):
                 n, a = sum(pv.movidos.values()), sum(pv.apagados.values())
                 if n and not self._confirmar(self.tr("%1 elementos serão movidos. Continuar?").replace("%1", str(n))):
                     return
-                if a and not self._confirmar((self.tr("%1 elementos serão apagados. Continuar?") if a != 1 else self.tr("1 elemento será apagado. Continuar?")).replace("%1", str(a))):
+                junto = self.tr(" junto com o nível %1").replace("%1", self._nome0[self._apagados[0]]) if len(self._apagados) == 1 else ""
+                if a and not self._confirmar((self.tr("%1 elementos serão apagados") if a != 1 else self.tr("1 elemento será apagado")).replace("%1", str(a)) + junto + self.tr(". Continuar?")):
                     return
                 niveis.aplicar(self._sessao, self._historico, plano)
             except ModeloOcupado:
