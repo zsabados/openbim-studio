@@ -200,8 +200,8 @@ def renomear_vista(ifc, gid, nome):  # anotação, grupo DRAWING e documento; Lo
             r.RelatingGroup.Name = nome
     for r in a.HasAssociations:
         if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference"):
-            ref = r.RelatingDocument
-            (ref.ReferenceToDocument[0] if _e2x3(ifc) else ref.ReferencedDocument).Name = nome
+            if (doc := _doc_da_ref(ifc, r.RelatingDocument)) is not None:
+                doc.Name = nome
 
 
 def criar_vista(ifc, nome, tipo, escala="1:100", origem=(0, 0, 0), tamanho=(10.0, 10.0, 3.0)):
