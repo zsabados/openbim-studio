@@ -2,7 +2,9 @@
 """Mudar a cota do nível, motor sem Qt (spec F2-S03 §2.1 a §2.4 e §2.6). Unidade sempre a do arquivo."""
 from collections import namedtuple
 
+import ifcopenshell.api.root
 import ifcopenshell.guid
+import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement as U
 import numpy
 
@@ -12,7 +14,8 @@ Nivel = namedtuple("Nivel", "guid nome cota")
 MudarCota = namedtuple("MudarCota", "nivel cota acima")
 Inserir = namedtuple("Inserir", "vizinho acima nome cota")
 Renomear = namedtuple("Renomear", "nivel nome")
-Previa = namedtuple("Previa", "movidos")
+Apagar = namedtuple("Apagar", "nivel destino")
+Previa = namedtuple("Previa", "movidos transferidos apagados")
 
 
 class NivelInvalido(ValueError):
@@ -80,11 +83,38 @@ def _nome(nomes, chave, nome):
     return nome
 
 
+def _existe(cotas, v):
+    return (isinstance(v, str) or (type(v) is tuple and len(v) == 2 and v[0] == "novo" and type(v[1]) is int)) and v in cotas
+
+
+def _eixos(pl):  # eixos de uma IfcGridPlacement
+    ref = pl.PlacementRefDirection
+    return [*pl.PlacementLocation.IntersectingAxes, *(ref.IntersectingAxes if ref and ref.is_a("IfcVirtualGridIntersection") else ())]
+
+
+def _grade_presa(arquivo, guid):  # peça que fica, em grade de uma IfcGrid dependente do nível
+    deps = dependentes(arquivo, guid)
+    return any(gr.GlobalId in deps for p in arquivo.by_type("IfcProduct") if p.GlobalId not in deps and p.ObjectPlacement
+               and p.ObjectPlacement.is_a("IfcGridPlacement") for e in _eixos(p.ObjectPlacement) for gr in (*e.PartOfU, *e.PartOfV, *e.PartOfW))
+
+
 def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mover", chaves, dz) | ("inserir", chave, op) | ("renomear", chave, nome)
     ns = ler_niveis(arquivo)
     cotas, nomes = {n.guid: n.cota for n in ns}, {n.guid: n.nome for n in ns}
-    inicio, nomes0, passos = dict(cotas), dict(nomes), []
+    inicio, nomes0, passos, destinos = dict(cotas), dict(nomes), [], set()
     for i, op in enumerate(plano):
+        if isinstance(op, Apagar):
+            d = op.destino
+            if not _existe(cotas, op.nivel) or op.nivel in destinos or (d is not None and (not _existe(cotas, d) or d == op.nivel)):
+                raise NivelInvalido("nível não encontrado ou destino inválido")
+            if len(cotas) == 1:
+                raise NivelInvalido("não dá para apagar o último nível do edifício")
+            if d is None and isinstance(op.nivel, str) and _grade_presa(arquivo, op.nivel):
+                raise NivelInvalido("peça de outro nível em grade (IfcGridPlacement) nos eixos deste nível")
+            del cotas[op.nivel], nomes[op.nivel]
+            destinos.add(d)
+            passos.append(("apagar", op.nivel, d))
+            continue
         if isinstance(op, Renomear):
             if op.nivel not in nomes:
                 raise NivelInvalido("nível não encontrado")
@@ -129,12 +159,20 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
             for g in movem:
                 cotas[g] += dz
             passos.append(("mover", movem, dz))
-    mudou = any(p[0] == "inserir" for p in passos) or nomes != nomes0 or any(abs(cotas[g] - inicio[g]) >= 1e-9 for g in inicio)
+    mudou = any(p[0] in ("inserir", "apagar") for p in passos) or nomes != nomes0 or any(abs(cotas[g] - inicio[g]) >= 1e-9 for g in inicio)
     return passos if mudou else []
 
 
 def previa(arquivo, plano):  # só níveis que já existem (chave str)
-    return Previa({g: len(dependentes(arquivo, g)) for p in _planejar(arquivo, plano) if p[0] == "mover" for g in p[1] if isinstance(g, str)})
+    r, chegou = Previa({}, {}, {}), {}
+    for p in _planejar(arquivo, plano):
+        if p[0] == "mover":
+            r.movidos.update({g: len(dependentes(arquivo, g) | chegou.get(g, set())) for g in p[1] if isinstance(g, str)})
+        elif p[0] == "apagar" and isinstance(p[1], str):
+            x = dependentes(arquivo, p[1]) - {a.GlobalId for a in _plantas(arquivo, arquivo.by_guid(p[1]))}
+            (r.apagados if p[2] is None else r.transferidos)[p[1]] = len(x)
+            chegou.setdefault(p[2], set()).update(x)
+    return r
 
 
 def _plantas(f, nivel):
@@ -243,6 +281,41 @@ def _mover(f, movem, dz):  # invariante §2.3: dz nos movidos e dependentes, 0 n
         n.Elevation = float(U.get_local_placement(n.ObjectPlacement)[2, 3] - z0)
 
 
+def _rebase(f, pl, pai):  # mesma posição no mundo, agora relativa a `pai` (eixo novo: o antigo pode ser dividido)
+    rel = numpy.linalg.inv(U.get_local_placement(pai)) @ U.get_local_placement(pl)
+    vet = lambda v: tuple(float(c) for c in v)  # noqa: E731
+    antigo, pl.PlacementRelTo = pl.RelativePlacement, pai
+    pl.RelativePlacement = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint(vet(rel[:3, 3])), f.createIfcDirection(vet(rel[:3, 2])),
+                                                       f.createIfcDirection(vet(rel[:3, 0])))
+    if antigo and not f.get_total_inverses(antigo):
+        UE.remove_deep2(f, antigo)
+
+
+def _apagar(f, nivel, destino):  # tira as peças (ou apaga) antes do nível: a posição delas pode depender da dele
+    from openbim_app import edicao as E
+    for a in _plantas(f, nivel):  # apagar_vista não tira a anotação da relação de contêiner
+        for r in a.ContainedInStructure:
+            resto = tuple(x for x in r.RelatedElements if x != a)
+            (setattr(r, "RelatedElements", resto) if resto else f.remove(r))
+        V.apagar_vista(f, a.GlobalId)
+    deps, pl = [f.by_guid(g) for g in dependentes(f, nivel.GlobalId)], nivel.ObjectPlacement
+    for filho in [x for x in f.get_inverse(pl) if x.is_a("IfcLocalPlacement") and x.PlacementRelTo == pl]:
+        _rebase(f, filho, destino.ObjectPlacement if destino else pl.PlacementRelTo)
+    if destino:
+        for r in nivel.ContainsElements:
+            r.RelatingStructure = destino
+        for r in nivel.IsDecomposedBy:
+            r.RelatingObject = destino
+        destino.Elevation = float(U.get_local_placement(destino.ObjectPlacement)[2, 3] - _z0(f))
+    else:
+        feitas = {}
+        E._cascata(deps, feitas)
+        E._remover(f, feitas)
+    inversos = [r.id() for r in f.get_inverse(nivel) if r.is_a("IfcRelationship")]
+    ifcopenshell.api.root.remove_product(f, product=nivel)
+    E._limpar_relacoes(f, inversos)
+
+
 def aplicar(sessao, historico, plano):
     with sessao.escrever(espera=0.2) as esc:
         a = esc.arquivo
@@ -254,6 +327,8 @@ def aplicar(sessao, historico, plano):
             for tipo, x, y in passos:
                 if tipo == "mover":
                     _mover(a, [novos.get(g, g) for g in x], y)
+                elif tipo == "apagar":
+                    _apagar(a, a.by_guid(novos.get(x, x)), y and a.by_guid(novos.get(y, y)))
                 elif tipo == "inserir":
                     novos[x] = _inserir(a, y._replace(vizinho=novos.get(y.vizinho, y.vizinho)))
                 else:
