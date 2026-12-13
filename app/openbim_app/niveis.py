@@ -157,7 +157,7 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
             if isinstance(v, str) and not arquivo.by_guid(v).Decomposes:
                 raise NivelInvalido("nível fora de um edifício")
             c, chave = cotas[op.vizinho], ("novo", i)
-            lado = [x for x in cotas.values() if (x > c if op.acima else x < c)]
+            lado = [x for g, x in cotas.items() if g not in apag and (x > c if op.acima else x < c)]  # quem o plano apaga não bloqueia
             if op.acima:
                 ok = op.cota > c and (not lado or op.cota < min(lado))
             else:
