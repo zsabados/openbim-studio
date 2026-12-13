@@ -25,7 +25,7 @@ from openbim_app.navegacao_3d import ControladorNavegacao3D
 from openbim_app.sessao_modelo import ModeloOcupado
 
 from . import corte_3d
-from .medicao_controle import ControladorMedicao
+from .medicao_controle import ControladorMedicao, _criar_flutuante
 from .viewport_qrhi.adaptador import AdaptadorCarga
 from .viewport_qrhi.cubo_rhi import CuboViewport
 from .viewport_qrhi import destaque
@@ -111,6 +111,7 @@ class PainelViewport3D(QWidget):
         super().__init__(parent)
         self.mostrar_dialogos = True
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
+        self._eixos, self._eixos_vis, self._eixos_desl, self._eixos_rot = [], True, np.zeros(3), []  # eixos no mundo
         self._guids_sel = ()
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()
@@ -363,6 +364,7 @@ class PainelViewport3D(QWidget):
             self._posicionar_sobreposto(bc, QPoint(x_bc, y_bc), cabe_bc and visivel, topo)
         if hasattr(self, "_medicao_ctrl"):
             self._medicao_ctrl.reposicionar_flutuantes()
+            self._reposicionar_rotulos_eixos()
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
@@ -571,6 +573,9 @@ class PainelViewport3D(QWidget):
     def adicionar_lote(self, lote) -> None:
         self._motor().adicionar_lote(lote)
         self._medicao_ctrl.invalidar_lote(lote)
+        if not self._caixas and (d := getattr(lote, "deslocamento", None)) is not None:  # 1º lote da carga
+            self._eixos_desl = np.array(d, float)
+            self._atualizar_linhas()
         for o in lote.objetos:
             g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
             mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
@@ -586,6 +591,7 @@ class PainelViewport3D(QWidget):
         self._motor().limpar()
         self._medicao_ctrl.limpar()
         self._caixas.clear()
+        self._eixos_desl = np.zeros(3)
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()
         self._transparencias = {}
@@ -633,6 +639,7 @@ class PainelViewport3D(QWidget):
         if self._cena is not None:
             self._cena.definir_camera(cam.alvo, cam.distancia, cam.azimute, cam.elevacao)
             self._medicao_ctrl.notificar_camera_mudou()
+            self._reposicionar_rotulos_eixos()
         else:
             c = self._cubo.camera
             c.alvo, c.distancia, c.azimute, c.elevacao = np.array(cam.alvo), cam.distancia, cam.azimute, cam.elevacao
@@ -666,6 +673,7 @@ class PainelViewport3D(QWidget):
         if self._cena is not None:
             self._cena.definir_camera(self._cam.alvo, self._cam.distancia, self._cam.azimute, self._cam.elevacao)
             self._medicao_ctrl.notificar_camera_mudou()
+            self._reposicionar_rotulos_eixos()
         else:
             c = self._cubo.camera
             c.alvo, c.distancia, c.azimute, c.elevacao = (np.array(self._cam.alvo), self._cam.distancia,
@@ -1079,7 +1087,68 @@ class PainelViewport3D(QWidget):
                     cor = np.vstack((cor, cor_m))
                 else:
                     seg, cor = seg_m, cor_m
+        seg_e, cor_e = self._linhas_eixos()
+        if len(seg_e) > 0:
+            seg, cor = np.vstack((seg, seg_e)), np.vstack((cor, cor_e))
         self._cena.definir_linhas(seg, cor)
+
+    _COR_EIXOS = (0.93, 0.31, 0.62)
+
+    def definir_eixos(self, segmentos, cotas_niveis=None) -> None:
+        """Eixos da grade (nome, a, b) em metros no mundo; None ou [] limpa. Rótulo só no nível mais baixo."""
+        self._eixos = [(n, tuple(a), tuple(b)) for n, a, b in segmentos or ()]
+        zmin = min((a[2] for _, a, _b in self._eixos), default=0.0)
+        vistos = {}
+        for n, a, _b in self._eixos:
+            if abs(a[2] - zmin) < 1e-6:
+                vistos.setdefault(n, tuple(float(v) for v in a))
+        self._eixos_rot = list(vistos.items())
+        self._atualizar_linhas()
+        self._reposicionar_rotulos_eixos()
+
+    def definir_eixos_visiveis(self, visivel: bool) -> None:
+        self._eixos_vis = bool(visivel)
+        self._atualizar_linhas()
+        self._reposicionar_rotulos_eixos()
+
+    def rotulos_eixos(self) -> list:
+        return list(self._eixos_rot) if self._eixos_vis else []
+
+    def _linhas_eixos(self) -> tuple[np.ndarray, np.ndarray]:
+        """Eixos tracejados (traço 0,50 m, vão 0,25 m), já sem o deslocamento da cena."""
+        pedacos = []
+        if self._eixos_vis:
+            for _n, a, b in self._eixos:
+                a, b = np.array(a, float) - self._eixos_desl, np.array(b, float) - self._eixos_desl
+                comp = float(np.linalg.norm(b - a))
+                if comp < 1e-9:
+                    continue
+                ini = np.arange(0.0, comp, 0.75)
+                fim = np.minimum(ini + 0.5, comp)
+                u = (b - a) / comp
+                pedacos.append(np.stack((a + ini[:, None] * u, a + fim[:, None] * u), axis=1))
+        if not pedacos:
+            return np.zeros((0, 2, 3)), np.zeros((0, 3))
+        seg = np.concatenate(pedacos)
+        return seg, np.tile(self._COR_EIXOS, (len(seg), 1))
+
+    def _reposicionar_rotulos_eixos(self) -> None:
+        """Rótulos flutuantes (um QLabel por eixo) na ponta inicial; somem sem tela, cena ou grade visível."""
+        pool = self.__dict__.setdefault("_rotulos_w", [])
+        rot = self.rotulos_eixos() if self._aberto and hasattr(self._cena, "projetar") and self._superficies and self.isVisible() else []
+        pts = np.array([np.subtract(p, self._eixos_desl) for _, p in rot], float).reshape(-1, 3)
+        proj = np.asarray(self._cena.projetar(pts), float) if len(pts) else np.zeros((0, 2))
+        while len(pool) < len(rot):
+            pool.append(_criar_flutuante(self, self.font(), "1px 4px"))
+        for i, w in enumerate(pool):
+            if i < len(rot) and np.isfinite(proj[i, :2]).all():
+                w.setText(rot[i][0])
+                w.adjustSize()
+                g = self._superficies[0].mapToGlobal(QPoint(round(float(proj[i, 0])), round(float(proj[i, 1]))))
+                w.move(g - QPoint(w.width() // 2, w.height() // 2))
+                w.show()
+            else:
+                w.hide()
 
     def _atualizar_linhas_corte(self) -> None:
         self._atualizar_linhas()
@@ -1312,6 +1381,9 @@ class PainelViewport3D(QWidget):
 
     def enquadrar_tudo(self, decidir_distantes=None, *, duracao_ms: int = 150, _automatico: bool = False) -> None:
         v = [c for g, c in self._caixas.items() if g not in self._guids_apagados]
+        if self._aberto and not v and self._eixos_vis and self._eixos:  # sem peças: enquadra a grade
+            p = np.array([q for _, a, b in self._eixos for q in (a, b)], float) - self._eixos_desl
+            return self._enquadrar_caixa((p.min(axis=0), p.max(axis=0)), duracao_ms)
         if not self._aberto or not v:
             return
         if not _automatico:
