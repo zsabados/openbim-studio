@@ -29,6 +29,7 @@ from openbim_app.camera_3d import EstadoCamera
 from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.dialogo_niveis import DialogoNiveis
+from openbim_app.dialogo_eixos import DialogoEixos
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
 from openbim_app.dialogos_projeto import (
     AberturaCancelada,
@@ -550,6 +551,8 @@ class MainWindow(QMainWindow):
         self.menu_modelo = self.menuBar().addMenu(self.tr("&Modelo"))
         self.acao_niveis = self.menu_modelo.addAction(self.tr("Níveis…"))
         self.acao_niveis.triggered.connect(lambda _c=False: self.abrir_niveis())
+        self.acao_eixos = self.menu_modelo.addAction(self.tr("Eixos…"))
+        self.acao_eixos.triggered.connect(lambda _c=False: self.abrir_eixos())
         self.controle_visibilidade.ao_niveis = self.acao_nivel_arvore
         self.controle_visibilidade.ao_apagar = self.apagar_guids
         self.controle_visibilidade.ao_renomear = self.renomear_guid
@@ -609,6 +612,7 @@ class MainWindow(QMainWindow):
         self.action_apagar.setEnabled(sel > 0)
         self.action_renomear.setEnabled(sel == 1)
         self.acao_niveis.setEnabled(self._edicao_ligada())
+        self.acao_eixos.setEnabled(self._edicao_ligada())
 
     def desfazer_global(self, refazer: bool = False) -> None:
         """Ctrl+Z e Ctrl+Y do projeto inteiro (modelo e pastas); a sessão das pastas guarda o mesmo histórico e avisa os ouvintes."""
@@ -902,6 +906,22 @@ class MainWindow(QMainWindow):
             ok = DialogoNiveis(pr.sessao, pr.historico, simbolo, mpu, selecionado=guid, parent=self).exec()
         except (ModeloOcupado, nv.NivelInvalido) as e:
             return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente") if isinstance(e, ModeloOcupado) else self.tr(str(e)))
+        if ok:
+            self._aplicar_resumo()
+
+    def abrir_eixos(self) -> None:
+        if not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            simbolo, mpu, _ = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"]
+        except Exception as e:  # IFC ilegivel: metro
+            registro.log.warning("Unidades ilegiveis: %s", e)
+            simbolo, mpu = "m", 1.0
+        try:
+            ok = DialogoEixos(pr.sessao, pr.historico, simbolo, mpu, parent=self).exec()
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
         if ok:
             self._aplicar_resumo()
 
