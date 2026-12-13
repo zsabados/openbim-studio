@@ -64,3 +64,17 @@ def escolhas(preferencias, arquivo) -> dict[str, tuple[str, float, int | None]]:
     casas = pref.get("casas") or {}
     ok = lambda c: type(c) is int and 0 <= c <= 6  # noqa: E731
     return {n: (s, f, c if ok(c := casas.get(n)) else _CASAS.get(s)) for n, (s, f) in por.items()}
+
+
+def ler_comprimento(texto: str, simbolo: str) -> float:
+    """Numero digitado na unidade `simbolo` (virgula ou ponto, sinal, simbolo opcional no fim); invalido = ValueError."""
+    t = texto.strip()
+    if t.endswith(simbolo):
+        t = t[: -len(simbolo)].strip()
+    try:
+        v = float(t.replace(",", "."))
+    except ValueError:
+        raise ValueError(f"numero invalido: {texto!r}") from None
+    if not math.isfinite(v):
+        raise ValueError(f"numero invalido: {texto!r}")
+    return v
