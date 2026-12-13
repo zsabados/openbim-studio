@@ -111,8 +111,12 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 raise NivelInvalido("não dá para apagar o último nível do edifício")
             if d is None and isinstance(op.nivel, str) and _grade_presa(arquivo, op.nivel):
                 raise NivelInvalido("peça de outro nível em grade (IfcGridPlacement) nos eixos deste nível")
-            if d is not None and isinstance(op.nivel, str) and isinstance(d, str):  # destino preso à posição do apagado
-                alvo, pl = arquivo.by_guid(op.nivel).ObjectPlacement, arquivo.by_guid(d).ObjectPlacement
+            if d is not None and isinstance(op.nivel, str):  # destino preso à posição do apagado
+                r = d
+                while type(r) is tuple:  # inserido herda a base do vizinho
+                    r = next(p[2].vizinho for p in passos if p[0] == "inserir" and p[1] == r)
+                alvo, pl = arquivo.by_guid(op.nivel).ObjectPlacement, arquivo.by_guid(r).ObjectPlacement
+                pl = pl.PlacementRelTo if r != d else pl
                 while pl is not None and pl.is_a("IfcLocalPlacement"):
                     if pl == alvo:
                         raise NivelInvalido("a posição do destino depende da do nível apagado")
