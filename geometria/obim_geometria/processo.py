@@ -28,7 +28,7 @@ def iniciar_batimento(enviar, intervalo_s=BATIMENTO_S, evento=None):
 
     def parar():
         ev.set()
-        th.join()
+        th.join(2.0)  # não trava se `enviar` está bloqueado (pipe cheio)
     return parar
 
 
