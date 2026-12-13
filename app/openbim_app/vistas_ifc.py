@@ -430,6 +430,13 @@ def apagar_vista(ifc, gid):
                 _purgar_grupo(ifc, grupo)
             else:
                 _tirar(ifc, rel, a)
+        elif rel.is_a("IfcRelContainedInSpatialStructure") or rel.is_a("IfcRelAggregates"):
+            attr = "RelatedElements" if rel.is_a("IfcRelContainedInSpatialStructure") else "RelatedObjects"
+            resto = tuple(o for o in getattr(rel, attr) if o != a)
+            if resto:
+                setattr(rel, attr, resto)
+            else:
+                ifc.remove(rel)
         elif rel.is_a("IfcRelDefinesByProperties"):
             if len(rel.RelatedObjects) > 1:
                 _tirar(ifc, rel, a)
