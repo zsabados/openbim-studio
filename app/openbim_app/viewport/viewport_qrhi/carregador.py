@@ -27,6 +27,7 @@ MAX_BYTES_LOTE = 8 * 1024 * 1024
 CINZA = (204, 204, 204, 255)
 ORANGE = (255, 140, 0, 255)  # caixa substituta (D4)
 FATIA_S = 0.05
+TETO_FATOR = 6  # teto absoluto por peça = TETO_FATOR * limite(), sem mensagem real (o batimento não conta)
 G_CRESCIMENTO_MB = 1000  # crescimento da memória do filho dentro de um bloco que pede o reinício (mesma unidade de pico_memoria_mb)
 MOTIVO_SEM_GEOMETRIA = "o conversor não achou geometria nesta peça"
 MOTIVO_CORTE = "esta carga já tinha peças lentas demais; a peça foi mostrada como caixa sem tentar de novo"
@@ -458,7 +459,8 @@ class CarregadorMalhas:
             self._filho = filho
             tx.close()  # só o filho guarda a ponta de escrita: se ele morrer, o pai vê o fim do canal
             ultimo = inicio = time.perf_counter()
-            vigia = VigiaProgresso(limite())
+            lim = limite()
+            vigia, teto = VigiaProgresso(lim), None if lim is None else TETO_FATOR * lim
             while True:
                 self._checar()
                 if not rx.poll(FATIA_S):
@@ -466,7 +468,7 @@ class CarregadorMalhas:
                     if self._pedido is not None:
                         return self._reiniciar(est, filho, inicio, rx, ultimo)
                     seg = time.perf_counter() - ultimo
-                    if vigia.estourou():
+                    if vigia.estourou() or (teto is not None and seg >= teto):
                         log.warning("Processo de geometria passou do limite (%.1f s sem resposta) e será encerrado", seg)
                         return {"motivo": "limite", "seg": seg}
                     continue
@@ -478,6 +480,13 @@ class CarregadorMalhas:
                     log.warning("O processo de geometria caiu (código de saída %s) %.1f s depois da última mensagem",
                                 codigo, time.perf_counter() - ultimo)
                     return {"motivo": "queda", "seg": time.perf_counter() - ultimo, "codigo": codigo}
+                if tipo == "batimento":  # renova só o prazo curto; o teto segue contando desde a última mensagem real
+                    vigia = VigiaProgresso(limite())
+                    seg = time.perf_counter() - ultimo
+                    if teto is not None and seg >= teto:
+                        log.warning("Processo de geometria passou do teto (%.1f s sem progresso real) e será encerrado", seg)
+                        return {"motivo": "limite", "seg": seg}
+                    continue
                 gap = time.perf_counter() - ultimo  # silêncio do filho: o tempo do pai na fila cheia não entra (`ultimo` é refeito depois)
                 self._maior_gap = max(self._maior_gap, gap)
                 if ao_receber(tipo, dados):
@@ -487,7 +496,9 @@ class CarregadorMalhas:
                 self._vigiar(est)
                 if self._pedido is not None:  # o que ainda estiver no canal é descartado: nada disso foi contado
                     return self._reiniciar(est, filho, inicio, rx, time.perf_counter())
-                vigia = VigiaProgresso(limite())  # mensagem do filho = progresso; relê o limite (a fase pode ter mudado)
+                lim = limite()
+                vigia, teto = VigiaProgresso(lim), None if lim is None else TETO_FATOR * lim
+                # mensagem do filho = progresso; relê o limite (a fase pode ter mudado)
                 ultimo = time.perf_counter()  # o tempo gasto na fila cheia (contrapressão) não conta contra o filho
         finally:
             self._ler_pico(est, filho)
