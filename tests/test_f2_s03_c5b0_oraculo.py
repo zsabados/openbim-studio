@@ -5,7 +5,12 @@
   2. Vizinho de Inserir sem ObjectPlacement: NivelInvalido, nada muda (guarda; hoje já recusa via ler_niveis).
   3. Plano misto: MudarCota/Renomear seguidos de Apagar no mesmo plano. Cruzamento, empate e nome repetido IGNORAM os níveis
      que o plano apaga (em qualquer ponto). Aplica em 1 passo, cotas certas, peças do apagado no destino sem sair do lugar.
-     Recusa legítima continua: cruzar/empatar com nível que FICA, nome de nível que FICA. Hoje: recusa indevida."""
+     Recusa legítima continua: cruzar/empatar com nível que FICA, nome de nível que FICA. Hoje: recusa indevida.
+  4. Dois níveis com a MESMA IfcLocalPlacement (N0 e N1) e N2 relativo a ela (revisão Opus do C5b0): igual ao origin/main.
+     Apagar de N0 ou N1 com destino N2 ou com destino o outro que divide a posição: NivelInvalido em previa e aplicar, nada
+     muda, sem passo. Apagar N2 com destino N0 ou N1: aplica, mundo igual, arquivo limpo. Hoje: [Apagar(N0, N2)] dá
+     RecursionError e N0<->N1 é aceito.
+  Fora de escopo (achado 2 da revisão): Inserir não ignora os níveis que o plano apaga."""
 import pytest
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_s03_c2_oraculo import aplicar, novo  # noqa: F401  (novo: fixture)
@@ -73,3 +78,18 @@ def test_recusas_legitimas_continuam(novo, op):
     primeiro = {"cruza": N.MudarCota(g["N2"], -100.0, False), "empata": N.MudarCota(g["N2"], 0.0, False),
                 "nome": N.Renomear(g["N2"], "N0"), "proprio": N.MudarCota(g["N2"], 1000.0, False)}[op]
     _recusa(m, [primeiro, N.Apagar(g["N1"], g["N1"] if op == "proprio" else g["N0"])])
+
+
+@pytest.mark.parametrize("a,d,recusa", [("N0", "N2", True), ("N1", "N2", True), ("N0", "N1", True), ("N1", "N0", True),
+                                        ("N2", "N0", False), ("N2", "N1", False)])
+def test_posicao_dividida(novo, a, d, recusa):  # N0 e N1 dividem a IfcLocalPlacement; N2 relativo a ela
+    N, f = _nv(), montar3(1000)
+    _sob(f, "N2", "N0")
+    obj(f, "N1").ObjectPlacement = obj(f, "N0").ObjectPlacement
+    m, g = novo(f), guids(f)
+    if recusa:
+        return _recusa(m, [N.Apagar(g[a], g[d])])
+    antes = mundo(f)
+    assert aplicar(m, N.Apagar(g[a], g[d])) is not None
+    no_lugar(f, antes, {g[a]}, 1000)
+    limpo(f)
