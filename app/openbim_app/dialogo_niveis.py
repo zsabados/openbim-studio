@@ -6,7 +6,7 @@ import ifcopenshell.util.unit as ifc_unit
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QHBoxLayout, QLabel, QMessageBox, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QButtonGroup, QDialog, QHBoxLayout, QLabel, QMessageBox, QHeaderView, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from openbim_app import niveis, unidades
@@ -37,12 +37,17 @@ class DialogoNiveis(QDialog):
         self.tabela_niveis.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tabela_niveis.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.tabela_niveis.verticalHeader().hide()
-        self.tabela_niveis.horizontalHeader().setStretchLastSection(True)
+        cab = self.tabela_niveis.horizontalHeader()
+        cab.setStretchLastSection(False)
+        cab.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        cab.setSectionResizeMode(NOME, QHeaderView.ResizeMode.Stretch)
+        self.tabela_niveis.setMinimumHeight(120)
+        self.tabela_niveis.setStyleSheet("QTableWidget::item:focus { border: none; outline: none; }")  # sem moldura de foco na célula
         self.tabela_niveis.itemChanged.connect(self._ao_editar)
         self.btn_inserir_acima = self._botao("btn_inserir_acima", self.tr("Inserir acima"), lambda: self._inserir(True))
         self.btn_inserir_abaixo = self._botao("btn_inserir_abaixo", self.tr("Inserir abaixo"), lambda: self._inserir(False))
-        self.modo_so_este = QRadioButton(self.tr("Só este nível"))
-        self.modo_este_e_cima = QRadioButton(self.tr("Este nível e os de cima"))
+        self.modo_so_este = QRadioButton(self.tr("Mover só este nível"))
+        self.modo_este_e_cima = QRadioButton(self.tr("Mover este nível e os de cima"))
         self.modo_so_este.setObjectName("modo_so_este")
         self.modo_este_e_cima.setObjectName("modo_este_e_cima")
         self.modo_so_este.setChecked(True)
@@ -51,6 +56,9 @@ class DialogoNiveis(QDialog):
         grupo.addButton(self.modo_este_e_cima)
         self.rotulo_previa = QLabel()
         self.rotulo_previa.setObjectName("rotulo_previa")
+        self.rotulo_motivo = QLabel()
+        self.rotulo_motivo.setObjectName("rotulo_motivo")
+        self.rotulo_motivo.setStyleSheet("color: #b03030;")
         self.btn_ok = self._botao("btn_ok", self.tr("OK"), self._ok)
         self.btn_cancelar = self._botao("btn_cancelar", self.tr("Cancelar"), self.reject)
 
@@ -66,9 +74,11 @@ class DialogoNiveis(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(self.tabela_niveis)
         lay.addLayout(topo)
+        lay.addWidget(self.rotulo_motivo)
         lay.addLayout(base)
-        self.resize(560, 380)
+        self.resize(640, 360)
         self._render()
+        self.tabela_niveis.setCurrentItem(None)  # sem célula azul de foco ao abrir
         for i, r in enumerate(self._rows):
             if r[0] == selecionado:
                 self.tabela_niveis.selectRow(i)
@@ -133,6 +143,7 @@ class DialogoNiveis(QDialog):
     def _atualizar(self):
         ok = not any(self.motivo(l, c) for l in range(len(self._rows)) for c in (NOME, COTA, ALTURA))
         self.btn_ok.setEnabled(ok)
+        self.rotulo_motivo.setText(next((m for l in range(len(self._rows)) for c in (NOME, COTA, ALTURA) if (m := self.motivo(l, c))), ""))
         n = 0
         if ok:
             try:
@@ -211,5 +222,5 @@ class DialogoNiveis(QDialog):
             except ModeloOcupado:
                 return self._avisar(self.tr("Modelo ocupado, tente novamente"))
             except niveis.NivelInvalido as e:
-                return self._avisar(str(e).capitalize() + ".")
+                return self._avisar(self.tr(str(e)))
         self.accept()

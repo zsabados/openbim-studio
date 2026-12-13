@@ -901,7 +901,7 @@ class MainWindow(QMainWindow):
         try:
             ok = DialogoNiveis(pr.sessao, pr.historico, simbolo, mpu, selecionado=guid, parent=self).exec()
         except (ModeloOcupado, nv.NivelInvalido) as e:
-            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente") if isinstance(e, ModeloOcupado) else str(e).capitalize() + ".")
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente") if isinstance(e, ModeloOcupado) else self.tr(str(e)))
         if ok:
             self._aplicar_resumo()
 
