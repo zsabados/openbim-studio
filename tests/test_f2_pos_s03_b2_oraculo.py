@@ -8,7 +8,7 @@ CONTRATO NOVO (a criar em geometria/obim_geometria/processo.py):
         (padrao threading.Event()). parar(): set + join; depois dele nada mais e enviado. Excecao em enviar encerra a thread.
     entrada_malhas(tx, params): liga o batimento (intervalo = BATIMENTO_S lido NA CHAMADA) com tx.send protegido por uma trava
         compartilhada com os envios normais (tx embrulhado antes de processo_malhas.entrada); para o batimento no finally.
-PAI: `_tratar("batimento", None, est)` devolve False e nao muda estado; o `_executar` ja conta toda mensagem como progresso.
+PAI: `_tratar("batimento", None, est)` devolve False e nao muda estado; a regra de progresso e prazo absoluto do `_executar` estao no oraculo B3 (batimento NAO e progresso real).
 """
 import contextlib
 import copy
