@@ -6,6 +6,7 @@ from collections import namedtuple
 
 import ifcopenshell.api.context
 import ifcopenshell.guid
+import ifcopenshell.util.element
 import ifcopenshell.util.placement as U
 import ifcopenshell.util.unit as UU
 import numpy
@@ -127,6 +128,18 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
          RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS2", "POSITIVE", off))
 
 
+def _nivel_ok(n):  # nível com posição, não singular e não inclinado
+    p = n.ObjectPlacement
+    while p is not None:  # grade (ou outro elo) na cadeia: recusa sem exceção
+        if not p.is_a("IfcLocalPlacement"):
+            return False
+        p = p.PlacementRelTo
+    if n.ObjectPlacement is None:
+        return False
+    m = U.get_local_placement(n.ObjectPlacement)
+    return abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 and numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6)
+
+
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
     if topo_preso:
         raise ParedeInvalida("topo preso é do C4")
@@ -142,8 +155,7 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
-        m = U.get_local_placement(n.ObjectPlacement) if n.ObjectPlacement is not None and n.ObjectPlacement.is_a("IfcLocalPlacement") else None
-        if m is None or not abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 or not numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6):
+        if not _nivel_ok(n):
             raise ParedeInvalida("nível sem posição, singular ou inclinado")
         if not round(geo.altura * _k(f), 6) > 0:
             raise ParedeInvalida("altura some na unidade do arquivo")
@@ -183,29 +195,153 @@ def criar_tipo(sessao, historico, nome, espessura, material):
             return _novo_tipo(f, nome, espessura, material).GlobalId
 
 
-def ler(arquivo, guid):
+Reconhecimento = namedtuple("Reconhecimento", "estado motivo")
+TOL_MM, TOL_ANG = 5e-4, 1e-3
+
+
+def _ang(v):
+    v = numpy.asarray(v, float)
+    return math.acos(max(-1.0, min(1.0, v[2] / numpy.linalg.norm(v))))
+
+
+def _analisar(f, guid):  # (motivo, dados)
     try:
-        return _ler(arquivo, guid)
-    except (IndexError, StopIteration, AttributeError, KeyError, TypeError, ValueError) as e:  # forma que o criar não grava
-        raise ParedeInvalida("parede fora da forma do motor") from e
-
-
-def _ler(arquivo, guid):
-    f, k = arquivo, _k(arquivo)
-    w = _ent(f, guid, "IfcWall", "parede")
-    if w.is_a() != "IfcWall":
-        raise ParedeInvalida("parede de subtipo")
-    n = w.ContainedInStructure[0].RelatingStructure
-    tp = next(r.RelatingType for r in f.by_type("IfcRelDefinesByType") if w in r.RelatedObjects)  # IFC2X3 e IFC4 nomeiam o inverso diferente
-    t = _esp(f, tp)
-    rep = {r.RepresentationIdentifier: r for r in w.Representation.Representations}
-    L = rep["Axis"].Items[0].Points[1].Coordinates[0] / k
-    us = next(r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial"))
-    if not us.is_a("IfcMaterialLayerSetUsage") or (us.LayerSetDirection, us.DirectionSense) != ("AXIS2", "POSITIVE"):
-        raise ParedeInvalida("usage fora do padrão")
-    off = us.OffsetFromReferenceLine / k
-    m = U.get_local_placement(w.ObjectPlacement)
-    p1 = (m[0, 3] / k, m[1, 3] / k)
+        w = f.by_guid(guid)
+    except (RuntimeError, TypeError, ValueError):
+        w = None
+    if w is None or not (w.is_a("IfcWall") or w.is_a("IfcCurtainWall")):
+        raise ParedeInvalida("parede inexistente")
+    k = _k(f)
+    tol = TOL_MM * k
+    if w.is_a("IfcCurtainWall") or w.is_a("IfcWallElementedCase") or any(r.RelatedObjects for r in (w.IsDecomposedBy or ())):
+        return "partes", None
+    p = w.ObjectPlacement
+    while p is not None:
+        if not p.is_a("IfcLocalPlacement"):
+            return "grade", None
+        p = p.PlacementRelTo
+    cont = [r.RelatingStructure for r in (w.ContainedInStructure or ())]
+    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey") or w.ObjectPlacement is None or not _nivel_ok(cont[0]):
+        return "sem_nivel", None
+    reps = w.Representation.Representations if w.Representation else ()
+    bd = [r for r in reps if r.RepresentationIdentifier == "Body"]
+    if len(bd) != 1 or len(bd[0].Items) != 1 or bd[0].Items[0].is_a() != "IfcExtrudedAreaSolid":
+        return "corpo", None
+    ex = bd[0].Items[0]
+    if ex.Depth <= 0:
+        return "corpo", None
+    pr = ex.SweptArea
+    if pr.is_a() == "IfcRectangleProfileDef":
+        X, Y = pr.XDim / 2, pr.YDim / 2
+        pm = U.get_axis2placement(pr.Position) if pr.Position else numpy.eye(4)
+        pts = [tuple((pm @ (x, y, 0.0, 1.0))[:2]) for x, y in ((-X, -Y), (X, -Y), (X, Y), (-X, Y))]
+    elif pr.is_a() == "IfcArbitraryClosedProfileDef":
+        c = pr.OuterCurve
+        if c.is_a("IfcPolyline"):
+            pts = [tuple(q.Coordinates[:2]) for q in c.Points]
+        elif c.is_a("IfcIndexedPolyCurve") and not c.Segments:
+            pts = [tuple(q[:2]) for q in c.Points.CoordList]
+        else:
+            return "perfil", None
+        if len(pts) > 1 and numpy.allclose(pts[0], pts[-1], atol=1e-9 * k):
+            pts = pts[:-1]
+        if len(pts) != 4:
+            return "perfil", None
+    else:
+        return "perfil", None
+    P4 = numpy.array(pts, float)
+    for i in range(4):
+        a, b = P4[i] - P4[i - 1], P4[(i + 1) % 4] - P4[i]
+        if abs(numpy.dot(a, b)) > TOL_ANG * numpy.linalg.norm(a) * numpy.linalg.norm(b):
+            return "perfil", None
+    try:
+        Mw = U.get_local_placement(w.ObjectPlacement)
+        Ms = U.get_axis2placement(ex.Position) if ex.Position else numpy.eye(4)
+        if any(len(q.Location.Coordinates) != 3 for q in (w.ObjectPlacement.RelativePlacement, ex.Position) if q):
+            return "sem_nivel", None
+    except Exception:
+        return "sem_nivel", None
+    R3 = (Mw @ Ms)[:3, :3]
+    if not numpy.all(numpy.isfinite(Mw)) or not numpy.allclose(R3.T @ R3, numpy.eye(3), atol=1e-6) or numpy.linalg.det(R3) < 0.5:
+        return "sem_nivel", None
+    d = (Mw @ Ms)[:3, :3] @ numpy.array(ex.ExtrudedDirection.DirectionRatios, float)
+    if d[2] <= 0 or _ang(d) > TOL_ANG or _ang(Mw[:3, 2]) > TOL_ANG or _ang((Mw @ Ms)[:3, 2]) > TOL_ANG:
+        return "inclinada", None
+    loc = numpy.array([(Ms @ (x, y, 0.0, 1.0))[:2] for x, y in P4])
+    e = loc[1] - loc[0]
+    if min(abs(e[0]), abs(e[1])) > TOL_ANG * numpy.linalg.norm(e):
+        return "orientacao", None
+    x0, y0 = loc.min(0)
+    x1, y1 = loc.max(0)
+    if x1 - x0 <= y1 - y0:
+        return "orientacao", None
+    t = float(y1 - y0)
+    if not 0.01 * k - tol <= t <= 2.0 * k + tol:
+        return "perfil", None
+    if w.HasOpenings:
+        return "abertura", None
+    tp = ifcopenshell.util.element.get_type(w)
+    if tp is not None:
+        lt = [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+        if any(x.is_a("IfcMaterialLayerSet") and len(x.MaterialLayers) > 1 for x in lt):
+            return "camadas", None
+        if any(x.is_a("IfcMaterialLayerSet") and (len(x.MaterialLayers) != 1 or abs(x.MaterialLayers[0].LayerThickness - t) > tol) for x in lt):
+            return "material", None
+    mats = [r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    us = None
+    if len(mats) > 1:
+        return "material", None
+    if mats:
+        mt = mats[0]
+        if mt.is_a("IfcMaterialLayerSetUsage"):
+            if len(mt.ForLayerSet.MaterialLayers) > 1:
+                return "camadas", None
+            if mt.LayerSetDirection != "AXIS2" or len(mt.ForLayerSet.MaterialLayers) != 1 or abs(mt.ForLayerSet.MaterialLayers[0].LayerThickness - t) > tol:
+                return "material", None
+            us = mt
+        elif not mt.is_a("IfcMaterial"):
+            return "material", None
+    ax = [r for r in reps if r.RepresentationIdentifier == "Axis"]
+    if ax:
+        it = ax[0].Items
+        c = it[0] if len(ax) == 1 and len(it) == 1 else None
+        if c is not None and c.is_a("IfcPolyline"):
+            ap = [q.Coordinates[:2] for q in c.Points]
+        elif c is not None and c.is_a("IfcIndexedPolyCurve") and not c.Segments:
+            ap = [q[:2] for q in c.Points.CoordList]
+        else:
+            ap = ()
+        if len(ap) != 2:
+            return "eixo", None
+        (a0, b0), (a1, b1) = ap
+        if abs(a0) > tol or abs(b0) > tol or abs(b1 - b0) > tol or a1 <= a0 or abs(a0 - x0) > tol or abs((a1 - a0) - (x1 - x0)) > tol:
+            return "eixo", None
+        yr = b0
+    else:
+        yr = (y0 + y1) / 2
+    off = y0 - yr
+    if us is not None:
+        uo = us.OffsetFromReferenceLine - (t if us.DirectionSense == "NEGATIVE" else 0.0)
+        if abs(uo - off) > tol:
+            return "material", None
+    ln = next((x for x in LINHAS if abs(LINHAS[x] * t - off) <= tol), None)
+    if ln is None:
+        return "linha", None
+    n = cont[0]
+    M = Mw @ Ms
+    q1, q2 = M @ (x0, yr, 0.0, 1.0), M @ (x1, yr, 0.0, 1.0)
     zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
-    return Geo(n.GlobalId, p1, (p1[0] + m[0, 0] * L, p1[1] + m[1, 0] * L), (m[2, 3] - zn) / k,
-               rep["Body"].Items[0].Depth / k, t, min(LINHAS, key=lambda x: abs(LINHAS[x] * t - off)), tp.GlobalId)
+    return None, Geo(n.GlobalId, (float(q1[0] / k), float(q1[1] / k)), (float(q2[0] / k), float(q2[1] / k)), float((q1[2] - zn) / k), ex.Depth / k, t / k, ln,
+                     tp.GlobalId if tp else None)
+
+
+def reconhecer_editavel(arquivo, guid):
+    mot, _ = _analisar(arquivo, guid)
+    return Reconhecimento("editavel" if mot is None else "travada", mot)
+
+
+def ler(arquivo, guid):
+    mot, g = _analisar(arquivo, guid)
+    if mot:
+        raise ParedeInvalida(f"parede travada: {mot}")
+    return g

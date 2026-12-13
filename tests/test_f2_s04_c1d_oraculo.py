@@ -3,8 +3,9 @@
 StopIteration/AttributeError/RuntimeError/HistoricoQuebrado), arquivo intacto, sem passo de Desfazer, histórico não quebrado.
 (1) nome e material (criar_tipo e `fabrica`): só caracteres imprimíveis (`str.isprintable`): recusa surrogate solto, \\x7f,
 U+2028; acentos e 255 caracteres seguem aceitos. (2) `ler` confere a forma que o C1 grava (contida, tipo, usage AXIS2/
-POSITIVE, Axis e Body); fora disso ParedeInvalida, sem mudar o arquivo. (3) nível com posição singular, inclinado (z local
-!= z do mundo) ou sem ObjectPlacement: recusa ANTES da transação. (4) Depth gravado nunca <= 0 (METRE, altura 1e-7).
+POSITIVE, Axis e Body); fora disso ParedeInvalida, sem mudar o arquivo (C3: sem usage, sem tipo e StandardCase leem; ver
+LE). (3) nível com posição singular, inclinado (z local != z do mundo) ou sem ObjectPlacement: recusa ANTES da transação.
+(4) Depth gravado nunca <= 0 (METRE, altura 1e-7).
 (5) `geo` que não é Geo: recusa. (6) topo_preso=True: recusa citando o C4 (nenhum oráculo c1/c1b/c1c usa topo_preso=True)."""
 import ifcopenshell.api.root
 import ifcopenshell.guid
@@ -70,6 +71,10 @@ ESTRAGOS = {"sem_usage": lambda f, w: [f.remove(r) for r in list(w.HasAssociatio
             "sem_axis": _sem_rep("Axis"), "sem_body": _sem_rep("Body"),
             "standardcase_nossa": lambda f, w: ifcopenshell.api.root.reassign_class(f, w, "IfcWallStandardCase"),
             "negative": lambda f, w: setattr(next(r.RelatingMaterial for r in w.HasAssociations), "DirectionSense", "NEGATIVE")}
+# Arbitragem Opus (revisão C3, 13/12): a spec §3.2 vence o C1d nestes 3. sem_usage = R16 (sem material na parede, camada do
+# tipo = perfil); sem_tipo = §3.1 Geo.tipo "ou None" (c3b sem_tipo); standardcase_nossa = §2.1 "ler os dois como iguais"
+# (R2). `ler` LÊ (tipo None só no sem_tipo), sem mudar o arquivo. "negative" sem mudar o offset é incoerente: segue recusa.
+LE = {"sem_usage": True, "sem_tipo": False, "standardcase_nossa": True}  # caso: tem tipo
 
 
 @pytest.mark.parametrize("caso", ["wall_solta", "wall_contida_sem_rep", "standardcase", *ESTRAGOS])
@@ -87,8 +92,12 @@ def test_ler_recusa(novo, caso):
             ESTRAGOS[caso](m.f, w)
         assert m.f.by_guid(g).is_a() == ("IfcWallStandardCase" if caso == "standardcase_nossa" else "IfcWall")
     antes, passos = m.foto(), len(m.h._lh)
-    with pytest.raises(P.ParedeInvalida):
-        P.ler(m.f, g)
+    if caso in LE:
+        b, x = P.ler(m.f, boa.GlobalId), P.ler(m.f, g)
+        assert x == b._replace(tipo=b.tipo if LE[caso] else None), (x, b)  # mesma forma da `boa` (mesmos dados de criar)
+    else:
+        with pytest.raises(P.ParedeInvalida):
+            P.ler(m.f, g)
     assert R.diferencas(antes, m.foto()) == [] and len(m.h._lh) == passos and not m.h._quebrado
 
 
