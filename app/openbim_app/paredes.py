@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Parede reta: tipo, criar e ler, motor sem Qt (spec F2-S04 §2 e §3.1). Metros e mundo na API; unidade do arquivo por dentro."""
+import math
 from collections import namedtuple
 
 import ifcopenshell.api.context
@@ -61,6 +62,11 @@ def _achar(f, esp):  # 1º tipo (por nome) de 1 camada com essa espessura
             pass
 
 
+def _material_ok(m):
+    if not isinstance(m, str) or not m.strip():
+        raise ParedeInvalida("material vazio ou inválido")
+
+
 def _novo_tipo(f, nome, esp, material):
     mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
     tp = _rel(f, "IfcWallType", Name=nome, PredefinedType="NOTDEFINED")
@@ -104,6 +110,10 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
 
 
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
+    if not all(math.isfinite(v) for v in (*geo.p1[:2], *geo.p2[:2], geo.base)) or abs(geo.base) > 1000:
+        raise ParedeInvalida("ponto ou base inválidos")
+    if fabrica:
+        _material_ok(fabrica[1])
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
@@ -136,6 +146,9 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
 
 def criar_tipo(sessao, historico, nome, espessura, material):
     with sessao.escrever(espera=0.2) as esc:
+        _material_ok(material)
+        if nome is not None and not isinstance(nome, str):
+            raise ParedeInvalida("nome inválido")
         f, nome = esc.arquivo, (nome or "").strip()
         if not 1 <= len(nome) <= 255 or nome in {t.Name for t in f.by_type("IfcWallType")}:
             raise ParedeInvalida("nome vazio, longo ou repetido")
