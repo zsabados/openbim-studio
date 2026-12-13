@@ -280,6 +280,7 @@ class PainelModelo(QDockWidget):
         self._classes_ativas: set[str] = set()
         self._acoes_classe: dict[str, QAction] = {}
         self._geracao = 0
+        self._reabrir = None  # caminhos abertos antes de remontar pela sessão
         self._sincronizando = False
         self._guids_selecionados: tuple = ()
         self._apagados: frozenset = frozenset()  # edicoes da sessao refletidas sem remontar a arvore
@@ -465,6 +466,7 @@ class PainelModelo(QDockWidget):
         """Monta a arvore sob ler() da sessao, sem reabrir o IFC (limite: um ler() durante a montagem).
 
         `raiz` ja montada (na thread da abertura) so e entregue; sem ela, monta em thread."""
+        self._reabrir = self._caminhos_expandidos()  # o que estava aberto volta aberto na árvore nova
         self._geracao += 1
         gen = self._geracao
         if raiz is not None:
@@ -500,6 +502,9 @@ class PainelModelo(QDockWidget):
     def _ao_carregar_arvore(self, gen: int, raiz: No | None, modelo=None) -> None:
         if gen == self._geracao and raiz is not None:
             self.definir_arvore(raiz)
+            if self._reabrir:
+                self._caminhos_expandidos(self._reabrir)
+                self._reabrir = None
             self.arvore_pronta.emit()
             self.modelo_ifc_pronto.emit(modelo)
 

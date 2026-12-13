@@ -5,6 +5,7 @@ Um temporizador da interface tira no máximo 1 lote por disparo (16 ms) e o entr
 """
 from __future__ import annotations
 
+import numpy as np
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 
 from .carregador import CarregadorMalhas, LoteMalha, ResumoCarga
@@ -31,6 +32,7 @@ class AdaptadorCarga(QObject):
         self._ultima_etapa: str | None = None
         self._produtos_emitidos = False
         self._em_curso = False
+        self.deslocamento = np.zeros(3)  # da carga em curso (1º lote); a janela corrige câmera e corte quando muda
         sinal = getattr(viewport, "contexto_perdido", None)
         if sinal is not None:  # a troca de contexto ocorre dentro do desenho: recarrega depois, fora dele
             sinal.connect(lambda: QTimer.singleShot(0, self._reabrir))
@@ -44,6 +46,7 @@ class AdaptadorCarga(QObject):
             self.erro.emit("a carga anterior ainda não terminou; tente de novo em instantes")
             return
         self._ultimo = (str(caminho), dict(opcoes))
+        self.deslocamento = np.zeros(3)
         self.viewport.limpar()
         self.carregador = CarregadorMalhas(str(caminho), **opcoes)
         self._primeiro = True
@@ -105,6 +108,7 @@ class AdaptadorCarga(QObject):
             self.viewport.adicionar_lote(x)
             if self._primeiro:
                 self._primeiro = False
+                self.deslocamento = np.array(x.deslocamento, float)
                 self.primeiro_lote.emit()
                 if self.carregador is not c:
                     return

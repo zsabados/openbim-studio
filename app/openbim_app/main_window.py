@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
+import dataclasses
 import os
+import tempfile
 from datetime import datetime
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+import numpy as np
 import shiboken6
-from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QWidget,
@@ -37,7 +40,7 @@ from openbim_app.dialogos_projeto import (
     dialogo_projeto_travado,
     dialogo_recente_ausente,
 )
-from openbim_app import edicao
+from openbim_app import edicao, niveis as nv
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
 from openbim_app.ifc_summary import IfcSummaryError, count_by_class, format_summary
@@ -102,6 +105,8 @@ def icone_aplicacao() -> QIcon:
 
 
 class MainWindow(QMainWindow):
+    niveis_mudaram = Signal()  # lista de níveis (GlobalId, nome, cota) mudou: painel, Ctrl+Z, Ctrl+Y; nunca em peça
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("OpenBIM Studio"))
@@ -157,6 +162,8 @@ class MainWindow(QMainWindow):
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
         self._produtos_3d = {}
+        self._niveis = self._recarga = self._da_copia = None  # base dos níveis (projeto, lista); estado e cópia da recarga do 3D
+        self._fora_copia = frozenset()  # peças da sessão que a cópia da recarga não tem
         self._sem_desenho_3d = False
         self._arvore_pronta = False
         self._modelo_ifc = None
@@ -168,6 +175,9 @@ class MainWindow(QMainWindow):
         if hasattr(self.viewport_3d, "carga_produtos"):
             self.viewport_3d.carga_produtos.connect(self._ao_receber_produtos)
         self.viewport_3d.carga_erro.connect(self._carga_erro)
+        alvo = getattr(self.viewport_3d, "_alvo", None)
+        if alvo is not None:  # depois da recarga o .ifc do disco está velho e a cópia foi apagada: reabre o da sessão
+            alvo.contexto_perdido.connect(lambda: QTimer.singleShot(0, self._reabrir_da_sessao))
         self.barra_estado = BarraEstadoStudio(self.statusBar(), parent=self)
         self.barra_estado.cancelar_pedido.connect(self.cancelar_abertura)
         self.barra_estado.sem_desenho_pedido.connect(self._abrir_pecas_sem_desenho)
@@ -635,6 +645,108 @@ class MainWindow(QMainWindow):
             self.viewport_3d._medicao_ctrl.limpar()
         self._atualizar_titulo()
         self._atualizar_menu_editar()
+        self._seguir_niveis()
+
+    def _seguir_niveis(self, _tentativa: int = 0) -> None:
+        """Lista de níveis mudou: árvore remonta e avisa; cota mudou com peças no 3D (ou peça voltou): 3D recarrega."""
+        pr = self.projeto
+        if pr is None:
+            return
+        try:
+            with pr.sessao.ler(espera=0) as a:
+                lista, base = nv.ler_niveis(a), self._niveis
+                self._niveis = (pr, lista)
+                if base is None or base[0] is not pr or self.abertura_em_curso():
+                    return
+                voltou = any(self._existe(a, g) for g in self._fora_copia)
+                antigas = {n.guid: n.cota for n in base[1]}
+                cota = bool(self._produtos_3d) and any(n.guid in antigas and antigas[n.guid] != n.cota for n in lista)
+                if lista == base[1] and not voltou:
+                    return
+                if cota or voltou:
+                    try:
+                        self._recarregar_3d(a)
+                    except Exception as exc:
+                        registro.log.warning("Recarga do 3D falhou: %s", exc)
+        except ModeloOcupado:
+            if _tentativa < 10:
+                QTimer.singleShot(150, lambda: self._seguir_niveis(_tentativa + 1))
+            return
+        except nv.NivelInvalido:
+            return
+        self.painel_modelo.carregar_sessao(pr.sessao)
+        if lista != base[1]:
+            self.niveis_mudaram.emit()  # fora do ler(): quem ouve lê a sessão
+
+    @staticmethod
+    def _existe(a, guid) -> bool:
+        try:
+            a.by_guid(guid)
+        except RuntimeError:
+            return False
+        return True
+
+    def _recarregar_3d(self, a) -> None:
+        """Copia a sessão (a, sob ler()) fora da pasta do projeto e abre no 3D, mantendo câmera, corte e seleção.
+        shortcut: recarga inteira; trocar por Cena.atualizar (só as peças movidas) na F2-S04."""
+        v, ad = self.viewport_3d, self.viewport_3d._adaptador
+        fd, copia = tempfile.mkstemp(prefix="obim_", suffix=".ifc")
+        os.close(fd)
+        try:
+            a.write(copia)
+        except Exception:
+            self._apagar(copia)
+            raise
+        self._apagar(self._da_copia)
+        self._fora_copia = frozenset(g for g in set(self._produtos_3d) | self._fora_copia if not self._existe(a, g))
+        r = self._recarga or {}
+        if "cam" not in r:  # recarga ainda sem 1º lote guarda a vista de antes da primeira
+            r.update(cam=v.estado_camera(), desl=ad.deslocamento.copy(), corte=v.estado_corte_completo())
+        r.setdefault("sel", v.guids_selecionados())
+        self._recarga, self._da_copia = r, copia
+        self._vp_pronto = self._primeiro_lote_3d = False
+        v.abrir_ifc(copia, resumo=self._resumo)
+        v.definir_camera_salva_aplicada(True)
+        ad._ultimo = None  # a cópia some: perda de contexto reabre pela sessão
+
+    def _reabrir_da_sessao(self) -> None:
+        pr = self.projeto
+        if pr is None or self.abertura_em_curso() or not self._produtos_3d:
+            return
+        try:
+            with pr.sessao.ler(espera=0) as a:
+                self._recarregar_3d(a)
+        except ModeloOcupado:
+            QTimer.singleShot(150, self._reabrir_da_sessao)
+        except Exception as exc:
+            registro.log.warning("Reabrir o 3D pela sessão falhou: %s", exc)
+
+    def _restaurar_recarga(self, r) -> None:
+        """Câmera e corte ficam no mundo; o deslocamento da cena pode ter mudado com a cota."""
+        v = self.viewport_3d
+        d = r["desl"] - v._adaptador.deslocamento
+        cam, c = r["cam"], r["corte"]
+        v.aplicar_camera(dataclasses.replace(cam, alvo=tuple((np.array(cam.alvo) + d).tolist())))
+        if c["caixa"]:
+            c = {**c, "caixa": {k: (np.array(c["caixa"][k]) + d).tolist() for k in ("min", "max")}}
+        if c["plano"]:
+            c = {**c, "plano": [*c["plano"][:3], c["plano"][3] - float(np.dot(c["plano"][:3], d))]}
+        v.restaurar_corte(c)
+
+    def _apagar(self, caminho) -> None:
+        try:
+            if caminho:
+                Path(caminho).unlink(missing_ok=True)
+        except OSError as exc:
+            registro.log.warning("Cópia temporária não apagada: %s", exc)
+
+    def _soltar_recarga(self) -> None:
+        """Projeto trocado ou fechado: esquece a recarga, apaga a cópia (o carregador sai antes, não fica arquivo preso)."""
+        if self._da_copia is not None:
+            self.viewport_3d._adaptador.cancelar()
+        self._apagar(self._da_copia)
+        self._niveis = self._recarga = self._da_copia = None
+        self._fora_copia = frozenset()
 
     def _foco_em_texto(self) -> bool:
         return isinstance(QApplication.focusWidget(), QLineEdit)
@@ -1240,6 +1352,7 @@ class MainWindow(QMainWindow):
         self.controle_visibilidade.limpar()
         self.painel_modelo.limpar()
         self.viewport_3d.cancelar_carga()
+        self._soltar_recarga()
         self._resetar_camera_inicial()
         self._atualizar_titulo()
 
@@ -1325,6 +1438,7 @@ class MainWindow(QMainWindow):
         self._resetar_camera_inicial()
         if iniciar_viewport:
             self.viewport_3d.abrir_ifc(str(ifc_path), resumo=self._resumo)
+        self._soltar_recarga()
 
     def abertura_em_curso(self) -> bool:
         """True enquanto há abertura de projeto em andamento antes do fechamento."""
@@ -1838,6 +1952,14 @@ class MainWindow(QMainWindow):
 
     def _ao_primeiro_lote(self):
         self._primeiro_lote_3d = True
+        r = self._recarga
+        if r is not None and "cam" in r:
+            try:
+                self._restaurar_recarga(r)
+            except Exception as exc:
+                registro.log.warning("Vista da recarga não restaurada: %s", exc)
+            for k in ("cam", "desl", "corte"):
+                r.pop(k)
         try:
             self._aplicar_estado_3d_pendente()
         except Exception as exc:
@@ -1964,8 +2086,11 @@ class MainWindow(QMainWindow):
 
     def _carga_terminou(self, resumo):
         estado = getattr(resumo, "estado", None)
+        self._apagar(self._da_copia)
+        self._da_copia = None
         if estado == "cancelado":
             return
+        r, self._recarga = self._recarga, None
         if estado == "erro":
             self._tratar_erro_3d_ou_arvore(self.tr("Não foi possível gerar o desenho 3D deste arquivo."))
             return
@@ -1985,6 +2110,8 @@ class MainWindow(QMainWindow):
                     self._abortar_projeto_por_erro(self.projeto, exc)
                     return
             self._definir_pecas_sem_desenho(listar_pecas_sem_desenho(resumo, self._produtos_3d))
+            if r is not None:
+                self.viewport_3d.definir_selecao(r["sel"])
             self._iniciar_arvore()
             self._tentar_iniciar_visibilidade()
             self._tentar_fechar_abertura()
