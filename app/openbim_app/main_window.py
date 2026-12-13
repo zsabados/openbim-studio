@@ -28,6 +28,7 @@ from openbim_app.caminhos import ErroCaminho
 from openbim_app.camera_3d import EstadoCamera
 from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
+from openbim_app.dialogo_niveis import DialogoNiveis
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
 from openbim_app.dialogos_projeto import (
     AberturaCancelada,
@@ -546,6 +547,10 @@ class MainWindow(QMainWindow):
             )
         )
         self.menu_editar.insertSeparator(self.action_apagar)
+        self.menu_modelo = self.menuBar().addMenu(self.tr("&Modelo"))
+        self.acao_niveis = self.menu_modelo.addAction(self.tr("Níveis…"))
+        self.acao_niveis.triggered.connect(lambda _c=False: self.abrir_niveis())
+        self.controle_visibilidade.ao_niveis = self.acao_nivel_arvore
         self.controle_visibilidade.ao_apagar = self.apagar_guids
         self.controle_visibilidade.ao_renomear = self.renomear_guid
         self.controle_visibilidade.edicao_ligada = self._edicao_ligada
@@ -603,6 +608,7 @@ class MainWindow(QMainWindow):
         sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
         self.action_apagar.setEnabled(sel > 0)
         self.action_renomear.setEnabled(sel == 1)
+        self.acao_niveis.setEnabled(self._edicao_ligada())
 
     def desfazer_global(self, refazer: bool = False) -> None:
         """Ctrl+Z e Ctrl+Y do projeto inteiro (modelo e pastas); a sessão das pastas guarda o mesmo histórico e avisa os ouvintes."""
@@ -882,6 +888,36 @@ class MainWindow(QMainWindow):
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
         self._aplicar_resumo()
+
+    def abrir_niveis(self, guid=None) -> None:
+        if not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            simbolo, mpu, _ = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"]
+        except Exception as e:  # IFC ilegivel: metro
+            registro.log.warning("Unidades ilegiveis: %s", e)
+            simbolo, mpu = "m", 1.0
+        try:
+            ok = DialogoNiveis(pr.sessao, pr.historico, simbolo, mpu, selecionado=guid, parent=self).exec()
+        except (ModeloOcupado, nv.NivelInvalido) as e:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente") if isinstance(e, ModeloOcupado) else str(e).capitalize() + ".")
+        if ok:
+            self._aplicar_resumo()
+
+    def acao_nivel_arvore(self, guids):
+        """Item "Níveis…" do botão direito da árvore: só para um IfcBuildingStorey e com a edição ligada."""
+        if len(guids) != 1 or not self._edicao_ligada():
+            return None
+        try:
+            with self.projeto.sessao.ler(espera=0) as a:
+                if not a.by_guid(guids[0]).is_a("IfcBuildingStorey"):
+                    return None
+        except (ModeloOcupado, RuntimeError):
+            return None
+        ac = QAction(self.tr("Níveis…"), self)
+        ac.triggered.connect(lambda _c=False: self.abrir_niveis(guids[0]))
+        return ac
 
     def _add_view_action(self, menu, texto, chave):
         acao = QAction(texto, self)

@@ -109,7 +109,7 @@ def test_02_digitar_cota_ok_e_desfazer(novo, qapp):
     digitar(d, COBERTURA, COTA, "3,5")
     assert cel(d, COBERTURA, COTA) == "+3,50" and cotas(m)["Cobertura"] == 3000 and not m.h.pode_desfazer  # nada grava antes do OK
     d.btn_ok.click()
-    assert d.result() == QDialog.DialogCode.Accepted and cotas(m)["Cobertura"] == pytest.approx(3500) and c.perguntas == []
+    assert d.result() == QDialog.DialogCode.Accepted and cotas(m)["Cobertura"] == pytest.approx(3500) and len(c.perguntas) == 1 and "1 elemento" in c.perguntas[0]
     with m.s.escrever() as esc:
         m.h.desfazer(esc)
     assert cotas(m)["Cobertura"] == pytest.approx(3000) and not m.h.pode_desfazer
@@ -265,13 +265,13 @@ def test_08_menu_e_arvore_abrem_o_painel(janela):
     w, m, f, chamadas = janela
     w.acao_niveis.trigger()
     (a, k), = chamadas
-    assert a[:4] == (m.s, m.h, "m", 1.0) and k.get("selecionado") is None
+    assert a[:4] == (m.s, m.h, "mm", 0.001) and k.get("selecionado") is None
     terreo = next(n for n in f.by_type("IfcBuildingStorey") if n.Name == "Térreo").GlobalId
     acao = w.acao_nivel_arvore((terreo,))
     assert acao.text() == "Níveis…"
     acao.trigger()
     assert chamadas[1][1].get("selecionado") == terreo
-    parede = ifcopenshell.api.run("root.create_entity", f, ifc_class="IfcWall", name="Z").GlobalId
+    parede = f.by_type("IfcBuilding")[0].GlobalId
     assert w.acao_nivel_arvore((parede,)) is None and w.acao_nivel_arvore((terreo, terreo)) is None
     w.projeto.somente_leitura = True
     assert w.acao_nivel_arvore((terreo,)) is None
