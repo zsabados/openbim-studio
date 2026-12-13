@@ -5,6 +5,7 @@ import dataclasses
 import os
 import tempfile
 import threading
+import time
 from datetime import datetime
 import sys
 from contextlib import contextmanager, nullcontext
@@ -736,15 +737,26 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 registro.log.warning("Cópia da sessão para o 3D falhou: %s", exc)
                 ok = False
-            if cancel.is_set() or not ok:
+            if not ok:
                 self._apagar(copia)
             try:
                 if not cancel.is_set():
                     self._grav_fim.emit(lambda: fim(ok))
+                    return
             except RuntimeError:  # janela já destruída
-                self._apagar(copia)
+                pass
+            self._apagar(copia)  # sem emit: sempre apaga (o cancelar pode chegar entre as conferências)
 
-        threading.Thread(target=trabalho, daemon=True).start()
+        th = threading.Thread(target=trabalho, daemon=True)
+        self._grav_threads = [x for x in getattr(self, "_grav_threads", []) if x.is_alive()] + [th]
+        th.start()
+
+    def aguardar_gravacoes(self, limite_s: float) -> bool:
+        """Junta as threads de cópia (inclusive as canceladas); True se todas terminaram no limite."""
+        fim = time.monotonic() + limite_s
+        for th in getattr(self, "_grav_threads", []):
+            th.join(max(0.0, fim - time.monotonic()))
+        return not any(th.is_alive() for th in getattr(self, "_grav_threads", []))
 
     def _ao_fim_gravacao(self, fim) -> None:
         fim()
@@ -1640,6 +1652,11 @@ class MainWindow(QMainWindow):
         self.controle_visibilidade.limpar()  # motor do projeto que falhou nao vale para o anterior
         sujo = pr.autosave is not None and pr.autosave.ifc_sujo
         self._preparar_carga_3d(pr.caminho, limpar_viewport=True, iniciar_viewport=not sujo)
+        try:  # depois do preparar e antes da gravação (ela segura ler()); o lateral é lido sem a sessão, como em _religar_paineis_projeto_atual
+            self._estado_inicial_pendente = ep.ler_estado_do_lateral(pr.lateral)
+        except Exception as exc:
+            registro.log.warning("Erro ao ler estado do lateral na recarga do anterior: %s", exc)
+            self._estado_inicial_pendente = None
         if sujo:  # disco defasado: o 3D abre da sessao, como na recarga normal
 
             def da_copia(copia):
@@ -1648,14 +1665,10 @@ class MainWindow(QMainWindow):
                 self.viewport_3d._adaptador._ultimo = None
 
             self._gravar_copia(pr, da_copia, lambda: self.viewport_3d.abrir_ifc(str(pr.caminho), resumo=self._resumo))
-        try:
-            with pr.sessao.escrever(espera=1.0):
-                self._estado_inicial_pendente = ep.ler_estado_do_lateral(pr.lateral)
-        except Exception as exc:
-            registro.log.warning("Erro ao ler estado do lateral na recarga do anterior: %s", exc)
-            self._estado_inicial_pendente = None
         self._camera_anterior = cam_ant
         self._religar_paineis_projeto_atual()
+        if self._grav_cancel is not None:
+            self.statusBar().showMessage(self.tr("Atualizando o desenho 3D..."))
         self._atualizar_titulo()
 
     def _retornar_ao_anterior_apos_falha(self) -> None:
@@ -1725,6 +1738,9 @@ class MainWindow(QMainWindow):
             self.barra_estado.encerrar_progresso()
             self._definir_controles_edicao(True)
         if aviso:
+            # gravando a recarga do anterior: a barra segue avisando do desenho
+            if self._grav_cancel is not None:
+                aviso = f"{aviso} {self.tr('Atualizando o desenho 3D...')}"
             self.statusBar().showMessage(aviso, 4000)
             self.viewport_3d.aviso_estado.emit(aviso, 4000)
         if erro:
