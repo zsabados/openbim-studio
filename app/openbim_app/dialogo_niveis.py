@@ -6,29 +6,32 @@ import ifcopenshell.util.unit as ifc_unit
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QButtonGroup, QDialog, QHBoxLayout, QLabel, QMessageBox, QHeaderView, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QHeaderView, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
 )
 
 from openbim_app import niveis, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
 
 NOME, COTA, ALTURA = 1, 2, 3
+APAGAR_JUNTO = object()  # resposta de escolher_destino: apagar as peças junto com o nível
 
 
 class DialogoNiveis(QDialog):
-    def __init__(self, sessao, historico, simbolo, metros_por_unidade, *, selecionado=None, parent=None, avisar=None, confirmar=None):
+    def __init__(self, sessao, historico, simbolo, metros_por_unidade, *, selecionado=None, parent=None, avisar=None, confirmar=None, escolher_destino=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Níveis"))
         self.setModal(True)
         self._sessao, self._historico, self._simbolo = sessao, historico, simbolo
         self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Níveis"), t))
         self._confirmar = confirmar or (lambda t: QMessageBox.question(self, self.tr("Níveis"), t) == QMessageBox.StandardButton.Yes)
+        self._escolher = escolher_destino or self._perguntar_destino
         with sessao.ler() as f:
             escala, ns = ifc_unit.calculate_unit_scale(f), niveis.ler_niveis(f)
         self._k, self._por_metro = escala / metros_por_unidade, 1.0 / escala  # arquivo -> mostrado; unidades do arquivo por metro
         self._rows = [[n.guid, n.nome, n.cota * self._k] for n in reversed(ns)]  # [chave, nome, cota mostrada], do mais alto ao mais baixo
         self._base = {n.guid: n.cota for n in ns}  # cota no arquivo de cada chave ao abrir (inseridos: a sugerida)
         self._nome0 = {n.guid: n.nome for n in ns}
+        self._apagados = []  # chaves de níveis do arquivo tirados da tabela
         self._ins, self._erros, self._bloq = {}, {}, False  # inseridos: chave -> (vizinho, acima); erros de leitura: (linha, coluna) -> (texto, motivo)
 
         self.tabela_niveis = QTableWidget(0, 4)
@@ -46,6 +49,7 @@ class DialogoNiveis(QDialog):
         self.tabela_niveis.itemChanged.connect(self._ao_editar)
         self.btn_inserir_acima = self._botao("btn_inserir_acima", self.tr("Inserir acima"), lambda: self._inserir(True))
         self.btn_inserir_abaixo = self._botao("btn_inserir_abaixo", self.tr("Inserir abaixo"), lambda: self._inserir(False))
+        self.btn_apagar_nivel = self._botao("btn_apagar_nivel", self.tr("Apagar nível"), self._apagar_linha)
         self.modo_so_este = QRadioButton(self.tr("Mover só este nível"))
         self.modo_este_e_cima = QRadioButton(self.tr("Mover este nível e os de cima"))
         self.modo_so_este.setObjectName("modo_so_este")
@@ -63,7 +67,7 @@ class DialogoNiveis(QDialog):
         self.btn_cancelar = self._botao("btn_cancelar", self.tr("Cancelar"), self.reject)
 
         topo, base = QHBoxLayout(), QHBoxLayout()
-        for w in (self.btn_inserir_acima, self.btn_inserir_abaixo):
+        for w in (self.btn_inserir_acima, self.btn_inserir_abaixo, self.btn_apagar_nivel):
             topo.addWidget(w)
         topo.addStretch()
         for w in (self.modo_so_este, self.modo_este_e_cima):
@@ -143,6 +147,7 @@ class DialogoNiveis(QDialog):
     def _atualizar(self):
         ok = not any(self.motivo(l, c) for l in range(len(self._rows)) for c in (NOME, COTA, ALTURA))
         self.btn_ok.setEnabled(ok)
+        self.btn_apagar_nivel.setEnabled(len(self._rows) > 1)
         self.rotulo_motivo.setText(next((m for l in range(len(self._rows)) for c in (NOME, COTA, ALTURA) if (m := self.motivo(l, c))), ""))
         n = 0
         if ok:
@@ -197,26 +202,79 @@ class DialogoNiveis(QDialog):
         self._render()
         self.tabela_niveis.selectRow(l if acima else l + 1)
 
+    def _apagar_linha(self):
+        l = self.tabela_niveis.currentRow()
+        if l < 0 or len(self._rows) < 2:
+            return
+        chave, viz = self._rows.pop(l)[0], None
+        if isinstance(chave, str):
+            self._apagados.append(chave)
+        else:
+            viz = self._ins.pop(chave)
+            for k, v in self._ins.items():  # filhos do inserido passam ao vizinho dele, do mesmo lado
+                if v[0] == chave:
+                    self._ins[k] = viz
+        self._erros.clear()
+        self._render()
+        self.tabela_niveis.selectRow(min(l, len(self._rows) - 1))
+
+    def _perguntar_destino(self, nome, n, destinos):
+        d = QDialog(self)
+        d.setWindowTitle(self.tr("Níveis"))
+        caixa = QComboBox()
+        caixa.addItems(destinos)
+        resp = []
+        lay = QVBoxLayout(d)
+        lay.addWidget(QLabel((self.tr("O nível %1 tem %2 peças.") if n != 1 else self.tr("O nível %1 tem %2 peça.")).replace("%1", nome).replace("%2", str(n))))
+        lay.addWidget(QLabel(self.tr("Mover as %1 peças para:").replace("%1", str(n)) if n != 1 else self.tr("Mover a peça para:")))
+        lay.addWidget(caixa)
+        bs = QHBoxLayout()
+        for t, v in ((self.tr("Mover"), lambda: caixa.currentText()), (self.tr("Apagar junto"), lambda: APAGAR_JUNTO), (self.tr("Cancelar"), lambda: None)):
+            b = QPushButton(t)
+            b.setAutoDefault(False)
+            b.clicked.connect(lambda _c=False, v=v: (resp.append(v()), d.accept()))
+            bs.addWidget(b)
+        lay.addLayout(bs)
+        d.exec()
+        return resp[0] if resp else None
+
     # --- gravação ---
-    def _plano(self):
-        mapa, plano = {r[0]: r[0] for r in self._rows if isinstance(r[0], str)}, []
+    def _plano(self, destinos=None):
+        destinos = destinos or {}  # chave do apagado -> nome do destino | APAGAR_JUNTO
+        mapa, plano = {k: k for k in self._nome0}, []
         nomes = {r[0]: r[1].strip() for r in self._rows}
-        plano += [niveis.Renomear(k, nomes[k]) for k, n in self._nome0.items() if nomes[k] != n]
+        plano += [niveis.Renomear(k, nomes[k]) for k, n in self._nome0.items() if k in nomes and nomes[k] != n]
         for k, (viz, acima) in self._ins.items():
             plano.append(niveis.Inserir(mapa[viz], acima, nomes[k], self._base[k]))
             mapa[k] = ("novo", len(plano) - 1)
         mudou = [(self._base[k], k, c / self._k) for k, _n, c in self._rows if abs(c / self._k - self._base[k]) > 1e-9 * max(1.0, abs(self._base[k]))]
         baixam = sorted((m for m in mudou if m[2] < m[0]), key=lambda m: m[0])  # primeiro quem desce (de baixo para cima), depois quem sobe (de cima para baixo): nunca cruza no meio
         sobem = sorted((m for m in mudou if m[2] > m[0]), key=lambda m: m[0], reverse=True)
-        return plano + [niveis.MudarCota(mapa[k], c, False) for _b, k, c in baixam + sobem]
+        por_nome = {nomes[k]: k for k in nomes}
+        apagar = [niveis.Apagar(k, mapa.get(por_nome.get(destinos.get(k)))) for k in self._apagados]  # por último: o resto ainda vê os níveis
+        return plano + [niveis.MudarCota(mapa[k], c, False) for _b, k, c in baixam + sobem] + apagar
 
     def _ok(self):
-        plano = self._plano()
+        destinos = {}
+        try:
+            with self._sessao.ler(espera=0) as f:
+                pecas = {k: len(niveis.dependentes(f, k) - {a.GlobalId for a in niveis._plantas(f, f.by_guid(k))}) for k in self._apagados}
+        except ModeloOcupado:
+            return self._avisar(self.tr("Modelo ocupado, tente novamente"))
+        for k, n in pecas.items():
+            if n:  # a pergunta vem fora da leitura: não segura o modelo
+                destinos[k] = self._escolher(self._nome0[k], n, [r[1].strip() for r in self._rows])
+                if destinos[k] is None:
+                    return
+        plano = self._plano(destinos)
         if plano:
             try:
                 with self._sessao.ler(espera=0) as f:
-                    n = sum(niveis.previa(f, plano).movidos.values())
+                    pv = niveis.previa(f, plano)
+                n, a = sum(pv.movidos.values()), sum(pv.apagados.values())
                 if n and not self._confirmar(self.tr("%1 elementos serão movidos. Continuar?").replace("%1", str(n))):
+                    return
+                if a and not self._confirmar((self.tr("%1 elementos serão apagados. Continuar?") if a != 1 else self.tr("1 elemento será apagado. Continuar?")).replace("%1", str(a))):
                     return
                 niveis.aplicar(self._sessao, self._historico, plano)
             except ModeloOcupado:
