@@ -76,9 +76,9 @@ def sugerir_cota(niveis, vizinho, acima, por_metro):  # meio até o próximo do 
     return c + d if acima else c - d
 
 
-def _nome(nomes, chave, nome):
+def _nome(nomes, chave, nome, apag=()):
     nome = (nome or "").strip()
-    if not 0 < len(nome) <= 255 or any(k != chave and v == nome for k, v in nomes.items()):
+    if not 0 < len(nome) <= 255 or any(k != chave and k not in apag and v == nome for k, v in nomes.items()):
         raise NivelInvalido("nome vazio ou repetido")
     return nome
 
@@ -102,6 +102,14 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
     ns = ler_niveis(arquivo)
     cotas, nomes = {n.guid: n.cota for n in ns}, {n.guid: n.nome for n in ns}
     inicio, nomes0, passos, destinos = dict(cotas), dict(nomes), [], set()
+    apag = {o.nivel for o in plano if isinstance(o, Apagar)}  # cruzamento, empate e nome ignoram quem o plano apaga
+    plid = {g: arquivo.by_guid(g).ObjectPlacement.id() for g in cotas}  # nível -> posição (pode ser dividida entre níveis)
+    donos, ppl = set(plid.values()), {}  # ppl: posição -> posição pai (de outro nível), simulada conforme os Apagar
+    for g in cotas:
+        pl = arquivo.by_guid(g).ObjectPlacement.PlacementRelTo
+        while pl is not None and pl.id() not in donos:
+            pl = pl.PlacementRelTo if pl.is_a("IfcLocalPlacement") else None
+        ppl[plid[g]] = pl and pl.id()
     for i, op in enumerate(plano):
         if isinstance(op, Apagar):
             d = op.destino
@@ -111,17 +119,20 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 raise NivelInvalido("não dá para apagar o último nível do edifício")
             if d is None and isinstance(op.nivel, str) and _grade_presa(arquivo, op.nivel):
                 raise NivelInvalido("peça de outro nível em grade (IfcGridPlacement) nos eixos deste nível")
-            if d is not None and isinstance(op.nivel, str):  # destino preso à posição do apagado
-                r = d
-                while type(r) is tuple:  # inserido herda a base do vizinho
-                    r = next(p[2].vizinho for p in passos if p[0] == "inserir" and p[1] == r)
-                alvo, pl = arquivo.by_guid(op.nivel).ObjectPlacement, arquivo.by_guid(r).ObjectPlacement
-                pl = pl.PlacementRelTo if r != d else pl
-                while pl is not None and pl.is_a("IfcLocalPlacement"):
-                    if pl == alvo:
+            if d is not None:  # destino preso à posição do apagado (ou que a divide)
+                r, alvo = plid[d], plid[op.nivel]
+                while r is not None:
+                    if r == alvo:
                         raise NivelInvalido("a posição do destino depende da do nível apagado")
-                    pl = pl.PlacementRelTo
-            del cotas[op.nivel], nomes[op.nivel]
+                    r = ppl.get(r)
+                for k in ppl:
+                    if ppl[k] == alvo:
+                        ppl[k] = plid[d]
+            elif not any(plid[g] == plid[op.nivel] for g in plid if g != op.nivel):
+                for k in ppl:
+                    if ppl[k] == plid[op.nivel]:
+                        ppl[k] = ppl[plid[op.nivel]]
+            del cotas[op.nivel], nomes[op.nivel], plid[op.nivel]
             if type(op.nivel) is tuple and not any(p[0] == "inserir" and p[2].vizinho == op.nivel for p in passos):
                 # inserido neste plano e sem filho: some o par, sem passo
                 passos[:] = [p for p in passos if p[1] != op.nivel or p[0] == "mover"]
@@ -134,7 +145,7 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
         if isinstance(op, Renomear):
             if op.nivel not in nomes:
                 raise NivelInvalido("nível não encontrado")
-            nome = _nome(nomes, op.nivel, op.nome)
+            nome = _nome(nomes, op.nivel, op.nome, apag)
             if nome != nomes[op.nivel]:
                 nomes[op.nivel] = nome
                 passos.append(("renomear", op.nivel, nome))
@@ -153,7 +164,9 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 ok = op.cota < c and (not lado or op.cota > max(lado))
             if not ok:
                 raise NivelInvalido("a cota nova fica do outro lado, passa ou empata com outro nível")
-            nomes[chave], cotas[chave] = _nome(nomes, chave, op.nome), float(op.cota)
+            plid[chave] = ("novo", chave)
+            ppl[plid[chave]] = ppl[plid[v]]
+            nomes[chave], cotas[chave] = _nome(nomes, chave, op.nome, apag), float(op.cota)
             passos.append(("inserir", chave, op._replace(nome=nomes[chave])))
             continue
         if op.nivel not in cotas:
@@ -161,13 +174,13 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
         antes = cotas[op.nivel]
         if op.acima:
             movem = [g for g, c in cotas.items() if g == op.nivel or c > antes]
-            baixo = [c for g, c in cotas.items() if g not in movem]
+            baixo = [c for g, c in cotas.items() if g not in movem and g not in apag]
             ok = not baixo or op.cota > max(baixo)
         else:
             movem = [op.nivel]
             # contra todos os outros: nao cruza nem cria empate; empate antigo (c == antes) nao trava
             ok = all(c == antes or ((c < op.cota) == (c < antes) and c != op.cota)
-                     for g, c in cotas.items() if g != op.nivel)
+                     for g, c in cotas.items() if g != op.nivel and g not in apag)
         if not ok:
             raise NivelInvalido("a cota nova cruza ou empata com outro nível")
         dz = op.cota - antes
