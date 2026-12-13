@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Parede reta: tipo, criar e ler, motor sem Qt (spec F2-S04 §2 e §3.1). Metros e mundo na API; unidade do arquivo por dentro."""
 import math
+import numbers
 from collections import namedtuple
 
 import ifcopenshell.api.context
@@ -48,9 +49,31 @@ def _esp(f, t):
     return _camada(t)[1].LayerThickness / _k(f)
 
 
-def _espessura_ok(e):
-    if not 0.01 <= e <= 2.0:
+def _num(v, o):
+    try:
+        ok = isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        ok = False
+    if not ok:
+        raise ParedeInvalida(f"{o} inválido")
+    return float(v)
+
+
+def _txt(v, o):  # texto de 1 a 255 caracteres sem controle; devolve cortado nas pontas
+    if not isinstance(v, str) or any(c < " " for c in v) or not 1 <= len(v.strip()) <= 255:
+        raise ParedeInvalida(f"{o} vazio, longo ou inválido")
+    return v.strip()
+
+
+def _validar(esp, *, pts=(), base=0.0, altura=1.0, linha="eixo", textos=()):  # toda entrada, antes da transação
+    for p in pts:
+        if not isinstance(p, (tuple, list)) or len(p) != 2 or any(abs(_num(c, "ponto")) > 1e6 for c in p):
+            raise ParedeInvalida("ponto inválido")
+    if abs(_num(base, "base")) > 1000 or not 0 < _num(altura, "altura") <= 100 or not isinstance(linha, str) or linha not in LINHAS:
+        raise ParedeInvalida("base, altura ou linha inválidas")
+    if not 0.01 <= _num(esp, "espessura") <= 2.0:
         raise ParedeInvalida("espessura fora de 0,01 a 2,00 m")
+    return [_txt(t, o) for t, o in textos]
 
 
 def _achar(f, esp):  # 1º tipo (por nome) de 1 camada com essa espessura
@@ -60,11 +83,6 @@ def _achar(f, esp):  # 1º tipo (por nome) de 1 camada com essa espessura
                 return t
         except ParedeInvalida:
             pass
-
-
-def _material_ok(m):
-    if not isinstance(m, str) or not m.strip():
-        raise ParedeInvalida("material vazio ou inválido")
 
 
 def _novo_tipo(f, nome, esp, material):
@@ -110,23 +128,25 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
 
 
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
-    if not all(math.isfinite(v) for v in (*geo.p1[:2], *geo.p2[:2], geo.base)) or abs(geo.base) > 1000:
-        raise ParedeInvalida("ponto ou base inválidos")
-    if fabrica:
-        _material_ok(fabrica[1])
+    if fabrica is not None and (not isinstance(fabrica, (tuple, list)) or len(fabrica) != 2):
+        raise ParedeInvalida("fábrica inválida")
+    tx = _validar(geo.espessura, pts=(geo.p1, geo.p2), base=geo.base, altura=geo.altura, linha=geo.linha,
+                  textos=((fabrica[0], "nome da fábrica"), (fabrica[1], "material")) if fabrica else ())
+    if numpy.hypot(geo.p2[0] - geo.p1[0], geo.p2[1] - geo.p1[1]) < 0.01:
+        raise ParedeInvalida("comprimento inválido")
+    fabrica = tuple(tx) or None
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
-        if (float(numpy.hypot(geo.p2[0] - geo.p1[0], geo.p2[1] - geo.p1[1])) < 0.01 or not 0 < geo.altura <= 100
-                or geo.linha not in LINHAS):
-            raise ParedeInvalida("comprimento, altura ou linha inválidos")
-        _espessura_ok(geo.espessura)
         if geo.tipo is not None:
             tp = _ent(f, geo.tipo, "IfcWallType", "tipo")
             if abs(_esp(f, tp) - geo.espessura) > 1e-6:
                 raise ParedeInvalida("espessura difere da camada do tipo")
-        elif (tp := _achar(f, geo.espessura)) is None and (not fabrica or fabrica[0] in {t.Name for t in f.by_type("IfcWallType")}):
-            raise ParedeInvalida("sem tipo reusável nem fábrica")
+        elif (tp := _achar(f, geo.espessura)) is None:
+            if not fabrica:
+                raise ParedeInvalida("sem tipo reusável nem fábrica")
+            if fabrica[0] in {(t.Name or "").strip() for t in f.by_type("IfcWallType")}:
+                raise ParedeInvalida("nome da fábrica já usado por tipo de outra espessura")
         with historico.transacao(esc, rotulo="Criar parede"):
             tp = tp or _novo_tipo(f, fabrica[0], geo.espessura, fabrica[1])
             w = f.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
@@ -153,6 +173,16 @@ def criar_tipo(sessao, historico, nome, espessura, material):
         if not 1 <= len(nome) <= 255 or nome in {t.Name for t in f.by_type("IfcWallType")}:
             raise ParedeInvalida("nome vazio, longo ou repetido")
         _espessura_ok(espessura)
+        with historico.transacao(esc, rotulo="Criar tipo de parede"):
+            return _novo_tipo(f, nome, espessura, material).GlobalId
+
+
+def criar_tipo(sessao, historico, nome, espessura, material):
+    nome, material = _validar(espessura, textos=((nome, "nome"), (material, "material")))
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        if nome in {(t.Name or "").strip() for t in f.by_type("IfcWallType")}:
+            raise ParedeInvalida("nome repetido")
         with historico.transacao(esc, rotulo="Criar tipo de parede"):
             return _novo_tipo(f, nome, espessura, material).GlobalId
 
