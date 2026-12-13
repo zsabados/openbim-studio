@@ -59,6 +59,7 @@ class ControladorVisibilidade:
         self._ultimo_estado_vis: dict | None = None
         self.ao_apagar: Callable[[tuple[str, ...]], None] | None = None  # a janela liga: Apagar e Renomear do menu
         self.ao_renomear: Callable[[str], None] | None = None
+        self.ao_niveis: Callable[[Sequence[str]], object] | None = None  # a janela liga: item Níveis… (ou None) do nível
         self.edicao_ligada: Callable[[], bool] = lambda: False
         self._painel.menu_contexto_pedido.connect(self._ao_pedir_menu)
         corte_mudou = getattr(self._viewport, "corte_mudou", None)
@@ -192,6 +193,8 @@ class ControladorVisibilidade:
             ac = menu.addAction("Renomear")
             ac.setEnabled(ligada and len(alvos) == 1)
             ac.triggered.connect(lambda: self.ao_renomear(alvos[0]))
+            if self.ao_niveis is not None and (niv := self.ao_niveis(alvos)) is not None:
+                menu.addAction(niv)
         return menu
 
     def popover(self, parent: QWidget | None = None) -> PopoverCamadas | None:
