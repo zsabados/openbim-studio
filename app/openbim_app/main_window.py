@@ -704,6 +704,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(150, lambda: self._seguir_niveis(_tentativa + 1))
             return
         except nv.NivelInvalido:
+            self._eixos_sem_niveis(pr)
             return
         self._fora_arvore = fora_arvore
         self.painel_modelo.carregar_sessao(pr.sessao)
@@ -730,7 +731,23 @@ class MainWindow(QMainWindow):
             if _tentativa < 10:
                 QTimer.singleShot(150, lambda: self._eixos_ao_abrir(_tentativa + 1))
         except nv.NivelInvalido:
-            pass
+            self._eixos_sem_niveis(pr)
+        except Exception as exc:
+            registro.log.warning("Eixos ignorados: %s", exc)
+            self._eixos_ult = None
+            self.viewport_3d.definir_eixos([], [])
+
+    def _eixos_sem_niveis(self, pr) -> None:
+        """Níveis inválidos: mostra só a grade do próprio arquivo (sem cotas), nunca a do projeto anterior."""
+        try:
+            with pr.sessao.ler(espera=0) as a:
+                segs = eixos.segmentos(a)
+        except Exception as exc:
+            registro.log.warning("Eixos ignorados: %s", exc)
+            segs = []
+        if (segs, []) != self._eixos_ult:
+            self._eixos_ult = (segs, [])
+            self.viewport_3d.definir_eixos(segs, [])
 
     @staticmethod
     def _existe(a, guid) -> bool:
@@ -1498,6 +1515,8 @@ class MainWindow(QMainWindow):
         )
 
     def _limpar_interface_projeto(self):
+        self._eixos_ult = None
+        self.viewport_3d.definir_eixos([], [])
         self._vp_pronto = False
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
@@ -1552,6 +1571,8 @@ class MainWindow(QMainWindow):
 
     def _fechar_projeto_atual(self):
         self._soltar_recarga()
+        self._eixos_ult = None
+        self.viewport_3d.definir_eixos([], [])
         pr = self.projeto
         self.projeto = None
         self._estado_inicial_pendente = None
