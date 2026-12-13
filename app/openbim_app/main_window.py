@@ -4,6 +4,7 @@
 import dataclasses
 import os
 import tempfile
+import threading
 from datetime import datetime
 import sys
 from contextlib import contextmanager, nullcontext
@@ -105,6 +106,7 @@ def icone_aplicacao() -> QIcon:
 
 
 class MainWindow(QMainWindow):
+    _grav_fim = Signal(object)  # resultado da gravação da cópia (thread de trabalho -> interface)
     niveis_mudaram = Signal()  # lista de níveis (GlobalId, nome, cota) mudou: painel, Ctrl+Z, Ctrl+Y; nunca em peça
 
     def __init__(self, parent=None):
@@ -164,6 +166,9 @@ class MainWindow(QMainWindow):
         self._produtos_3d = {}
         self._niveis = self._recarga = self._da_copia = None  # base dos níveis (projeto, lista); estado e cópia da recarga do 3D
         self._fora_copia = frozenset()  # peças da sessão que a cópia da recarga não tem
+        self._grav_pendente = None
+        self._grav_cancel = None  # Event da gravação da cópia em curso (thread de trabalho)
+        self._grav_fim.connect(self._ao_fim_gravacao)
         self._fora_arvore = frozenset()  # peças fora da árvore atual e fora da sessão (apagadas); se voltam, a árvore remonta
         self._sem_desenho_3d = False
         self._arvore_pronta = False
@@ -696,15 +701,64 @@ class MainWindow(QMainWindow):
     def _recarregar_3d(self, a) -> None:
         """Copia a sessão (a, sob ler()) fora da pasta do projeto e abre no 3D, mantendo câmera, corte e seleção.
         shortcut: recarga inteira; trocar por Cena.atualizar (só as peças movidas) na F2-S04."""
-        v, ad = self.viewport_3d, self.viewport_3d._adaptador
+        self._fora_copia = frozenset(g for g in set(self._produtos_3d) | self._fora_copia if not self._existe(a, g))
+        self._gravar_copia(self.projeto, self._abrir_copia_3d)
+
+    def _gravar_copia(self, pr, depois, falha=None) -> None:
+        """Grava a cópia da sessão numa thread (ela segura ler()); na interface: depois(copia) ou falha(). Cancelada: a thread apaga a cópia."""
+        if self._grav_cancel is not None:  # uma gravação em curso: esta roda depois dela
+            self._grav_pendente = (pr, depois, falha)
+            return
         fd, copia = tempfile.mkstemp(prefix="obim_", suffix=".ifc")
         os.close(fd)
-        try:
-            a.write(copia)
-        except Exception:
-            self._apagar(copia)
-            raise
-        self._fora_copia = frozenset(g for g in set(self._produtos_3d) | self._fora_copia if not self._existe(a, g))
+        cancel = self._grav_cancel = threading.Event()
+        self.statusBar().showMessage(self.tr("Atualizando o desenho 3D..."))
+
+        def fim(ok):
+            if cancel.is_set():
+                self._apagar(copia)
+                return
+            self._grav_cancel = None
+            self.statusBar().showMessage(self.tr("Pronto") if ok else self.tr("Não foi possível atualizar o desenho 3D."))
+            if ok:
+                depois(copia)
+            elif falha is not None:
+                falha()
+            p, self._grav_pendente = self._grav_pendente, None
+            if p is not None:
+                self._gravar_copia(*p)
+
+        def trabalho():
+            try:
+                with pr.sessao.ler(espera=1.0) as a:
+                    a.write(copia)
+                ok = True
+            except Exception as exc:
+                registro.log.warning("Cópia da sessão para o 3D falhou: %s", exc)
+                ok = False
+            if cancel.is_set() or not ok:
+                self._apagar(copia)
+            try:
+                if not cancel.is_set():
+                    self._grav_fim.emit(lambda: fim(ok))
+            except RuntimeError:  # janela já destruída
+                self._apagar(copia)
+
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _ao_fim_gravacao(self, fim) -> None:
+        fim()
+
+    def _cancelar_gravacao(self) -> None:
+        self._grav_pendente = None
+        if self._grav_cancel is not None:
+            self._grav_cancel.set()
+            self._grav_cancel = None
+            if self.statusBar().currentMessage() == self.tr("Atualizando o desenho 3D..."):
+                self.statusBar().clearMessage()
+
+    def _abrir_copia_3d(self, copia) -> None:
+        v, ad = self.viewport_3d, self.viewport_3d._adaptador
         r = self._recarga or {}
         if "cam" not in r:  # recarga ainda sem 1º lote guarda a vista de antes da primeira
             r.update(cam=v.estado_camera(), desl=ad.deslocamento.copy(), corte=v.estado_corte_completo())
@@ -753,6 +807,7 @@ class MainWindow(QMainWindow):
 
     def _soltar_recarga(self) -> None:
         """Projeto trocado ou fechado: esquece a recarga, apaga a cópia (o carregador sai antes, não fica arquivo preso)."""
+        self._cancelar_gravacao()
         if self._da_copia is not None:
             self.viewport_3d._adaptador.cancelar()
         self._apagar(self._da_copia)
@@ -1586,19 +1641,13 @@ class MainWindow(QMainWindow):
         sujo = pr.autosave is not None and pr.autosave.ifc_sujo
         self._preparar_carga_3d(pr.caminho, limpar_viewport=True, iniciar_viewport=not sujo)
         if sujo:  # disco defasado: o 3D abre da sessao, como na recarga normal
-            fd, copia = tempfile.mkstemp(prefix="obim_", suffix=".ifc")
-            os.close(fd)
-            try:
-                with pr.sessao.ler(espera=1.0) as a:
-                    a.write(copia)
-            except Exception as exc:
-                registro.log.warning("Copia da sessao para recarga do anterior falhou: %s", exc)
-                self._apagar(copia)
-                self.viewport_3d.abrir_ifc(str(pr.caminho), resumo=self._resumo)
-            else:
+
+            def da_copia(copia):
                 self._da_copia = copia
                 self.viewport_3d.abrir_ifc(copia, resumo=self._resumo)
                 self.viewport_3d._adaptador._ultimo = None
+
+            self._gravar_copia(pr, da_copia, lambda: self.viewport_3d.abrir_ifc(str(pr.caminho), resumo=self._resumo))
         try:
             with pr.sessao.escrever(espera=1.0):
                 self._estado_inicial_pendente = ep.ler_estado_do_lateral(pr.lateral)
@@ -1739,7 +1788,7 @@ class MainWindow(QMainWindow):
                 if not self._arvore_pronta:  # arvore atrasada do anterior nao pode contar para a nova abertura
                     self.painel_modelo.limpar()
                     self.painel_modelo.mostrar_carregando()
-            if self.projeto is not None and self._da_copia is not None:
+            if self.projeto is not None and (self._da_copia is not None or self._grav_cancel is not None):
                 self._soltar_recarga()
                 redesenhar_ant = True
             trocando = self.projeto is not None or (
