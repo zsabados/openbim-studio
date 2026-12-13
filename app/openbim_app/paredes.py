@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Parede reta: tipo, criar e ler, motor sem Qt (spec F2-S04 §2 e §3.1). Metros e mundo na API; unidade do arquivo por dentro."""
+from collections import namedtuple
+
+import ifcopenshell.api.context
+import ifcopenshell.guid
+import ifcopenshell.util.placement as U
+import ifcopenshell.util.unit as UU
+import numpy
+
+from openbim_app import vistas_ifc as V
+
+Geo = namedtuple("Geo", "nivel p1 p2 base altura espessura linha tipo")
+LINHAS = {"eixo": -0.5, "direita": 0.0, "esquerda": -1.0}  # offset / espessura (§2.3)
+
+
+class ParedeInvalida(ValueError):
+    """Parede, tipo ou pedido que o motor recusa."""
+
+
+def _k(f):  # unidade do arquivo por metro
+    return 1.0 / UU.calculate_unit_scale(f)
+
+
+def _ent(f, guid, classe, o):
+    try:
+        e = f.by_guid(guid)
+    except (RuntimeError, TypeError):
+        e = None
+    if e is None or not e.is_a(classe):
+        raise ParedeInvalida(f"{o} inexistente")
+    return e
+
+
+def _rel(f, cls, **kw):
+    return f.create_entity(cls, GlobalId=ifcopenshell.guid.new(), **V._kw(f), **kw)
+
+
+def _camada(t):  # (layer set, camada) de um tipo de exatamente 1 camada
+    ls = [r.RelatingMaterial for r in t.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    if len(ls) != 1 or not ls[0].is_a("IfcMaterialLayerSet") or len(ls[0].MaterialLayers) != 1:
+        raise ParedeInvalida("tipo sem exatamente 1 camada")
+    return ls[0], ls[0].MaterialLayers[0]
+
+
+def _esp(f, t):
+    return _camada(t)[1].LayerThickness / _k(f)
+
+
+def _espessura_ok(e):
+    if not 0.01 <= e <= 2.0:
+        raise ParedeInvalida("espessura fora de 0,01 a 2,00 m")
+
+
+def _achar(f, esp):  # 1º tipo (por nome) de 1 camada com essa espessura
+    for t in sorted(f.by_type("IfcWallType"), key=lambda t: t.Name or ""):
+        try:
+            if abs(_esp(f, t) - esp) <= 1e-6:
+                return t
+        except ParedeInvalida:
+            pass
+
+
+def _novo_tipo(f, nome, esp, material):
+    mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
+    tp = _rel(f, "IfcWallType", Name=nome, PredefinedType="NOTDEFINED")
+    ls = f.createIfcMaterialLayerSet([f.createIfcMaterialLayer(mat, esp * _k(f))], nome)
+    _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[tp], RelatingMaterial=ls)
+    return tp
+
+
+def _contexto(f, tipo, ident, vista):  # sub-contexto existente ou criado uma vez
+    for c in f.by_type("IfcGeometricRepresentationSubContext"):
+        if (c.ContextType, c.ContextIdentifier, c.TargetView) == (tipo, ident, vista):
+            return c
+    pai = next((c for c in f.by_type("IfcGeometricRepresentationContext", include_subtypes=False) if c.ContextType == tipo), None)
+    pai = pai or ifcopenshell.api.context.add_context(f, context_type=tipo)
+    return ifcopenshell.api.context.add_context(f, context_type=tipo, context_identifier=ident, target_view=vista, parent=pai)
+
+
+def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3); geo.p1/p2 no mundo, em metros
+    k, n = _k(f), f.by_guid(geo.nivel)
+    ls, t = _camada(tp)[0], _esp(f, tp)
+    a, b = numpy.array(geo.p1, float), numpy.array(geo.p2, float)
+    L = float(numpy.linalg.norm(b - a))
+    u = (b - a) / L
+    mn = U.get_local_placement(n.ObjectPlacement)
+    inv = numpy.linalg.inv(mn)
+    o = inv @ (a[0] * k, a[1] * k, mn[2, 3] + geo.base * k, 1.0)  # mundo -> relativo ao nível
+    x = inv[:3, :3] @ (u[0], u[1], 0.0)
+    pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
+    parede.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
+        pt(*o[:3]), f.createIfcDirection((0.0, 0.0, 1.0)), f.createIfcDirection([float(v) for v in x])))
+    off = LINHAS[geo.linha] * t * k
+    pts = [pt(0, off), pt(L * k, off), pt(L * k, off + t * k), pt(0, off + t * k), pt(0, off)]
+    sol = f.createIfcExtrudedAreaSolid(f.createIfcArbitraryClosedProfileDef("AREA", None, f.createIfcPolyline(pts)),
+                                       f.createIfcAxis2Placement3D(pt(0, 0, 0)), f.createIfcDirection((0.0, 0.0, 1.0)), round(geo.altura * k, 6))
+    eixo = f.createIfcPolyline([f.createIfcCartesianPoint((0.0, 0.0)), f.createIfcCartesianPoint((L * k, 0.0))])
+    parede.Representation = f.createIfcProductDefinitionShape(None, None, [
+        f.createIfcShapeRepresentation(_contexto(f, "Plan", "Axis", "GRAPH_VIEW"), "Axis", "Curve2D", [eixo]),
+        f.createIfcShapeRepresentation(_contexto(f, "Model", "Body", "MODEL_VIEW"), "Body", "SweptSolid", [sol])])
+    _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[parede],
+         RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS2", "POSITIVE", off))
+
+
+def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
+        if (float(numpy.hypot(geo.p2[0] - geo.p1[0], geo.p2[1] - geo.p1[1])) < 0.01 or not 0 < geo.altura <= 100
+                or geo.linha not in LINHAS):
+            raise ParedeInvalida("comprimento, altura ou linha inválidos")
+        _espessura_ok(geo.espessura)
+        if geo.tipo is not None:
+            tp = _ent(f, geo.tipo, "IfcWallType", "tipo")
+            if abs(_esp(f, tp) - geo.espessura) > 1e-6:
+                raise ParedeInvalida("espessura difere da camada do tipo")
+        elif (tp := _achar(f, geo.espessura)) is None and (not fabrica or fabrica[0] in {t.Name for t in f.by_type("IfcWallType")}):
+            raise ParedeInvalida("sem tipo reusável nem fábrica")
+        with historico.transacao(esc, rotulo="Criar parede"):
+            tp = tp or _novo_tipo(f, fabrica[0], geo.espessura, fabrica[1])
+            w = f.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
+            rt = next((r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp), None)  # um IfcRelDefinesByType por tipo (a relação só aceita 1 tipo)
+            if rt:
+                rt.RelatedObjects = (*rt.RelatedObjects, w)
+            else:
+                _rel(f, "IfcRelDefinesByType", RelatedObjects=[w], RelatingType=tp)
+            if n.ContainsElements:
+                r = n.ContainsElements[0]
+                r.RelatedElements = (*r.RelatedElements, w)
+            else:
+                _rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[w], RelatingStructure=n)
+            _gravar(f, w, geo, tp)
+        return w.GlobalId
+
+
+def criar_tipo(sessao, historico, nome, espessura, material):
+    with sessao.escrever(espera=0.2) as esc:
+        f, nome = esc.arquivo, (nome or "").strip()
+        if not 1 <= len(nome) <= 255 or nome in {t.Name for t in f.by_type("IfcWallType")}:
+            raise ParedeInvalida("nome vazio, longo ou repetido")
+        _espessura_ok(espessura)
+        with historico.transacao(esc, rotulo="Criar tipo de parede"):
+            return _novo_tipo(f, nome, espessura, material).GlobalId
+
+
+def ler(arquivo, guid):
+    f, k = arquivo, _k(arquivo)
+    w = _ent(f, guid, "IfcWall", "parede")
+    n = w.ContainedInStructure[0].RelatingStructure
+    tp = next(r.RelatingType for r in f.by_type("IfcRelDefinesByType") if w in r.RelatedObjects)  # IFC2X3 e IFC4 nomeiam o inverso diferente
+    t = _esp(f, tp)
+    rep = {r.RepresentationIdentifier: r for r in w.Representation.Representations}
+    L = rep["Axis"].Items[0].Points[1].Coordinates[0] / k
+    off = next(r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")).OffsetFromReferenceLine / k
+    m = U.get_local_placement(w.ObjectPlacement)
+    p1 = (m[0, 3] / k, m[1, 3] / k)
+    zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
+    return Geo(n.GlobalId, p1, (p1[0] + m[0, 0] * L, p1[1] + m[1, 0] * L), (m[2, 3] - zn) / k,
+               rep["Body"].Items[0].Depth / k, t, min(LINHAS, key=lambda x: abs(LINHAS[x] * t - off)), tp.GlobalId)
