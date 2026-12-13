@@ -32,7 +32,7 @@ def test_01_editar_nao_arredonda_o_que_nao_tocou(novo, qapp):
     d.btn_ok.click()
     assert plano(posicoes(m)) == pytest.approx(plano(antes), abs=1e-9)
     d2, _ = painel(m)  # variante: célula digitada de fato muda
-    digitar(d2, 3 + 1, POS, "4")
+    digitar(d2, 3, POS, "4")
     d2.btn_ok.click()
     u, v = posicoes(m)
     assert u == pytest.approx(antes[0], abs=1e-9) and v[0] == pytest.approx(antes[1][0], abs=1e-9) and v[1] == pytest.approx(v[0] + 4.0, abs=1e-9)
