@@ -127,6 +127,20 @@ def montar_lote(indice, prods, desl, feitos, total):
     return LoteMalha(indice, verts, indices, objs, desl, feitos, total)
 
 
+class VigiaProgresso:
+    """Prazo por progresso: estoura se passar `limite_s` desde a criação ou do último `progresso()`. None desliga."""
+
+    def __init__(self, limite_s, agora=time.perf_counter):
+        self.limite_s, self._agora = limite_s, agora
+        self._ultimo = agora()
+
+    def progresso(self):
+        self._ultimo = self._agora()
+
+    def estourou(self) -> bool:
+        return self.limite_s is not None and self._agora() - self._ultimo >= self.limite_s
+
+
 class CarregadorMalhas:
     # a híbrida tenta a biblioteca rápida e cai na "opencascade" nos recortes de abertura.
     # Curiosidade: has_geometry_library() responde falso para esse nome, mas o iterador o aceita.
@@ -444,15 +458,15 @@ class CarregadorMalhas:
             self._filho = filho
             tx.close()  # só o filho guarda a ponta de escrita: se ele morrer, o pai vê o fim do canal
             ultimo = inicio = time.perf_counter()
+            vigia = VigiaProgresso(limite())
             while True:
                 self._checar()
                 if not rx.poll(FATIA_S):
                     self._vigiar(est)
                     if self._pedido is not None:
                         return self._reiniciar(est, filho, inicio, rx, ultimo)
-                    lim = limite()
                     seg = time.perf_counter() - ultimo
-                    if lim is not None and seg >= lim:
+                    if vigia.estourou():
                         log.warning("Processo de geometria passou do limite (%.1f s sem resposta) e será encerrado", seg)
                         return {"motivo": "limite", "seg": seg}
                     continue
@@ -473,6 +487,7 @@ class CarregadorMalhas:
                 self._vigiar(est)
                 if self._pedido is not None:  # o que ainda estiver no canal é descartado: nada disso foi contado
                     return self._reiniciar(est, filho, inicio, rx, time.perf_counter())
+                vigia = VigiaProgresso(limite())  # mensagem do filho = progresso; relê o limite (a fase pode ter mudado)
                 ultimo = time.perf_counter()  # o tempo gasto na fila cheia (contrapressão) não conta contra o filho
         finally:
             self._ler_pico(est, filho)
