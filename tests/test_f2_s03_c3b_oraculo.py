@@ -43,3 +43,17 @@ def test_inserir_e_apagar_o_inserido_sem_mudanca(novo, dest):
     assert N.previa(m.f, plano) == N.Previa({}, {}, {})
     assert aplicar(m, *plano) is None
     assert R.diferencas(antes, m.foto()) == [] and not m.h.pode_desfazer
+
+
+@pytest.mark.parametrize("viz,recusa", [("N2", True), ("N1", False)])  # o inserido herda o PlacementRelTo do vizinho
+def test_destino_inserido_herda_a_base(novo, viz, recusa):  # N2 sob o N1: inserido acima do N2 fica sob o N1; irmão do N1, não
+    N, f = _nv(), montar3(1000)
+    _sob(f, "N2", "N1")
+    m, g = novo(f), guids(f)
+    plano = [N.Inserir(g[viz], True, "X", {"N2": 7000.0, "N1": 4500.0}[viz]), N.Apagar(g["N1"], ("novo", 0))]
+    if recusa:
+        return _recusa(m, plano)
+    antes = mundo(f)
+    assert aplicar(m, *plano) is not None
+    no_lugar(f, antes, {g["N1"]}, 1000)
+    limpo(f)
