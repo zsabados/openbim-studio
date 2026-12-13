@@ -661,14 +661,14 @@ class MainWindow(QMainWindow):
                     return
                 voltou = any(self._existe(a, g) for g in self._fora_copia)
                 volta_arvore = any(self._existe(a, g) for g in self._fora_arvore)
-                raiz = self.painel_modelo._raiz_original
-                fora_arvore = frozenset(
-                    g for g in (set(mapa_elementos(raiz) if raiz else ()) | self._fora_arvore) if not self._existe(a, g)
-                )
                 antigas = {n.guid: n.cota for n in base[1]}
                 cota = bool(self._produtos_3d) and any(n.guid in antigas and antigas[n.guid] != n.cota for n in lista)
                 if lista == base[1] and not voltou and not volta_arvore:
                     return
+                raiz = self.painel_modelo._raiz_original
+                fora_arvore = frozenset(
+                    g for g in (set(mapa_elementos(raiz) if raiz else ()) | self._fora_arvore) if not self._existe(a, g)
+                )
                 if cota or voltou:
                     try:
                         self._recarregar_3d(a)
@@ -1583,7 +1583,22 @@ class MainWindow(QMainWindow):
         self._definir_controles_edicao(False)
         self._atualizar_etapa_barra()
         self.controle_visibilidade.limpar()  # motor do projeto que falhou nao vale para o anterior
-        self._preparar_carga_3d(pr.caminho, limpar_viewport=True)
+        sujo = pr.autosave is not None and pr.autosave.ifc_sujo
+        self._preparar_carga_3d(pr.caminho, limpar_viewport=True, iniciar_viewport=not sujo)
+        if sujo:  # disco defasado: o 3D abre da sessao, como na recarga normal
+            fd, copia = tempfile.mkstemp(prefix="obim_", suffix=".ifc")
+            os.close(fd)
+            try:
+                with pr.sessao.ler(espera=1.0) as a:
+                    a.write(copia)
+            except Exception as exc:
+                registro.log.warning("Copia da sessao para recarga do anterior falhou: %s", exc)
+                self._apagar(copia)
+                self.viewport_3d.abrir_ifc(str(pr.caminho), resumo=self._resumo)
+            else:
+                self._da_copia = copia
+                self.viewport_3d.abrir_ifc(copia, resumo=self._resumo)
+                self.viewport_3d._adaptador._ultimo = None
         try:
             with pr.sessao.escrever(espera=1.0):
                 self._estado_inicial_pendente = ep.ler_estado_do_lateral(pr.lateral)
