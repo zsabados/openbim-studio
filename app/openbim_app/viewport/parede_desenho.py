@@ -7,10 +7,12 @@ import math
 from openbim_app import unidades
 
 _EPS = 1e-6
+_MAX_M = 1e6  # comprimento digitado maximo: 1000 km
 
 
 class DesenhoParede:
     def __init__(self, cota: float = 0.0, simbolo: str = "m", encadear: bool = True):
+        unidades.metros_por(simbolo)  # falha cedo se simbolo desconhecido
         self.cota, self.simbolo, self._encadear = cota, simbolo, encadear
         self._ortogonal = False
         self._inicio = None
@@ -41,9 +43,13 @@ class DesenhoParede:
         self._encadear = ligado
 
     def mover(self, p):
+        if not all(map(math.isfinite, p[:2])):
+            return
         self._cursor = self._plano(p)
 
     def clicar(self, p):
+        if not all(map(math.isfinite, p[:2])):
+            return
         p = self._plano(p)
         if self._inicio is None:
             self._inicio = p
@@ -72,7 +78,8 @@ class DesenhoParede:
             v = unidades.ler_comprimento(self.texto_digitado, self.simbolo)
         except ValueError:
             return None
-        return v * unidades._METROS[self.simbolo] if v > 0 else None
+        m = v * unidades.metros_por(self.simbolo)
+        return m if 0 < m <= _MAX_M else None  # NaN/inf/enorme falham a comparacao
 
     @property
     def texto_invalido(self) -> bool:

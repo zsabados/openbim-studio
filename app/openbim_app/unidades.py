@@ -8,6 +8,12 @@ from decimal import ROUND_HALF_UP, Decimal, localcontext
 import ifcopenshell.util.unit as ifc_unit
 
 _METROS = {"mm": 0.001, "cm": 0.01, "dm": 0.1, "m": 1.0, "km": 1000.0, "ft": 0.3048, "in": 0.0254}
+
+
+def metros_por(simbolo: str) -> float:
+    if simbolo not in _METROS:
+        raise ValueError(f"unidade desconhecida: {simbolo!r}")
+    return _METROS[simbolo]
 _SUP = {"m²": 1.0, "cm²": 1e-4, "mm²": 1e-6, "m³": 1.0, "cm³": 1e-6, "mm³": 1e-9}  # SI por unidade (m², m³)
 _CASAS = {"m": 2, "cm": 1, "mm": 0, "m²": 2, "cm²": 1, "mm²": 0, "m³": 2, "cm³": 1, "mm³": 0}
 
