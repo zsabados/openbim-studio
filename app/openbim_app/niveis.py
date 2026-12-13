@@ -103,13 +103,13 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
     cotas, nomes = {n.guid: n.cota for n in ns}, {n.guid: n.nome for n in ns}
     inicio, nomes0, passos, destinos = dict(cotas), dict(nomes), [], set()
     apag = {o.nivel for o in plano if isinstance(o, Apagar)}  # cruzamento, empate e nome ignoram quem o plano apaga
-    dono = {arquivo.by_guid(g).ObjectPlacement.id(): g for g in cotas}
-    pai = {}  # nível -> nível dono da posição pai (simulado conforme os Apagar do plano)
+    plid = {g: arquivo.by_guid(g).ObjectPlacement.id() for g in cotas}  # nível -> posição (pode ser dividida entre níveis)
+    donos, ppl = set(plid.values()), {}  # ppl: posição -> posição pai (de outro nível), simulada conforme os Apagar
     for g in cotas:
         pl = arquivo.by_guid(g).ObjectPlacement.PlacementRelTo
-        while pl is not None and pl.id() not in dono:
+        while pl is not None and pl.id() not in donos:
             pl = pl.PlacementRelTo if pl.is_a("IfcLocalPlacement") else None
-        pai[g] = pl and dono[pl.id()]
+        ppl[plid[g]] = pl and pl.id()
     for i, op in enumerate(plano):
         if isinstance(op, Apagar):
             d = op.destino
@@ -119,15 +119,20 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 raise NivelInvalido("não dá para apagar o último nível do edifício")
             if d is None and isinstance(op.nivel, str) and _grade_presa(arquivo, op.nivel):
                 raise NivelInvalido("peça de outro nível em grade (IfcGridPlacement) nos eixos deste nível")
-            r = d  # destino preso à posição do apagado (inserido herda o pai do vizinho)
-            while d is not None and r is not None:
-                r = pai.get(r)
-                if r == op.nivel:
-                    raise NivelInvalido("a posição do destino depende da do nível apagado")
-            for g in pai:
-                if pai[g] == op.nivel:
-                    pai[g] = d if d is not None else pai[op.nivel]
-            del cotas[op.nivel], nomes[op.nivel], pai[op.nivel]
+            if d is not None:  # destino preso à posição do apagado (ou que a divide)
+                r, alvo = plid[d], plid[op.nivel]
+                while r is not None:
+                    if r == alvo:
+                        raise NivelInvalido("a posição do destino depende da do nível apagado")
+                    r = ppl.get(r)
+                for k in ppl:
+                    if ppl[k] == alvo:
+                        ppl[k] = plid[d]
+            elif not any(plid[g] == plid[op.nivel] for g in plid if g != op.nivel):
+                for k in ppl:
+                    if ppl[k] == plid[op.nivel]:
+                        ppl[k] = ppl[plid[op.nivel]]
+            del cotas[op.nivel], nomes[op.nivel], plid[op.nivel]
             if type(op.nivel) is tuple and not any(p[0] == "inserir" and p[2].vizinho == op.nivel for p in passos):
                 # inserido neste plano e sem filho: some o par, sem passo
                 passos[:] = [p for p in passos if p[1] != op.nivel or p[0] == "mover"]
@@ -159,7 +164,8 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 ok = op.cota < c and (not lado or op.cota > max(lado))
             if not ok:
                 raise NivelInvalido("a cota nova fica do outro lado, passa ou empata com outro nível")
-            pai[chave] = pai[v]
+            plid[chave] = ("novo", chave)
+            ppl[plid[chave]] = ppl[plid[v]]
             nomes[chave], cotas[chave] = _nome(nomes, chave, op.nome, apag), float(op.cota)
             passos.append(("inserir", chave, op._replace(nome=nomes[chave])))
             continue
