@@ -142,7 +142,7 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
-        m = None if n.ObjectPlacement is None else U.get_local_placement(n.ObjectPlacement)
+        m = U.get_local_placement(n.ObjectPlacement) if n.ObjectPlacement is not None and n.ObjectPlacement.is_a("IfcLocalPlacement") else None
         if m is None or not abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 or not numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6):
             raise ParedeInvalida("nível sem posição, singular ou inclinado")
         if not round(geo.altura * _k(f), 6) > 0:
@@ -186,7 +186,7 @@ def criar_tipo(sessao, historico, nome, espessura, material):
 def ler(arquivo, guid):
     try:
         return _ler(arquivo, guid)
-    except (IndexError, StopIteration, AttributeError, KeyError, TypeError) as e:  # forma que o criar não grava
+    except (IndexError, StopIteration, AttributeError, KeyError, TypeError, ValueError) as e:  # forma que o criar não grava
         raise ParedeInvalida("parede fora da forma do motor") from e
 
 
