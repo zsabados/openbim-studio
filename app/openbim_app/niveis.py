@@ -9,7 +9,6 @@ import ifcopenshell.util.placement as U
 import numpy
 
 from openbim_app import vistas_ifc as V
-from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
 Nivel = namedtuple("Nivel", "guid nome cota")
 MudarCota = namedtuple("MudarCota", "nivel cota acima")
@@ -201,10 +200,9 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
     cota, deps = {n.guid: n.cota for n in ler_niveis(f)}, {}
     for g in cota:
         deps[g] = dependentes(f, g)
-    z, apag, somem = {}, set(), set()
-    ps = {g: P._parede(f, g) for _, g, _ in regs}
-    for g, p in ps.items():
-        z[g] = p and P._zbase(f, *p)
+    apag, somem = set(), set()
+    ps = {g: P._presa(f, g, r, dict(cota)) for _, g, r in regs}
+    z = {g: p and p[1] for g, p in ps.items()}
     for p in passos:
         if p[0] == "mover":
             for c in p[1]:
@@ -223,11 +221,11 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
         p = ps[g]
         if g in somem or (p is None and not P.existe(f, g)):
             continue
-        t = r.get("topo_nivel") if P.registro_ok(r) else None
-        if p is None or t is None or t in apag or t not in cota:  # corpo não simples = solta, como no aplicar
+        t = r["topo_nivel"] if p else None
+        if p is None or t in apag or t not in cota:  # solta (registro ou parede ruim) ou topo apagado: como no aplicar
             soltas.append((g, f.by_guid(g).Name))
         elif P.invertida(f, cota[t] - z[g]):
-            inv.append((g, p[0].Name))
+            inv.append((g, f.by_guid(g).Name))
     return tuple(sorted(inv)), tuple(sorted(soltas))
 
 
