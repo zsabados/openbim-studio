@@ -2,8 +2,6 @@
 """Painel Níveis: tabela de níveis do edifício, editada na unidade mostrada; o OK grava tudo num passo só (spec F2-S03 §2.4, §2.6)."""
 from __future__ import annotations
 
-import re
-
 import ifcopenshell.util.unit as ifc_unit
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -223,7 +221,7 @@ class DialogoNiveis(QDialog):
 
     def _caixa_confirmar(self, t, aceitar=None, recusar=None, detalhe=False):
         if detalhe:  # lista longa de Name vai ao detalhe (recolhido): a caixa não estoura a tela
-            cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), re.sub(r": [^.]*\.", ".", t), parent=self)
+            cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), self._curto, parent=self)
             cx.setDetailedText(t)
         else:
             cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), t, parent=self)
@@ -269,11 +267,14 @@ class DialogoNiveis(QDialog):
         return plano + [niveis.MudarCota(mapa[k], c, False) for _b, k, c in baixam + sobem] + apagar
 
     def _texto_paredes(self, pv):  # pergunta única, última: invertidas e depois soltas, com o Name de cada uma
-        partes = []
+        partes, curtas = [], []
         for lista, um, varias in ((pv.invertidas, self.tr("1 parede fica com o topo abaixo da base"), self.tr("%1 paredes ficam com o topo abaixo da base")),
                                   (pv.soltas, self.tr("1 parede deixa de acompanhar o nível"), self.tr("%1 paredes deixam de acompanhar o nível"))):
             if lista:
-                partes.append((um if len(lista) == 1 else varias.replace("%1", str(len(lista)))) + ": " + ", ".join(n or self.tr("(sem nome)") for _g, n in lista) + ".")
+                frase = um if len(lista) == 1 else varias.replace("%1", str(len(lista)))
+                curtas.append(frase + ".")
+                partes.append(frase + ": " + ", ".join(n or self.tr("(sem nome)") for _g, n in lista) + ".")
+        self._curto = " ".join(curtas) + " " + self.tr("Continuar?")  # sem nomes: a caixa fica pequena; a lista vai ao detalhe
         return " ".join(partes) + " " + self.tr("Continuar?") if partes else ""
 
     def _ok(self):
