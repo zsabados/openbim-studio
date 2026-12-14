@@ -424,18 +424,20 @@ def _storey_ok(n):
     return _mat_ok(m) and bool(numpy.allclose(m[:3, 2], (0.0, 0.0, 1.0), atol=1e-6))
 
 
-def _ler_curva_reta(c, dim):
+def _ler_curva_reta(c, dim, exato=False):
     if c is None:
         return None
     if c.is_a() == "IfcPolyline":
-        pts = [_coords_ok(q.Coordinates, dim) if q is not None else None for q in (c.Points or ())]
+        pts = [_coords_ok(q.Coordinates, dim, exato=exato) if q is not None else None for q in (c.Points or ())]
         return pts if pts and all(p is not None for p in pts) else None
     if c.is_a() == "IfcIndexedPolyCurve":
+        if exato and dim == 2 and (c.Points is None or not c.Points.is_a("IfcCartesianPointList2D")):
+            return None
         coords = c.Points.CoordList if c.Points and hasattr(c.Points, "CoordList") else None
         if not coords:
             return None
         if not c.Segments:
-            pts = [_coords_ok(q, dim) for q in coords]
+            pts = [_coords_ok(q, dim, exato=exato) for q in coords]
             return pts if all(p is not None for p in pts) else None
         if any(s is None or not s.is_a("IfcLineIndex") for s in c.Segments):
             return None
@@ -450,7 +452,7 @@ def _ler_curva_reta(c, dim):
                     return None
                 idx = idx[1:]
             for i in idx:
-                p = _coords_ok(coords[i], dim)
+                p = _coords_ok(coords[i], dim, exato=exato)
                 if p is None:
                     return None
                 pts.append(p)
@@ -485,7 +487,7 @@ def _ler_perfil_pilar(pr, k):
             return None
         return "circular", (float(pm[0, 3]), float(pm[1, 3])), (1.0, 0.0), None, None, float(2.0 * pr.Radius)
     if pr.is_a() == "IfcArbitraryClosedProfileDef":
-        pts = _ler_curva_reta(pr.OuterCurve, 2)
+        pts = _ler_curva_reta(pr.OuterCurve, 2, exato=True)
         if not pts or len(pts) != 5:
             return None
         dx, dy = pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]
@@ -565,6 +567,8 @@ def _analisar_pilar(f, guid):
     if not _fpos(ex.Depth):
         return "corpo", None
     k = P._k(f)
+    if not _fpos(k):
+        return "ilegivel", None
     tol = P.TOL_MM * k
     pf = _ler_perfil_pilar(ex.SweptArea, k)
     if pf is None:
@@ -681,13 +685,20 @@ def _analisar_pilar(f, guid):
     )
 
 
+def _seguro_pilar(f, guid):
+    try:
+        return _analisar_pilar(f, guid)
+    except Exception:
+        return "ilegivel", None
+
+
 def reconhecer_editavel_pilar(arquivo, guid):
-    mot, _ = _analisar_pilar(arquivo, guid)
+    mot, _ = _seguro_pilar(arquivo, guid)
     return Reconhecimento("editavel" if mot is None else "travada", mot)
 
 
 def ler_pilar(arquivo, guid):
-    mot, geo = _analisar_pilar(arquivo, guid)
+    mot, geo = _seguro_pilar(arquivo, guid)
     if mot:
         raise EstruturaInvalida(f"pilar travado: {mot}")
     return geo
