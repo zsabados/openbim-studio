@@ -2,6 +2,8 @@
 """Painel Níveis: tabela de níveis do edifício, editada na unidade mostrada; o OK grava tudo num passo só (spec F2-S03 §2.4, §2.6)."""
 from __future__ import annotations
 
+import re
+
 import ifcopenshell.util.unit as ifc_unit
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -24,7 +26,7 @@ class DialogoNiveis(QDialog):
         self._sessao, self._historico, self._simbolo = sessao, historico, simbolo
         self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Níveis"), t))
         self._confirmar = confirmar or self._caixa_confirmar
-        self._confirmar_paredes = confirmar or (lambda t: self._caixa_confirmar(t, self.tr("Continuar"), self.tr("Desistir")))
+        self._confirmar_paredes = confirmar or (lambda t: self._caixa_confirmar(t, self.tr("Continuar"), self.tr("Desistir"), detalhe=True))
         self._escolher = escolher_destino or self._perguntar_destino
         with sessao.ler() as f:
             escala, ns = ifc_unit.calculate_unit_scale(f), niveis.ler_niveis(f)
@@ -219,8 +221,12 @@ class DialogoNiveis(QDialog):
         self._render()
         self.tabela_niveis.selectRow(min(l, len(self._rows) - 1))
 
-    def _caixa_confirmar(self, t, aceitar=None, recusar=None):
-        cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), t, parent=self)
+    def _caixa_confirmar(self, t, aceitar=None, recusar=None, detalhe=False):
+        if detalhe:  # lista longa de Name vai ao detalhe (recolhido): a caixa não estoura a tela
+            cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), re.sub(r": [^.]*\.", ".", t), parent=self)
+            cx.setDetailedText(t)
+        else:
+            cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), t, parent=self)
         cx.addButton(aceitar or self.tr("Apagar"), QMessageBox.ButtonRole.AcceptRole)
         cx.addButton(recusar or self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
         cx.exec()
@@ -267,7 +273,7 @@ class DialogoNiveis(QDialog):
         for lista, um, varias in ((pv.invertidas, self.tr("1 parede fica com o topo abaixo da base"), self.tr("%1 paredes ficam com o topo abaixo da base")),
                                   (pv.soltas, self.tr("1 parede deixa de acompanhar o nível"), self.tr("%1 paredes deixam de acompanhar o nível"))):
             if lista:
-                partes.append((um if len(lista) == 1 else varias.replace("%1", str(len(lista)))) + ": " + ", ".join(n for _g, n in lista) + ".")
+                partes.append((um if len(lista) == 1 else varias.replace("%1", str(len(lista)))) + ": " + ", ".join(n or self.tr("(sem nome)") for _g, n in lista) + ".")
         return " ".join(partes) + " " + self.tr("Continuar?") if partes else ""
 
     def _ok(self):
