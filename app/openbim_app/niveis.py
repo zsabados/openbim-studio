@@ -196,18 +196,20 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
 
 def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano, como (GlobalId, Name) em ordem de GlobalId
     from openbim_app import paredes as P
+    if not lateral.ids("paredes"):
+        return (), ()
     cota, deps = {n.guid: n.cota for n in ler_niveis(f)}, {}
     for g in cota:
         deps[g] = dependentes(f, g)
     z, apag, somem = {}, set(), set()
     ps = {_decod(i): P._parede(f, _decod(i)) for i in lateral.ids("paredes")}
     for g, p in ps.items():
-        z[g] = p and P._zbase(f, p[0])
+        z[g] = p and P._zbase(f, *p)
     for p in passos:
         if p[0] == "mover":
             for c in p[1]:
                 cota[c] += p[2]
-                z.update({g: v + p[2] for g, v in z.items() if g in deps.get(c, ())})
+                z.update({g: v + p[2] for g, v in z.items() if v is not None and g in deps.get(c, ())})
         elif p[0] == "inserir":
             cota[p[1]] = float(p[2].cota)
         elif p[0] == "apagar":
@@ -219,11 +221,12 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
     inv, soltas = [], []
     for g, p in ps.items():
         r = lateral.obter("paredes", _cod(g))
-        if p is None or g in somem:
+        if g in somem or (p is None and not P.existe(f, g)):
             continue
-        if r["topo_nivel"] in apag or r["topo_nivel"] not in cota:
-            soltas.append((g, p[0].Name))
-        elif P.invertida(f, cota[r["topo_nivel"]] - z[g]):
+        t = r.get("topo_nivel")
+        if p is None or t in apag or t not in cota:  # corpo não simples = solta, como no aplicar
+            soltas.append((g, f.by_guid(g).Name))
+        elif P.invertida(f, cota[t] - z[g]):
             inv.append((g, p[0].Name))
     return tuple(sorted(inv)), tuple(sorted(soltas))
 

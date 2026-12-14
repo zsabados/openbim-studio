@@ -242,8 +242,15 @@ def _parede(f, guid):  # (parede, extrusão do corpo) ou None se sumiu ou não t
     return w, b[0].Items[0]
 
 
-def _zbase(f, w):  # z da base da parede no mundo, relativo ao edifício (como as cotas dos níveis)
-    return U.get_local_placement(w.ObjectPlacement)[2, 3] - N._z0(f)
+def _zbase(f, w, ex):  # z da base no mundo (Mw @ Ms, como ler) relativo ao edifício (como as cotas dos níveis)
+    return (U.get_local_placement(w.ObjectPlacement) @ (U.get_axis2placement(ex.Position) if ex.Position else numpy.eye(4)))[2, 3] - N._z0(f)
+
+
+def existe(f, guid):  # parede que ainda existe, mesmo sem corpo simples
+    try:
+        return f.by_guid(guid).is_a("IfcWall")
+    except (RuntimeError, TypeError, ValueError):
+        return False
 
 
 def invertida(f, alt):  # altura (unidade do arquivo) abaixo de 1 cm
@@ -256,10 +263,10 @@ def recalcular_topos(f, lado):  # dentro da transação do plano de níveis; dev
     for i in lado.ids("paredes"):
         r, g = lado.obter("paredes", i), _decod(i)
         p = _parede(f, g)
-        if p is None or r["topo_nivel"] not in cotas:  # parede ou topo sumiu: vira fixa, o Depth fica
+        if p is None or r.get("topo_nivel") not in cotas:  # parede ou topo sumiu: vira fixa, o Depth fica
             lado.apagar("paredes", i)
             continue
-        alt = round(cotas[r["topo_nivel"]] - _zbase(f, p[0]), 6)
+        alt = round(cotas[r["topo_nivel"]] - _zbase(f, *p), 6)
         ruim = invertida(f, alt)
         if ruim:
             inv.append(g)
