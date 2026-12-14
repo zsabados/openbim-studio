@@ -9,7 +9,6 @@ import ifcopenshell.util.placement as U
 import numpy
 
 from openbim_app import vistas_ifc as V
-from openbim_app.estado_projeto import codificar_guid_id as _cod
 from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
 Nivel = namedtuple("Nivel", "guid nome cota")
@@ -196,13 +195,14 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
 
 def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano, como (GlobalId, Name) em ordem de GlobalId
     from openbim_app import paredes as P
-    if not lateral.ids("paredes"):
+    regs = P.registros(lateral)
+    if not regs:
         return (), ()
     cota, deps = {n.guid: n.cota for n in ler_niveis(f)}, {}
     for g in cota:
         deps[g] = dependentes(f, g)
     z, apag, somem = {}, set(), set()
-    ps = {_decod(i): P._parede(f, _decod(i)) for i in lateral.ids("paredes")}
+    ps = {g: P._parede(f, g) for _, g, _ in regs}
     for g, p in ps.items():
         z[g] = p and P._zbase(f, *p)
     for p in passos:
@@ -219,12 +219,12 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
             else:
                 deps[p[2]] = deps.get(p[2], set()) | deps.get(p[1], set())
     inv, soltas = [], []
-    for g, p in ps.items():
-        r = lateral.obter("paredes", _cod(g))
+    for _, g, r in regs:
+        p = ps[g]
         if g in somem or (p is None and not P.existe(f, g)):
             continue
-        t = r.get("topo_nivel")
-        if p is None or t in apag or t not in cota:  # corpo não simples = solta, como no aplicar
+        t = r.get("topo_nivel") if P.registro_ok(r) else None
+        if p is None or t is None or t in apag or t not in cota:  # corpo não simples = solta, como no aplicar
             soltas.append((g, f.by_guid(g).Name))
         elif P.invertida(f, cota[t] - z[g]):
             inv.append((g, p[0].Name))
@@ -233,7 +233,7 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
 
 def previa(arquivo, plano, lateral=None):  # só níveis que já existem (chave str); lateral: objeto com obter/ids
     r, chegou, passos = Previa({}, {}, {}), {}, _planejar(arquivo, plano)
-    if lateral is not None:
+    if lateral is not None and passos:
         r = r._replace(**dict(zip(("invertidas", "soltas"), _paredes_previa(arquivo, passos, lateral))))
     for p in passos:
         if p[0] == "mover":

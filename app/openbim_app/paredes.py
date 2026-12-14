@@ -14,6 +14,7 @@ import numpy
 from openbim_app import niveis as N
 from openbim_app import vistas_ifc as V
 from openbim_app.estado_projeto import codificar_guid_id as _cod
+from openbim_app.estado_projeto import EstadoProjetoInvalido
 from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
 Geo = namedtuple("Geo", "nivel p1 p2 base altura espessura linha tipo")
@@ -144,6 +145,8 @@ def _nivel_ok(n):  # nível com posição, não singular e não inclinado
 
 
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
+    if not isinstance(topo_preso, bool):
+        raise ParedeInvalida("topo_preso inválido")
     if not isinstance(geo, Geo):
         raise ParedeInvalida("geo inválido")
     if fabrica is not None and (not isinstance(fabrica, (tuple, list)) or len(fabrica) != 2):
@@ -206,7 +209,7 @@ def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura a
     if t is None:
         raise ParedeInvalida("sem nível acima")
     alt = round(t.cota - (c + base * _k(f)), 6)
-    if alt / _k(f) < 0.01:
+    if invertida(f, alt):
         raise ParedeInvalida("o nível de cima fica a menos de 1 cm da base da parede")
     return t.guid, alt
 
@@ -234,7 +237,14 @@ def _parede(f, guid):  # (parede, extrusão do corpo) ou None se sumiu ou não t
         w = f.by_guid(guid)
     except (RuntimeError, TypeError, ValueError):
         return None
-    if not w.is_a("IfcWall") or w.ObjectPlacement is None:
+    if not w.is_a("IfcWall"):
+        return None
+    pl = w.ObjectPlacement
+    while pl is not None:  # a cadeia inteira tem de ser IfcLocalPlacement (grade não tem z conhecido)
+        if not pl.is_a("IfcLocalPlacement"):
+            return None
+        pl = pl.PlacementRelTo
+    if w.ObjectPlacement is None:
         return None
     b = [r for r in (w.Representation.Representations if w.Representation else ()) if r.RepresentationIdentifier == "Body"]
     if len(b) != 1 or len(b[0].Items) != 1 or not b[0].Items[0].is_a("IfcExtrudedAreaSolid"):
@@ -254,16 +264,29 @@ def existe(f, guid):  # parede que ainda existe, mesmo sem corpo simples
 
 
 def invertida(f, alt):  # altura (unidade do arquivo) abaixo de 1 cm
-    return bool(round(alt / _k(f), 6) < 0.01)  # bool puro: o lateral só aceita JSON
+    return bool(round(alt, 6) / _k(f) < 0.01)  # bool puro: o lateral só aceita JSON
+
+
+def registro_ok(r):  # registro .obim de topo completo; outro = parede solta
+    return isinstance(r, dict) and isinstance(r.get("topo_nivel"), str) and isinstance(r.get("invertida"), bool)
+
+
+def registros(lado):  # (id, GlobalId, registro) das paredes; id que não decodifica (lixo) fica de fora e intacto
+    out = []
+    for i in lado.ids("paredes"):
+        try:
+            out.append((i, _decod(i), lado.obter("paredes", i)))
+        except EstadoProjetoInvalido:
+            pass
+    return out
 
 
 def recalcular_topos(f, lado):  # dentro da transação do plano de níveis; devolve os GlobalId das invertidas
     cotas = {n.guid: n.cota for n in N.ler_niveis(f)}
     inv = []
-    for i in lado.ids("paredes"):
-        r, g = lado.obter("paredes", i), _decod(i)
+    for i, g, r in registros(lado):
         p = _parede(f, g)
-        if p is None or r.get("topo_nivel") not in cotas:  # parede ou topo sumiu: vira fixa, o Depth fica
+        if p is None or not registro_ok(r) or r["topo_nivel"] not in cotas:  # parede ou topo sumiu: vira fixa, o Depth fica
             lado.apagar("paredes", i)
             continue
         alt = round(cotas[r["topo_nivel"]] - _zbase(f, *p), 6)
