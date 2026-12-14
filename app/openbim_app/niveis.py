@@ -138,7 +138,12 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
     ns = ler_niveis(arquivo)
     cotas, nomes = {n.guid: n.cota for n in ns}, {n.guid: n.nome for n in ns}
     inicio, nomes0, passos, destinos = dict(cotas), dict(nomes), [], set()
-    m = max((abs(c) for p in arquivo.by_type("IfcCartesianPoint") for c in p.Coordinates), default=0.0)  # uma vez por plano
+    mm = []  # maior |coordenada| das Location de IfcLocalPlacement (as únicas que recebem dz), lido só se algum dz != 0
+    def maior():
+        if not mm:
+            mm.append(max((abs(c) for pl in arquivo.by_type("IfcLocalPlacement") if pl.RelativePlacement and pl.RelativePlacement.Location
+                           for c in pl.RelativePlacement.Location.Coordinates), default=0.0))
+        return mm[0]
     acc, origem = 0.0, {}  # origem: nível inserido -> nível existente de onde nasce
     apag = {o.nivel for o in plano if isinstance(o, Apagar)}  # cruzamento, empate e nome ignoram quem o plano apaga
     plid = {g: arquivo.by_guid(g).ObjectPlacement.id() for g in cotas}  # nível -> posição (pode ser dividida entre níveis)
@@ -201,7 +206,7 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
             if isinstance(v, str) and not arquivo.by_guid(v).Decomposes:
                 raise NivelInvalido("nível fora de um edifício")
             c, chave = cotas[op.vizinho], ("novo", i)
-            if _transborda(m, acc, op.cota - c):
+            if op.cota != c and _transborda(maior(), acc, op.cota - c):
                 raise NivelInvalido("cota fora do alcance")
             acc += abs(op.cota - c)
             origem[chave] = origem.get(v, v)
@@ -232,7 +237,7 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
         if not ok:
             raise NivelInvalido("a cota nova cruza ou empata com outro nível")
         dz = op.cota - antes
-        if _transborda(m, acc, dz):
+        if dz != 0 and _transborda(maior(), acc, dz):
             raise NivelInvalido("cota fora do alcance")
         acc += abs(dz)
         if abs(dz) >= 1e-9:
