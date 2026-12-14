@@ -24,6 +24,7 @@ class DialogoNiveis(QDialog):
         self._sessao, self._historico, self._simbolo = sessao, historico, simbolo
         self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Níveis"), t))
         self._confirmar = confirmar or self._caixa_confirmar
+        self._confirmar_paredes = confirmar or (lambda t: self._caixa_confirmar(t, self.tr("Continuar"), self.tr("Desistir")))
         self._escolher = escolher_destino or self._perguntar_destino
         with sessao.ler() as f:
             escala, ns = ifc_unit.calculate_unit_scale(f), niveis.ler_niveis(f)
@@ -218,10 +219,10 @@ class DialogoNiveis(QDialog):
         self._render()
         self.tabela_niveis.selectRow(min(l, len(self._rows) - 1))
 
-    def _caixa_confirmar(self, t):
+    def _caixa_confirmar(self, t, aceitar=None, recusar=None):
         cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), t, parent=self)
-        cx.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.AcceptRole)
-        cx.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+        cx.addButton(aceitar or self.tr("Apagar"), QMessageBox.ButtonRole.AcceptRole)
+        cx.addButton(recusar or self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
         cx.exec()
         return cx.buttonRole(cx.clickedButton()) == QMessageBox.ButtonRole.AcceptRole
 
@@ -261,6 +262,14 @@ class DialogoNiveis(QDialog):
         apagar = [niveis.Apagar(k, mapa.get(por_nome.get(destinos.get(k)))) for k in self._apagados]  # por último: o resto ainda vê os níveis
         return plano + [niveis.MudarCota(mapa[k], c, False) for _b, k, c in baixam + sobem] + apagar
 
+    def _texto_paredes(self, pv):  # pergunta única, última: invertidas e depois soltas, com o Name de cada uma
+        partes = []
+        for lista, um, varias in ((pv.invertidas, self.tr("1 parede fica com o topo abaixo da base"), self.tr("%1 paredes ficam com o topo abaixo da base")),
+                                  (pv.soltas, self.tr("1 parede deixa de acompanhar o nível"), self.tr("%1 paredes deixam de acompanhar o nível"))):
+            if lista:
+                partes.append((um if len(lista) == 1 else varias.replace("%1", str(len(lista)))) + ": " + ", ".join(n for _g, n in lista) + ".")
+        return " ".join(partes) + " " + self.tr("Continuar?") if partes else ""
+
     def _ok(self):
         destinos = {}
         try:
@@ -277,12 +286,14 @@ class DialogoNiveis(QDialog):
         if plano:
             try:
                 with self._sessao.ler(espera=0) as f:
-                    pv = niveis.previa(f, plano)
+                    pv = niveis.previa(f, plano, self._historico._lat)
                 n, a = sum(pv.movidos.values()), sum(pv.apagados.values())
                 if n and not self._confirmar(self.tr("%1 elementos serão movidos. Continuar?").replace("%1", str(n))):
                     return
                 junto = self.tr(" junto com o nível %1").replace("%1", self._nome0[self._apagados[0]]) if len(self._apagados) == 1 else ""
                 if a and not self._confirmar((self.tr("%1 elementos serão apagados") if a != 1 else self.tr("1 elemento será apagado")).replace("%1", str(a)) + junto + self.tr(". Continuar?")):
+                    return
+                if (txt := self._texto_paredes(pv)) and not self._confirmar_paredes(txt):
                     return
                 niveis.aplicar(self._sessao, self._historico, plano)
             except ModeloOcupado:
