@@ -221,6 +221,8 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
         n, tp = g, None
         if tipo is not None and tipo != g.tipo:
             tp = _ent(f, tipo, "IfcWallType", "tipo")
+            if not 0.01 <= _esp(f, tp) <= 2.0:  # antes da transação: tipo ruim não abre histórico
+                raise ParedeInvalida("espessura do tipo fora de 0,01 a 2,00 m")
             n = n._replace(tipo=tipo, espessura=_esp(f, tp))
         if linha is not None and linha != n.linha:
             n = _deslocar(n, linha)
@@ -250,7 +252,7 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
                 (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(t_))
             elif topo:  # volta a fixa: mantém o Depth
                 t.lado.apagar("paredes", i)
-    return t.resumo if topo else None  # C4 testa o resumo da mudança de topo; C2 testa None nas outras
+    return t.resumo
 
 
 def _deslocar(g, linha):  # a linha muda de lado e o corpo fica no mundo: p1 e p2 andam para a esquerda
@@ -552,7 +554,9 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
         if trav and not continuar_travadas:
             raise TipoComTravadas(sorted(w.GlobalId for w in trav))
         geos = [ler(f, w.GlobalId) for w in eds]
-        with historico.transacao(esc, rotulo="Editar tipo de parede"):
+        [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+        dividido = len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
+        with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
             mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
             antigo = (tp.Name or "").strip()
             if trav:  # as travadas ficam com o layer set antigo, num tipo cópia
@@ -562,10 +566,17 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                 cp = _rel(f, "IfcWallType", Name=nome_c, PredefinedType="NOTDEFINED")
                 _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[cp], RelatingMaterial=ls)
                 nls = f.createIfcMaterialLayerSet([f.createIfcMaterialLayer(mat, esp * _k(f))], nome)
-                [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-                a.RelatingMaterial = nls
+                _proprio(f, tp, a, nls)
                 for w in trav:
                     _vincular(f, w, cp)
+            elif dividido:  # layer set ou relação dividida: o tipo ganha os seus
+                nls = f.createIfcMaterialLayerSet([f.createIfcMaterialLayer(mat, esp * _k(f) if mud else ly.LayerThickness)], nome)
+                _proprio(f, tp, a, nls)
+                for r in rels:
+                    for w in r.RelatedObjects:
+                        for u in (x.RelatingMaterial for x in w.HasAssociations if x.is_a("IfcRelAssociatesMaterial")):
+                            if u.is_a("IfcMaterialLayerSetUsage") and u.ForLayerSet == ls:
+                                u.ForLayerSet = nls
             else:
                 ly.Material, ls.LayerSetName = mat, nome
                 if mud:
@@ -573,3 +584,12 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
             tp.Name = nome
             for w, g in zip(eds, geos):
                 _regravar(f, w, g._replace(espessura=esp), tp)
+    return t.resumo
+
+
+def _proprio(f, tp, a, nls):  # o tipo passa a um layer set e uma relação só dele
+    if len(a.RelatedObjects) > 1:
+        a.RelatedObjects = [x for x in a.RelatedObjects if x != tp]
+        _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[tp], RelatingMaterial=nls)
+    else:
+        a.RelatingMaterial = nls
