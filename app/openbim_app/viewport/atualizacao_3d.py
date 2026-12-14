@@ -8,7 +8,7 @@ from collections import namedtuple
 
 import numpy as np
 
-from obim_geometria import processo_malhas as PM
+import obim_geometria.processo_malhas as PM  # emenda 1 da regra 9 (ADR-004): so a funcao publica de obim_geometria
 from openbim_app.transacao import Resumo
 from openbim_app.viewport.viewport_qrhi.carregador import CarregadorMalhas, montar_lote
 
