@@ -671,12 +671,13 @@ class MainWindow(QMainWindow):
             self.viewport_3d._medicao_ctrl.limpar()
         self._atualizar_titulo()
         self._atualizar_menu_editar()
-        if not self._seguir_niveis() and resumo is not None and pr is not None and self._produtos_3d and self.viewport_3d._cena is not None:
+        if not self._seguir_niveis() and resumo is not None and pr is not None and self.viewport_3d._cena is not None:
             self._pedir_parcial(pr, resumo)
 
     def _pedir_parcial(self, pr, resumo) -> None:
         """Lote parcial das peças afetadas pelo passo: geometria numa thread sob ler(); passo novo descarta o resultado velho."""
         if self.viewport_3d.carga_em_curso():
+            self._invalidar_parcial()
             return self._recarga_inteira(pr)
         self._parcial_pend.append(resumo)
         self._parcial_gen += 1
@@ -685,6 +686,8 @@ class MainWindow(QMainWindow):
         def trabalho():
             try:
                 with pr.sessao.ler(espera=5.0) as a:
+                    if gen != self._parcial_gen:
+                        return  # obsoleta: outro pedido ou recarga inteira chegou enquanto esperava o ler()
                     afs = [A3.afetados(a, r) for r in pend]
                     af = A3.Afetados(frozenset().union(*(x.refazer for x in afs)), frozenset().union(*(x.remover for x in afs)))
                     if A3.passa_do_teto(af):
@@ -708,6 +711,9 @@ class MainWindow(QMainWindow):
         if gen != self._parcial_gen or self.projeto is not pr:
             return  # chegou passo novo (refeito com todos os pendentes) ou o projeto fechou
         self._parcial_pend = []
+        if res is not None:
+            for g in res[0]:
+                self._produtos_3d.pop(g, None)  # peça apagada: se voltar (undo), conta como nova e remonta árvore/visibilidade
         if res is None or self.viewport_3d.carga_em_curso():
             return self._recarga_inteira(pr)
         remover, lote, pecas = res
@@ -718,6 +724,10 @@ class MainWindow(QMainWindow):
         self._produtos_3d.update(pecas)
         if novas:  # árvore e mapas da visibilidade remontam com a peça (e categoria) nova
             self.painel_modelo.carregar_sessao(pr.sessao)
+
+    def _invalidar_parcial(self) -> None:
+        """Recarga inteira ou projeto trocado: o parcial em curso fica obsoleto e nada fica pendente."""
+        self._parcial_pend, self._parcial_gen = [], self._parcial_gen + 1
 
     def _recarga_inteira(self, pr, _tentativa: int = 0) -> None:
         if self.projeto is not pr:
@@ -752,13 +762,13 @@ class MainWindow(QMainWindow):
                 self._niveis = (pr, lista)
                 self._enviar_eixos(a, lista)
                 if base is None or base[0] is not pr or self.abertura_em_curso():
-                    return
+                    return False
                 voltou = any(self._existe(a, g) for g in self._fora_copia)
                 volta_arvore = any(self._existe(a, g) for g in self._fora_arvore)
                 antigas = {n.guid: n.cota for n in base[1]}
                 cota = bool(self._produtos_3d) and any(n.guid in antigas and antigas[n.guid] != n.cota for n in lista)
                 if lista == base[1] and not voltou and not volta_arvore:
-                    return
+                    return False
                 raiz = self.painel_modelo._raiz_original
                 fora_arvore = frozenset(
                     g for g in (set(mapa_elementos(raiz) if raiz else ()) | self._fora_arvore) if not self._existe(a, g)
@@ -831,6 +841,7 @@ class MainWindow(QMainWindow):
     def _recarregar_3d(self, a) -> None:
         """Copia a sessão (a, sob ler()) fora da pasta do projeto e abre no 3D, mantendo câmera, corte e seleção.
         shortcut: recarga inteira; trocar por Cena.atualizar (só as peças movidas) na F2-S04."""
+        self._invalidar_parcial()
         self._fora_copia = frozenset(g for g in set(self._produtos_3d) | self._fora_copia if not self._existe(a, g))
         self._gravar_copia(self.projeto, self._abrir_copia_3d)
 
@@ -948,6 +959,7 @@ class MainWindow(QMainWindow):
 
     def _soltar_recarga(self) -> None:
         """Projeto trocado ou fechado: esquece a recarga, apaga a cópia (o carregador sai antes, não fica arquivo preso)."""
+        self._invalidar_parcial()
         self._cancelar_gravacao()
         if self._da_copia is not None:
             self.viewport_3d._adaptador.cancelar()

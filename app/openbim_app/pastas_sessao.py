@@ -8,7 +8,7 @@ from openbim_app import pastas_projeto
 from openbim_app.lateral import Lateral
 from openbim_app.pastas_projeto import Pasta
 from openbim_app.sessao_modelo import ModeloOcupado, SessaoModelo
-from openbim_app.transacao import Historico
+from openbim_app.transacao import Historico, Resumo
 
 
 class SessaoPastas:
@@ -92,7 +92,7 @@ class SessaoPastas:
     def pode_refazer(self) -> bool:
         return self._historico.pode_refazer
 
-    def desfazer(self) -> None:
+    def desfazer(self) -> Resumo | None:
         espera = 0.2 if self._vinculado else None
         try:
             with self._sessao.escrever(espera=espera) as esc:
@@ -104,7 +104,7 @@ class SessaoPastas:
             self._notificar()
         return resumo
 
-    def refazer(self) -> None:
+    def refazer(self) -> Resumo | None:
         espera = 0.2 if self._vinculado else None
         try:
             with self._sessao.escrever(espera=espera) as esc:
