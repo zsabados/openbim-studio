@@ -41,6 +41,26 @@ def ler_niveis(arquivo):
     return sorted(saida, key=lambda n: n.cota)
 
 
+def nivel_ok(n):  # nível com cadeia em IfcLocalPlacement, não singular e não inclinado; nunca levanta
+    try:
+        p = n.ObjectPlacement
+        if p is None:
+            return False
+        q = p
+        while q is not None:
+            if not q.is_a("IfcLocalPlacement"):
+                return False
+            q = q.PlacementRelTo
+        m = U.get_local_placement(p)
+        return bool(abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 and numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6))
+    except Exception:
+        return False
+
+
+def niveis_ok(arquivo):
+    return all(nivel_ok(n) for n in arquivo.by_type("IfcBuildingStorey"))
+
+
 def _filhos(x):
     yield from (o for r in x.IsDecomposedBy for o in r.RelatedObjects if o.is_a() not in ("IfcBuilding", "IfcBuildingStorey"))
     yield from (o for r in getattr(x, "ContainsElements", ()) for o in r.RelatedElements)
@@ -99,6 +119,8 @@ def _grade_presa(arquivo, guid):  # peça que fica, em grade de uma IfcGrid depe
 
 
 def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mover", chaves, dz) | ("inserir", chave, op) | ("renomear", chave, nome)
+    if not niveis_ok(arquivo):
+        raise NivelInvalido("nível sem posição, singular ou inclinado")
     ns = ler_niveis(arquivo)
     cotas, nomes = {n.guid: n.cota for n in ns}, {n.guid: n.nome for n in ns}
     inicio, nomes0, passos, destinos = dict(cotas), dict(nomes), [], set()
@@ -200,31 +222,31 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
     cota, deps = {n.guid: n.cota for n in ler_niveis(f)}, {}
     for g in cota:
         deps[g] = dependentes(f, g)
-    apag, somem = set(), set()
-    ps = {g: P._presa(f, g, r, dict(cota)) for _, g, r in regs}
-    z = {g: p and p[1] for g, p in ps.items()}
+    somem = set()
+    ps = {g: P._presa(f, g, r) for _, g, r in regs}
+    z = {g: P._z(f, p, cota) for g, p in ps.items()}
     for p in passos:
         if p[0] == "mover":
+            mexe = set(p[1]).union(*(deps.get(c, ()) for c in p[1]))  # um dz por parede, como em _mover
             for c in p[1]:
                 cota[c] += p[2]
-                z.update({g: v + p[2] for g, v in z.items() if v is not None and g in deps.get(c, ())})
+            z.update({g: v + p[2] for g, v in z.items() if v is not None and g in mexe})
         elif p[0] == "inserir":
             cota[p[1]] = float(p[2].cota)
         elif p[0] == "apagar":
-            apag.add(p[1])
+            cota.pop(p[1], None)  # topo apagado: _topo dá None
             if p[2] is None:
                 somem |= deps.get(p[1], set())
             else:
                 deps[p[2]] = deps.get(p[2], set()) | deps.get(p[1], set())
     inv, soltas = [], []
     for _, g, r in regs:
-        p = ps[g]
-        if g in somem or (p is None and not P.existe(f, g)):
+        if g in somem or (ps[g] is None and not P.existe(f, g)):
             continue
-        t = r["topo_nivel"] if p else None
-        if p is None or t in apag or t not in cota:  # solta (registro ou parede ruim) ou topo apagado: como no aplicar
+        alt = P._topo(r, z[g], cota)
+        if alt is None:  # solta (registro ou parede ruim) ou topo apagado: como no aplicar
             soltas.append((g, f.by_guid(g).Name))
-        elif P.invertida(f, cota[t] - z[g]):
+        elif P.invertida(f, alt):
             inv.append((g, f.by_guid(g).Name))
     return tuple(sorted(inv)), tuple(sorted(soltas))
 
@@ -391,7 +413,9 @@ def aplicar(sessao, historico, plano):
         if not passos:
             return None
         novos = {}  # chave do nível inserido -> GlobalId
+        from openbim_app import paredes
         with historico.transacao(esc, rotulo="Editar níveis") as t:
+            presas = paredes.presas(a, t.lado)  # decide presa/solta no arquivo de antes do plano
             for tipo, x, y in passos:
                 if tipo == "mover":
                     _mover(a, [novos.get(g, g) for g in x], y)
@@ -403,6 +427,5 @@ def aplicar(sessao, historico, plano):
                     n = a.by_guid(novos.get(x, x))
                     antigo, n.Name = n.Name, y
                     seguir_nome(a, n, antigo, y)
-            from openbim_app import paredes
-            paredes.recalcular_topos(a, t.lado)
+            paredes.recalcular_topos(a, t.lado, presas)
     return t.resumo
