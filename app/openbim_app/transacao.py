@@ -59,6 +59,12 @@ class _Lado:  # o lateral dentro da transação: aplica na hora e guarda (coleç
     def __init__(self, lateral):
         self._lat, self.ops = lateral, []
 
+    def obter(self, c, i):  # só leitura: não vira operação
+        return self._lat.obter(c, i)
+
+    def ids(self, c):
+        return self._lat.ids(c)
+
     def __getattr__(self, nome):  # criar, alterar, apagar
         if nome not in ("criar", "alterar", "apagar"):
             raise AttributeError(nome)

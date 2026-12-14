@@ -9,13 +9,15 @@ import ifcopenshell.util.placement as U
 import numpy
 
 from openbim_app import vistas_ifc as V
+from openbim_app.estado_projeto import codificar_guid_id as _cod
+from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
 Nivel = namedtuple("Nivel", "guid nome cota")
 MudarCota = namedtuple("MudarCota", "nivel cota acima")
 Inserir = namedtuple("Inserir", "vizinho acima nome cota")
 Renomear = namedtuple("Renomear", "nivel nome")
 Apagar = namedtuple("Apagar", "nivel destino")
-Previa = namedtuple("Previa", "movidos transferidos apagados")
+Previa = namedtuple("Previa", "movidos transferidos apagados invertidas soltas", defaults=((), ()))
 
 
 class NivelInvalido(ValueError):
@@ -192,9 +194,45 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
     return passos if mudou else []
 
 
-def previa(arquivo, plano):  # só níveis que já existem (chave str)
-    r, chegou = Previa({}, {}, {}), {}
-    for p in _planejar(arquivo, plano):
+def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano, como (GlobalId, Name) em ordem de GlobalId
+    from openbim_app import paredes as P
+    cota, deps = {n.guid: n.cota for n in ler_niveis(f)}, {}
+    for g in cota:
+        deps[g] = dependentes(f, g)
+    z, apag, somem = {}, set(), set()
+    ps = {_decod(i): P._parede(f, _decod(i)) for i in lateral.ids("paredes")}
+    for g, p in ps.items():
+        z[g] = p and P._zbase(f, p[0])
+    for p in passos:
+        if p[0] == "mover":
+            for c in p[1]:
+                cota[c] += p[2]
+                z.update({g: v + p[2] for g, v in z.items() if g in deps.get(c, ())})
+        elif p[0] == "inserir":
+            cota[p[1]] = float(p[2].cota)
+        elif p[0] == "apagar":
+            apag.add(p[1])
+            if p[2] is None:
+                somem |= deps.get(p[1], set())
+            else:
+                deps[p[2]] = deps.get(p[2], set()) | deps.get(p[1], set())
+    inv, soltas = [], []
+    for g, p in ps.items():
+        r = lateral.obter("paredes", _cod(g))
+        if p is None or g in somem:
+            continue
+        if r["topo_nivel"] in apag or r["topo_nivel"] not in cota:
+            soltas.append((g, p[0].Name))
+        elif P.invertida(f, cota[r["topo_nivel"]] - z[g]):
+            inv.append((g, p[0].Name))
+    return tuple(sorted(inv)), tuple(sorted(soltas))
+
+
+def previa(arquivo, plano, lateral=None):  # só níveis que já existem (chave str); lateral: objeto com obter/ids
+    r, chegou, passos = Previa({}, {}, {}), {}, _planejar(arquivo, plano)
+    if lateral is not None:
+        r = r._replace(**dict(zip(("invertidas", "soltas"), _paredes_previa(arquivo, passos, lateral))))
+    for p in passos:
         if p[0] == "mover":
             r.movidos.update({g: len(dependentes(arquivo, g) | chegou.get(g, set())) for g in p[1] if isinstance(g, str)})
         elif p[0] == "apagar" and isinstance(p[1], str):
@@ -364,4 +402,6 @@ def aplicar(sessao, historico, plano):
                     n = a.by_guid(novos.get(x, x))
                     antigo, n.Name = n.Name, y
                     seguir_nome(a, n, antigo, y)
+            from openbim_app import paredes
+            paredes.recalcular_topos(a, t.lado)
     return t.resumo
