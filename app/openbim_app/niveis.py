@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Mudar a cota do nível, motor sem Qt (spec F2-S03 §2.1 a §2.4 e §2.6). Unidade sempre a do arquivo."""
+import math
 from collections import namedtuple
 
 import ifcopenshell.api.root
@@ -118,6 +119,19 @@ def _grade_presa(arquivo, guid):  # peça que fica, em grade de uma IfcGrid depe
                and p.ObjectPlacement.is_a("IfcGridPlacement") for e in _eixos(p.ObjectPlacement) for gr in (*e.PartOfU, *e.PartOfV, *e.PartOfW))
 
 
+def _reescrevivel(pl, pai):  # _rebase de pl para pai dá matriz finita e não singular? (nunca levanta)
+    try:
+        m = U.get_local_placement(pl)
+        rel = numpy.linalg.inv(U.get_local_placement(pai) if pai else numpy.eye(4)) @ m
+        return bool(numpy.isfinite(m).all() and numpy.isfinite(rel).all() and abs(numpy.linalg.det(m[:3, :3])) > 1e-9)
+    except Exception:
+        return False
+
+
+def _transborda(arquivo, dz):  # shortcut: só olha dz > 1e300 (único jeito de somar perto de 1e308), conservador no sinal
+    return not math.isfinite(dz) or (abs(dz) > 1e300 and any(math.isinf(abs(c) + abs(dz)) for p in arquivo.by_type("IfcCartesianPoint") for c in p.Coordinates))
+
+
 def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mover", chaves, dz) | ("inserir", chave, op) | ("renomear", chave, nome)
     if not niveis_ok(arquivo):
         raise NivelInvalido("nível sem posição, singular ou inclinado")
@@ -141,6 +155,11 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 raise NivelInvalido("não dá para apagar o último nível do edifício")
             if d is None and isinstance(op.nivel, str) and _grade_presa(arquivo, op.nivel):
                 raise NivelInvalido("peça de outro nível em grade (IfcGridPlacement) nos eixos deste nível")
+            if isinstance(op.nivel, str) and not isinstance(d, tuple):  # peça presa com posição que o _rebase não grava: recusa antes de gravar
+                pl = arquivo.by_guid(op.nivel).ObjectPlacement
+                pai = arquivo.by_guid(d).ObjectPlacement if d else pl.PlacementRelTo
+                if not all(_reescrevivel(x, pai) for x in arquivo.get_inverse(pl) if x.is_a("IfcLocalPlacement") and x.PlacementRelTo == pl):
+                    raise NivelInvalido("peça presa ao nível tem posição que não dá para reescrever")
             if d is not None:  # destino preso à posição do apagado (ou que a divide)
                 r, alvo = plid[d], plid[op.nivel]
                 while r is not None:
@@ -179,6 +198,8 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
             if isinstance(v, str) and not arquivo.by_guid(v).Decomposes:
                 raise NivelInvalido("nível fora de um edifício")
             c, chave = cotas[op.vizinho], ("novo", i)
+            if _transborda(arquivo, op.cota - c):
+                raise NivelInvalido("cota fora do alcance")
             lado = [x for g, x in cotas.items() if g not in apag and (x > c if op.acima else x < c)]  # quem o plano apaga não bloqueia
             if op.acima:
                 ok = op.cota > c and (not lado or op.cota < min(lado))
@@ -206,6 +227,8 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
         if not ok:
             raise NivelInvalido("a cota nova cruza ou empata com outro nível")
         dz = op.cota - antes
+        if _transborda(arquivo, dz):
+            raise NivelInvalido("cota fora do alcance")
         if abs(dz) >= 1e-9:
             for g in movem:
                 cotas[g] += dz
