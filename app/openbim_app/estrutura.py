@@ -530,14 +530,14 @@ def _mps_bate(mps, forma, l_u, p_u, d_u, k, tol, eh_arb):
     return abs(pf[3] - l_u) <= tol and abs(pf[4] - p_u) <= tol
 
 
-def _analisar_pilar(f, guid):
+def _analisar(f, guid, viga=False):
     if not isinstance(guid, str):
         return "classe", None
     try:
         col = f.by_guid(guid)
     except (RuntimeError, TypeError, ValueError):
         col = None
-    if col is None or col.is_a() not in ("IfcColumn", "IfcColumnStandardCase"):
+    if col is None or col.is_a() not in (("IfcBeam", "IfcBeamStandardCase") if viga else ("IfcColumn", "IfcColumnStandardCase")):
         return "classe", None
     if any(r.RelatedObjects for r in (col.IsDecomposedBy or ())):
         return "partes", None
@@ -571,7 +571,7 @@ def _analisar_pilar(f, guid):
         return "ilegivel", None
     tol = P.TOL_MM * k
     pf = _ler_perfil_pilar(ex.SweptArea, k)
-    if pf is None:
+    if pf is None or (viga and pf[0] != "retangular"):
         return "perfil", None
     forma, c_prof, ux_prof, l_u, p_u, d_u = pf
     try:
@@ -604,8 +604,8 @@ def _analisar_pilar(f, guid):
         return "extrusao", None
     v_ext = m[:3, :3] @ du
     v_ext = v_ext / float(numpy.linalg.norm(v_ext))
-    if math.acos(min(1.0, abs(float(v_ext[2])))) > P.TOL_ANG:
-        return "inclinado", None
+    if (abs(float(v_ext[2])) > math.sin(P.TOL_ANG)) if viga else (math.acos(min(1.0, abs(float(v_ext[2])))) > P.TOL_ANG):
+        return ("inclinada" if viga else "inclinado"), None
     ax = [r for r in reps if r.RepresentationIdentifier == "Axis"]
     if ax:
         ax_items = ax[0].Items or ()
@@ -623,7 +623,7 @@ def _analisar_pilar(f, guid):
         if abs(float(numpy.dot(va / la, vc))) < math.cos(P.TOL_ANG):
             return "eixo", None
     rels_tp = [r for r in (col.IsTypedBy if hasattr(col, "IsTypedBy") else (col.IsDefinedBy or ())) if r.is_a("IfcRelDefinesByType")]
-    if len(rels_tp) > 1 or any(r.RelatingType is None or not r.RelatingType.is_a("IfcColumnType") for r in rels_tp):
+    if len(rels_tp) > 1 or any(r.RelatingType is None or not r.RelatingType.is_a("IfcBeamType" if viga else "IfcColumnType") for r in rels_tp):
         return "tipo", None
     tp = rels_tp[0].RelatingType if rels_tp else None
     eh_arb = ex.SweptArea.is_a() == "IfcArbitraryClosedProfileDef"
@@ -657,6 +657,8 @@ def _analisar_pilar(f, guid):
                 return "material", None
     q0 = (m @ numpy.array([c_prof[0], c_prof[1], 0.0, 1.0]))[:3]
     q1 = (m @ numpy.array([c_prof[0] + ex.Depth * du[0], c_prof[1] + ex.Depth * du[1], ex.Depth * du[2], 1.0]))[:3]
+    if viga:
+        return _geo_viga(n, tp, m, q0, q1, ux_prof, l_u, p_u, k)
     wb = q0 if q0[2] <= q1[2] else q1
     zn = float(U.get_local_placement(n.ObjectPlacement)[2, 3])
     base, alt = float((wb[2] - zn) / k), float(ex.Depth / k)
@@ -685,45 +687,54 @@ def _analisar_pilar(f, guid):
     )
 
 
-def _seguro_pilar(f, guid):
+def _geo_viga(n, tp, m, q0, q1, ux_prof, l_u, p_u, k):
+    # eixo vertical do perfil: o 1o (XDim) ou o 2o (YDim); nenhum <= TOL_ANG = torção (R11)
+    ang = [math.acos(min(1.0, abs(float((m[:3, :3] @ e)[2])))) for e in ((ux_prof[0], ux_prof[1], 0.0), (-ux_prof[1], ux_prof[0], 0.0))]
+    if min(ang) > P.TOL_ANG:
+        return "torcao", None
+    h, w = (l_u, p_u) if ang[0] <= P.TOL_ANG else (p_u, l_u)
+    zn = float(U.get_local_placement(n.ObjectPlacement)[2, 3])
+    p1, p2 = (float(q0[0] / k), float(q0[1] / k)), (float(q1[0] / k), float(q1[1] / k))
+    desl, L = float(((q0[2] + q1[2]) / 2.0 + h / 2.0 - zn) / k), math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+    vals = (*p1, *p2, desl, L, h / k, w / k)
+    if (
+        not all(math.isfinite(v) for v in vals)
+        or any(abs(v) > 1e6 + 1e-9 for v in (*p1, *p2))
+        or abs(desl) > 1000.0 + 1e-9
+        or L < 0.01 - 1e-9
+        or round(L * k, 6) <= 0
+        or any(not 0.05 - 1e-9 <= x / k <= 5.0 + 1e-9 or round(x, 6) <= 0 for x in (h, w))
+    ):
+        return "dimensao", None
+    return None, GeoViga(n.GlobalId, p1, p2, desl, float(w / k), float(h / k), tp.GlobalId if tp else None)
+
+
+def _seguro(f, guid, viga):
     try:
-        return _analisar_pilar(f, guid)
+        return _analisar(f, guid, viga)
     except Exception:
         return "ilegivel", None
 
 
 def reconhecer_editavel_pilar(arquivo, guid):
-    mot, _ = _seguro_pilar(arquivo, guid)
+    mot, _ = _seguro(arquivo, guid, False)
     return Reconhecimento("editavel" if mot is None else "travada", mot)
 
 
 def ler_pilar(arquivo, guid):
-    mot, geo = _seguro_pilar(arquivo, guid)
+    mot, geo = _seguro(arquivo, guid, False)
     if mot:
         raise EstruturaInvalida(f"pilar travado: {mot}")
     return geo
 
 
+def reconhecer_editavel_viga(arquivo, guid):
+    mot, _ = _seguro(arquivo, guid, True)
+    return Reconhecimento("editavel" if mot is None else "travada", mot)
+
+
 def ler_viga(arquivo, guid):
-    try:
-        k = P._k(arquivo)
-        beam = _ent(arquivo, guid, "IfcBeam", "viga")
-        if beam.is_a() != "IfcBeam":
-            raise EstruturaInvalida("subtipo não suportado em C1a")
-        n = beam.ContainedInStructure[0].RelatingStructure
-        tp = next(r.RelatingType for r in arquivo.by_type("IfcRelDefinesByType") if beam in r.RelatedObjects)
-        bd = next(r for r in beam.Representation.Representations if r.RepresentationIdentifier == "Body")
-        sol = bd.Items[0]
-        pr = sol.SweptArea
-        if not pr.is_a() == "IfcRectangleProfileDef":
-            raise EstruturaInvalida("perfil inválido")
-        if len(beam.ObjectPlacement.RelativePlacement.Location.Coordinates) != 3:
-            raise EstruturaInvalida("Location 2D")
-        m = U.get_local_placement(beam.ObjectPlacement)
-        zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
-        L = sol.Depth / k
-        p1 = (m[0, 3] / k, m[1, 3] / k)
-        p2 = (p1[0] + m[0, 2] * L, p1[1] + m[1, 2] * L)
-        return GeoViga(n.GlobalId, p1, p2, (m[2, 3] - zn) / k, pr.XDim / k, pr.YDim / k, tp.GlobalId)
-    except (IndexError, StopIteration, AttributeError, KeyError, TypeError, ValueError) as e:
-        raise EstruturaInvalida("viga fora da forma do motor") from e
+    mot, geo = _seguro(arquivo, guid, True)
+    if mot:
+        raise EstruturaInvalida(f"viga travada: {mot}")
+    return geo
