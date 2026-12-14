@@ -159,6 +159,36 @@ def _conferir_foto(params):
         raise RuntimeError(motivo)
 
 
+def config_geometria():
+    """Configuração da geometria: a mesma na carga inteira e na edição pequena (peça no mundo, sem soldar vértices)."""
+    import ifcopenshell.geom
+    cfg = ifcopenshell.geom.settings()
+    cfg.set("use-world-coords", True)
+    cfg.set("weld-vertices", False)
+    return cfg
+
+
+def malhas_de_pecas(arq, produtos, biblioteca):
+    """Edição pequena, no processo de quem chama: [(id, guid, pos, normal, cor, indices)] em ordem de id, só as peças
+    com malha. Um iterador, 1 thread, sem os ganchos de teste nem saída do processo."""
+    import ifcopenshell.geom
+    porid = {p.id(): p for p in produtos}
+    achados = {}
+    it = ifcopenshell.geom.iterator(config_geometria(), arq, 1, include=list(produtos), geometry_library=biblioteca)
+    try:
+        if it.initialize():
+            while True:
+                s = it.get()
+                r = produto_para_numpy(s.geometry, paleta_da_peca(s.geometry))
+                if r is not None and s.id in porid:
+                    achados[s.id] = r
+                if not it.next():
+                    break
+    finally:
+        del it
+    return [(i, porid[i].GlobalId, *achados[i]) for i in sorted(achados)]
+
+
 def _converter(enviar, params):
     import ifcopenshell
     import ifcopenshell.geom
@@ -185,9 +215,7 @@ def _converter(enviar, params):
     tabela = [(p.id(), p.GlobalId, p.is_a(), p.Name, _familia(p)) for p in produtos] if params.get("ids") is None else []
     enviar("inicio", {"total": total, "produtos": tabela})
     tempos["listar_s"] = time.perf_counter() - t
-    cfg = ifcopenshell.geom.settings()
-    cfg.set("use-world-coords", True)
-    cfg.set("weld-vertices", False)
+    cfg = config_geometria()
     isolado = bool(params.get("isolado"))  # modo isolado: um único iterador (1 thread), cada peça entregue na hora
     tb = params["tamanho_bloco"] if params["tamanho_bloco"] > 0 and not isolado else max(total, 1)
     estado = {"desl": params.get("desl"), "indice": 0}  # o pai passa o deslocamento do primeiro lote às reinicializações
