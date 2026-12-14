@@ -28,6 +28,7 @@ GeoPilar = namedtuple("GeoPilar", "nivel ponto base altura forma largura profund
 GeoViga = namedtuple("GeoViga", "nivel p1 p2 deslocamento largura altura tipo")
 TipoPilar = namedtuple("TipoPilar", "guid nome forma largura profundidade diametro material editavel")
 TipoViga = namedtuple("TipoViga", "guid nome largura altura material editavel")
+Reconhecimento = P.Reconhecimento
 
 
 def _ent(f, guid, classe, o):
@@ -77,10 +78,44 @@ def _norm_rot(r):
     return 0.0 if abs(y - 2.0 * math.pi) < 1e-12 else y
 
 
+def _coords_ok(vals, dim, exato=False):
+    if not vals or (len(vals) != dim if exato else len(vals) < dim):
+        return None
+    out = []
+    for v in vals[:dim]:
+        if not isinstance(v, numbers.Real) or isinstance(v, bool):
+            return None
+        try:
+            fv = float(v)
+        except OverflowError:
+            return None
+        if not math.isfinite(fv):
+            return None
+        out.append(fv)
+    return tuple(out)
+
+
+def _placement_ok(pl):
+    vistos = set()
+    while pl is not None:
+        if pl.id() in vistos or not pl.is_a("IfcLocalPlacement"):
+            return False
+        vistos.add(pl.id())
+        rp = pl.RelativePlacement
+        if rp is None or not rp.is_a("IfcAxis2Placement3D") or rp.Location is None:
+            return False
+        if _coords_ok(rp.Location.Coordinates, 3, exato=True) is None:
+            return False
+        for ax in (rp.Axis, rp.RefDirection):
+            if ax is not None and _coords_ok(ax.DirectionRatios, 3, exato=True) is None:
+                return False
+        pl = pl.PlacementRelTo
+    return True
+
+
 def _nivel_ok(f, guid):
     n = _ent(f, guid, "IfcBuildingStorey", "nível")
-    m = U.get_local_placement(n.ObjectPlacement) if n.ObjectPlacement is not None and n.ObjectPlacement.is_a("IfcLocalPlacement") else None
-    if m is None or not (abs(numpy.linalg.det(m[:3, :3]) - 1.0) <= 1e-6) or not numpy.allclose(m[:3, 2], (0.0, 0.0, 1.0), atol=1e-6):
+    if not _storey_ok(n):
         raise EstruturaInvalida("nível sem posição, singular ou inclinado")
     return n
 
@@ -89,7 +124,7 @@ def _ler_secao_tipo(f, tp):
     k = P._k(f)
     if f.schema == "IFC2X3":
         mats = [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-        if len(mats) != 1 or not mats[0].is_a("IfcMaterial"):
+        if len(mats) != 1 or mats[0] is None or not mats[0].is_a("IfcMaterial"):
             raise EstruturaInvalida("material de tipo inválido")
         sec = UE.get_psets(tp, psets_only=True).get("OBIM_Secao")
         if not sec:
@@ -103,9 +138,11 @@ def _ler_secao_tipo(f, tp):
             return "circular", None, None, sec["Diametro"] / k, mats[0].Name
         raise EstruturaInvalida("seção inválida no tipo")
     mats = [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-    if len(mats) != 1 or not mats[0].is_a("IfcMaterialProfileSet") or len(mats[0].MaterialProfiles) != 1:
+    if len(mats) != 1 or mats[0] is None or not mats[0].is_a("IfcMaterialProfileSet") or len(mats[0].MaterialProfiles or ()) != 1:
         raise EstruturaInvalida("tipo sem IfcMaterialProfileSet simples")
     mp = mats[0].MaterialProfiles[0]
+    if mp is None:
+        raise EstruturaInvalida("tipo sem perfil ou material")
     pr, mat = mp.Profile, mp.Material
     if pr is None or mat is None:
         raise EstruturaInvalida("tipo sem perfil ou material")
@@ -368,35 +405,303 @@ def criar_viga(sessao, historico, geo, *, vincular_nivel=False, fabrica=None):
         return beam.GlobalId
 
 
-def ler_pilar(arquivo, guid):
+def _fpos(v):
+    return isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+
+
+def _mat_ok(m):
+    r = m[:3, :3]
+    return bool(numpy.all(numpy.isfinite(m)) and numpy.allclose(r.T @ r, numpy.eye(3), atol=1e-6) and abs(numpy.linalg.det(r) - 1.0) <= 1e-6)
+
+
+def _storey_ok(n):
+    if n.ObjectPlacement is None or not _placement_ok(n.ObjectPlacement):
+        return False
     try:
-        k = P._k(arquivo)
-        col = _ent(arquivo, guid, "IfcColumn", "pilar")
-        if col.is_a() != "IfcColumn":
-            raise EstruturaInvalida("subtipo não suportado em C1a")
-        n = col.ContainedInStructure[0].RelatingStructure
-        tp = next(r.RelatingType for r in arquivo.by_type("IfcRelDefinesByType") if col in r.RelatedObjects)
-        bd = next(r for r in col.Representation.Representations if r.RepresentationIdentifier == "Body")
-        sol = bd.Items[0]
-        pr = sol.SweptArea
-        if len(col.ObjectPlacement.RelativePlacement.Location.Coordinates) != 3:
-            raise EstruturaInvalida("Location 2D")
-        m = U.get_local_placement(col.ObjectPlacement)
-        zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
-        ps = UE.get_psets(col, psets_only=True).get("Pset_ColumnCommon", {})
-        estr = bool(ps.get("LoadBearing", False))
-        if pr.is_a() == "IfcRectangleProfileDef":
-            forma, l, p, d = "retangular", pr.XDim / k, pr.YDim / k, None
-            rot = math.atan2(m[1, 0], m[0, 0]) % (2.0 * math.pi)
-            if abs(rot - 2.0 * math.pi) < 1e-12:
-                rot = 0.0
-        elif pr.is_a() == "IfcCircleProfileDef":
-            forma, l, p, d, rot = "circular", None, None, (2.0 * pr.Radius) / k, 0.0
+        m = U.get_local_placement(n.ObjectPlacement)
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError, numpy.linalg.LinAlgError):
+        return False
+    return _mat_ok(m) and bool(numpy.allclose(m[:3, 2], (0.0, 0.0, 1.0), atol=1e-6))
+
+
+def _ler_curva_reta(c, dim, exato=False):
+    if c is None:
+        return None
+    if c.is_a() == "IfcPolyline":
+        pts = [_coords_ok(q.Coordinates, dim, exato=exato) if q is not None else None for q in (c.Points or ())]
+        return pts if pts and all(p is not None for p in pts) else None
+    if c.is_a() == "IfcIndexedPolyCurve":
+        if exato and dim == 2 and (c.Points is None or not c.Points.is_a("IfcCartesianPointList2D")):
+            return None
+        coords = c.Points.CoordList if c.Points and hasattr(c.Points, "CoordList") else None
+        if not coords:
+            return None
+        if not c.Segments:
+            pts = [_coords_ok(q, dim, exato=exato) for q in coords]
+            return pts if all(p is not None for p in pts) else None
+        if any(s is None or not s.is_a("IfcLineIndex") for s in c.Segments):
+            return None
+        pts, last = [], None
+        for s in c.Segments:
+            raw = s.wrappedValue or ()
+            if len(raw) < 2 or any(not isinstance(i, int) or isinstance(i, bool) or i < 1 or i > len(coords) for i in raw):
+                return None
+            idx = [i - 1 for i in raw]
+            if last is not None:
+                if idx[0] != last:
+                    return None
+                idx = idx[1:]
+            for i in idx:
+                p = _coords_ok(coords[i], dim, exato=exato)
+                if p is None:
+                    return None
+                pts.append(p)
+            last = raw[-1] - 1
+        return pts
+    return None
+
+
+def _ler_perfil_pilar(pr, k):
+    if pr is None:
+        return None
+    pos = getattr(pr, "Position", None)
+    try:
+        if pos is not None:
+            if not pos.is_a("IfcAxis2Placement2D") or pos.Location is None or _coords_ok(pos.Location.Coordinates, 2, exato=True) is None:
+                return None
+            if pos.RefDirection is not None and _coords_ok(pos.RefDirection.DirectionRatios, 2, exato=True) is None:
+                return None
+            pm = U.get_axis2placement(pos)
+            if not _mat_ok(pm):
+                return None
         else:
-            raise EstruturaInvalida("perfil inválido")
-        return GeoPilar(n.GlobalId, (m[0, 3] / k, m[1, 3] / k), (m[2, 3] - zn) / k, sol.Depth / k, forma, l, p, d, rot, estr, tp.GlobalId)
-    except (IndexError, StopIteration, AttributeError, KeyError, TypeError, ValueError) as e:
-        raise EstruturaInvalida("pilar fora da forma do motor") from e
+            pm = numpy.eye(4)
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError, numpy.linalg.LinAlgError):
+        return None
+    if pr.is_a() == "IfcRectangleProfileDef":
+        if not (_fpos(pr.XDim) and _fpos(pr.YDim)):
+            return None
+        return "retangular", (float(pm[0, 3]), float(pm[1, 3])), (float(pm[0, 0]), float(pm[1, 0])), float(pr.XDim), float(pr.YDim), None
+    if pr.is_a() == "IfcCircleProfileDef":
+        if not _fpos(pr.Radius):
+            return None
+        return "circular", (float(pm[0, 3]), float(pm[1, 3])), (1.0, 0.0), None, None, float(2.0 * pr.Radius)
+    if pr.is_a() == "IfcArbitraryClosedProfileDef":
+        pts = _ler_curva_reta(pr.OuterCurve, 2, exato=True)
+        if not pts or len(pts) != 5:
+            return None
+        dx, dy = pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]
+        if not (math.isfinite(dx) and math.isfinite(dy) and math.hypot(dx, dy) <= P.TOL_MM * k):
+            return None
+        p4 = numpy.array([(pm @ (x, y, 0.0, 1.0))[:2] for x, y in pts[:-1]], float)
+        if not numpy.all(numpy.isfinite(p4)):
+            return None
+        ls = []
+        for i in range(4):
+            a, b = p4[i] - p4[i - 1], p4[(i + 1) % 4] - p4[i]
+            la, lb = float(numpy.linalg.norm(a)), float(numpy.linalg.norm(b))
+            if not (math.isfinite(la) and math.isfinite(lb)) or la <= 1e-9 * k or lb <= 1e-9 * k or abs(float(numpy.dot(a, b))) > P.TOL_ANG * la * lb:
+                return None
+            ls.append(lb)
+        c_prof = tuple(float(v) for v in p4.mean(axis=0))
+        if not all(math.isfinite(v) for v in c_prof):
+            return None
+        e0 = p4[1] - p4[0]
+        return "retangular", c_prof, (float(e0[0] / ls[0]), float(e0[1] / ls[0])), ls[0], ls[1], None
+    return None
+
+
+def _mps_bate(mps, forma, l_u, p_u, d_u, k, tol, eh_arb):
+    if not mps.is_a("IfcMaterialProfileSet") or len(mps.MaterialProfiles or ()) != 1:
+        return False
+    mp = mps.MaterialProfiles[0]
+    if mp is None:
+        return False
+    pr_t = mp.Profile
+    pf = _ler_perfil_pilar(pr_t, k)
+    if pf is None or pf[0] != forma:
+        return False
+    if forma == "circular":
+        return abs(pf[5] - d_u) <= tol
+    if eh_arb or pr_t.is_a() == "IfcArbitraryClosedProfileDef":
+        a1, a2 = sorted((pf[3], pf[4]))
+        b1, b2 = sorted((l_u, p_u))
+        return abs(a1 - b1) <= tol and abs(a2 - b2) <= tol
+    return abs(pf[3] - l_u) <= tol and abs(pf[4] - p_u) <= tol
+
+
+def _analisar_pilar(f, guid):
+    if not isinstance(guid, str):
+        return "classe", None
+    try:
+        col = f.by_guid(guid)
+    except (RuntimeError, TypeError, ValueError):
+        col = None
+    if col is None or col.is_a() not in ("IfcColumn", "IfcColumnStandardCase"):
+        return "classe", None
+    if any(r.RelatedObjects for r in (col.IsDecomposedBy or ())):
+        return "partes", None
+    if col.HasOpenings or col.HasProjections:
+        return "abertura", None
+    if col.ObjectPlacement is None:
+        return "sem_nivel", None
+    if not _placement_ok(col.ObjectPlacement):
+        return "grade", None
+    cont = [r.RelatingStructure for r in (col.ContainedInStructure or ())]
+    if len(cont) != 1 or cont[0] is None or not cont[0].is_a("IfcBuildingStorey") or not _storey_ok(cont[0]):
+        return "sem_nivel", None
+    n = cont[0]
+    if col.Representation is None or not col.Representation.is_a("IfcProductDefinitionShape"):
+        return "corpo", None
+    reps = [r for r in (col.Representation.Representations or ()) if r is not None]
+    bd = [r for r in reps if r.RepresentationIdentifier == "Body"]
+    if len(bd) != 1:
+        return "corpo", None
+    b = bd[0]
+    items = b.Items or ()
+    if b.RepresentationType == "MappedRepresentation" or any(it is not None and it.is_a("IfcMappedItem") for it in items):
+        return "mapeado", None
+    if b.RepresentationType != "SweptSolid" or len(items) != 1 or items[0] is None or items[0].is_a() != "IfcExtrudedAreaSolid":
+        return "corpo", None
+    ex = items[0]
+    if not _fpos(ex.Depth):
+        return "corpo", None
+    k = P._k(f)
+    if not _fpos(k):
+        return "ilegivel", None
+    tol = P.TOL_MM * k
+    pf = _ler_perfil_pilar(ex.SweptArea, k)
+    if pf is None:
+        return "perfil", None
+    forma, c_prof, ux_prof, l_u, p_u, d_u = pf
+    try:
+        mw = U.get_local_placement(col.ObjectPlacement)
+        if ex.Position is not None:
+            if not ex.Position.is_a("IfcAxis2Placement3D") or ex.Position.Location is None or _coords_ok(ex.Position.Location.Coordinates, 3, exato=True) is None:
+                return "extrusao", None
+            for ax_dir in (ex.Position.Axis, ex.Position.RefDirection):
+                if ax_dir is not None and _coords_ok(ax_dir.DirectionRatios, 3, exato=True) is None:
+                    return "extrusao", None
+            ms = U.get_axis2placement(ex.Position)
+        else:
+            ms = numpy.eye(4)
+        dr_t = _coords_ok(ex.ExtrudedDirection.DirectionRatios, 3, exato=True) if ex.ExtrudedDirection is not None else None
+        if dr_t is None:
+            return "extrusao", None
+        dr = numpy.array(dr_t, float)
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError, numpy.linalg.LinAlgError):
+        return "extrusao", None
+    if not _mat_ok(mw) or not _mat_ok(ms):
+        return "extrusao", None
+    dn = float(numpy.linalg.norm(dr))
+    if dn <= 1e-9:
+        return "extrusao", None
+    du = dr / dn
+    if abs(float(du[2])) < math.cos(P.TOL_ANG):
+        return "extrusao", None
+    m = mw @ ms
+    if not _mat_ok(m):
+        return "extrusao", None
+    v_ext = m[:3, :3] @ du
+    v_ext = v_ext / float(numpy.linalg.norm(v_ext))
+    if math.acos(min(1.0, abs(float(v_ext[2])))) > P.TOL_ANG:
+        return "inclinado", None
+    ax = [r for r in reps if r.RepresentationIdentifier == "Axis"]
+    if ax:
+        ax_items = ax[0].Items or ()
+        if len(ax) != 1 or len(ax_items) != 1 or ax_items[0] is None:
+            return "eixo", None
+        ap = _ler_curva_reta(ax_items[0], 3)
+        if not ap or len(ap) != 2:
+            return "eixo", None
+        va = numpy.array(ap[1], float) - numpy.array(ap[0], float)
+        la = float(numpy.linalg.norm(va))
+        if not math.isfinite(la) or la <= 1e-9 or abs(la - float(ex.Depth)) > tol:
+            return "eixo", None
+        vc = ms[:3, :3] @ du
+        vc = vc / float(numpy.linalg.norm(vc))
+        if abs(float(numpy.dot(va / la, vc))) < math.cos(P.TOL_ANG):
+            return "eixo", None
+    rels_tp = [r for r in (col.IsTypedBy if hasattr(col, "IsTypedBy") else (col.IsDefinedBy or ())) if r.is_a("IfcRelDefinesByType")]
+    if len(rels_tp) > 1 or any(r.RelatingType is None or not r.RelatingType.is_a("IfcColumnType") for r in rels_tp):
+        return "tipo", None
+    tp = rels_tp[0].RelatingType if rels_tp else None
+    eh_arb = ex.SweptArea.is_a() == "IfcArbitraryClosedProfileDef"
+    for m_rel in (col.HasAssociations or ()):
+        if not m_rel.is_a("IfcRelAssociatesMaterial"):
+            continue
+        mt = m_rel.RelatingMaterial
+        if mt is None:
+            return "material", None
+        if mt.is_a("IfcMaterialProfileSetUsageTapering"):
+            return "material", None
+        if mt.is_a("IfcMaterialProfileSetUsage"):
+            if mt.ForProfileSet is None or not _mps_bate(mt.ForProfileSet, forma, l_u, p_u, d_u, k, tol, eh_arb):
+                return "material", None
+        elif mt.is_a("IfcMaterialProfileSet"):
+            if not _mps_bate(mt, forma, l_u, p_u, d_u, k, tol, eh_arb):
+                return "material", None
+        elif not mt.is_a("IfcMaterial"):
+            return "material", None
+    if tp is not None:
+        for m_rel in (tp.HasAssociations or ()):
+            if not m_rel.is_a("IfcRelAssociatesMaterial"):
+                continue
+            mt = m_rel.RelatingMaterial
+            if mt is None:
+                return "material", None
+            if mt.is_a("IfcMaterialProfileSet"):
+                if not _mps_bate(mt, forma, l_u, p_u, d_u, k, tol, eh_arb):
+                    return "material", None
+            elif not mt.is_a("IfcMaterial"):
+                return "material", None
+    q0 = (m @ numpy.array([c_prof[0], c_prof[1], 0.0, 1.0]))[:3]
+    q1 = (m @ numpy.array([c_prof[0] + ex.Depth * du[0], c_prof[1] + ex.Depth * du[1], ex.Depth * du[2], 1.0]))[:3]
+    wb = q0 if q0[2] <= q1[2] else q1
+    zn = float(U.get_local_placement(n.ObjectPlacement)[2, 3])
+    base, alt = float((wb[2] - zn) / k), float(ex.Depth / k)
+    dims = (d_u / k,) if forma == "circular" else (l_u / k, p_u / k)
+    if (
+        not (numpy.all(numpy.isfinite(q0)) and numpy.all(numpy.isfinite(q1)) and numpy.all(numpy.isfinite(wb)))
+        or not (math.isfinite(base) and math.isfinite(alt) and all(math.isfinite(x) for x in dims))
+        or not (math.isfinite(float(wb[0] / k)) and math.isfinite(float(wb[1] / k)))
+        or any(not (0.05 - 1e-9 <= x <= 5.0 + 1e-9) or round(x * k, 6) <= 0 for x in dims)
+        or not (0.0 < alt <= 100.0 + 1e-9)
+        or round(alt * k, 6) <= 0
+        or abs(base) > 1000.0 + 1e-9
+    ):
+        return "dimensao", None
+    if forma == "circular":
+        l, p_dim, d, rot = None, None, float(d_u / k), 0.0
+    else:
+        l, p_dim, d = float(l_u / k), float(p_u / k), None
+        wx = m[:3, :3] @ numpy.array([ux_prof[0], ux_prof[1], 0.0])
+        rot = float(math.atan2(float(wx[1]), float(wx[0])) % (2.0 * math.pi))
+        if abs(rot - 2.0 * math.pi) < 1e-12:
+            rot = 0.0
+    estr = (UE.get_psets(col, psets_only=True).get("Pset_ColumnCommon") or {}).get("LoadBearing") is True
+    return None, GeoPilar(
+        n.GlobalId, (float(wb[0] / k), float(wb[1] / k)), base, alt, forma, l, p_dim, d, rot, estr, tp.GlobalId if tp else None
+    )
+
+
+def _seguro_pilar(f, guid):
+    try:
+        return _analisar_pilar(f, guid)
+    except Exception:
+        return "ilegivel", None
+
+
+def reconhecer_editavel_pilar(arquivo, guid):
+    mot, _ = _seguro_pilar(arquivo, guid)
+    return Reconhecimento("editavel" if mot is None else "travada", mot)
+
+
+def ler_pilar(arquivo, guid):
+    mot, geo = _seguro_pilar(arquivo, guid)
+    if mot:
+        raise EstruturaInvalida(f"pilar travado: {mot}")
+    return geo
 
 
 def ler_viga(arquivo, guid):
