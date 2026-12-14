@@ -712,15 +712,21 @@ class MainWindow(QMainWindow):
             return  # chegou passo novo (refeito com todos os pendentes) ou o projeto fechou
         self._parcial_pend = []
         if res is not None:
-            for g in res[0]:
-                self._produtos_3d.pop(g, None)  # peça apagada: se voltar (undo), conta como nova e remonta árvore/visibilidade
+            for g in set(res[0]) - set(res[2]):  # só o que sai de vez; peça só alterada segue conhecida
+                self._produtos_3d.pop(g, None)  # se voltar (undo), conta como nova e remonta árvore/visibilidade
         if res is None or self.viewport_3d.carga_em_curso():
             return self._recarga_inteira(pr)
         remover, lote, pecas = res
         if not remover and lote is None:
             return
+        if lote is not None and not np.allclose(lote.deslocamento, self.viewport_3d._adaptador.deslocamento):
+            return self._recarga_inteira(pr)  # recarga inteira mudou o deslocamento: lote velho não vai à cena
         novas = any(g not in self._produtos_3d for g in pecas)
-        self.viewport_3d.atualizar_pecas(lote, remover)
+        try:
+            self.viewport_3d.atualizar_pecas(lote, remover)
+        except Exception as exc:
+            registro.log.warning("Aplicar parcial no 3D falhou: %s", exc)
+            return self._recarga_inteira(pr)
         self._produtos_3d.update(pecas)
         if novas:  # árvore e mapas da visibilidade remontam com a peça (e categoria) nova
             self.painel_modelo.carregar_sessao(pr.sessao)
