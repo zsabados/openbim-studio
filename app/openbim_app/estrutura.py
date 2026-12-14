@@ -294,18 +294,37 @@ def _pos_ident(pr):  # perfil sem deslocamento nem giro
     return all(abs(c) < 1e-12 for c in pos.Location.Coordinates) and (rd is None or (rd.DirectionRatios[1] == 0 and rd.DirectionRatios[0] > 0))
 
 
-def _perfil_para_instancia(f, tp, giro_viga=False):
+def _tipo_legivel(f, tp):  # Position do perfil do tipo malformada: recusa antes da transação
+    if f.schema == "IFC4" and tp is not None:
+        mps = next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial"))
+        if _ler_perfil_pilar(mps.MaterialProfiles[0].Profile, P._k(f)) is None:
+            raise EstruturaInvalida("perfil do tipo malformado")
+
+
+def _perfil_viga(f, tp, w, h):  # (w, h) no mundo, m; giro escolhido pela peça, nunca copiado do tipo
+    k = P._k(f)
+    w, h = w * k, h * k
+    pt = None
+    if f.schema == "IFC4":
+        pt = next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")).MaterialProfiles[0].Profile
+    if pt is not None and pt.is_a("IfcRectangleProfileDef"):
+        X, Y, tol = pt.XDim, pt.YDim, P.TOL_MM * k
+        if abs(w - X) <= tol and abs(h - Y) <= tol:
+            if _pos_ident(pt) and abs(w - X) <= 1e-6 * k and abs(h - Y) <= 1e-6 * k:
+                return pt
+        elif abs(w - Y) <= tol and abs(h - X) <= tol:
+            return f.createIfcRectangleProfileDef("AREA", tp.Name, f.createIfcAxis2Placement2D(
+                f.createIfcCartesianPoint((0.0, 0.0)), f.createIfcDirection((0.0, 1.0))), h, w)
+    return f.createIfcRectangleProfileDef("AREA", tp.Name, f.createIfcAxis2Placement2D(f.createIfcCartesianPoint((0.0, 0.0))), w, h)
+
+
+def _perfil_para_instancia(f, tp):
     # Position do perfil do tipo nao e identidade: perfil proprio (medidas do tipo), senao desloca/gira a peca.
-    # giro_viga (so edicao de viga): guarda o RefDirection do tipo; Location sempre (0,0).
     if f.schema == "IFC4":
         mps = next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial"))
         pt = mps.MaterialProfiles[0].Profile
         if _pos_ident(pt):
             return mps, pt
-        if giro_viga:
-            rd = pt.Position.RefDirection
-            return mps, f.createIfcRectangleProfileDef("AREA", tp.Name, f.createIfcAxis2Placement2D(
-                f.createIfcCartesianPoint((0.0, 0.0)), f.createIfcDirection(rd.DirectionRatios) if rd else None), pt.XDim, pt.YDim)
     forma, l, p_ou_a, d, _ = _ler_secao_tipo(f, tp)
     mps = next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")) if f.schema == "IFC4" else None
     return mps, _criar_perfil(f, tp.Name, forma, l, p_ou_a, d)
@@ -386,6 +405,7 @@ def criar_pilar(sessao, historico, geo, *, topo_preso=False, fabrica=None):
                 raise EstruturaInvalida("sem tipo compatível nem fábrica")
             if fab[0] in {(t.Name or "").strip() for t in f.by_type("IfcColumnType")}:
                 raise EstruturaInvalida("nome da fábrica já usado por tipo de outra seção")
+        _tipo_legivel(f, tp)
         with historico.transacao(esc, rotulo="Criar pilar"):
             tp = tp or _novo_tipo(f, "IfcColumnType", fab[0], fab[1], geo.forma, l, p, d)
             col = f.create_entity("IfcColumn", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
@@ -430,11 +450,13 @@ def criar_viga(sessao, historico, geo, *, vincular_nivel=False, fabrica=None):
                 raise EstruturaInvalida("sem tipo compatível nem fábrica")
             if fab[0] in {(t.Name or "").strip() for t in f.by_type("IfcBeamType")}:
                 raise EstruturaInvalida("nome da fábrica já usado por tipo de outra seção")
+        _tipo_legivel(f, tp)
         with historico.transacao(esc, rotulo="Criar viga"):
             tp = tp or _novo_tipo(f, "IfcBeamType", fab[0], fab[1], "retangular", larg, alt, None)
             beam = f.create_entity("IfcBeam", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
             _vincular_tipo_e_nivel(f, beam, tp, n)
-            mps, pr = _perfil_para_instancia(f, tp)
+            mps = next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")) if f.schema == "IFC4" else None
+            pr = _perfil_viga(f, tp, larg, alt)
             _gravar_viga(f, beam, n, pr, p1, p2, desl, alt)
             if f.schema == "IFC4":
                 P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[beam], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 8, None))
@@ -877,7 +899,9 @@ def _pedido(viga, **kw):  # validação de tudo o que veio, antes de abrir arqui
 def _perfil_edicao(f, tp, viga, g1):
     if f.schema == "IFC4" and not _pos_ident(next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")).MaterialProfiles[0].Profile) and not viga:
         return _criar_perfil(f, tp.Name, g1.forma, g1.largura, g1.profundidade, g1.diametro)  # medidas do mundo
-    return _perfil_para_instancia(f, tp, giro_viga=viga)[1]
+    if viga:
+        return _perfil_viga(f, tp, g1.largura, g1.altura)
+    return _perfil_para_instancia(f, tp)[1]
 
 
 def _mudar(sessao, historico, guid, viga, ped):
