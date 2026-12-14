@@ -286,12 +286,29 @@ def _vincular_nivel(f, elem, n):
         P._rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[elem], RelatingStructure=n)
 
 
-def _perfil_para_instancia(f, tp):
+def _pos_ident(pr):  # perfil sem deslocamento nem giro
+    pos = pr.Position
+    if pos is None:
+        return True
+    rd = pos.RefDirection
+    return all(abs(c) < 1e-12 for c in pos.Location.Coordinates) and (rd is None or (rd.DirectionRatios[1] == 0 and rd.DirectionRatios[0] > 0))
+
+
+def _perfil_para_instancia(f, tp, giro_viga=False):
+    # Position do perfil do tipo nao e identidade: perfil proprio (medidas do tipo), senao desloca/gira a peca.
+    # giro_viga (so edicao de viga): guarda o RefDirection do tipo; Location sempre (0,0).
     if f.schema == "IFC4":
         mps = next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial"))
-        return mps, mps.MaterialProfiles[0].Profile
+        pt = mps.MaterialProfiles[0].Profile
+        if _pos_ident(pt):
+            return mps, pt
+        if giro_viga:
+            rd = pt.Position.RefDirection
+            return mps, f.createIfcRectangleProfileDef("AREA", tp.Name, f.createIfcAxis2Placement2D(
+                f.createIfcCartesianPoint((0.0, 0.0)), f.createIfcDirection(rd.DirectionRatios) if rd else None), pt.XDim, pt.YDim)
     forma, l, p_ou_a, d, _ = _ler_secao_tipo(f, tp)
-    return None, _criar_perfil(f, tp.Name, forma, l, p_ou_a, d)
+    mps = next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")) if f.schema == "IFC4" else None
+    return mps, _criar_perfil(f, tp.Name, forma, l, p_ou_a, d)
 
 
 def _gravar_reps(f, elem, pr, pos_solid, depth_u):
@@ -779,13 +796,13 @@ def _trocar_tipo(f, elem, tp, cardinal):
         _sair(f, r, "RelatedObjects", elem)
     _vincular_tipo(f, elem, tp)
     elem.Name = tp.Name
+    for r in [r for r in elem.HasAssociations if r.is_a("IfcRelAssociatesMaterial") and (f.schema == "IFC4" or (r.RelatingMaterial is not None and r.RelatingMaterial.is_a("IfcMaterial")))]:
+        mt = r.RelatingMaterial
+        _sair(f, r, "RelatedObjects", elem)
+        _limpar(f, mt)
     if f.schema == "IFC4":
-        for r in [r for r in elem.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]:
-            mt = r.RelatingMaterial
-            _sair(f, r, "RelatedObjects", elem)
-            _limpar(f, mt)
-        P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[elem],
-               RelatingMaterial=f.createIfcMaterialProfileSetUsage(_perfil_para_instancia(f, tp)[0], cardinal, None))
+        P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[elem], RelatingMaterial=f.createIfcMaterialProfileSetUsage(
+            next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")), cardinal, None))
 
 
 def _trocar_estrutural(f, col, val):
@@ -857,6 +874,12 @@ def _pedido(viga, **kw):  # validação de tudo o que veio, antes de abrir arqui
     return ped
 
 
+def _perfil_edicao(f, tp, viga, g1):
+    if f.schema == "IFC4" and not _pos_ident(next(r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")).MaterialProfiles[0].Profile) and not viga:
+        return _criar_perfil(f, tp.Name, g1.forma, g1.largura, g1.profundidade, g1.diametro)  # medidas do mundo
+    return _perfil_para_instancia(f, tp, giro_viga=viga)[1]
+
+
 def _mudar(sessao, historico, guid, viga, ped):
     nome = "viga" if viga else "pilar"
     guid = _guid_txt(guid, nome)
@@ -894,7 +917,7 @@ def _mudar(sessao, historico, guid, viga, ped):
                     try:  # tipo importado pode não ter seção legível (ou nem existir): perfil próprio
                         tp_ef = f.by_guid(g1.tipo)
                         _ler_secao_tipo(f, tp_ef)
-                        pr = _perfil_para_instancia(f, tp_ef)[1]
+                        pr = _perfil_edicao(f, tp_ef, viga, g1)
                     except (EstruturaInvalida, KeyError, TypeError, AttributeError, RuntimeError, StopIteration):
                         pr = _criar_perfil(f, col.Name, "retangular" if viga else g1.forma, g1.largura,
                                            g1.altura if viga else g1.profundidade, None if viga else g1.diametro)
