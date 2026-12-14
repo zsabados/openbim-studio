@@ -11,7 +11,11 @@ import ifcopenshell.util.placement as U
 import ifcopenshell.util.unit as UU
 import numpy
 
+from openbim_app import niveis as N
 from openbim_app import vistas_ifc as V
+from openbim_app.estado_projeto import codificar_guid_id as _cod
+from openbim_app.estado_projeto import EstadoProjetoInvalido
+from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
 Geo = namedtuple("Geo", "nivel p1 p2 base altura espessura linha tipo")
 LINHAS = {"eixo": -0.5, "direita": 0.0, "esquerda": -1.0}  # offset / espessura (§2.3)
@@ -128,21 +132,9 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
          RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS2", "POSITIVE", off))
 
 
-def _nivel_ok(n):  # nível com posição, não singular e não inclinado
-    p = n.ObjectPlacement
-    while p is not None:  # grade (ou outro elo) na cadeia: recusa sem exceção
-        if not p.is_a("IfcLocalPlacement"):
-            return False
-        p = p.PlacementRelTo
-    if n.ObjectPlacement is None:
-        return False
-    m = U.get_local_placement(n.ObjectPlacement)
-    return abs(numpy.linalg.det(m[:3, :3]) - 1) <= 1e-6 and numpy.allclose(m[:3, 2], (0, 0, 1), atol=1e-6)
-
-
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
-    if topo_preso:
-        raise ParedeInvalida("topo preso é do C4")
+    if not isinstance(topo_preso, bool):
+        raise ParedeInvalida("topo_preso inválido")
     if not isinstance(geo, Geo):
         raise ParedeInvalida("geo inválido")
     if fabrica is not None and (not isinstance(fabrica, (tuple, list)) or len(fabrica) != 2):
@@ -155,7 +147,7 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
-        if not _nivel_ok(n):
+        if not N.nivel_ok(n):
             raise ParedeInvalida("nível sem posição, singular ou inclinado")
         if not round(geo.altura * _k(f), 6) > 0:
             raise ParedeInvalida("altura some na unidade do arquivo")
@@ -168,7 +160,11 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
                 raise ParedeInvalida("sem tipo reusável nem fábrica")
             if fabrica[0] in {(t.Name or "").strip() for t in f.by_type("IfcWallType")}:
                 raise ParedeInvalida("nome da fábrica já usado por tipo de outra espessura")
-        with historico.transacao(esc, rotulo="Criar parede"):
+        topo = None
+        if topo_preso:  # a altura do geo é validada acima mas não usada
+            topo, alt = _acima(f, geo.nivel, geo.base)
+            geo = geo._replace(altura=alt / _k(f))
+        with historico.transacao(esc, rotulo="Criar parede") as t:
             tp = tp or _novo_tipo(f, fabrica[0], geo.espessura, fabrica[1])
             w = f.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
             rt = next((r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp), None)  # um IfcRelDefinesByType por tipo (a relação só aceita 1 tipo)
@@ -182,7 +178,124 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
             else:
                 _rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[w], RelatingStructure=n)
             _gravar(f, w, geo, tp)
+            if topo:
+                t.lado.criar("paredes", _cod(w.GlobalId), _registro(topo))
         return w.GlobalId
+
+
+def _registro(topo, invertida=False):
+    return {"versao": 1, "topo_nivel": topo, "invertida": invertida}
+
+
+def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura até ele na unidade do arquivo); base em m
+    if not N.niveis_ok(f):  # portão do C3, antes de ler_niveis
+        raise ParedeInvalida("nível sem posição, singular ou inclinado")
+    try:
+        ns = N.ler_niveis(f)
+    except N.NivelInvalido as e:
+        raise ParedeInvalida(str(e)) from e
+    c = next(n.cota for n in ns if n.guid == nivel)
+    t = next((n for n in ns if n.cota > c), None)  # ler_niveis ordena por cota
+    if t is None:
+        raise ParedeInvalida("sem nível acima")
+    alt = round(t.cota - (c + base * _k(f)), 6)
+    if invertida(f, alt):
+        raise ParedeInvalida("o nível de cima fica a menos de 1 cm da base da parede")
+    return t.guid, alt
+
+
+def mudar(sessao, historico, guid, *, topo_preso=None):  # o C2 acrescenta o resto (tipo, altura, linha, inverter)
+    if topo_preso is not None and not isinstance(topo_preso, bool):
+        raise ParedeInvalida("topo_preso inválido")
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        g = ler(f, guid)  # recusa inexistente e travada
+        try:
+            i = _cod(guid)
+        except EstadoProjetoInvalido:  # GlobalId de fora: sem registro possível
+            i = None
+        r = None if i is None else historico._lat.obter("paredes", i)
+        if topo_preso is None or topo_preso == (_presa(f, guid, r) is not None):
+            return None
+        if i is None:
+            raise ParedeInvalida("GlobalId fora do padrão: não prende")
+        topo, alt = _acima(f, g.nivel, g.base) if topo_preso else (None, None)
+        with historico.transacao(esc, rotulo="Editar parede") as t:
+            if topo:
+                _corpo(f, guid).Depth = alt
+                (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(topo))
+            else:  # volta a fixa: mantém o Depth
+                t.lado.apagar("paredes", i)
+    return t.resumo
+
+
+def _corpo(f, guid):  # a extrusão do Body; só depois de ler
+    return next(r for r in f.by_guid(guid).Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
+
+
+def _presa(f, guid, r):  # (extrusão, Geo) da parede presa; None = solta. Não lê os outros níveis
+    try:  # limite de confiança: arquivo e .obim editados fora
+        if not registro_ok(r) or not f.by_guid(r["topo_nivel"]).is_a("IfcBuildingStorey"):
+            return None
+        return _corpo(f, guid), ler(f, guid)
+    except Exception:
+        return None
+
+
+def _z(f, p, cotas):  # z da base no edifício (a conta de `ler`), ou None
+    return None if p is None or p[1].nivel not in cotas else cotas[p[1].nivel] + p[1].base * _k(f)
+
+
+def _topo(r, z, cotas):  # altura nova até o topo preso, ou None (solta)
+    return None if z is None or r["topo_nivel"] not in cotas else round(cotas[r["topo_nivel"]] - z, 6)
+
+
+def presas(f, lado):  # GlobalId das paredes presas agora
+    return {g for _, g, r in registros(lado) if _presa(f, g, r) is not None}
+
+
+def existe(f, guid):  # parede que ainda existe, mesmo sem corpo simples
+    try:
+        return f.by_guid(guid).is_a("IfcWall")
+    except (RuntimeError, TypeError, ValueError):
+        return False
+
+
+def invertida(f, alt):  # altura (unidade do arquivo) abaixo de 1 cm
+    return bool(round(alt, 6) / _k(f) < 0.01)  # bool puro: o lateral só aceita JSON
+
+
+def registro_ok(r):  # registro .obim de topo completo; outro = parede solta
+    return isinstance(r, dict) and isinstance(r.get("topo_nivel"), str) and isinstance(r.get("invertida"), bool)
+
+
+def registros(lado):  # (id, GlobalId, registro) das paredes; id que não decodifica (lixo) fica de fora e intacto
+    out = []
+    for i in lado.ids("paredes"):
+        try:
+            out.append((i, _decod(i), lado.obter("paredes", i)))
+        except EstadoProjetoInvalido:
+            pass
+    return out
+
+
+def recalcular_topos(f, lado, antes=None):  # dentro da transação do plano de níveis; antes = presas de antes do plano; devolve as invertidas
+    cotas = {n.guid: n.cota for n in N.ler_niveis(f)}
+    inv = []
+    for i, g, r in registros(lado):
+        p = _presa(f, g, r) if antes is None or g in antes else None  # a releitura é só para o z
+        alt = _topo(r, _z(f, p, cotas), cotas)
+        if alt is None:  # solta (parede, topo ou registro ruim): vira fixa, o Depth fica
+            lado.apagar("paredes", i)
+            continue
+        ruim = invertida(f, alt)
+        if ruim:
+            inv.append(g)
+        elif p[0].Depth != alt:
+            p[0].Depth = alt
+        if ruim != r["invertida"]:
+            lado.alterar("paredes", i, {**r, "invertida": ruim})
+    return sorted(inv)
 
 
 def criar_tipo(sessao, historico, nome, espessura, material):
@@ -221,7 +334,7 @@ def _analisar(f, guid):  # (motivo, dados)
             return "grade", None
         p = p.PlacementRelTo
     cont = [r.RelatingStructure for r in (w.ContainedInStructure or ())]
-    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey") or w.ObjectPlacement is None or not _nivel_ok(cont[0]):
+    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey") or w.ObjectPlacement is None or not N.nivel_ok(cont[0]):
         return "sem_nivel", None
     reps = w.Representation.Representations if w.Representation else ()
     bd = [r for r in reps if r.RepresentationIdentifier == "Body"]
@@ -330,6 +443,8 @@ def _analisar(f, guid):  # (motivo, dados)
     n = cont[0]
     M = Mw @ Ms
     q1, q2 = M @ (x0, yr, 0.0, 1.0), M @ (x1, yr, 0.0, 1.0)
+    if not numpy.all(numpy.isfinite((q1, q2))):  # transbordo: trava
+        return "sem_nivel", None
     zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
     return None, Geo(n.GlobalId, (float(q1[0] / k), float(q1[1] / k)), (float(q2[0] / k), float(q2[1] / k)), float((q1[2] - zn) / k), ex.Depth / k, t / k, ln,
                      tp.GlobalId if tp else None)
