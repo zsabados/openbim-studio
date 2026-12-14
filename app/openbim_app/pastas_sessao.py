@@ -102,6 +102,7 @@ class SessaoPastas:
             return
         if resumo is not None:
             self._notificar()
+        return resumo
 
     def refazer(self) -> None:
         espera = 0.2 if self._vinculado else None
@@ -113,6 +114,7 @@ class SessaoPastas:
             return
         if resumo is not None:
             self._notificar()
+        return resumo
 
     def reiniciar(self) -> None:
         if not self._vinculado:
