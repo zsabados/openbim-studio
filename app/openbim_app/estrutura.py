@@ -78,10 +78,44 @@ def _norm_rot(r):
     return 0.0 if abs(y - 2.0 * math.pi) < 1e-12 else y
 
 
+def _coords_ok(vals, dim, exato=False):
+    if not vals or (len(vals) != dim if exato else len(vals) < dim):
+        return None
+    out = []
+    for v in vals[:dim]:
+        if not isinstance(v, numbers.Real) or isinstance(v, bool):
+            return None
+        try:
+            fv = float(v)
+        except OverflowError:
+            return None
+        if not math.isfinite(fv):
+            return None
+        out.append(fv)
+    return tuple(out)
+
+
+def _placement_ok(pl):
+    vistos = set()
+    while pl is not None:
+        if pl.id() in vistos or not pl.is_a("IfcLocalPlacement"):
+            return False
+        vistos.add(pl.id())
+        rp = pl.RelativePlacement
+        if rp is None or not rp.is_a("IfcAxis2Placement3D") or rp.Location is None:
+            return False
+        if _coords_ok(rp.Location.Coordinates, 3, exato=True) is None:
+            return False
+        for ax in (rp.Axis, rp.RefDirection):
+            if ax is not None and _coords_ok(ax.DirectionRatios, 3, exato=True) is None:
+                return False
+        pl = pl.PlacementRelTo
+    return True
+
+
 def _nivel_ok(f, guid):
     n = _ent(f, guid, "IfcBuildingStorey", "nível")
-    m = U.get_local_placement(n.ObjectPlacement) if n.ObjectPlacement is not None and n.ObjectPlacement.is_a("IfcLocalPlacement") else None
-    if m is None or not (abs(numpy.linalg.det(m[:3, :3]) - 1.0) <= 1e-6) or not numpy.allclose(m[:3, 2], (0.0, 0.0, 1.0), atol=1e-6):
+    if not _storey_ok(n):
         raise EstruturaInvalida("nível sem posição, singular ou inclinado")
     return n
 
@@ -90,7 +124,7 @@ def _ler_secao_tipo(f, tp):
     k = P._k(f)
     if f.schema == "IFC2X3":
         mats = [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-        if len(mats) != 1 or not mats[0].is_a("IfcMaterial"):
+        if len(mats) != 1 or mats[0] is None or not mats[0].is_a("IfcMaterial"):
             raise EstruturaInvalida("material de tipo inválido")
         sec = UE.get_psets(tp, psets_only=True).get("OBIM_Secao")
         if not sec:
@@ -104,9 +138,11 @@ def _ler_secao_tipo(f, tp):
             return "circular", None, None, sec["Diametro"] / k, mats[0].Name
         raise EstruturaInvalida("seção inválida no tipo")
     mats = [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-    if len(mats) != 1 or not mats[0].is_a("IfcMaterialProfileSet") or len(mats[0].MaterialProfiles) != 1:
+    if len(mats) != 1 or mats[0] is None or not mats[0].is_a("IfcMaterialProfileSet") or len(mats[0].MaterialProfiles or ()) != 1:
         raise EstruturaInvalida("tipo sem IfcMaterialProfileSet simples")
     mp = mats[0].MaterialProfiles[0]
+    if mp is None:
+        raise EstruturaInvalida("tipo sem perfil ou material")
     pr, mat = mp.Profile, mp.Material
     if pr is None or mat is None:
         raise EstruturaInvalida("tipo sem perfil ou material")
@@ -379,43 +415,46 @@ def _mat_ok(m):
 
 
 def _storey_ok(n):
-    try:
-        return bool(P._nivel_ok(n))
-    except Exception:
+    if n.ObjectPlacement is None or not _placement_ok(n.ObjectPlacement):
         return False
+    try:
+        m = U.get_local_placement(n.ObjectPlacement)
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError, numpy.linalg.LinAlgError):
+        return False
+    return _mat_ok(m) and bool(numpy.allclose(m[:3, 2], (0.0, 0.0, 1.0), atol=1e-6))
 
 
 def _ler_curva_reta(c, dim):
     if c is None:
         return None
     if c.is_a() == "IfcPolyline":
-        pts = list(c.Points or ())
-        if not pts or any(len(q.Coordinates) < dim or not all(math.isfinite(float(v)) for v in q.Coordinates[:dim]) for q in pts):
-            return None
-        return [tuple(float(v) for v in q.Coordinates[:dim]) for q in pts]
+        pts = [_coords_ok(q.Coordinates, dim) if q is not None else None for q in (c.Points or ())]
+        return pts if pts and all(p is not None for p in pts) else None
     if c.is_a() == "IfcIndexedPolyCurve":
-        coords = c.Points.CoordList if c.Points else None
+        coords = c.Points.CoordList if c.Points and hasattr(c.Points, "CoordList") else None
         if not coords:
             return None
         if not c.Segments:
-            if any(len(q) < dim or not all(math.isfinite(float(v)) for v in q[:dim]) for q in coords):
-                return None
-            return [tuple(float(v) for v in q[:dim]) for q in coords]
-        if any(not s.is_a("IfcLineIndex") for s in c.Segments):
+            pts = [_coords_ok(q, dim) for q in coords]
+            return pts if all(p is not None for p in pts) else None
+        if any(s is None or not s.is_a("IfcLineIndex") for s in c.Segments):
             return None
         pts, last = [], None
         for s in c.Segments:
-            idx = [int(i) - 1 for i in (s.wrappedValue or ())]
-            if not idx or any(i < 0 or i >= len(coords) for i in idx):
+            raw = s.wrappedValue or ()
+            if len(raw) < 2 or any(not isinstance(i, int) or isinstance(i, bool) or i < 1 or i > len(coords) for i in raw):
                 return None
-            if last is not None and idx[0] == last:
+            idx = [i - 1 for i in raw]
+            if last is not None:
+                if idx[0] != last:
+                    return None
                 idx = idx[1:]
             for i in idx:
-                q = coords[i]
-                if len(q) < dim or not all(math.isfinite(float(v)) for v in q[:dim]):
+                p = _coords_ok(coords[i], dim)
+                if p is None:
                     return None
-                pts.append(tuple(float(v) for v in q[:dim]))
-            last = int(s.wrappedValue[-1]) - 1
+                pts.append(p)
+            last = raw[-1] - 1
         return pts
     return None
 
@@ -426,14 +465,16 @@ def _ler_perfil_pilar(pr, k):
     pos = getattr(pr, "Position", None)
     try:
         if pos is not None:
-            if pos.Location is None or len(pos.Location.Coordinates) != 2:
+            if not pos.is_a("IfcAxis2Placement2D") or pos.Location is None or _coords_ok(pos.Location.Coordinates, 2, exato=True) is None:
+                return None
+            if pos.RefDirection is not None and _coords_ok(pos.RefDirection.DirectionRatios, 2, exato=True) is None:
                 return None
             pm = U.get_axis2placement(pos)
             if not _mat_ok(pm):
                 return None
         else:
             pm = numpy.eye(4)
-    except (ValueError, ZeroDivisionError, TypeError, AttributeError, numpy.linalg.LinAlgError):
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError, numpy.linalg.LinAlgError):
         return None
     if pr.is_a() == "IfcRectangleProfileDef":
         if not (_fpos(pr.XDim) and _fpos(pr.YDim)):
@@ -445,21 +486,24 @@ def _ler_perfil_pilar(pr, k):
         return "circular", (float(pm[0, 3]), float(pm[1, 3])), (1.0, 0.0), None, None, float(2.0 * pr.Radius)
     if pr.is_a() == "IfcArbitraryClosedProfileDef":
         pts = _ler_curva_reta(pr.OuterCurve, 2)
-        if not pts:
+        if not pts or len(pts) != 5:
             return None
-        if len(pts) > 1 and numpy.allclose(pts[0], pts[-1], atol=1e-9 * k):
-            pts = pts[:-1]
-        if len(pts) != 4:
+        dx, dy = pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]
+        if not (math.isfinite(dx) and math.isfinite(dy) and math.hypot(dx, dy) <= P.TOL_MM * k):
             return None
-        p4 = numpy.array([(pm @ (x, y, 0.0, 1.0))[:2] for x, y in pts], float)
+        p4 = numpy.array([(pm @ (x, y, 0.0, 1.0))[:2] for x, y in pts[:-1]], float)
+        if not numpy.all(numpy.isfinite(p4)):
+            return None
         ls = []
         for i in range(4):
             a, b = p4[i] - p4[i - 1], p4[(i + 1) % 4] - p4[i]
             la, lb = float(numpy.linalg.norm(a)), float(numpy.linalg.norm(b))
-            if la <= 1e-9 * k or lb <= 1e-9 * k or abs(float(numpy.dot(a, b))) > P.TOL_ANG * la * lb:
+            if not (math.isfinite(la) and math.isfinite(lb)) or la <= 1e-9 * k or lb <= 1e-9 * k or abs(float(numpy.dot(a, b))) > P.TOL_ANG * la * lb:
                 return None
             ls.append(lb)
         c_prof = tuple(float(v) for v in p4.mean(axis=0))
+        if not all(math.isfinite(v) for v in c_prof):
+            return None
         e0 = p4[1] - p4[0]
         return "retangular", c_prof, (float(e0[0] / ls[0]), float(e0[1] / ls[0])), ls[0], ls[1], None
     return None
@@ -468,7 +512,10 @@ def _ler_perfil_pilar(pr, k):
 def _mps_bate(mps, forma, l_u, p_u, d_u, k, tol, eh_arb):
     if not mps.is_a("IfcMaterialProfileSet") or len(mps.MaterialProfiles or ()) != 1:
         return False
-    pr_t = mps.MaterialProfiles[0].Profile
+    mp = mps.MaterialProfiles[0]
+    if mp is None:
+        return False
+    pr_t = mp.Profile
     pf = _ler_perfil_pilar(pr_t, k)
     if pf is None or pf[0] != forma:
         return False
@@ -496,30 +543,25 @@ def _analisar_pilar(f, guid):
         return "abertura", None
     if col.ObjectPlacement is None:
         return "sem_nivel", None
-    p = col.ObjectPlacement
-    while p is not None:
-        if not p.is_a("IfcLocalPlacement"):
-            return "grade", None
-        rp = p.RelativePlacement
-        if rp is None or rp.Location is None or len(rp.Location.Coordinates) != 3 or not all(
-            math.isfinite(float(v)) for v in rp.Location.Coordinates
-        ):
-            return "grade", None
-        p = p.PlacementRelTo
+    if not _placement_ok(col.ObjectPlacement):
+        return "grade", None
     cont = [r.RelatingStructure for r in (col.ContainedInStructure or ())]
-    if len(cont) != 1 or not cont[0].is_a("IfcBuildingStorey") or not _storey_ok(cont[0]):
+    if len(cont) != 1 or cont[0] is None or not cont[0].is_a("IfcBuildingStorey") or not _storey_ok(cont[0]):
         return "sem_nivel", None
     n = cont[0]
-    reps = col.Representation.Representations if col.Representation else ()
+    if col.Representation is None or not col.Representation.is_a("IfcProductDefinitionShape"):
+        return "corpo", None
+    reps = [r for r in (col.Representation.Representations or ()) if r is not None]
     bd = [r for r in reps if r.RepresentationIdentifier == "Body"]
     if len(bd) != 1:
         return "corpo", None
     b = bd[0]
-    if b.RepresentationType == "MappedRepresentation" or any(it.is_a("IfcMappedItem") for it in (b.Items or ())):
+    items = b.Items or ()
+    if b.RepresentationType == "MappedRepresentation" or any(it is not None and it.is_a("IfcMappedItem") for it in items):
         return "mapeado", None
-    if b.RepresentationType != "SweptSolid" or len(b.Items or ()) != 1 or b.Items[0].is_a() != "IfcExtrudedAreaSolid":
+    if b.RepresentationType != "SweptSolid" or len(items) != 1 or items[0] is None or items[0].is_a() != "IfcExtrudedAreaSolid":
         return "corpo", None
-    ex = b.Items[0]
+    ex = items[0]
     if not _fpos(ex.Depth):
         return "corpo", None
     k = P._k(f)
@@ -531,15 +573,21 @@ def _analisar_pilar(f, guid):
     try:
         mw = U.get_local_placement(col.ObjectPlacement)
         if ex.Position is not None:
-            if ex.Position.Location is None or len(ex.Position.Location.Coordinates) != 3:
+            if not ex.Position.is_a("IfcAxis2Placement3D") or ex.Position.Location is None or _coords_ok(ex.Position.Location.Coordinates, 3, exato=True) is None:
                 return "extrusao", None
+            for ax_dir in (ex.Position.Axis, ex.Position.RefDirection):
+                if ax_dir is not None and _coords_ok(ax_dir.DirectionRatios, 3, exato=True) is None:
+                    return "extrusao", None
             ms = U.get_axis2placement(ex.Position)
         else:
             ms = numpy.eye(4)
-        dr = numpy.array(ex.ExtrudedDirection.DirectionRatios, float)
-    except (ValueError, ZeroDivisionError, TypeError, AttributeError, numpy.linalg.LinAlgError):
+        dr_t = _coords_ok(ex.ExtrudedDirection.DirectionRatios, 3, exato=True) if ex.ExtrudedDirection is not None else None
+        if dr_t is None:
+            return "extrusao", None
+        dr = numpy.array(dr_t, float)
+    except (ValueError, ZeroDivisionError, TypeError, AttributeError, OverflowError, numpy.linalg.LinAlgError):
         return "extrusao", None
-    if not _mat_ok(mw) or not _mat_ok(ms) or len(dr) != 3 or not numpy.all(numpy.isfinite(dr)):
+    if not _mat_ok(mw) or not _mat_ok(ms):
         return "extrusao", None
     dn = float(numpy.linalg.norm(dr))
     if dn <= 1e-9:
@@ -548,31 +596,39 @@ def _analisar_pilar(f, guid):
     if abs(float(du[2])) < math.cos(P.TOL_ANG):
         return "extrusao", None
     m = mw @ ms
+    if not _mat_ok(m):
+        return "extrusao", None
     v_ext = m[:3, :3] @ du
     v_ext = v_ext / float(numpy.linalg.norm(v_ext))
     if math.acos(min(1.0, abs(float(v_ext[2])))) > P.TOL_ANG:
         return "inclinado", None
     ax = [r for r in reps if r.RepresentationIdentifier == "Axis"]
     if ax:
-        if len(ax) != 1 or len(ax[0].Items or ()) != 1:
+        ax_items = ax[0].Items or ()
+        if len(ax) != 1 or len(ax_items) != 1 or ax_items[0] is None:
             return "eixo", None
-        ap = _ler_curva_reta(ax[0].Items[0], 3)
+        ap = _ler_curva_reta(ax_items[0], 3)
         if not ap or len(ap) != 2:
             return "eixo", None
         va = numpy.array(ap[1], float) - numpy.array(ap[0], float)
         la = float(numpy.linalg.norm(va))
-        if la <= 1e-9 or abs(la - float(ex.Depth)) > tol:
+        if not math.isfinite(la) or la <= 1e-9 or abs(la - float(ex.Depth)) > tol:
             return "eixo", None
         vc = ms[:3, :3] @ du
         vc = vc / float(numpy.linalg.norm(vc))
         if abs(float(numpy.dot(va / la, vc))) < math.cos(P.TOL_ANG):
             return "eixo", None
-    tp = UE.get_type(col)
+    rels_tp = [r for r in (col.IsTypedBy if hasattr(col, "IsTypedBy") else (col.IsDefinedBy or ())) if r.is_a("IfcRelDefinesByType")]
+    if len(rels_tp) > 1 or any(r.RelatingType is None or not r.RelatingType.is_a("IfcColumnType") for r in rels_tp):
+        return "tipo", None
+    tp = rels_tp[0].RelatingType if rels_tp else None
     eh_arb = ex.SweptArea.is_a() == "IfcArbitraryClosedProfileDef"
     for m_rel in (col.HasAssociations or ()):
         if not m_rel.is_a("IfcRelAssociatesMaterial"):
             continue
         mt = m_rel.RelatingMaterial
+        if mt is None:
+            return "material", None
         if mt.is_a("IfcMaterialProfileSetUsageTapering"):
             return "material", None
         if mt.is_a("IfcMaterialProfileSetUsage"):
@@ -588,6 +644,8 @@ def _analisar_pilar(f, guid):
             if not m_rel.is_a("IfcRelAssociatesMaterial"):
                 continue
             mt = m_rel.RelatingMaterial
+            if mt is None:
+                return "material", None
             if mt.is_a("IfcMaterialProfileSet"):
                 if not _mps_bate(mt, forma, l_u, p_u, d_u, k, tol, eh_arb):
                     return "material", None
@@ -600,7 +658,10 @@ def _analisar_pilar(f, guid):
     base, alt = float((wb[2] - zn) / k), float(ex.Depth / k)
     dims = (d_u / k,) if forma == "circular" else (l_u / k, p_u / k)
     if (
-        any(not (0.05 - 1e-9 <= x <= 5.0 + 1e-9) or round(x * k, 6) <= 0 for x in dims)
+        not (numpy.all(numpy.isfinite(q0)) and numpy.all(numpy.isfinite(q1)) and numpy.all(numpy.isfinite(wb)))
+        or not (math.isfinite(base) and math.isfinite(alt) and all(math.isfinite(x) for x in dims))
+        or not (math.isfinite(float(wb[0] / k)) and math.isfinite(float(wb[1] / k)))
+        or any(not (0.05 - 1e-9 <= x <= 5.0 + 1e-9) or round(x * k, 6) <= 0 for x in dims)
         or not (0.0 < alt <= 100.0 + 1e-9)
         or round(alt * k, 6) <= 0
         or abs(base) > 1000.0 + 1e-9
@@ -614,7 +675,7 @@ def _analisar_pilar(f, guid):
         rot = float(math.atan2(float(wx[1]), float(wx[0])) % (2.0 * math.pi))
         if abs(rot - 2.0 * math.pi) < 1e-12:
             rot = 0.0
-    estr = bool(UE.get_psets(col, psets_only=True).get("Pset_ColumnCommon", {}).get("LoadBearing", False))
+    estr = (UE.get_psets(col, psets_only=True).get("Pset_ColumnCommon") or {}).get("LoadBearing") is True
     return None, GeoPilar(
         n.GlobalId, (float(wb[0] / k), float(wb[1] / k)), base, alt, forma, l, p_dim, d, rot, estr, tp.GlobalId if tp else None
     )
