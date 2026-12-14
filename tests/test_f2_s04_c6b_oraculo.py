@@ -135,6 +135,10 @@ def _vis_tem(w, g, classe):
 
 def test_01_criar_entra_na_cena_arvore_e_visibilidade_sem_recarga(c6):
     w, v = c6.w, c6.w.viewport_3d
+    a_, b_ = guid(c6, "A"), guid(c6, "B")
+    w.controle_visibilidade.vis.ocultar_elementos([b_])  # oculto pelo usuário (camadas), antes da árvore remontar
+    w.controle_visibilidade.aplicar()
+    c6.sel("A")
     passo(c6, laje)
     ok(c6)
     novo = guid(c6, "Laje")
@@ -145,10 +149,12 @@ def test_01_criar_entra_na_cena_arvore_e_visibilidade_sem_recarga(c6):
     assert np.allclose(lote.deslocamento, DESL), "lote com o deslocamento da cena, não recalculado"
     assert c6.lotes == [] and c6.enq == [], "parcial não relê o arquivo nem mexe na câmera"
     assert w._produtos_3d.get(novo, ("",))[0] == "IfcSlab" and novo in v._caixas
+    assert _aguardar(lambda: _vis_tem(w, novo, "IfcSlab"), 10), "peça e categoria nova nos mapas da visibilidade"
+    assert b_ in w.controle_visibilidade.vis.ocultos() and b_ in c6.cena.ocultos, "oculto do usuário sobrevive à remontagem"
+    assert v.guids_selecionados() == (a_,), "seleção sobrevive à peça nova"
     v.definir_selecao((novo,))
     assert v.guids_selecionados() == (novo,), "peça nova selecionável"
     assert _aguardar(lambda: bool(w.painel_modelo.modelo_arvore().indices_para_guids([novo])), 10), "peça nova na árvore"
-    assert _aguardar(lambda: _vis_tem(w, novo, "IfcSlab"), 10), "peça e categoria nova nos mapas da visibilidade"
 
 
 def test_02_mover_manda_os_afetados_do_motor_e_mantem_selecao_e_oculto(c6):
@@ -210,7 +216,7 @@ def test_05_renomear_e_cota_de_nivel(c6, monkeypatch):
     monkeypatch.setattr(QInputDialog, "getText", lambda *a, **k: ("A2", True))
     w.renomear_guid(a_)
     ok(c6)
-    assert c6.lotes == [] and all(a_ in gl(lo) for lo, _, _ in c6.cena.at), "renomear não recarrega"
+    assert c6.lotes == [] and len(c6.cena.at) == 1 and a_ in gl(c6.cena.at[0][0]), "renomear: parcial, sem recarga"
     pr, ter = w.projeto, guid(c6, "Terreo")
 
     def posicao(f):  # o modelo do S01 nasce com o nível sem posição: dá uma (nível não tem malha: sem parcial)
