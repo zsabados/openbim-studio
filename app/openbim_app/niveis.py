@@ -128,8 +128,8 @@ def _reescrevivel(pl, pai):  # _rebase de pl para pai dá matriz finita e não s
         return False
 
 
-def _transborda(arquivo, dz):  # shortcut: só olha dz > 1e300 (único jeito de somar perto de 1e308), conservador no sinal
-    return not math.isfinite(dz) or (abs(dz) > 1e300 and any(math.isinf(abs(c) + abs(dz)) for p in arquivo.by_type("IfcCartesianPoint") for c in p.Coordinates))
+def _transborda(m, acc, dz):  # m: maior |coordenada| do arquivo; acc: soma de |dz| já aceita no plano
+    return not math.isfinite(dz) or math.isinf(m + acc + abs(dz))
 
 
 def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mover", chaves, dz) | ("inserir", chave, op) | ("renomear", chave, nome)
@@ -138,6 +138,8 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
     ns = ler_niveis(arquivo)
     cotas, nomes = {n.guid: n.cota for n in ns}, {n.guid: n.nome for n in ns}
     inicio, nomes0, passos, destinos = dict(cotas), dict(nomes), [], set()
+    m = max((abs(c) for p in arquivo.by_type("IfcCartesianPoint") for c in p.Coordinates), default=0.0)  # uma vez por plano
+    acc, origem = 0.0, {}  # origem: nível inserido -> nível existente de onde nasce
     apag = {o.nivel for o in plano if isinstance(o, Apagar)}  # cruzamento, empate e nome ignoram quem o plano apaga
     plid = {g: arquivo.by_guid(g).ObjectPlacement.id() for g in cotas}  # nível -> posição (pode ser dividida entre níveis)
     donos, ppl = set(plid.values()), {}  # ppl: posição -> posição pai (de outro nível), simulada conforme os Apagar
@@ -155,9 +157,10 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
                 raise NivelInvalido("não dá para apagar o último nível do edifício")
             if d is None and isinstance(op.nivel, str) and _grade_presa(arquivo, op.nivel):
                 raise NivelInvalido("peça de outro nível em grade (IfcGridPlacement) nos eixos deste nível")
-            if isinstance(op.nivel, str) and not isinstance(d, tuple):  # peça presa com posição que o _rebase não grava: recusa antes de gravar
+            if isinstance(op.nivel, str):  # peça presa com posição que o _rebase não grava: recusa antes de gravar
                 pl = arquivo.by_guid(op.nivel).ObjectPlacement
-                pai = arquivo.by_guid(d).ObjectPlacement if d else pl.PlacementRelTo
+                dd = origem.get(d, d)  # destino inserido: usa o nível existente de onde nasce
+                pai = arquivo.by_guid(dd).ObjectPlacement if d else pl.PlacementRelTo
                 if not all(_reescrevivel(x, pai) for x in arquivo.get_inverse(pl) if x.is_a("IfcLocalPlacement") and x.PlacementRelTo == pl):
                     raise NivelInvalido("peça presa ao nível tem posição que não dá para reescrever")
             if d is not None:  # destino preso à posição do apagado (ou que a divide)
@@ -198,8 +201,10 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
             if isinstance(v, str) and not arquivo.by_guid(v).Decomposes:
                 raise NivelInvalido("nível fora de um edifício")
             c, chave = cotas[op.vizinho], ("novo", i)
-            if _transborda(arquivo, op.cota - c):
+            if _transborda(m, acc, op.cota - c):
                 raise NivelInvalido("cota fora do alcance")
+            acc += abs(op.cota - c)
+            origem[chave] = origem.get(v, v)
             lado = [x for g, x in cotas.items() if g not in apag and (x > c if op.acima else x < c)]  # quem o plano apaga não bloqueia
             if op.acima:
                 ok = op.cota > c and (not lado or op.cota < min(lado))
@@ -227,8 +232,9 @@ def _planejar(arquivo, plano):  # valida o plano inteiro sem mexer; passos ("mov
         if not ok:
             raise NivelInvalido("a cota nova cruza ou empata com outro nível")
         dz = op.cota - antes
-        if _transborda(arquivo, dz):
+        if _transborda(m, acc, dz):
             raise NivelInvalido("cota fora do alcance")
+        acc += abs(dz)
         if abs(dz) >= 1e-9:
             for g in movem:
                 cotas[g] += dz
