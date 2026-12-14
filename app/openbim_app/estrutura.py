@@ -11,6 +11,7 @@ import numpy
 
 from openbim_app import paredes as P
 from openbim_app import vistas_ifc as V
+from openbim_app.transacao import HistoricoQuebrado
 
 
 class EstruturaInvalida(ValueError):
@@ -265,11 +266,19 @@ def _achar_tipo(f, cls, forma, l, p_ou_a, d):
 
 
 def _vincular_tipo_e_nivel(f, elem, tp, n):
+    _vincular_tipo(f, elem, tp)
+    _vincular_nivel(f, elem, n)
+
+
+def _vincular_tipo(f, elem, tp):
     rt = next((r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp), None)
     if rt:
         rt.RelatedObjects = (*rt.RelatedObjects, elem)
     else:
         P._rel(f, "IfcRelDefinesByType", RelatedObjects=[elem], RelatingType=tp)
+
+
+def _vincular_nivel(f, elem, n):
     if n.ContainsElements:
         r = n.ContainsElements[0]
         r.RelatedElements = (*r.RelatedElements, elem)
@@ -294,6 +303,33 @@ def _gravar_reps(f, elem, pr, pos_solid, depth_u):
         f.createIfcShapeRepresentation(P._contexto(f, "Model", "Body", "MODEL_VIEW"), "Body", "SweptSolid", [sol]),
         f.createIfcShapeRepresentation(P._contexto(f, "Model", "Axis", "GRAPH_VIEW"), "Axis", "Curve3D", [eixo]),
     ])
+
+
+def _gravar_pilar(f, col, n, pr, px, py, base, alt, rot):
+    k = P._k(f)
+    mn = U.get_local_placement(n.ObjectPlacement)
+    inv = numpy.linalg.inv(mn)
+    o = inv @ (px * k, py * k, mn[2, 3] + base * k, 1.0)
+    x_loc = inv[:3, :3] @ (math.cos(rot), math.sin(rot), 0.0)
+    pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
+    col.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
+        pt(*o[:3]), f.createIfcDirection((0.0, 0.0, 1.0)), f.createIfcDirection([float(v) for v in x_loc])))
+    _gravar_reps(f, col, pr, (0.0, 0.0, 0.0), round(alt * k, 6))
+
+
+def _gravar_viga(f, beam, n, pr, p1, p2, desl, alt):
+    k = P._k(f)
+    L = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+    mn = U.get_local_placement(n.ObjectPlacement)
+    inv = numpy.linalg.inv(mn)
+    u = ((p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L)
+    z_loc = inv[:3, :3] @ (u[0], u[1], 0.0)
+    x_loc = (-float(z_loc[1]), float(z_loc[0]), 0.0)
+    o = inv @ (p1[0] * k, p1[1] * k, mn[2, 3] + desl * k, 1.0)
+    pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
+    beam.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
+        pt(*o[:3]), f.createIfcDirection([float(v) for v in z_loc]), f.createIfcDirection(x_loc)))
+    _gravar_reps(f, beam, pr, (0.0, -alt * k / 2.0, 0.0), round(L * k, 6))
 
 
 def _gravar_pset_loadbearing(f, elem, pset_nome, val):
@@ -337,15 +373,8 @@ def criar_pilar(sessao, historico, geo, *, topo_preso=False, fabrica=None):
             tp = tp or _novo_tipo(f, "IfcColumnType", fab[0], fab[1], geo.forma, l, p, d)
             col = f.create_entity("IfcColumn", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
             _vincular_tipo_e_nivel(f, col, tp, n)
-            mn = U.get_local_placement(n.ObjectPlacement)
-            inv = numpy.linalg.inv(mn)
-            o = inv @ (px * k, py * k, mn[2, 3] + base * k, 1.0)
-            x_loc = inv[:3, :3] @ (math.cos(rot), math.sin(rot), 0.0)
-            pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
-            col.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
-                pt(*o[:3]), f.createIfcDirection((0.0, 0.0, 1.0)), f.createIfcDirection([float(v) for v in x_loc])))
             mps, pr = _perfil_para_instancia(f, tp)
-            _gravar_reps(f, col, pr, (0.0, 0.0, 0.0), round(alt * k, 6))
+            _gravar_pilar(f, col, n, pr, px, py, base, alt, rot)
             if f.schema == "IFC4":
                 P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[col], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 5, None))
             _gravar_pset_loadbearing(f, col, "Pset_ColumnCommon", geo.estrutural)
@@ -388,17 +417,8 @@ def criar_viga(sessao, historico, geo, *, vincular_nivel=False, fabrica=None):
             tp = tp or _novo_tipo(f, "IfcBeamType", fab[0], fab[1], "retangular", larg, alt, None)
             beam = f.create_entity("IfcBeam", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
             _vincular_tipo_e_nivel(f, beam, tp, n)
-            mn = U.get_local_placement(n.ObjectPlacement)
-            inv = numpy.linalg.inv(mn)
-            u = ((p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L)
-            z_loc = inv[:3, :3] @ (u[0], u[1], 0.0)
-            x_loc = (-float(z_loc[1]), float(z_loc[0]), 0.0)
-            o = inv @ (p1[0] * k, p1[1] * k, mn[2, 3] + desl * k, 1.0)
-            pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
-            beam.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
-                pt(*o[:3]), f.createIfcDirection([float(v) for v in z_loc]), f.createIfcDirection(x_loc)))
             mps, pr = _perfil_para_instancia(f, tp)
-            _gravar_reps(f, beam, pr, (0.0, -alt * k / 2.0, 0.0), round(L * k, 6))
+            _gravar_viga(f, beam, n, pr, p1, p2, desl, alt)
             if f.schema == "IFC4":
                 P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[beam], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 8, None))
             _gravar_pset_loadbearing(f, beam, "Pset_BeamCommon", True)
@@ -738,3 +758,169 @@ def ler_viga(arquivo, guid):
     if mot:
         raise EstruturaInvalida(f"viga travada: {mot}")
     return geo
+
+
+def _sair(f, rel, attr, elem):
+    resto = [e for e in getattr(rel, attr) if e != elem]
+    if resto:
+        setattr(rel, attr, resto)
+    else:
+        f.remove(rel)
+
+
+def _limpar(f, *velhos):  # só o que ficou sem dono (peça que divide a entidade não perde nada)
+    for e in velhos:
+        if e is not None and f.get_total_inverses(e) == 0:
+            UE.remove_deep2(f, e)
+
+
+def _trocar_tipo(f, elem, tp, cardinal):
+    for r in [r for r in f.by_type("IfcRelDefinesByType") if elem in r.RelatedObjects]:
+        _sair(f, r, "RelatedObjects", elem)
+    _vincular_tipo(f, elem, tp)
+    elem.Name = tp.Name
+    if f.schema == "IFC4":
+        for r in [r for r in elem.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]:
+            mt = r.RelatingMaterial
+            _sair(f, r, "RelatedObjects", elem)
+            _limpar(f, mt)
+        P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[elem],
+               RelatingMaterial=f.createIfcMaterialProfileSetUsage(_perfil_para_instancia(f, tp)[0], cardinal, None))
+
+
+def _trocar_estrutural(f, col, val):
+    rels = [r for r in col.IsDefinedBy if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition is not None
+            and r.RelatingPropertyDefinition.is_a("IfcPropertySet") and r.RelatingPropertyDefinition.Name == "Pset_ColumnCommon"]
+    if not rels:
+        return _gravar_pset_loadbearing(f, col, "Pset_ColumnCommon", val)
+    rel = rels[0]
+    ps = rel.RelatingPropertyDefinition
+    if len(rel.RelatedObjects) > 1 or f.get_total_inverses(ps) > 1:  # dividido com outra peça: clona, nunca edita no lugar
+        ps = P._rel(f, "IfcPropertySet", Name=ps.Name, Description=ps.Description, HasProperties=[UE.copy(f, q) for q in ps.HasProperties])
+        if len(rel.RelatedObjects) > 1:
+            _sair(f, rel, "RelatedObjects", col)
+            P._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[col], RelatingPropertyDefinition=ps)
+        else:
+            rel.RelatingPropertyDefinition = ps
+    lb = next((q for q in ps.HasProperties if q.Name == "LoadBearing"), None)
+    if lb is None:
+        ps.HasProperties = (*ps.HasProperties, f.createIfcPropertySingleValue("LoadBearing", None, f.createIfcBoolean(bool(val)), None))
+    else:
+        lb.NominalValue = f.createIfcBoolean(bool(val))
+
+
+def _dif(a, b):  # 1e-6 m / 1e-6 rad; rotação módulo 2*pi
+    for nm, x, y in zip(a._fields, a, b):
+        if nm == "rotacao":
+            if abs((y - x + math.pi) % (2.0 * math.pi) - math.pi) > 1e-6:
+                return True
+        elif isinstance(x, tuple):
+            if any(abs(i - j) > 1e-6 for i, j in zip(x, y)):
+                return True
+        elif isinstance(x, float) and isinstance(y, float):
+            if abs(x - y) > 1e-6:
+                return True
+        elif x != y:
+            return True
+    return False
+
+
+def _guid_txt(v, o):
+    if not isinstance(v, str):
+        raise EstruturaInvalida(f"{o} inválido")
+    return v
+
+
+def _pedido(viga, **kw):  # validação de tudo o que veio, antes de abrir arquivo ou transação
+    ped = {}
+    if (tp := kw.pop("topo_preso", None)) is not None:
+        if not isinstance(tp, bool):
+            raise EstruturaInvalida("topo_preso deve ser bool")
+        if tp:
+            raise EstruturaInvalida("topo preso é do cartão C6")
+    for nm, v in kw.items():
+        if v is None:
+            continue
+        if nm in ("tipo", "nivel"):
+            ped[nm] = _guid_txt(v, nm)
+        elif nm == "estrutural":
+            if not isinstance(v, bool):
+                raise EstruturaInvalida("estrutural deve ser bool")
+            ped[nm] = v
+        elif nm == "rotacao":
+            ped[nm] = _norm_rot(v)
+        else:
+            x = _num(v, nm)
+            if abs(x) > 1000.0 or (nm == "altura" and not 0.0 < x <= 100.0):
+                raise EstruturaInvalida(f"{nm} fora dos limites")
+            ped[nm] = x
+    return ped
+
+
+def _mudar(sessao, historico, guid, viga, ped):
+    nome = "viga" if viga else "pilar"
+    guid = _guid_txt(guid, nome)
+    with sessao.escrever(espera=0.2) as esc:
+        try:
+            f = esc.arquivo
+            k = P._k(f)
+            col = _ent(f, guid, "IfcBeam" if viga else "IfcColumn", nome)
+            if "altura" in ped and not viga and not round(ped["altura"] * k, 6) > 0:
+                raise EstruturaInvalida("altura vira Depth 0 na unidade do arquivo")
+            tp = _ent(f, ped["tipo"], "IfcBeamType" if viga else "IfcColumnType", "tipo") if "tipo" in ped else None
+            sec = _ler_secao_tipo(f, tp) if tp else None
+            if sec and viga and sec[0] != "retangular":
+                raise EstruturaInvalida("tipo de viga circular")
+            if sec:
+                _validar_forma_pilar(*sec[:4])
+            n_novo = _nivel_ok(f, ped["nivel"]) if "nivel" in ped else None
+            mot, g0 = _analisar(f, guid, viga)
+            if mot:
+                raise EstruturaInvalida(f"{nome} travado: {mot}")
+            upd = {k_: v for k_, v in ped.items() if k_ != "tipo"}
+            if tp:
+                upd["tipo"] = tp.GlobalId
+                upd.update(zip(("largura", "altura") if viga else ("forma", "largura", "profundidade", "diametro"),
+                               sec[1:3] if viga else sec[:4]))
+            g1 = g0._replace(**upd)
+            if not viga and g1.forma == "circular":
+                g1 = g1._replace(rotacao=0.0)
+            if not _dif(g0, g1):
+                return None
+            with historico.transacao(esc, rotulo=f"Editar {nome}") as t:
+                if g1.tipo != g0.tipo:
+                    _trocar_tipo(f, col, tp, 8 if viga else 5)
+                if viga or _dif(g0, g1._replace(estrutural=g0.estrutural)):
+                    try:  # tipo importado pode não ter seção legível (ou nem existir): perfil próprio
+                        tp_ef = f.by_guid(g1.tipo)
+                        _ler_secao_tipo(f, tp_ef)
+                        pr = _perfil_para_instancia(f, tp_ef)[1]
+                    except (EstruturaInvalida, KeyError, TypeError, AttributeError, RuntimeError, StopIteration):
+                        pr = _criar_perfil(f, col.Name, "retangular" if viga else g1.forma, g1.largura,
+                                           g1.altura if viga else g1.profundidade, None if viga else g1.diametro)
+                    n = n_novo or f.by_guid(g1.nivel)
+                    rep, pl = col.Representation, col.ObjectPlacement
+                    if viga:
+                        _gravar_viga(f, col, n, pr, g1.p1, g1.p2, g1.deslocamento, g1.altura)
+                    else:
+                        _gravar_pilar(f, col, n, pr, *g1.ponto, g1.base, g1.altura, g1.rotacao)
+                    _limpar(f, rep, pl)
+                if viga and g1.nivel != g0.nivel:
+                    for r in list(col.ContainedInStructure):
+                        _sair(f, r, "RelatedElements", col)
+                    _vincular_nivel(f, col, n_novo)
+                if not viga and g1.estrutural != g0.estrutural:
+                    _trocar_estrutural(f, col, g1.estrutural)
+            return t.resumo
+        except (EstruturaInvalida, HistoricoQuebrado):
+            raise
+        except Exception as e:
+            raise EstruturaInvalida(f"{nome} não pôde ser editado: {type(e).__name__}") from e
+
+
+def mudar_pilar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, rotacao=None, estrutural=None, base=None):
+    return _mudar(sessao, historico, guid, False, _pedido(False, tipo=tipo, altura=altura, topo_preso=topo_preso, rotacao=rotacao, estrutural=estrutural, base=base))
+
+
+def mudar_viga(sessao, historico, guid, *, tipo=None, nivel=None, deslocamento=None):
+    return _mudar(sessao, historico, guid, True, _pedido(True, tipo=tipo, nivel=nivel, deslocamento=deslocamento))
