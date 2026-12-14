@@ -200,6 +200,8 @@ def _registro(topo, invertida=False):
 
 
 def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura até ele na unidade do arquivo); base em m
+    if not all(_nivel_ok(n) for n in f.by_type("IfcBuildingStorey")):  # portão do C3, antes de ler_niveis
+        raise ParedeInvalida("nível sem posição, singular ou inclinado")
     try:
         ns = N.ler_niveis(f)
     except N.NivelInvalido as e:
@@ -219,41 +221,39 @@ def mudar(sessao, historico, guid, *, topo_preso=None):  # o C2 acrescenta o res
         raise ParedeInvalida("topo_preso inválido")
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        g, i = ler(f, guid), _cod(guid)  # recusa inexistente e travada
-        if topo_preso is None or topo_preso == (historico._lat.obter("paredes", i) is not None):
+        g = ler(f, guid)  # recusa inexistente e travada
+        try:
+            i = _cod(guid)
+        except EstadoProjetoInvalido:  # GlobalId de fora: sem registro possível
+            i = None
+        r = None if i is None else historico._lat.obter("paredes", i)
+        if topo_preso is None or topo_preso == (_presa(f, guid, r) is not None):
             return None
+        if i is None:
+            raise ParedeInvalida("GlobalId fora do padrão: não prende")
         topo, alt = _acima(f, g.nivel, g.base) if topo_preso else (None, None)
         with historico.transacao(esc, rotulo="Editar parede") as t:
             if topo:
-                _parede(f, guid)[1].Depth = alt
-                t.lado.criar("paredes", i, _registro(topo))
+                _corpo(f, guid).Depth = alt
+                (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(topo))
             else:  # volta a fixa: mantém o Depth
                 t.lado.apagar("paredes", i)
     return t.resumo
 
 
-def _parede(f, guid):  # (parede, extrusão do corpo) ou None se sumiu ou não tem corpo simples
-    try:
-        w = f.by_guid(guid)
-    except (RuntimeError, TypeError, ValueError):
-        return None
-    if not w.is_a("IfcWall"):
-        return None
-    pl = w.ObjectPlacement
-    while pl is not None:  # a cadeia inteira tem de ser IfcLocalPlacement (grade não tem z conhecido)
-        if not pl.is_a("IfcLocalPlacement"):
+def _corpo(f, guid):  # a extrusão do Body; só depois de ler
+    return next(r for r in f.by_guid(guid).Representation.Representations if r.RepresentationIdentifier == "Body").Items[0]
+
+
+def _presa(f, guid, r, cotas=None):  # (extrusão, z da base no edifício) da parede presa; None = solta
+    try:  # limite de confiança: arquivo e .obim editados fora
+        cotas = cotas or {n.guid: n.cota for n in N.ler_niveis(f)}
+        if not registro_ok(r) or r["topo_nivel"] not in cotas:
             return None
-        pl = pl.PlacementRelTo
-    if w.ObjectPlacement is None:
+        geo = ler(f, guid)
+        return _corpo(f, guid), cotas[geo.nivel] + geo.base * _k(f)
+    except Exception:
         return None
-    b = [r for r in (w.Representation.Representations if w.Representation else ()) if r.RepresentationIdentifier == "Body"]
-    if len(b) != 1 or len(b[0].Items) != 1 or not b[0].Items[0].is_a("IfcExtrudedAreaSolid"):
-        return None
-    return w, b[0].Items[0]
-
-
-def _zbase(f, w, ex):  # z da base no mundo (Mw @ Ms, como ler) relativo ao edifício (como as cotas dos níveis)
-    return (U.get_local_placement(w.ObjectPlacement) @ (U.get_axis2placement(ex.Position) if ex.Position else numpy.eye(4)))[2, 3] - N._z0(f)
 
 
 def existe(f, guid):  # parede que ainda existe, mesmo sem corpo simples
@@ -285,16 +285,16 @@ def recalcular_topos(f, lado):  # dentro da transação do plano de níveis; dev
     cotas = {n.guid: n.cota for n in N.ler_niveis(f)}
     inv = []
     for i, g, r in registros(lado):
-        p = _parede(f, g)
-        if p is None or not registro_ok(r) or r["topo_nivel"] not in cotas:  # parede ou topo sumiu: vira fixa, o Depth fica
+        p = _presa(f, g, r, cotas)
+        if p is None:  # solta (parede, topo ou registro ruim): vira fixa, o Depth fica
             lado.apagar("paredes", i)
             continue
-        alt = round(cotas[r["topo_nivel"]] - _zbase(f, *p), 6)
+        alt = round(cotas[r["topo_nivel"]] - p[1], 6)
         ruim = invertida(f, alt)
         if ruim:
             inv.append(g)
-        elif p[1].Depth != alt:
-            p[1].Depth = alt
+        elif p[0].Depth != alt:
+            p[0].Depth = alt
         if ruim != r["invertida"]:
             lado.alterar("paredes", i, {**r, "invertida": ruim})
     return sorted(inv)
