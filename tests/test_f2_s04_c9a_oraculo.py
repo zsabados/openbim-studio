@@ -114,9 +114,11 @@ def test_desistir_nao_muda_nada(novo, qapp):
     g = parede(m, preso=True)
     antes, n = m.foto(), passos(m)
     d, c = painel(m, desistir=True)
+    fechou = []
+    d.finished.connect(fechou.append)
     digitar(d, 0, COTA, "0,005")
     d.btn_ok.click()
-    assert ultima(c).startswith(INV1) and not aceito(d)
+    assert ultima(c).startswith(INV1) and not aceito(d) and fechou == [], "Desistir: o painel segue aberto"
     nada(m, antes, n)  # Desistir: nada muda, nenhum passo
     c.desistir, c.perguntas[:] = False, []
     d.btn_ok.click()  # o digitado ficou: o OK seguinte pergunta de novo e aplica
@@ -131,12 +133,14 @@ def test_so_soltas_sem_mover_nada(novo, qapp):  # apagar o nível do topo, sem p
     alt0, antes, n = alt(m, b), m.foto(), passos(m)
     for desistir in (True, False):
         d, c = painel(m, desistir)
+        fechou = []
+        d.finished.connect(fechou.append)
         apagar_linha(d, 1)  # linhas: Ático 0, Cobertura 1, Térreo 2
         d.btn_ok.click()
         t = ultima(c)
         assert len(c.perguntas) == 1 and t.startswith(SOL1) and "Parede B" in t and "topo abaixo" not in t
         if desistir:
-            assert not aceito(d)
+            assert not aceito(d) and fechou == [], "Desistir: o painel segue aberto"
             nada(m, antes, n)
     assert aceito(d) and reg(m, b) is None and alt(m, b) == alt0, "Continuar: vira fixa com o Depth"
     um_passo(m, antes, "Editar níveis")
