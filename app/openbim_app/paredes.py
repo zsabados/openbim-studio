@@ -179,11 +179,7 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
         with historico.transacao(esc, rotulo="Criar parede") as t:
             tp = tp or _novo_tipo(f, fabrica[0], geo.espessura, fabrica[1])
             w = f.create_entity("IfcWall", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
-            rt = next((r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp), None)  # um IfcRelDefinesByType por tipo (a relação só aceita 1 tipo)
-            if rt:
-                rt.RelatedObjects = (*rt.RelatedObjects, w)
-            else:
-                _rel(f, "IfcRelDefinesByType", RelatedObjects=[w], RelatingType=tp)
+            _vincular(f, w, tp)
             if n.ContainsElements:
                 r = n.ContainsElements[0]
                 r.RelatedElements = (*r.RelatedElements, w)
@@ -216,9 +212,13 @@ def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura a
     return t.guid, alt
 
 
-def mudar(sessao, historico, guid, *, topo_preso=None):  # o C2 acrescenta o resto (tipo, altura, linha, inverter)
-    if topo_preso is not None and not isinstance(topo_preso, bool):
-        raise ParedeInvalida("topo_preso inválido")
+def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, linha=None, inverter=False):
+    if any(x is not None and not isinstance(x, bool) for x in (topo_preso,)) or not isinstance(inverter, bool):
+        raise ParedeInvalida("topo_preso ou inverter inválido")
+    if (tipo is not None and not isinstance(tipo, str)) or (linha is not None and (not isinstance(linha, str) or linha not in LINHAS)):
+        raise ParedeInvalida("tipo ou linha inválido")
+    if altura is not None and not 0 < _num(altura, "altura") <= 100:
+        raise ParedeInvalida("altura fora de 0 a 100 m")
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         g = ler(f, guid)  # recusa inexistente e travada
@@ -227,18 +227,77 @@ def mudar(sessao, historico, guid, *, topo_preso=None):  # o C2 acrescenta o res
         except EstadoProjetoInvalido:  # GlobalId de fora: sem registro possível
             i = None
         r = None if i is None else historico._lat.obter("paredes", i)
-        if topo_preso is None or topo_preso == (_presa(f, guid, r) is not None):
+        presa = _presa(f, guid, r) is not None
+        if altura is not None and (topo_preso or (topo_preso is None and presa)):
+            raise ParedeInvalida("altura travada: topo preso")
+        n, tp = g, None
+        if tipo is not None and tipo != g.tipo:
+            tp = _ent(f, tipo, "IfcWallType", "tipo")
+            n = n._replace(tipo=tipo, espessura=_esp(f, tp))
+        if linha is not None and linha != n.linha:
+            n = _deslocar(n, linha)
+        if inverter and n.linha != "eixo":
+            n = n._replace(linha="esquerda" if n.linha == "direita" else "direita")  # p1 e p2 ficam
+        if altura is not None and abs(altura - n.altura) > 1e-6:
+            if not round(altura * _k(f), 6) > 0:
+                raise ParedeInvalida("altura some na unidade do arquivo")
+            n = n._replace(altura=altura)
+        topo = topo_preso is not None and topo_preso != presa
+        if n == g and not topo:
             return None
-        if i is None:
+        if n != g:  # sem tipo de 1 camada não há espessura para regravar
+            tp = tp or (f.by_guid(g.tipo) if g.tipo else None)
+            if tp is None:
+                raise ParedeInvalida("parede sem tipo")
+            _camada(tp)
+        if topo and i is None:
             raise ParedeInvalida("GlobalId fora do padrão: não prende")
-        topo, alt = _acima(f, g.nivel, g.base) if topo_preso else (None, None)
+        t_, alt = _acima(f, g.nivel, g.base) if topo and topo_preso else (None, None)
         with historico.transacao(esc, rotulo="Editar parede") as t:
-            if topo:
+            if n != g:
+                _vincular(f, f.by_guid(guid), tp)
+                _regravar(f, f.by_guid(guid), n, tp)
+            if t_:
                 _corpo(f, guid).Depth = alt
-                (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(topo))
-            else:  # volta a fixa: mantém o Depth
+                (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(t_))
+            elif topo:  # volta a fixa: mantém o Depth
                 t.lado.apagar("paredes", i)
-    return t.resumo
+    return t.resumo if topo else None  # C4 testa o resumo da mudança de topo; C2 testa None nas outras
+
+
+def _deslocar(g, linha):  # a linha muda de lado e o corpo fica no mundo: p1 e p2 andam para a esquerda
+    u = numpy.subtract(g.p2, g.p1)
+    e = (LINHAS[g.linha] - LINHAS[linha]) * g.espessura * numpy.array((-u[1], u[0])) / numpy.linalg.norm(u)
+    return g._replace(linha=linha, p1=tuple((g.p1 + e).tolist()), p2=tuple((g.p2 + e).tolist()))
+
+
+def _vincular(f, w, tp):  # 1 relação por tipo: tira a parede da antiga (vazia sai) e põe na do tipo
+    for r in list(f.by_type("IfcRelDefinesByType")):
+        if w in r.RelatedObjects:
+            if r.RelatingType == tp:
+                return
+            if len(r.RelatedObjects) == 1:
+                f.remove(r)
+            else:
+                r.RelatedObjects = [x for x in r.RelatedObjects if x != w]
+    rt = next((r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp), None)
+    if rt:
+        rt.RelatedObjects = (*rt.RelatedObjects, w)
+    else:
+        _rel(f, "IfcRelDefinesByType", RelatedObjects=[w], RelatingType=tp)
+
+
+def _regravar(f, w, geo, tp):  # _gravar e depois solta posição, corpo e material antigos: nada órfão
+    mats = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    velhos = [w.ObjectPlacement, w.Representation]
+    _gravar(f, w, geo, tp)
+    for r in mats:
+        if len(r.RelatedObjects) > 1:
+            r.RelatedObjects = [x for x in r.RelatedObjects if x != w]
+        else:
+            ifcopenshell.util.element.remove_deep2(f, r)
+    for e in velhos:  # com outro dono (filhos, corpo compartilhado) o remove_deep2 não apaga
+        ifcopenshell.util.element.remove_deep2(f, e)
 
 
 def _corpo(f, guid):  # a extrusão do Body; só depois de ler
@@ -460,3 +519,57 @@ def ler(arquivo, guid):
     if mot:
         raise ParedeInvalida(f"parede travada: {mot}")
     return g
+
+
+class TipoComTravadas(ParedeInvalida):
+    """Mudar a espessura do tipo deixaria paredes travadas incoerentes; `lista` = GlobalId delas."""
+
+    def __init__(self, lista):
+        super().__init__(f"{len(lista)} parede(s) travada(s) no tipo")
+        self.lista = tuple(lista)
+
+
+def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar_travadas=False):
+    if not isinstance(tipo, str):
+        raise ParedeInvalida("tipo inválido")
+    esp = _num(espessura, "espessura")
+    nome, material = [_txt(t, o) for t, o in ((nome, "nome"), (material, "material"))]
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        tp = _ent(f, tipo, "IfcWallType", "tipo")
+        ls, ly = _camada(tp)
+        mud = abs(esp - _esp(f, tp)) > 1e-6
+        if mud and not 0.01 <= esp <= 2.0:
+            raise ParedeInvalida("espessura fora de 0,01 a 2,00 m")
+        if nome != (tp.Name or "").strip() and nome in {(t.Name or "").strip() for t in f.by_type("IfcWallType") if t != tp}:
+            raise ParedeInvalida("nome repetido")
+        if not mud and nome == (tp.Name or "").strip() and material == getattr(ly.Material, "Name", None):
+            return None
+        rels = [r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp]
+        eds, trav = [], []  # classificar antes de mexer na camada
+        for w in (w for r in rels if mud for w in r.RelatedObjects):
+            (eds if _analisar(f, w.GlobalId)[0] is None else trav).append(w)
+        if trav and not continuar_travadas:
+            raise TipoComTravadas(sorted(w.GlobalId for w in trav))
+        geos = [ler(f, w.GlobalId) for w in eds]
+        with historico.transacao(esc, rotulo="Editar tipo de parede"):
+            mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
+            antigo = (tp.Name or "").strip()
+            if trav:  # as travadas ficam com o layer set antigo, num tipo cópia
+                nome_c = f"{antigo} (espessura antiga)"
+                while nome_c in {(t.Name or "").strip() for t in f.by_type("IfcWallType")}:
+                    nome_c += " 2"
+                cp = _rel(f, "IfcWallType", Name=nome_c, PredefinedType="NOTDEFINED")
+                _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[cp], RelatingMaterial=ls)
+                nls = f.createIfcMaterialLayerSet([f.createIfcMaterialLayer(mat, esp * _k(f))], nome)
+                [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+                a.RelatingMaterial = nls
+                for w in trav:
+                    _vincular(f, w, cp)
+            else:
+                ly.Material, ls.LayerSetName = mat, nome
+                if mud:
+                    ly.LayerThickness = esp * _k(f)
+            tp.Name = nome
+            for w, g in zip(eds, geos):
+                _regravar(f, w, g._replace(espessura=esp), tp)
