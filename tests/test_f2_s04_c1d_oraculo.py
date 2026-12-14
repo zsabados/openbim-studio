@@ -6,7 +6,7 @@ U+2028; acentos e 255 caracteres seguem aceitos. (2) `ler` confere a forma que o
 POSITIVE, Axis e Body); fora disso ParedeInvalida, sem mudar o arquivo (C3: sem usage, sem tipo e StandardCase leem; ver
 LE). (3) nível com posição singular, inclinado (z local != z do mundo) ou sem ObjectPlacement: recusa ANTES da transação.
 (4) Depth gravado nunca <= 0 (METRE, altura 1e-7).
-(5) `geo` que não é Geo: recusa. (6) topo_preso=True: recusa citando o C4 (nenhum oráculo c1/c1b/c1c usa topo_preso=True)."""
+(5) `geo` que não é Geo: recusa. (6) topo_preso=True: caso retirado pelo C4 (13/12; agora é aceito, ver test_f2_s04_c4a_oraculo)."""
 import ifcopenshell.api.root
 import ifcopenshell.guid
 import pytest
@@ -134,9 +134,3 @@ def test_altura_1cm_metre_aceita(novo):  # controle
 def test_geo_invalido(novo, monkeypatch, g):
     m = novo(casa(), 1000)
     _recusa(m, lambda: _pa().criar(m.s, m.h, g, fabrica=FAB), True, monkeypatch)
-
-
-def test_topo_preso_e_do_c4(novo):
-    m = novo(casa(), 1000)
-    e = _recusa(m, lambda: _pa().criar(m.s, m.h, geo(m), True, fabrica=FAB))
-    assert "C4" in str(e)
