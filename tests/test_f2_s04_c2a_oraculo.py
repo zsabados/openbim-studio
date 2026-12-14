@@ -3,7 +3,9 @@
 §3.1; cartão F2-S04-C2 e nota da revisão Opus do C1). `editar_tipo`, importadas e espessura de 9,5 a 10 mm: c2b.
 Hoje cada caso falha com AttributeError (`paredes.mudar` não existe); com o `mudar` só do C4: TypeError (argumento novo).
 API fixada (metros e mundo na API; unidade do arquivo por dentro):
-  mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, linha=None, inverter=False) -> None
+  mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, linha=None, inverter=False) -> Resumo | None
+      Retorno (rodada 2, revisão Opus REV2 item 3): Resumo (o t.resumo da transação, com a parede em `alterados`) sempre
+      que há passo; None só quando não há passo.
       Assinatura do C4 estendida; aqui topo_preso fica sempre None (topo preso é do C4). Um sessao.escrever(espera=0.2) e UMA
       transação "Editar parede" com tudo o que foi pedido. Regrava pela `_gravar` (posição relativa ao nível, Axis, Body e
       usage AXIS2/POSITIVE): nada órfão (posição, representação e usage antigos saem; nenhuma entidade nova sem referência);
@@ -73,7 +75,9 @@ def intacto(m, antes, passos):
 
 def um_passo(m, w, rotulo="Editar parede", **kw):  # aplica, confere 1 passo e nada órfão; devolve fotos (antes, depois)
     P, antes, orf, passos = _pa(), m.foto(), orfaos(m.f), len(m.h._lh)
-    assert P.mudar(m.s, m.h, w.GlobalId, **kw) is None
+    from openbim_app.transacao import Resumo
+    r = P.mudar(m.s, m.h, w.GlobalId, **kw)
+    assert isinstance(r, Resumo) and w.GlobalId in r.alterados, f"passo sem Resumo da parede: {r!r}"
     assert len(m.h._lh) == passos + 1 and m.h.rotulo_desfazer == rotulo, "um passo só"
     assert orfaos(m.f) <= orf, f"sobrou entidade órfã: {sorted(orfaos(m.f) - orf)[:8]}"
     assert len([r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]) == 1

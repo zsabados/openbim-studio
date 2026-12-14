@@ -4,7 +4,8 @@ importada (§2.3 NEGATIVE, §3.1 primeira gravação relativa ao nível, R16) e 
 Hoje falha com AttributeError (`editar_tipo`, `TipoComTravadas` e `mudar` não existem). Ajudantes: test_f2_s04_c2a_oraculo.
 API fixada:
   TipoComTravadas(ParedeInvalida)  .lista = tupla dos GlobalId das paredes travadas do tipo, em ordem de GlobalId.
-  editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar_travadas=False) -> None
+  editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar_travadas=False) -> Resumo | None
+      Retorno (rodada 2, revisão Opus REV2 item 3): Resumo (t.resumo) quando há passo; None quando não há.
       Um passo "Editar tipo de parede". Nome e material como criar_tipo (nome único entre os OUTROS IfcWallType; o próprio
       nome pode ficar; IfcMaterial reusado pelo nome); espessura nova em [0,01; 2,00] m. Nada mudou: sem passo, sem erro.
       Espessura igual (1e-6 m): só nome e material; paredes não são regravadas (mesma posição e representação).
@@ -44,14 +45,16 @@ def vertices(w):
     return v[numpy.lexsort(v.T.round(6))]
 
 
-def passo(m, rotulo, fn):  # fn faz a edição; 1 passo, nada órfão (só IfcMaterial sem uso pode ficar), Ctrl+Z e Ctrl+Y
+def passo(m, rotulo, fn):  # fn faz a edição; 1 passo com Resumo, nada órfão (só IfcMaterial sem uso pode ficar), Ctrl+Z e Ctrl+Y
+    from openbim_app.transacao import Resumo
     from test_f2_s04_c2a_oraculo import ida_e_volta
     antes, orf, n = m.foto(), orfaos(m.f), len(m.h._lh)
-    assert fn() is None
+    assert isinstance(r := fn(), Resumo), f"passo sem Resumo: {r!r}"
     assert len(m.h._lh) == n + 1 and m.h.rotulo_desfazer == rotulo
     assert not (x := {i for i in orfaos(m.f) - orf if not m.f.by_id(i).is_a("IfcMaterial")}), f"sobrou entidade órfã: {sorted(x)[:8]}"
     valido(m.f)
     ida_e_volta(m, antes, m.foto())
+    return r
 
 
 @pytest.mark.parametrize("esquema,unidade", ESQ)
@@ -90,7 +93,8 @@ def test_espessura_sem_travadas(novo, esquema, unidade):
     ws = [parede(m, linha=ln, p1=(0.0, 3.0 * i), p2=(4.0, 3.0 * i + 1)) for i, ln in enumerate(("eixo", "direita", "esquerda"))]
     d = parede(m, espessura=0.25, fabrica=("Parede 25 cm", "Concreto"))
     ta, g0, gd = tipo(m.f, ws[0]), [P.ler(m.f, w.GlobalId) for w in ws], P.ler(m.f, d.GlobalId)
-    passo(m, "Editar tipo de parede", lambda: editar(m, ta, ta.Name, 0.2))
+    r = passo(m, "Editar tipo de parede", lambda: editar(m, ta, ta.Name, 0.2))
+    assert {w.GlobalId for w in ws} <= set(r.alterados), "Resumo com as paredes regravadas"
     assert camada(ta)[1].LayerThickness == pytest.approx(0.2 * m.k) and len(m.f.by_type("IfcWallType")) == 2
     for w, g in zip(ws, g0):
         igual(P.ler(m.f, w.GlobalId), g._replace(espessura=0.2))
