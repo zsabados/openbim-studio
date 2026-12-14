@@ -555,7 +555,11 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
             raise TipoComTravadas(sorted(w.GlobalId for w in trav))
         geos = [ler(f, w.GlobalId) for w in eds]
         [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-        dividido = len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
+        dono = {w for r in rels for w in r.RelatedObjects}  # paredes do tipo (editáveis e travadas)
+        dividido = (len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
+                    or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
+                           for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
+                    or any(x != ls for x in f.get_inverse(ly)))
         with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
             mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
             antigo = (tp.Name or "").strip()
