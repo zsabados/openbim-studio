@@ -247,3 +247,178 @@ def _perfil_para_instancia(f, tp):
     forma, l, p_ou_a, d, _ = _ler_secao_tipo(f, tp)
     return None, _criar_perfil(f, tp.Name, forma, l, p_ou_a, d)
 
+
+def _gravar_reps(f, elem, pr, pos_solid, depth_u):
+    pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
+    sol = f.createIfcExtrudedAreaSolid(
+        pr, f.createIfcAxis2Placement3D(pt(*pos_solid)), f.createIfcDirection((0.0, 0.0, 1.0)), depth_u)
+    eixo = f.createIfcPolyline([pt(0.0, 0.0, 0.0), pt(0.0, 0.0, depth_u)])
+    elem.Representation = f.createIfcProductDefinitionShape(None, None, [
+        f.createIfcShapeRepresentation(P._contexto(f, "Model", "Body", "MODEL_VIEW"), "Body", "SweptSolid", [sol]),
+        f.createIfcShapeRepresentation(P._contexto(f, "Model", "Axis", "GRAPH_VIEW"), "Axis", "Curve3D", [eixo]),
+    ])
+
+
+def _gravar_pset_loadbearing(f, elem, pset_nome, val):
+    ps = P._rel(f, "IfcPropertySet", Name=pset_nome, HasProperties=[
+        f.createIfcPropertySingleValue("LoadBearing", None, f.createIfcBoolean(bool(val)), None)])
+    P._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[elem], RelatingPropertyDefinition=ps)
+
+
+def criar_pilar(sessao, historico, geo, *, topo_preso=False, fabrica=None):
+    if topo_preso:
+        raise EstruturaInvalida("topo preso é do cartão C6")
+    if not isinstance(geo, GeoPilar):
+        raise EstruturaInvalida("geo inválido")
+    fab = _validar_fabrica(fabrica)
+    px, py = _pt2(geo.ponto, "ponto")
+    base, alt = _num(geo.base, "base"), _num(geo.altura, "altura")
+    if abs(base) > 1000.0 or not 0.0 < alt <= 100.0:
+        raise EstruturaInvalida("base ou altura fora dos limites")
+    l, p, d = _validar_forma_pilar(geo.forma, geo.largura, geo.profundidade, geo.diametro)
+    rot = _norm_rot(geo.rotacao)
+    if not isinstance(geo.estrutural, bool):
+        raise EstruturaInvalida("estrutural deve ser bool")
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = P._k(f)
+        if not round(alt * k, 6) > 0:
+            raise EstruturaInvalida("altura vira Depth 0 na unidade do arquivo")
+        n = _nivel_ok(f, geo.nivel)
+        if geo.tipo is not None:
+            tp = _ent(f, geo.tipo, "IfcColumnType", "tipo")
+            f2, l2, p2, d2, _ = _ler_secao_tipo(f, tp)
+            ok = (f2 == geo.forma) and (abs(l2 - l) <= 1e-6 and abs(p2 - p) <= 1e-6 if f2 == "retangular" else abs(d2 - d) <= 1e-6)
+            if not ok:
+                raise EstruturaInvalida("tipo incompatível com a seção pedida")
+        elif (tp := _achar_tipo(f, "IfcColumnType", geo.forma, l, p, d)) is None:
+            if not fab:
+                raise EstruturaInvalida("sem tipo compatível nem fábrica")
+            if fab[0] in {(t.Name or "").strip() for t in f.by_type("IfcColumnType")}:
+                raise EstruturaInvalida("nome da fábrica já usado por tipo de outra seção")
+        with historico.transacao(esc, rotulo="Criar pilar"):
+            tp = tp or _novo_tipo(f, "IfcColumnType", fab[0], fab[1], geo.forma, l, p, d)
+            col = f.create_entity("IfcColumn", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
+            _vincular_tipo_e_nivel(f, col, tp, n)
+            mn = U.get_local_placement(n.ObjectPlacement)
+            inv = numpy.linalg.inv(mn)
+            o = inv @ (px * k, py * k, mn[2, 3] + base * k, 1.0)
+            x_loc = inv[:3, :3] @ (math.cos(rot), math.sin(rot), 0.0)
+            pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
+            col.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
+                pt(*o[:3]), f.createIfcDirection((0.0, 0.0, 1.0)), f.createIfcDirection([float(v) for v in x_loc])))
+            mps, pr = _perfil_para_instancia(f, tp)
+            _gravar_reps(f, col, pr, (0.0, 0.0, 0.0), round(alt * k, 6))
+            if f.schema == "IFC4":
+                P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[col], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 5, None))
+            _gravar_pset_loadbearing(f, col, "Pset_ColumnCommon", geo.estrutural)
+        return col.GlobalId
+
+
+def criar_viga(sessao, historico, geo, *, vincular_nivel=False, fabrica=None):
+    if vincular_nivel:
+        raise EstruturaInvalida("vincular_nivel é do cartão C6")
+    if not isinstance(geo, GeoViga):
+        raise EstruturaInvalida("geo inválido")
+    fab = _validar_fabrica(fabrica)
+    p1, p2 = _pt2(geo.p1, "p1"), _pt2(geo.p2, "p2")
+    desl, larg, alt = _num(geo.deslocamento, "deslocamento"), _sec(geo.largura, "largura"), _sec(geo.altura, "altura")
+    if abs(desl) > 1000.0:
+        raise EstruturaInvalida("deslocamento fora dos limites")
+    try:
+        L = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+    except OverflowError as e:
+        raise EstruturaInvalida("comprimento overflow") from e
+    if not math.isfinite(L) or L < 0.01:
+        raise EstruturaInvalida("comprimento inválido")
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = P._k(f)
+        if not round(L * k, 6) > 0:
+            raise EstruturaInvalida("comprimento vira Depth 0 na unidade do arquivo")
+        n = _nivel_ok(f, geo.nivel)
+        if geo.tipo is not None:
+            tp = _ent(f, geo.tipo, "IfcBeamType", "tipo")
+            f2, l2, a2, _, _ = _ler_secao_tipo(f, tp)
+            if f2 != "retangular" or abs(l2 - larg) > 1e-6 or abs(a2 - alt) > 1e-6:
+                raise EstruturaInvalida("tipo incompatível com a viga pedida")
+        elif (tp := _achar_tipo(f, "IfcBeamType", "retangular", larg, alt, None)) is None:
+            if not fab:
+                raise EstruturaInvalida("sem tipo compatível nem fábrica")
+            if fab[0] in {(t.Name or "").strip() for t in f.by_type("IfcBeamType")}:
+                raise EstruturaInvalida("nome da fábrica já usado por tipo de outra seção")
+        with historico.transacao(esc, rotulo="Criar viga"):
+            tp = tp or _novo_tipo(f, "IfcBeamType", fab[0], fab[1], "retangular", larg, alt, None)
+            beam = f.create_entity("IfcBeam", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
+            _vincular_tipo_e_nivel(f, beam, tp, n)
+            mn = U.get_local_placement(n.ObjectPlacement)
+            inv = numpy.linalg.inv(mn)
+            u = ((p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L)
+            z_loc = inv[:3, :3] @ (u[0], u[1], 0.0)
+            x_loc = (-float(z_loc[1]), float(z_loc[0]), 0.0)
+            o = inv @ (p1[0] * k, p1[1] * k, mn[2, 3] + desl * k, 1.0)
+            pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
+            beam.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
+                pt(*o[:3]), f.createIfcDirection([float(v) for v in z_loc]), f.createIfcDirection(x_loc)))
+            mps, pr = _perfil_para_instancia(f, tp)
+            _gravar_reps(f, beam, pr, (0.0, -alt * k / 2.0, 0.0), round(L * k, 6))
+            if f.schema == "IFC4":
+                P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[beam], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 8, None))
+            _gravar_pset_loadbearing(f, beam, "Pset_BeamCommon", True)
+        return beam.GlobalId
+
+
+def ler_pilar(arquivo, guid):
+    try:
+        k = P._k(arquivo)
+        col = _ent(arquivo, guid, "IfcColumn", "pilar")
+        if col.is_a() != "IfcColumn":
+            raise EstruturaInvalida("subtipo não suportado em C1a")
+        n = col.ContainedInStructure[0].RelatingStructure
+        tp = next(r.RelatingType for r in arquivo.by_type("IfcRelDefinesByType") if col in r.RelatedObjects)
+        bd = next(r for r in col.Representation.Representations if r.RepresentationIdentifier == "Body")
+        sol = bd.Items[0]
+        pr = sol.SweptArea
+        if len(col.ObjectPlacement.RelativePlacement.Location.Coordinates) != 3:
+            raise EstruturaInvalida("Location 2D")
+        m = U.get_local_placement(col.ObjectPlacement)
+        zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
+        ps = UE.get_psets(col, psets_only=True).get("Pset_ColumnCommon", {})
+        estr = bool(ps.get("LoadBearing", False))
+        if pr.is_a() == "IfcRectangleProfileDef":
+            forma, l, p, d = "retangular", pr.XDim / k, pr.YDim / k, None
+            rot = math.atan2(m[1, 0], m[0, 0]) % (2.0 * math.pi)
+            if abs(rot - 2.0 * math.pi) < 1e-12:
+                rot = 0.0
+        elif pr.is_a() == "IfcCircleProfileDef":
+            forma, l, p, d, rot = "circular", None, None, (2.0 * pr.Radius) / k, 0.0
+        else:
+            raise EstruturaInvalida("perfil inválido")
+        return GeoPilar(n.GlobalId, (m[0, 3] / k, m[1, 3] / k), (m[2, 3] - zn) / k, sol.Depth / k, forma, l, p, d, rot, estr, tp.GlobalId)
+    except (IndexError, StopIteration, AttributeError, KeyError, TypeError, ValueError) as e:
+        raise EstruturaInvalida("pilar fora da forma do motor") from e
+
+
+def ler_viga(arquivo, guid):
+    try:
+        k = P._k(arquivo)
+        beam = _ent(arquivo, guid, "IfcBeam", "viga")
+        if beam.is_a() != "IfcBeam":
+            raise EstruturaInvalida("subtipo não suportado em C1a")
+        n = beam.ContainedInStructure[0].RelatingStructure
+        tp = next(r.RelatingType for r in arquivo.by_type("IfcRelDefinesByType") if beam in r.RelatedObjects)
+        bd = next(r for r in beam.Representation.Representations if r.RepresentationIdentifier == "Body")
+        sol = bd.Items[0]
+        pr = sol.SweptArea
+        if not pr.is_a() == "IfcRectangleProfileDef":
+            raise EstruturaInvalida("perfil inválido")
+        if len(beam.ObjectPlacement.RelativePlacement.Location.Coordinates) != 3:
+            raise EstruturaInvalida("Location 2D")
+        m = U.get_local_placement(beam.ObjectPlacement)
+        zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
+        L = sol.Depth / k
+        p1 = (m[0, 3] / k, m[1, 3] / k)
+        p2 = (p1[0] + m[0, 2] * L, p1[1] + m[1, 2] * L)
+        return GeoViga(n.GlobalId, p1, p2, (m[2, 3] - zn) / k, pr.XDim / k, pr.YDim / k, tp.GlobalId)
+    except (IndexError, StopIteration, AttributeError, KeyError, TypeError, ValueError) as e:
+        raise EstruturaInvalida("viga fora da forma do motor") from e
