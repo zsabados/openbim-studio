@@ -7,7 +7,7 @@ import ifcopenshell.api.root
 import ifcopenshell.ifcopenshell_wrapper as W
 import ifcopenshell.util.element
 
-from openbim_app.estado_projeto import decodificar_guid_id
+from openbim_app.estado_projeto import codificar_guid_id
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 
 
@@ -134,8 +134,9 @@ def apagar(sessao, historico, guids):
         _cascata([a.by_guid(g) for g in alvos], feitas)
         contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
         with historico.transacao(esc, rotulo=rotulo_apagar(contagem) if contagem else None) as t:
-            for i in t.lado.ids("paredes"):  # o registro de topo da parede apagada sai no mesmo passo
-                if decodificar_guid_id(i) in feitas:
+            for g in feitas:  # o registro de topo da parede apagada sai no mesmo passo; id lixo de outro fica
+                i = codificar_guid_id(g)
+                if t.lado.obter("paredes", i) is not None:
                     t.lado.apagar("paredes", i)
             _remover(a, feitas)
     return ResultadoApagar(t.resumo, dict(contagem), recusados)
