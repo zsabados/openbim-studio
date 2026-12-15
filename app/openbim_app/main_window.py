@@ -161,6 +161,7 @@ class MainWindow(QMainWindow):
         self._acao_barra_parede.setVisible(False)
         self._tb_parede.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_parede)
+        self._tb_parede.setVisible(False)
         self.barra_parede.mudou.connect(self._barra_parede_mudou)
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
@@ -279,6 +280,7 @@ class MainWindow(QMainWindow):
         menu = super().createPopupMenu()
         if menu is not None:
             menu.removeAction(self.coluna_ferramentas.toggleViewAction())
+            menu.removeAction(self._tb_parede.toggleViewAction())
         return menu
 
     def barra_parede_visivel(self) -> bool:
@@ -286,6 +288,12 @@ class MainWindow(QMainWindow):
 
     def _barra_parede_visivel(self, ligado):
         self._acao_barra_parede.setVisible(ligado)
+        self._tb_parede.setVisible(ligado)
+
+    def _desligar_parede(self):
+        self.viewport_3d.parar_parede()
+        self._barra_parede_visivel(False)
+        self.coluna_ferramentas.definir_ferramenta("selecionar")
 
     def _ferramenta_escolhida(self, nome):
         if nome == "parede":
@@ -300,7 +308,8 @@ class MainWindow(QMainWindow):
 
     def _iniciar_parede(self) -> bool:
         from openbim_app.viewport import parede_opcoes as PO  # tardio: regra 9
-        sair = lambda msg: (self._avisar_edicao(msg), self._barra_parede_visivel(False), self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
+        sair = lambda msg: (self._avisar_edicao(msg), self._barra_parede_visivel(False), self.coluna_ferramentas.definir_ferramenta("selecionar"),
+                              self.viewport_3d.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para desenhar paredes."))
         pr = self.projeto
@@ -313,7 +322,8 @@ class MainWindow(QMainWindow):
             return sair(self.tr("O modelo não tem nível válido para desenhar paredes."))
         self.barra_parede.recarregar(niveis, tipos, simbolo)
         molde = self.barra_parede.molde()
-        if molde is None:
+        if molde is None:  # repoe a altura valida: senao a barra fica presa no texto invalido
+            self.barra_parede.digitar_altura(unidades.numero(PO.ALTURA_PADRAO / unidades.metros_por(simbolo), simbolo))
             return sair(self.tr("Altura inválida."))
         b = self.barra_parede
         if not self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=simbolo, encadear=b.encadear(),
@@ -1664,6 +1674,7 @@ class MainWindow(QMainWindow):
         )
 
     def _limpar_interface_projeto(self):
+        self._desligar_parede()
         self._eixos_ult = None
         self.viewport_3d.definir_eixos([], [])
         self._vp_pronto = False
@@ -1719,6 +1730,7 @@ class MainWindow(QMainWindow):
         self.statusBar().clearMessage()
 
     def _fechar_projeto_atual(self):
+        self._desligar_parede()
         self._soltar_recarga()
         self._eixos_ult = None
         self.viewport_3d.definir_eixos([], [])
