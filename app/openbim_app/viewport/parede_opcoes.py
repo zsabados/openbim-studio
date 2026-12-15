@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Barra de opcoes da ferramenta Parede (F2-S04-C7c, spec §4.1): nivel, tipo, topo, altura, linha e encadear."""
+from collections import namedtuple
+
+from PySide6.QtCore import QT_TR_NOOP, Signal
+from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QWidget
+
+from openbim_app import niveis as N
+from openbim_app import paredes, unidades
+
+NivelParede = namedtuple("NivelParede", "guid nome cota")
+TipoParede = namedtuple("TipoParede", "guid nome espessura")
+ALTURA_PADRAO = 2.80
+ESPESSURA_FABRICA = 0.15
+FABRICA = (QT_TR_NOOP("Parede 15 cm"), QT_TR_NOOP("Alvenaria"))
+LINHAS = ("eixo", "esquerda", "direita")
+_ROT = {"eixo": QT_TR_NOOP("Eixo"), "esquerda": QT_TR_NOOP("Face esquerda"), "direita": QT_TR_NOOP("Face direita")}
+
+
+def nivel_padrao(niveis):
+    if not niveis:
+        return None
+    pos = [n for n in niveis if n.cota >= 0]
+    return min(pos or niveis, key=lambda n: n.cota).guid
+
+
+def ler_niveis_validos(sessao):
+    with sessao.ler() as f:
+        if not f.by_type("IfcBuildingStorey") or not N.niveis_ok(f):
+            return []
+        import ifcopenshell.util.placement as U
+        k = paredes._k(f)
+        ns = [NivelParede(n.GlobalId, n.Name, float(U.get_local_placement(n.ObjectPlacement)[2, 3]) / k) for n in f.by_type("IfcBuildingStorey")]
+    return sorted(ns, key=lambda n: n.cota)
+
+
+def ler_tipos(sessao):
+    saida = []
+    with sessao.ler() as f:
+        for t in f.by_type("IfcWallType"):
+            try:
+                saida.append(TipoParede(t.GlobalId, t.Name or "", float(paredes._esp(f, t))))
+            except paredes.ParedeInvalida:
+                pass
+    return sorted(saida, key=lambda t: t.nome)
+
+
+class BarraOpcoesParede(QWidget):
+    mudou = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("BarraOpcoesParede")
+        self._niveis, self._tipos, self._simbolo = [], [], "m"
+        self._nivel = self._tipo = None
+        self._linha, self._topo, self._enc = "eixo", False, True
+        self._altura = ALTURA_PADRAO
+        self._cb_n, self._cb_t, self._cb_l = QComboBox(), QComboBox(), QComboBox()
+        self._cb_topo = QComboBox()
+        self._ed = QLineEdit()
+        self._ck = QCheckBox(self.tr("Encadear"))
+        lay = QHBoxLayout(self)
+        for rot, w in ((self.tr("Nível"), self._cb_n), (self.tr("Tipo"), self._cb_t), (self.tr("Topo"), self._cb_topo), ("", self._ed),
+                       (self.tr("Linha"), self._cb_l), ("", self._ck)):
+            if rot:
+                lay.addWidget(QLabel(rot))
+            lay.addWidget(w)
+        self._cb_topo.addItems([self.tr("Altura fixa"), self.tr("Até o nível de cima")])
+        self._cb_l.addItems([self.tr(_ROT[k]) for k in LINHAS])
+        self._ck.setChecked(True)
+        self._cb_n.activated.connect(lambda i: self.definir_nivel(self._niveis[i].guid))
+        self._cb_t.activated.connect(lambda i: self.definir_tipo(self._tipos[i].guid))
+        self._cb_l.activated.connect(lambda i: self.definir_linha(LINHAS[i]))
+        self._cb_topo.activated.connect(lambda i: self.definir_topo_preso(i == 1))
+        self._ck.clicked.connect(self.definir_encadear)
+        self._ed.editingFinished.connect(lambda: self.digitar_altura(self._ed.text()))
+        self.digitar_altura("2,80")
+
+    def recarregar(self, niveis, tipos, simbolo="m"):
+        self._niveis, self._tipos, self._simbolo = list(niveis), list(tipos), simbolo
+        if self._nivel not in {n.guid for n in niveis}:
+            self._nivel = nivel_padrao(self._niveis)
+        if self._tipo not in {t.guid for t in tipos}:
+            self._tipo = tipos[0].guid if tipos else None
+        for cb, itens in ((self._cb_n, [n.nome for n in niveis]), (self._cb_t, [t.nome for t in tipos])):
+            cb.clear()
+            cb.addItems(itens)
+        self._sync()
+
+    def _sync(self):
+        self._topo = self.topo_preso()  # nivel sem nivel acima solta o topo
+        self._cb_n.setCurrentIndex(next((i for i, n in enumerate(self._niveis) if n.guid == self._nivel), -1))
+        self._cb_t.setCurrentIndex(next((i for i, t in enumerate(self._tipos) if t.guid == self._tipo), -1))
+        self._cb_l.setCurrentIndex(LINHAS.index(self._linha))
+        self._cb_topo.setCurrentIndex(int(self.topo_preso()))
+        self._ck.setChecked(self._enc)
+        self._cb_topo.setEnabled(self.topo_preso_disponivel())
+        self._cb_topo.setToolTip(self.motivo_topo())
+        self._ed.setText(unidades.numero(self._altura / unidades.metros_por(self._simbolo), self._simbolo) if self._altura is not None else self._ed.text())
+        self._ed.setEnabled(not self.topo_preso())
+
+    def _emitir(self):
+        self._sync()
+        self.mudou.emit()
+
+    def nivel(self):
+        return self._nivel
+
+    def definir_nivel(self, g):
+        self._nivel = g
+        self._emitir()
+
+    def tipo(self):
+        return self._tipo
+
+    def definir_tipo(self, g):
+        self._tipo = g
+        self._emitir()
+
+    def linha(self):
+        return self._linha
+
+    def definir_linha(self, k):
+        self._linha = k
+        self._emitir()
+
+    def encadear(self):
+        return self._enc
+
+    def definir_encadear(self, b):
+        self._enc = bool(b)
+        self._emitir()
+
+    def topo_preso_disponivel(self):
+        return any(n.cota > self.cota() for n in self._niveis) if self._nivel else False
+
+    def motivo_topo(self):
+        return "" if self.topo_preso_disponivel() else self.tr("Não há nível acima.")
+
+    def topo_preso(self):
+        return self._topo and self.topo_preso_disponivel()
+
+    def definir_topo_preso(self, b):
+        self._topo = bool(b)
+        self._emitir()
+
+    def altura(self):
+        return self._altura
+
+    def texto_altura(self):
+        return self._ed.text()
+
+    def altura_valida(self):
+        return self._altura is not None
+
+    def digitar_altura(self, texto):
+        try:
+            v = unidades.ler_comprimento(texto, self._simbolo) * unidades.metros_por(self._simbolo)
+            self._altura = v if v > 0 else None
+        except ValueError:
+            self._altura = None
+        if self._altura is None:
+            self._ed.setText(texto)
+            self._ed.setStyleSheet("color: #D32F2F")
+            self.mudou.emit()
+        else:
+            self._ed.setStyleSheet("")
+            self._emitir()
+
+    def cota(self):
+        return next((n.cota for n in self._niveis if n.guid == self._nivel), 0.0)
+
+    def fabrica(self):
+        return (self.tr(FABRICA[0]), self.tr(FABRICA[1])) if self._tipo is None else None
+
+    def molde(self):
+        if self._nivel is None or (self._altura is None and not self.topo_preso()):
+            return None
+        t = next((t for t in self._tipos if t.guid == self._tipo), None)
+        return paredes.Geo(self._nivel, (0.0, 0.0), (0.0, 0.0), 0.0, self._altura if self._altura is not None else ALTURA_PADRAO,
+                           t.espessura if t else ESPESSURA_FABRICA, self._linha, t.guid if t else None)
