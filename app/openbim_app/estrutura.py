@@ -920,12 +920,14 @@ def _mudar(sessao, historico, guid, viga, ped):
                 raise EstruturaInvalida("tipo de viga circular")
             if sec:
                 _validar_forma_pilar(*sec[:4])
+            if tp:
+                _tipo_legivel(f, tp)
             n_novo = _nivel_ok(f, ped["nivel"]) if "nivel" in ped else None
             mot, g0 = _analisar(f, guid, viga)
             if mot:
                 raise EstruturaInvalida(f"{nome} travado: {mot}")
             upd = {k_: v for k_, v in ped.items() if k_ != "tipo"}
-            if tp:
+            if tp and tp.GlobalId != g0.tipo:
                 upd["tipo"] = tp.GlobalId
                 upd.update(zip(("largura", "altura") if viga else ("forma", "largura", "profundidade", "diametro"),
                                sec[1:3] if viga else sec[:4]))
