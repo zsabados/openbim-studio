@@ -349,7 +349,8 @@ def _somar(f, pl, v):  # soma v ao ponto da posição relativa, copiando ponto e
         a.Location.Coordinates = novo
 
 
-def _mover(f, movem, dz):  # invariante §2.3: dz nos movidos e dependentes, 0 nos outros
+def _mover(f, movem, v):  # invariante §2.3: v (dx, dy, dz no mundo, unidade do arquivo) nos movidos e dependentes, 0 nos outros; Elevation fica com o chamador
+    v = numpy.array(v, float)
     mexe = set(movem).union(*(dependentes(f, g) for g in movem))
     grade = NivelInvalido("posição em grade (IfcGridPlacement) não suportada")
     por_pl = {}
@@ -369,11 +370,11 @@ def _mover(f, movem, dz):  # invariante §2.3: dz nos movidos e dependentes, 0 n
 
     def real(pl):  # deslocamento no mundo depois das correções: o desejado se tem dono, senão herdado
         if pl is None:
-            return 0.0
+            return numpy.zeros(3)
         d = donos.get(pl.id())
         if d is None and not pl.is_a("IfcLocalPlacement"):
             raise grade
-        return real(pl.PlacementRelTo) if d is None else (dz if d.GlobalId in mexe else 0.0)
+        return real(pl.PlacementRelTo) if d is None else (v if d.GlobalId in mexe else numpy.zeros(3))
 
     def local(pl):  # cadeia inteira em IfcLocalPlacement
         return pl is None or (pl.is_a("IfcLocalPlacement") and local(pl.PlacementRelTo))
@@ -388,21 +389,17 @@ def _mover(f, movem, dz):  # invariante §2.3: dz nos movidos e dependentes, 0 n
                 ref = pl.PlacementRefDirection
                 eixos = [*pl.PlacementLocation.IntersectingAxes, *(ref.IntersectingAxes if ref and ref.is_a("IfcVirtualGridIntersection") else ())]
                 for gr in {g for e in eixos for g in (*e.PartOfU, *e.PartOfV, *e.PartOfW)}:
-                    if gr.GlobalId in mexe or abs(real(gr.ObjectPlacement)) > 1e-12:
+                    if gr.GlobalId in mexe or numpy.abs(real(gr.ObjectPlacement)).max() > 1e-12:
                         raise grade
             continue
         corr = real(pl) - real(pl.PlacementRelTo)
-        if abs(corr) > 1e-12 and not local(pl):
+        if numpy.abs(corr).max() > 1e-12 and not local(pl):
             raise grade
-        if abs(corr) > 1e-12:
+        if numpy.abs(corr).max() > 1e-12:
             r = U.get_local_placement(pl.PlacementRelTo)[:3, :3] if pl.PlacementRelTo else numpy.eye(3)
-            edicoes.append((pl, r.T @ numpy.array((0.0, 0.0, corr))))
-    for pl, v in edicoes:
-        _somar(f, pl, v)
-    z0 = _z0(f)
-    for g in movem:
-        n = f.by_guid(g)
-        n.Elevation = float(U.get_local_placement(n.ObjectPlacement)[2, 3] - z0)
+            edicoes.append((pl, r.T @ corr))
+    for pl, d in edicoes:
+        _somar(f, pl, d)
 
 
 def _rebase(f, pl, pai):  # mesma posição no mundo, agora relativa a `pai` (eixo novo: o antigo pode ser dividido)
@@ -452,7 +449,12 @@ def aplicar(sessao, historico, plano):
             presas = paredes.presas(a, t.lado)  # decide presa/solta no arquivo de antes do plano
             for tipo, x, y in passos:
                 if tipo == "mover":
-                    _mover(a, [novos.get(g, g) for g in x], y)
+                    ids = [novos.get(g, g) for g in x]
+                    _mover(a, ids, (0.0, 0.0, y))
+                    z0 = _z0(a)
+                    for g in ids:
+                        n = a.by_guid(g)
+                        n.Elevation = float(U.get_local_placement(n.ObjectPlacement)[2, 3] - z0)
                 elif tipo == "apagar":
                     _apagar(a, a.by_guid(novos.get(x, x)), y and a.by_guid(novos.get(y, y)))
                 elif tipo == "inserir":

@@ -255,6 +255,36 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
     return t.resumo
 
 
+def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lote inteiro (e dependentes) no mundo, num passo
+    if not isinstance(guids, (list, tuple)) or any(not isinstance(g, str) for g in guids) \
+            or not isinstance(vetor, (list, tuple)) or len(vetor) != 3:
+        raise ParedeInvalida("guids ou vetor inválido")
+    v = [_num(c, "vetor") for c in vetor]
+    if any(abs(c) > 1e6 for c in v) or v[2] != 0:
+        raise ParedeInvalida("vetor fora de 1e6 m ou com dz")
+    if not guids or not any(v):
+        return None
+    with sessao.escrever(espera=0.2) as esc:
+        f, k = esc.arquivo, _k(esc.arquivo)
+        ws = [_ent(f, g, "IfcWall", "parede") for g in dict.fromkeys(guids)]
+        try:
+            mexe = {g.GlobalId for w in ws for g in (w, *(f.by_guid(d) for d in N.dependentes(f, w.GlobalId)))}
+            for g in mexe:  # posição que não se calcula (sem posição, grade, eixo nulo, 2D) não move
+                e = f.by_guid(g)
+                m = U.get_local_placement(e.ObjectPlacement) if e.ObjectPlacement else None
+                if (m is None and e.is_a("IfcWall")) or (m is not None and not numpy.isfinite(m).all()):
+                    raise ParedeInvalida("posição que não se calcula")
+                if m is not None and e.is_a("IfcWall") and (abs(m[:2, 3] / k + numpy.array(v[:2])) > 1e6).any():
+                    raise ParedeInvalida("destino fora de 1e6 m")
+            with historico.transacao(esc, rotulo="Mover") as t:
+                N._mover(f, [w.GlobalId for w in ws], tuple(c * k for c in v))
+        except ParedeInvalida:
+            raise
+        except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
+            raise ParedeInvalida("não foi possível mover") from e
+    return t.resumo
+
+
 def _deslocar(g, linha):  # a linha muda de lado e o corpo fica no mundo: p1 e p2 andam para a esquerda
     u = numpy.subtract(g.p2, g.p1)
     e = (LINHAS[g.linha] - LINHAS[linha]) * g.espessura * numpy.array((-u[1], u[0])) / numpy.linalg.norm(u)
