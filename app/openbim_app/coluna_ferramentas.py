@@ -10,6 +10,7 @@ LARGURA_ALCA = 5
 MOTIVO_SEM_MEDIR = "A medição precisa do desenho acelerado."
 DICA_SELECIONAR = "Selecionar · Esc"
 DICA_MEDIR = "Medir · ME · Mede distância rápida entre pontos."
+DICA_PAREDE = "Parede · WA · Desenha paredes no 3D."
 MODOS_MEDIR = (("dois_pontos", "Dois pontos"), ("somar", "Somar trechos"))
 
 def formato_para_largura(px: float) -> int:
@@ -72,6 +73,11 @@ def _desenho_seta(p):
     p.drawLine(QPointF(4, 2), QPointF(11.5, 10))
 
 
+def _desenho_parede(p):
+    p.drawRect(2, 6, 12, 4)
+    p.drawLine(2, 6, 14, 10)
+
+
 def _desenho_regua(p):
     p.drawRect(1, 5, 14, 6)
     for x in (4, 7, 10, 13):
@@ -100,7 +106,8 @@ class ColunaFerramentas(QToolBar):
         grupo.setExclusive(True)
         self._acoes = {}
         for nome, rotulo, dica, desenho in (("selecionar", "Selecionar", DICA_SELECIONAR, _desenho_seta),
-                                            ("medir", "Medir", DICA_MEDIR, _desenho_regua)):
+                                            ("medir", "Medir", DICA_MEDIR, _desenho_regua),
+                                            ("parede", "Parede", DICA_PAREDE, _desenho_parede)):
             a = QAction(_icone(desenho), rotulo, self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
@@ -161,9 +168,10 @@ class ColunaFerramentas(QToolBar):
         self._alca.setGeometry(self.width() - LARGURA_ALCA, 0, LARGURA_ALCA, self.height())
         self._alca.raise_()
         if self._largura == 76:
-            a, b = (self.widgetForAction(x) for x in self._acoes.values())
+            a, b, c = (self.widgetForAction(x) for x in self._acoes.values())
             a.move(4, a.y())
             b.move(4 + a.width() + 2, a.y())
+            c.move(4, a.y() + a.height() + 2)
 
     def sizeHint(self):  # a janela dimensiona a coluna pela dica; sem isso o 76 abre com 41 px
         return QSize(self._largura, super().sizeHint().height())
