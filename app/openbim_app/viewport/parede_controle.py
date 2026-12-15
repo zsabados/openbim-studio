@@ -2,6 +2,7 @@
 """Controle Qt do desenho de parede no 3D (F2-S04 §4.2/§4.3). Liga DesenhoParede (C7a), captura da medicao e o fantasma em linhas."""
 from __future__ import annotations
 
+import itertools
 import math
 
 import numpy as np
@@ -21,6 +22,25 @@ _LADO = {"eixo": (-0.5, 0.5), "esquerda": (-1.0, 0.0), "direita": (0.0, 1.0)}  #
 _TEXTO = frozenset("0123456789,.")
 
 
+def vetor_mover(base, destino):
+    return (destino[0] - base[0], destino[1] - base[1], 0.0)
+
+
+class DesenhoMover(DesenhoParede):
+    def __init__(self, cota=0.0, simbolo="m"):
+        super().__init__(cota, simbolo, False)
+
+    def _plano(self, p):
+        return (float(p[0]), float(p[1]), float(p[2]))
+
+    def _distancia(self, fim):
+        return math.hypot(fim[0] - self._inicio[0], fim[1] - self._inicio[1])
+
+    @property
+    def vetores_pedidos(self):
+        return [vetor_mover(a, b) for a, b in self.paredes_pedidas]
+
+
 class ControladorParede(QObject):
     def __init__(self, painel, parent=None):
         super().__init__(parent or painel)
@@ -28,7 +48,7 @@ class ControladorParede(QObject):
         self._d = None
         self._cap = medicao_captura.MotorCaptura()
         self._press = self._pos_press = None
-        self._ctx = None
+        self._ctx = self._mv = None
         self._zp = 0.0
         self._arrastou = False
         f = QFont("JetBrains Mono")
@@ -54,10 +74,26 @@ class ControladorParede(QObject):
         p._atualizar_linhas()
         return True
 
+    def iniciar_mover(self, guids, executar, simbolo="m"):
+        p = self._p
+        if not medicao_captura.cena_suportada(p._cena):
+            p.aviso_estado.emit(self.tr("Mover precisa do 3D pronto."), 3000)
+            return False
+        p._medicao_ctrl.definir_ferramenta("selecionar")
+        p.navegacao.sair_voo()
+        self._mv, self._ctx = (tuple(guids), executar), None
+        self._zp = min((p._caixas[g][0][2] for g in guids if g in p._caixas), default=0.0)
+        self._d = DesenhoMover(self._zp, simbolo)
+        self._cap.limpar_interacao()
+        p.aviso_estado.emit(self.tr("Clique o ponto base do movimento"), 0)
+        p._sincronizar_mouse_tracking()
+        p._atualizar_linhas()
+        return True
+
     def parar(self):
         if self._d is None:
             return
-        self._d = None
+        self._d = self._mv = None
         self._press = None
         self.cartao.hide()
         self._p.aviso_estado.emit("", 0)
@@ -115,7 +151,20 @@ class ControladorParede(QObject):
         if self._d is not None:
             self._atualizar()
 
+    def _despachar_mover(self):
+        pend, ex = list(self._d.vetores_pedidos), self._mv[1]
+        self._d.paredes_pedidas.clear()
+        if pend:
+            self.parar()
+            ex(pend[0])
+            self._p.ferramenta_mudou.emit("selecionar")
+            return
+        self._p.aviso_estado.emit(self.tr("Clique o destino (Shift ortogonal, digite a distância)") if self._d._inicio is not None else self.tr("Clique o ponto base do movimento"), 0)
+        self._atualizar()
+
     def _despachar(self):
+        if self._mv:
+            return self._despachar_mover()
         s, h, molde, topo, fab, criar = self._ctx
         dx, dy = (float(v) for v in self._p._eixos_desl[:2])
         try:
@@ -140,6 +189,15 @@ class ControladorParede(QObject):
         f = self._d.fantasma() if self._d else None
         if f is None:
             return vazio
+        if self._mv:
+            a, b = (np.array(v, float) for v in f[:2])
+            v = (b - a) * (1, 1, 0)
+            seg = [(a, b)]
+            for g in self._mv[0]:
+                if (c := self._p._caixas.get(g)) is not None:
+                    q = [np.where(m, c[1], c[0]) + v for m in itertools.product((0, 1), repeat=3)]
+                    seg += [(x, y) for i, x in enumerate(q) for y in q[i + 1:] if np.count_nonzero(np.not_equal(x, y)) == 1]
+            return np.array(seg, float), np.tile(COR_FANTASMA, (len(seg), 1))
         a, b = (np.array(v, float) for v in f[:2])
         L = f[2]
         if L < 1e-9:
