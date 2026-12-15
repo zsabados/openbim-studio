@@ -288,7 +288,10 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
 def previa(arquivo, plano, lateral=None):  # só níveis que já existem (chave str); lateral: objeto com obter/ids
     r, chegou, passos = Previa({}, {}, {}), {}, _planejar(arquivo, plano)
     if lateral is not None and passos:
-        r = r._replace(**dict(zip(("invertidas", "soltas"), _paredes_previa(arquivo, passos, lateral))))
+        from openbim_app import estrutura
+        iv, sl = _paredes_previa(arquivo, passos, lateral)
+        piv, psl = estrutura.previa_vinculos(arquivo, plano, lateral)
+        r = r._replace(invertidas=tuple(sorted(iv + piv)), soltas=tuple(sorted(sl + psl)))
     for p in passos:
         if p[0] == "mover":
             r.movidos.update({g: len(dependentes(arquivo, g) | chegou.get(g, set())) for g in p[1] if isinstance(g, str)})
@@ -464,4 +467,6 @@ def aplicar(sessao, historico, plano):
                     antigo, n.Name = n.Name, y
                     seguir_nome(a, n, antigo, y)
             paredes.recalcular_topos(a, t.lado, presas)
+            from openbim_app import estrutura
+            estrutura.recalcular_vinculos(a, t.lado, passos)
     return t.resumo
