@@ -173,6 +173,7 @@ class MainWindow(QMainWindow):
         self._fora_copia = frozenset()  # peças da sessão que a cópia da recarga não tem
         self._grav_pendente = None
         self._grav_cancel = None  # Event da gravação da cópia em curso (thread de trabalho)
+        self._parcial_pend, self._parcial_gen = [], 0  # Resumos esperando o lote parcial do 3D (F2-S04-C6b)
         self._grav_fim.connect(self._ao_fim_gravacao)
         self._fora_arvore = frozenset()  # peças fora da árvore atual e fora da sessão (apagadas); se voltam, a árvore remonta
         self._sem_desenho_3d = False
@@ -626,8 +627,7 @@ class MainWindow(QMainWindow):
         """Ctrl+Z e Ctrl+Y do projeto inteiro (modelo e pastas); a sessão das pastas guarda o mesmo histórico e avisa os ouvintes."""
         if self.projeto is not None and not self.abertura_em_curso():
             sp = self.painel_modelo.sessao_pastas
-            (sp.refazer if refazer else sp.desfazer)()
-            self._aplicar_resumo()
+            self._aplicar_resumo((sp.refazer if refazer else sp.desfazer)())
         self._atualizar_menu_editar()
 
     def _aplicar_resumo(self, resumo=None, *, cancelar: bool = False, _tentativa: int = 0) -> None:
@@ -670,26 +670,112 @@ class MainWindow(QMainWindow):
             self.viewport_3d._medicao_ctrl.limpar()
         self._atualizar_titulo()
         self._atualizar_menu_editar()
-        self._seguir_niveis()
+        if not self._seguir_niveis() and resumo is not None and pr is not None and self.viewport_3d._cena is not None:
+            self._pedir_parcial(pr, resumo)
 
-    def _seguir_niveis(self, _tentativa: int = 0) -> None:
-        """Lista de níveis mudou: árvore remonta e avisa; cota mudou com peças no 3D (ou peça voltou): 3D recarrega."""
+    def _pedir_parcial(self, pr, resumo) -> None:
+        """Lote parcial das peças afetadas pelo passo: geometria numa thread sob ler(); passo novo descarta o resultado velho."""
+        if self.viewport_3d.carga_em_curso():
+            self._invalidar_parcial()
+            return self._recarga_inteira(pr)
+        self._parcial_pend.append(resumo)
+        self._parcial_gen += 1
+        gen, pend, desl = self._parcial_gen, list(self._parcial_pend), self.viewport_3d._adaptador.deslocamento.copy()
+
+        from openbim_app.viewport import atualizacao_3d as A3  # tardio: puxa obim_geometria (regra 9; o --selftest sem geometria nao pode importar)
+
+        def trabalho():
+            try:
+                with pr.sessao.ler(espera=5.0) as a:
+                    if gen != self._parcial_gen:
+                        return  # obsoleta: outro pedido ou recarga inteira chegou enquanto esperava o ler()
+                    afs = [A3.afetados(a, r) for r in pend]
+                    af = A3.Afetados(frozenset().union(*(x.refazer for x in afs)), frozenset().union(*(x.remover for x in afs)))
+                    if A3.passa_do_teto(af):
+                        res = None  # shortcut: teto fixo, recarga inteira (spec F2-S04 §6)
+                    elif not af.refazer and not af.remover:
+                        res = ((), None, {})
+                    else:
+                        pecas = {g: (e.is_a(), e.Name) for g in af.refazer for e in (a.by_guid(g),)}
+                        res = (sorted(af.remover), A3.lote_parcial(a, sorted(af.refazer), desl), pecas)
+            except Exception as exc:  # a crua do iterador inclusive: cai na recarga inteira
+                registro.log.warning("Parcial do 3D falhou: %s", exc)
+                res = None
+            try:
+                self._grav_fim.emit(lambda: self._parcial_pronto(pr, gen, res))
+            except RuntimeError:  # janela já destruída
+                pass
+
+        threading.Thread(target=trabalho, daemon=True).start()
+
+    def _parcial_pronto(self, pr, gen, res) -> None:
+        if gen != self._parcial_gen or self.projeto is not pr:
+            return  # chegou passo novo (refeito com todos os pendentes) ou o projeto fechou
+        self._parcial_pend = []
+        if res is not None:
+            for g in set(res[0]) - set(res[2]):  # só o que sai de vez; peça só alterada segue conhecida
+                self._produtos_3d.pop(g, None)  # se voltar (undo), conta como nova e remonta árvore/visibilidade
+        if res is None or self.viewport_3d.carga_em_curso():
+            return self._recarga_inteira(pr)
+        remover, lote, pecas = res
+        if not remover and lote is None:
+            return
+        if lote is not None and not np.allclose(lote.deslocamento, self.viewport_3d._adaptador.deslocamento):
+            return self._recarga_inteira(pr)  # recarga inteira mudou o deslocamento: lote velho não vai à cena
+        novas = any(g not in self._produtos_3d for g in pecas)
+        try:
+            self.viewport_3d.atualizar_pecas(lote, remover)
+        except Exception as exc:
+            registro.log.warning("Aplicar parcial no 3D falhou: %s", exc)
+            return self._recarga_inteira(pr)
+        self._produtos_3d.update(pecas)
+        if novas:  # árvore e mapas da visibilidade remontam com a peça (e categoria) nova
+            self.painel_modelo.carregar_sessao(pr.sessao)
+
+    def _invalidar_parcial(self) -> None:
+        """Recarga inteira ou projeto trocado: o parcial em curso fica obsoleto e nada fica pendente."""
+        self._parcial_pend, self._parcial_gen = [], self._parcial_gen + 1
+
+    def _recarga_inteira(self, pr, _tentativa: int = 0) -> None:
+        if self.projeto is not pr:
+            return
+        try:
+            with pr.sessao.ler(espera=0) as a:
+                self._recarregar_3d(a)
+        except ModeloOcupado:
+            if _tentativa < 10:
+                QTimer.singleShot(150, lambda: self._recarga_inteira(pr, _tentativa + 1))
+        except Exception as exc:
+            registro.log.warning("Recarga do 3D falhou: %s", exc)
+
+    def aguardar_3d(self, limite_s: float) -> bool:
+        """Processa eventos até nenhum parcial pendente; True se terminou no limite."""
+        fim = time.monotonic() + limite_s
+        while self._parcial_pend and time.monotonic() < fim:
+            QApplication.processEvents()
+            time.sleep(0.005)
+        return not self._parcial_pend
+
+    def _seguir_niveis(self, _tentativa: int = 0) -> bool:
+        """Lista de níveis mudou: árvore remonta e avisa; cota mudou com peças no 3D (ou peça voltou): 3D recarrega.
+        Devolve True se recarregou o 3D inteiro."""
+        recarregou = False
         pr = self.projeto
         if pr is None:
-            return
+            return False
         try:
             with pr.sessao.ler(espera=0) as a:
                 lista, base = nv.ler_niveis(a), self._niveis
                 self._niveis = (pr, lista)
                 self._enviar_eixos(a, lista)
                 if base is None or base[0] is not pr or self.abertura_em_curso():
-                    return
+                    return False
                 voltou = any(self._existe(a, g) for g in self._fora_copia)
                 volta_arvore = any(self._existe(a, g) for g in self._fora_arvore)
                 antigas = {n.guid: n.cota for n in base[1]}
                 cota = bool(self._produtos_3d) and any(n.guid in antigas and antigas[n.guid] != n.cota for n in lista)
                 if lista == base[1] and not voltou and not volta_arvore:
-                    return
+                    return False
                 raiz = self.painel_modelo._raiz_original
                 fora_arvore = frozenset(
                     g for g in (set(mapa_elementos(raiz) if raiz else ()) | self._fora_arvore) if not self._existe(a, g)
@@ -697,19 +783,21 @@ class MainWindow(QMainWindow):
                 if cota or voltou:
                     try:
                         self._recarregar_3d(a)
+                        recarregou = True
                     except Exception as exc:
                         registro.log.warning("Recarga do 3D falhou: %s", exc)
         except ModeloOcupado:
             if _tentativa < 10:
                 QTimer.singleShot(150, lambda: self._seguir_niveis(_tentativa + 1))
-            return
+            return False
         except nv.NivelInvalido:
             self._eixos_sem_niveis(pr)
-            return
+            return False
         self._fora_arvore = fora_arvore
         self.painel_modelo.carregar_sessao(pr.sessao)
         if lista != base[1]:
             self.niveis_mudaram.emit()  # fora do ler(): quem ouve lê a sessão
+        return recarregou
 
     def _enviar_eixos(self, a, lista) -> None:
         """Grade e cotas (metros) para o 3D; só quando mudam."""
@@ -760,6 +848,7 @@ class MainWindow(QMainWindow):
     def _recarregar_3d(self, a) -> None:
         """Copia a sessão (a, sob ler()) fora da pasta do projeto e abre no 3D, mantendo câmera, corte e seleção.
         shortcut: recarga inteira; trocar por Cena.atualizar (só as peças movidas) na F2-S04."""
+        self._invalidar_parcial()
         self._fora_copia = frozenset(g for g in set(self._produtos_3d) | self._fora_copia if not self._existe(a, g))
         self._gravar_copia(self.projeto, self._abrir_copia_3d)
 
@@ -877,6 +966,7 @@ class MainWindow(QMainWindow):
 
     def _soltar_recarga(self) -> None:
         """Projeto trocado ou fechado: esquece a recarga, apaga a cópia (o carregador sai antes, não fica arquivo preso)."""
+        self._invalidar_parcial()
         self._cancelar_gravacao()
         if self._da_copia is not None:
             self.viewport_3d._adaptador.cancelar()
@@ -919,7 +1009,7 @@ class MainWindow(QMainWindow):
         if r.resumo is None:
             return self._avisar_edicao(self.tr("Este item não pode ser apagado."))
         self.barra_estado.mostrar_apagado(self._texto_apagado(r.contagem_por_classe))
-        self._aplicar_resumo(cancelar=True)
+        self._aplicar_resumo(r.resumo, cancelar=True)
 
     def renomear_guid(self, guid: str) -> None:
         if not self._edicao_ligada():
@@ -933,13 +1023,14 @@ class MainWindow(QMainWindow):
         nome, ok = QInputDialog.getText(self, self.tr("Renomear"), self.tr("Novo nome:"), QLineEdit.EchoMode.Normal, atual)
         if not ok:
             return
+        r = None
         try:
-            edicao.renomear(pr.sessao, pr.historico, guid, nome)
+            r = edicao.renomear(pr.sessao, pr.historico, guid, nome)
         except edicao.NomeInvalido as exc:
             QMessageBox.warning(self, self.tr("Nome inválido"), str(exc).capitalize() + ".")
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-        self._aplicar_resumo()
+        self._aplicar_resumo(r)
 
     def abrir_niveis(self, guid=None) -> None:
         if not self._edicao_ligada():
@@ -1575,6 +1666,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.definir_eixos([], [])
         pr = self.projeto
         self.projeto = None
+        self._parcial_pend, self._parcial_gen = [], self._parcial_gen + 1  # resultado do parcial em curso é descartado
         self._estado_inicial_pendente = None
         if pr is not None:
             self._encerrar_projeto(pr)
