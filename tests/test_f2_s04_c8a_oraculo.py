@@ -166,7 +166,9 @@ def test_seta_z_e_cota_do_nivel_mais_base(qapp, m):
     _seta(p, (1.0, 2.0, 3.5), (1.0, 6.0, 3.5))
 
 
-def test_trocar_tipo_um_passo_e_pedidos_de_tipo(qapp, m):
+def test_trocar_tipo_um_passo_e_pedidos_de_tipo(qapp, m, monkeypatch):
+    from openbim_app import painel_parede  # guarda (C8b): o painel abre a janela do tipo; aqui ela nao pode bloquear (exec modal)
+    monkeypatch.setattr(painel_parede, "DialogoTipoParede", type("Falso", (), {"__init__": lambda self, *a, **k: None, "exec": lambda self: 0}))
     novo_t = paredes.criar_tipo(m.s, m.h, "Parede 25 cm", 0.25, "Alvenaria")
     p = P(m, _parede(m))
     tipo0, pedidos = p.geo().tipo, []
