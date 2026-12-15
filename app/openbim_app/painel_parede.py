@@ -21,7 +21,7 @@ class PainelParede(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._ctx, self._edit = None, False
+        self._ctx, self._edit, self._txt = None, False, None
         self.cmb_tipo, self.cmb_linha = QComboBox(self), QComboBox(self)
         self.btn_editar_tipo = QPushButton(self.tr("Editar tipo…"), self)
         self.btn_novo_tipo = QPushButton(self.tr("Novo tipo…"), self)
@@ -85,6 +85,11 @@ class PainelParede(QWidget):
                     c.setEnabled(False)
                 self.cmb_tipo.setCurrentIndex(-1)
                 self.edt_altura.setText("")
+                self.cmb_linha.setCurrentIndex(-1)
+                for r in (self.rad_fixa, self.rad_nivel):
+                    r.setAutoExclusive(False)
+                    r.setChecked(False)
+                    r.setAutoExclusive(True)
                 self.rad_nivel.setText(self.tr("Até o nível de cima"))
                 self.lbl_motivo.setText(self.tr(_MOTIVO.get(rec.motivo, _GERAL)))
                 self.show()
@@ -112,7 +117,8 @@ class PainelParede(QWidget):
             self.rad_nivel.setChecked(presa)
             self.rad_fixa.setChecked(not presa)
             self.edt_altura.setEnabled(not presa)
-            self.edt_altura.setText(unidades.numero(g.altura / mpu, simbolo, casas))
+            self._txt = unidades.numero(g.altura / mpu, simbolo, casas)
+            self.edt_altura.setText(self._txt)
             if acima is None:
                 self.lbl_aviso.setText(self.tr("Não há nível acima."))
             if r and r.get("invertida"):
@@ -128,6 +134,12 @@ class PainelParede(QWidget):
         return False
 
     def _altura(self):
+        if self._ctx is None:
+            return
+        if self.edt_altura.text() == self._txt:  # texto exibido: nada a gravar (a exibicao arredonda)
+            self.edt_altura.setStyleSheet("")
+            self.mostrar(*self._ctx)
+            return
         simbolo, mpu, _ = self._ctx[3] or ("m", 1.0, 2)
         try:
             self._aplicar(altura=unidades.ler_comprimento(self.edt_altura.text(), simbolo) * mpu, _campo=True)
@@ -144,9 +156,14 @@ class PainelParede(QWidget):
         guid, sessao, historico, unidade = self._ctx
         try:
             r = paredes.mudar(sessao, historico, guid, **kw)
-        except (paredes.ParedeInvalida, ModeloOcupado):
+        except paredes.ParedeInvalida:
             if _campo:
-                self._invalido()
+                self._invalido()  # altura: fica o texto vermelho; os outros controles voltam ao gravado
+            else:
+                self.mostrar(*self._ctx)
+            return
+        except ModeloOcupado:
+            self.mostrar(*self._ctx)
             return
         self.edt_altura.setStyleSheet("")
         if r is not None:
