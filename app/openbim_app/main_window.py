@@ -291,6 +291,8 @@ class MainWindow(QMainWindow):
         self._tb_parede.setVisible(ligado)
 
     def _desligar_parede(self):
+        if self.coluna_ferramentas.ferramenta() != "parede" and not self.viewport_3d.parede_ativa():
+            return  # Parede inativa: nao mexer na ferramenta atual (ex.: Medir)
         self.viewport_3d.parar_parede()
         self._barra_parede_visivel(False)
         self.coluna_ferramentas.definir_ferramenta("selecionar")
