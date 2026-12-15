@@ -417,7 +417,7 @@ def _num_ok(v):
 def _reg_ok(r, classe):  # limite de confiança: .obim editado fora
     ref = "topo_nivel" if classe == "pilar" else "ref_nivel"
     return (isinstance(r, dict) and r.get("classe") == classe and isinstance(r.get(ref), str) and _num_ok(r.get("deslocamento_topo"))
-            and (classe == "viga" or isinstance(r.get("invertida"), bool)))
+            and abs(r["deslocamento_topo"]) <= 1000.0 and (classe == "viga" or isinstance(r.get("invertida"), bool)))
 
 
 def _regs(lado):  # (id, GlobalId, registro); id lixo fica de fora e intacto
@@ -973,6 +973,22 @@ def _perfil_edicao(f, tp, viga, g1):
     return _perfil_para_instancia(f, tp)[1]
 
 
+def _regravar(f, col, g1, viga, n):  # grava a peça inteira de novo a partir do Geo (Body e Axis novos; o antigo sai se ficou sem dono)
+    try:  # tipo importado pode não ter seção legível (ou nem existir): perfil próprio
+        tp_ef = f.by_guid(g1.tipo)
+        _ler_secao_tipo(f, tp_ef)
+        pr = _perfil_edicao(f, tp_ef, viga, g1)
+    except (EstruturaInvalida, KeyError, TypeError, AttributeError, RuntimeError, StopIteration):
+        pr = _criar_perfil(f, col.Name, "retangular" if viga else g1.forma, g1.largura,
+                           g1.altura if viga else g1.profundidade, None if viga else g1.diametro)
+    rep, pl = col.Representation, col.ObjectPlacement
+    if viga:
+        _gravar_viga(f, col, n, pr, g1.p1, g1.p2, g1.deslocamento, g1.altura)
+    else:
+        _gravar_pilar(f, col, n, pr, *g1.ponto, g1.base, g1.altura, g1.rotacao)
+    _limpar(f, rep, pl)
+
+
 def _mudar(sessao, historico, guid, viga, ped):
     nome = "viga" if viga else "pilar"
     guid = _guid_txt(guid, nome)
@@ -1031,20 +1047,7 @@ def _mudar(sessao, historico, guid, viga, ped):
                 if g1.tipo != g0.tipo:
                     _trocar_tipo(f, col, tp, 8 if viga else 5)
                 if viga or _dif(g0, g1._replace(estrutural=g0.estrutural)):
-                    try:  # tipo importado pode não ter seção legível (ou nem existir): perfil próprio
-                        tp_ef = f.by_guid(g1.tipo)
-                        _ler_secao_tipo(f, tp_ef)
-                        pr = _perfil_edicao(f, tp_ef, viga, g1)
-                    except (EstruturaInvalida, KeyError, TypeError, AttributeError, RuntimeError, StopIteration):
-                        pr = _criar_perfil(f, col.Name, "retangular" if viga else g1.forma, g1.largura,
-                                           g1.altura if viga else g1.profundidade, None if viga else g1.diametro)
-                    n = n_novo or f.by_guid(g1.nivel)
-                    rep, pl = col.Representation, col.ObjectPlacement
-                    if viga:
-                        _gravar_viga(f, col, n, pr, g1.p1, g1.p2, g1.deslocamento, g1.altura)
-                    else:
-                        _gravar_pilar(f, col, n, pr, *g1.ponto, g1.base, g1.altura, g1.rotacao)
-                    _limpar(f, rep, pl)
+                    _regravar(f, col, g1, viga, n_novo or f.by_guid(g1.nivel))
                 if viga and g1.nivel != g0.nivel:
                     for r in list(col.ContainedInStructure):
                         _sair(f, r, "RelatedElements", col)
@@ -1175,12 +1178,8 @@ def limpar_vinculos(lado, guids_apagados):  # dentro da transação de apagar: o
             lado.apagar("estrutura", i)
 
 
-def _ajustar_altura(f, g, alt):  # Depth e Axis juntos
-    reps = {x.RepresentationIdentifier: x for x in f.by_guid(g).Representation.Representations}
-    sol = reps["Body"].Items[0]
-    if sol.Depth != alt:
-        sol.Depth = alt
-        reps["Axis"].Items[0].Points[-1].Coordinates = (0.0, 0.0, alt)
+def _altura_ruim(f, alt):  # abaixo de 1 cm (invertida) ou acima de 100 m (limite da peça): Depth e Axis ficam
+    return P.invertida(f, alt) or alt / P._k(f) > 100.0 + 1e-9
 
 
 def recalcular_vinculos(arquivo, lado, eventos):  # dentro da transação "Editar níveis"; devolve os GlobalId invertidos
@@ -1196,29 +1195,49 @@ def recalcular_vinculos(arquivo, lado, eventos):  # dentro da transação "Edita
                 lado.alterar("estrutura", i, {**r, "ref_nivel": geo.nivel, "deslocamento_topo": geo.deslocamento})
         else:
             alt = round(cotas[r["topo_nivel"]] + r["deslocamento_topo"] * k - (cotas[geo.nivel] + geo.base * k), 6)
-            ruim = P.invertida(f, alt)
+            ruim = _altura_ruim(f, alt)
             if ruim:
                 inv.append(g)
-            else:
-                _ajustar_altura(f, g, alt)
+            elif abs(geo.altura - alt / k) > 1e-6:
+                _regravar(f, f.by_guid(g), geo._replace(altura=alt / k), False, f.by_guid(geo.nivel))
             if ruim != r["invertida"]:
                 lado.alterar("estrutura", i, {**r, "invertida": ruim})
     return sorted(inv)
 
 
+def _pilar_existe(f, g):
+    try:
+        return f.by_guid(g).is_a("IfcColumn")
+    except (RuntimeError, TypeError, ValueError):
+        return False
+
+
+def _conteiner(f, g):  # GlobalId do único nível que contém a peça, ou None
+    try:
+        ns = [r.RelatingStructure for r in f.by_guid(g).ContainedInStructure]
+        return ns[0].GlobalId if len(ns) == 1 and ns[0] is not None and ns[0].is_a("IfcBuildingStorey") else None
+    except (RuntimeError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def previa_vinculos(arquivo, plano, lateral):  # (invertidas, soltas) como (GlobalId, Name); não muda nada
     f, k = arquivo, P._k(arquivo)
+    regs = [(g, r) for _, g, r in _regs(lateral) if not (isinstance(r, dict) and r.get("classe") == "viga") and _pilar_existe(f, g)]
+    if not regs:
+        return (), ()
     cota, ps, somem, inv, soltas = {n.guid: n.cota for n in N.ler_niveis(f)}, {}, set(), [], []
-    for _, g, r in _regs(lateral):
+    for g, r in regs:
         mot, geo = _seguro(f, g, False)
-        if mot is None and _reg_ok(r, "pilar"):
-            ps[g] = [r, cota[geo.nivel] + geo.base * k, geo.nivel]  # registro, z da base, nível que a contém
+        ok = mot is None and _reg_ok(r, "pilar")
+        # registro None = vira solta (travada ou registro ruim); z None = sem leitura
+        ps[g] = [r if ok else None, cota[geo.nivel] + geo.base * k if ok else None, geo.nivel if ok else _conteiner(f, g)]
     for p in N._planejar(f, plano):
         if p[0] == "mover":
             for c in p[1]:
                 cota[c] += p[2]
             for v in ps.values():
-                v[1] += p[2] if v[2] in p[1] else 0.0
+                if v[1] is not None and v[2] in p[1]:
+                    v[1] += p[2]
         elif p[0] == "inserir":
             cota[p[1]] = float(p[2].cota)
         elif p[0] == "apagar":
@@ -1229,9 +1248,9 @@ def previa_vinculos(arquivo, plano, lateral):  # (invertidas, soltas) como (Glob
     for g, (r, z, _) in ps.items():
         if g in somem:
             continue
-        if r["topo_nivel"] not in cota:
+        if r is None or r["topo_nivel"] not in cota:
             soltas.append((g, f.by_guid(g).Name))
-        elif P.invertida(f, round(cota[r["topo_nivel"]] + r["deslocamento_topo"] * k - z, 6)):
+        elif _altura_ruim(f, round(cota[r["topo_nivel"]] + r["deslocamento_topo"] * k - z, 6)):
             inv.append((g, f.by_guid(g).Name))
     return tuple(sorted(inv)), tuple(sorted(soltas))
 
