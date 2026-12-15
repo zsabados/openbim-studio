@@ -578,9 +578,20 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                 _proprio(f, tp, a, nls)
                 for r in rels:
                     for w in r.RelatedObjects:
-                        for u in (x.RelatingMaterial for x in w.HasAssociations if x.is_a("IfcRelAssociatesMaterial")):
-                            if u.is_a("IfcMaterialLayerSetUsage") and u.ForLayerSet == ls:
+                        for x in [x for x in w.HasAssociations if x.is_a("IfcRelAssociatesMaterial")]:
+                            u = x.RelatingMaterial
+                            if not (u.is_a("IfcMaterialLayerSetUsage") and u.ForLayerSet == ls):
+                                continue
+                            if all(o in dono for y in f.get_inverse(u) if y.is_a("IfcRelAssociatesMaterial") for o in y.RelatedObjects):
                                 u.ForLayerSet = nls
+                                continue
+                            nu = ifcopenshell.util.element.copy(f, u)  # usage compartilhado com parede de fora: copia
+                            nu.ForLayerSet = nls
+                            if len(x.RelatedObjects) > 1:
+                                x.RelatedObjects = [o for o in x.RelatedObjects if o != w]
+                                _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[w], RelatingMaterial=nu)
+                            else:
+                                x.RelatingMaterial = nu
             else:
                 ly.Material, ls.LayerSetName = mat, nome
                 if mud:
