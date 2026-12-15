@@ -1045,7 +1045,7 @@ def _apagar_pecas(sessao, historico, guids, viga):
             with historico.transacao(esc, rotulo=ED.rotulo_apagar(contagem)) as t:
                 for g in feitas:  # Pset dividido com outra peça: a peça só sai da relação
                     x = a.by_guid(g)
-                    if getattr(x, "Representation", None) is not None and a.get_total_inverses(x.Representation) > 1:
+                    if getattr(x, "Representation", None) is not None and sum(i.is_a("IfcProduct") for i in a.get_inverse(x.Representation)) > 1:
                         x.Representation = None  # corpo dividido com outra peça fica com ela
                     for r in list(getattr(x, "IsDefinedBy", ())):
                         if not r.is_a("IfcRelDefinesByProperties"):
