@@ -64,7 +64,6 @@ from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.trava import ProjetoJaAberto
-from openbim_app.viewport import atualizacao_3d as A3
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
@@ -682,6 +681,8 @@ class MainWindow(QMainWindow):
         self._parcial_pend.append(resumo)
         self._parcial_gen += 1
         gen, pend, desl = self._parcial_gen, list(self._parcial_pend), self.viewport_3d._adaptador.deslocamento.copy()
+
+        from openbim_app.viewport import atualizacao_3d as A3  # tardio: puxa obim_geometria (regra 9; o --selftest sem geometria nao pode importar)
 
         def trabalho():
             try:
