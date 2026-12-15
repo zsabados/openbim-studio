@@ -186,4 +186,5 @@ class PainelParede(QWidget):
         d = DialogoTipoParede(sessao, historico, unidade, tipo=tipo, parent=self)
         if d.exec() == QDialog.DialogCode.Accepted and d.resumo is not None:
             self.editou.emit(d.resumo)
-        self.mostrar(*self._ctx)
+        if self._ctx is not None:
+            self.mostrar(*self._ctx)

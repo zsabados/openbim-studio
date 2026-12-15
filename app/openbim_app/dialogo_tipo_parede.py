@@ -14,6 +14,7 @@ class DialogoTipoParede(QDialog):
 
     def __init__(self, sessao, historico, unidade=("m", 1.0, 2), *, tipo=None, parent=None, avisar=None, confirmar=None):
         super().__init__(parent)
+        unidade = unidade or ("m", 1.0, 2)
         self._s, self._h, self._u, self._tipo = sessao, historico, unidade, tipo
         self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Tipo de parede"), t))
         self._conf = confirmar or self._caixa
@@ -58,8 +59,9 @@ class DialogoTipoParede(QDialog):
     def _caixa(self, lista):
         nomes = "\n".join(f"{a} ({b})" for a, b in lista)
         cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Tipo de parede"),
-                         self.tr("Estas paredes não editam a forma e vão mudar de espessura:") + "\n" + nomes + "\n\n"
-                         + self.tr("Continuar?"), parent=self)
+                         self.tr("Estas paredes não editam a forma e ficam com a espessura antiga "
+                                 "(passam ao tipo '<nome> (espessura antiga)'):") + "\n\n" + self.tr("Continuar?"), parent=self)
+        cx.setDetailedText(nomes)  # lista longa rola no detalhe: os botoes ficam na tela
         sim = cx.addButton(self.tr("Continuar"), QMessageBox.ButtonRole.AcceptRole)
         cx.addButton(self.tr("Desistir"), QMessageBox.ButtonRole.RejectRole)
         cx.exec()
@@ -113,4 +115,4 @@ class DialogoTipoParede(QDialog):
 
     def _lista(self, guids):
         with self._s.ler(espera=0.5) as f:
-            return [(f.by_guid(g).Name, E.get_container(f.by_guid(g)).Name) for g in guids]
+            return [(f.by_guid(g).Name or "", getattr(E.get_container(f.by_guid(g)), "Name", None) or "") for g in guids]
