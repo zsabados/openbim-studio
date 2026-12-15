@@ -66,6 +66,7 @@ class ControladorParede(QObject):
         p._medicao_ctrl.definir_ferramenta("selecionar")
         p.navegacao.sair_voo()
         self._ctx = (sessao, historico, molde, topo_preso, fabrica, criar or paredes.criar)
+        self._mv = None
         self._zp = cota - float(p._eixos_desl[2])
         self._d = DesenhoParede(self._zp, simbolo, encadear)
         self._cap.limpar_interacao()
