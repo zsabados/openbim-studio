@@ -11,6 +11,7 @@ from PySide6.QtGui import QFont, QMouseEvent
 
 from openbim_app import paredes
 from openbim_app.navegacao_3d import LIMITE_ARRASTO
+from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.viewport import medicao_captura
 from openbim_app.viewport.medicao_controle import _criar_flutuante
 from openbim_app.viewport.parede_desenho import DesenhoParede
@@ -69,6 +70,7 @@ class ControladorParede(QObject):
             self._atualizar()
 
     def fechar(self):
+        self.parar()
         self._press = None
         if shiboken6.isValid(self.cartao):
             self.cartao.hide()
@@ -116,15 +118,20 @@ class ControladorParede(QObject):
     def _despachar(self):
         s, h, molde, topo, fab, criar = self._ctx
         dx, dy = (float(v) for v in self._p._eixos_desl[:2])
-        for a, b in self._d.paredes_pedidas:
-            geo = molde._replace(p1=(a[0] + dx, a[1] + dy), p2=(b[0] + dx, b[1] + dy))
-            try:
-                guid = criar(s, h, geo, topo, fabrica=fab)
-            except paredes.ParedeInvalida as e:
-                self._p.aviso_estado.emit(str(e), 4000)
-                continue
-            self._p.parede_criada.emit(guid)
-        self._d.paredes_pedidas.clear()
+        try:
+            for a, b in self._d.paredes_pedidas:
+                geo = molde._replace(p1=(a[0] + dx, a[1] + dy), p2=(b[0] + dx, b[1] + dy))
+                try:
+                    guid = criar(s, h, geo, topo, fabrica=fab)
+                except paredes.ParedeInvalida as e:
+                    self._p.aviso_estado.emit(str(e), 4000)
+                    continue
+                except ModeloOcupado:
+                    self._p.aviso_estado.emit(self.tr("Modelo ocupado, tente de novo."), 4000)
+                    continue
+                self._p.parede_criada.emit(guid)
+        finally:
+            self._d.paredes_pedidas.clear()
         self._p.aviso_estado.emit(self.tr("Clique o fim (Shift ortogonal, digite o comprimento)") if self._d._inicio is not None else self.tr("Clique o início da parede"), 0)
         self._atualizar()
 
@@ -173,6 +180,9 @@ class ControladorParede(QObject):
                 self.encerrar_cadeia()
             else:
                 press, self._press = self._press, None
+                arrastou, self._arrastou = self._arrastou, False
+                if arrastou:
+                    return False  # navegacao ja tem o press: release passa
                 if press is not None:
                     self._clicar(ev)
             return True
@@ -187,7 +197,7 @@ class ControladorParede(QObject):
         if self._press is not None:
             if math.hypot(x - self._pos_press[0], y - self._pos_press[1]) > LIMITE_ARRASTO:
                 self._p.navegacao.processar_evento(self._press, self._p.width(), self._p.height())
-                self._press = None
+                self._press, self._arrastou = None, True
                 return False
             return True
         if ev.buttons() != Qt.NoButton:
