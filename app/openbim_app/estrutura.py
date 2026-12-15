@@ -1081,3 +1081,157 @@ def apagar_pilar(sessao, historico, guids):
 
 def apagar_viga(sessao, historico, guids):
     return _apagar_pecas(sessao, historico, guids, True)
+
+
+# ---- editar tipo (spec F2-S06 §5, §7) ----
+SUF_ANTIGA = " (seção antiga)"
+
+
+def _assoc(tp):
+    return [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+
+
+def _nome_copia(f, cls, antigo, ocupado):  # "<nome> (seção antiga)", depois " 2", " 3"; corta o nome antigo para caber em 255
+    usados = {(t.Name or "").strip() for t in f.by_type(cls)} | {ocupado}
+    i, s = 1, SUF_ANTIGA
+    while (nome := antigo[:255 - len(s)] + s) in usados:
+        i += 1
+        s = f"{SUF_ANTIGA} {i}"
+    return nome
+
+
+def _repontar(f, x, velho, novo, grupo):  # Usage da peça: só ForProfileSet; Usage dividido com peça de fora do grupo: copia
+    for rel in [r for r in x.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]:
+        u = rel.RelatingMaterial
+        if u is None or not u.is_a("IfcMaterialProfileSetUsage") or u.ForProfileSet != velho:
+            continue
+        if {o for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects} <= grupo:
+            u.ForProfileSet = novo
+            continue
+        nu = UE.copy(f, u)
+        nu.ForProfileSet = novo
+        if len(rel.RelatedObjects) > 1:
+            rel.RelatedObjects = [o for o in rel.RelatedObjects if o != x]
+            P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[x], RelatingMaterial=nu)
+        else:
+            rel.RelatingMaterial = nu
+
+
+def _tirar_material(f, tp):  # o tipo sai do material/seção que tinha (quem divide com ele não perde nada); devolve os velhos
+    velhos = []
+    for r in _assoc(tp):
+        velhos.append(r.RelatingMaterial)
+        _sair(f, r, "RelatedObjects", tp)
+    if f.schema == "IFC2X3":
+        ps = [p for p in (tp.HasPropertySets or ()) if p.is_a("IfcPropertySet") and p.Name == "OBIM_Secao"]
+        tp.HasPropertySets = [p for p in tp.HasPropertySets if p not in ps] or None
+        velhos += ps
+    return velhos
+
+
+def _editar_tipo(sessao, historico, tipo, viga, ped, continuar):
+    nome_cls = "viga" if viga else "pilar"
+    cls = "IfcBeamType" if viga else "IfcColumnType"
+    tipo = _guid_txt(tipo, "tipo")
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        try:
+            tp = _ent(f, tipo, cls, "tipo")
+            try:
+                forma0, l0, p0, d0, mat0 = _ler_secao_tipo(f, tp)
+            except (KeyError, TypeError, AttributeError) as e:
+                raise EstruturaInvalida("tipo sem seção legível") from e
+            _tipo_legivel(f, tp)
+            forma1 = ped.get("forma") or forma0
+            if viga:
+                l1, p1, d1 = ped.get("largura", l0), ped.get("altura", p0), None
+            elif forma1 == forma0:
+                if (forma1 == "retangular" and "diametro" in ped) or (forma1 == "circular" and {"largura", "profundidade"} & ped.keys()):
+                    raise EstruturaInvalida("medida de outra forma")
+                l1, p1, d1 = _validar_forma_pilar(forma1, ped.get("largura", l0), ped.get("profundidade", p0), ped.get("diametro", d0))
+            else:
+                l1, p1, d1 = _validar_forma_pilar(forma1, ped.get("largura"), ped.get("profundidade"), ped.get("diametro"))
+            mud = forma1 != forma0 or any(a is not None and b is not None and abs(a - b) > 1e-6 for a, b in ((l1, l0), (p1, p0), (d1, d0)))
+            if not mud:
+                l1, p1, d1 = l0, p0, d0  # diferença abaixo de 1e-6 m não grava
+            antigo = (tp.Name or "").strip()
+            nome1, mat1 = ped.get("nome", antigo), ped.get("material", mat0)
+            if nome1 != antigo and nome1 in {(t.Name or "").strip() for t in f.by_type(cls) if t != tp}:
+                raise EstruturaInvalida("nome de tipo repetido")
+            if not mud and nome1 == antigo and mat1 == mat0:
+                return None
+            insts = [o for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp for o in r.RelatedObjects]
+            eds, trav = [], []  # classificar antes de mexer em qualquer coisa
+            for x in insts if mud else ():
+                mot, g = _seguro(f, x.GlobalId, viga)
+                if mot is None:
+                    eds.append((x, g))
+                else:
+                    cont = next((r.RelatingStructure.GlobalId for r in getattr(x, "ContainedInStructure", ()) or ()), None)
+                    trav.append((x, (x.GlobalId, x.Name, cont, mot)))
+            if trav and not continuar:
+                raise TipoComTravadas([t for _, t in trav])
+            with historico.transacao(esc, rotulo=f"Editar tipo de {nome_cls}") as t:
+                velho_set = next((r.RelatingMaterial for r in _assoc(tp)), None) if f.schema == "IFC4" else None
+                velhos = _tirar_material(f, tp)
+                if trav:  # as travadas ficam com a seção e o material antigos, num tipo cópia
+                    cp = _novo_tipo(f, cls, _nome_copia(f, cls, antigo, nome1), mat0, forma0, l0, p0, d0)
+                    gt = {x for x, _ in trav}
+                    for x in gt:
+                        for r in [r for r in f.by_type("IfcRelDefinesByType") if x in r.RelatedObjects]:
+                            _sair(f, r, "RelatedObjects", x)
+                        _vincular_tipo(f, x, cp)
+                        if f.schema == "IFC4":
+                            _repontar(f, x, velho_set, _assoc(cp)[0].RelatingMaterial, gt)
+                novo = _novo_tipo(f, cls, nome1, mat1, forma1, l1, p1, d1)  # só para fabricar seção e material; o tipo fica com eles
+                for r in _assoc(novo):
+                    r.RelatedObjects = [tp]
+                if f.schema == "IFC2X3":
+                    tp.HasPropertySets = [*(tp.HasPropertySets or ()), *novo.HasPropertySets]
+                    novo.HasPropertySets = None
+                f.remove(novo)
+                tp.Name = nome1
+                if f.schema == "IFC4":
+                    fica = {x for x in insts if x not in {y for y, _ in trav}}
+                    for x in fica:
+                        _repontar(f, x, velho_set, _assoc(tp)[0].RelatingMaterial, fica)
+                for x, g in eds:
+                    rep, pl = x.Representation, x.ObjectPlacement
+                    n = f.by_guid(g.nivel)
+                    if viga:
+                        _gravar_viga(f, x, n, _perfil_viga(f, tp, l1, p1), g.p1, g.p2, g.deslocamento, p1)
+                    else:
+                        _gravar_pilar(f, x, n, _perfil_para_instancia(f, tp)[1], *g.ponto, g.base, g.altura, 0.0 if forma1 == "circular" else g.rotacao)
+                    _limpar(f, rep, pl)
+                _limpar(f, *velhos)
+            return t.resumo
+        except (EstruturaInvalida, HistoricoQuebrado):
+            raise
+        except Exception as e:
+            raise EstruturaInvalida(f"tipo não pôde ser editado: {type(e).__name__}") from e
+
+
+def _ped_tipo(**kw):  # validação de tudo o que veio, antes de abrir arquivo ou transação
+    ped = {}
+    for nm, v in kw.items():
+        if v is None:
+            continue
+        if nm in ("nome", "material"):
+            ped[nm] = _txt(v, nm)
+        elif nm == "forma":
+            if v not in ("retangular", "circular"):
+                raise EstruturaInvalida("forma inválida")
+            ped[nm] = v
+        else:
+            ped[nm] = _sec(v, nm)
+    return ped
+
+
+def editar_tipo_pilar(sessao, historico, tipo, *, nome=None, forma=None, largura=None, profundidade=None, diametro=None, material=None,
+                      continuar_travadas=False):
+    return _editar_tipo(sessao, historico, tipo, False, _ped_tipo(nome=nome, forma=forma, largura=largura, profundidade=profundidade,
+                                                                  diametro=diametro, material=material), continuar_travadas)
+
+
+def editar_tipo_viga(sessao, historico, tipo, *, nome=None, largura=None, altura=None, material=None, continuar_travadas=False):
+    return _editar_tipo(sessao, historico, tipo, True, _ped_tipo(nome=nome, largura=largura, altura=altura, material=material), continuar_travadas)
