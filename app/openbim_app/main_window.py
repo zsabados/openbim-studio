@@ -16,7 +16,7 @@ import shiboken6
 from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QWidget,
+    QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
 )
 
 from openbim_app import __version__, autosave, caminhos, unidades, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
@@ -153,6 +153,15 @@ class MainWindow(QMainWindow):
         self.coluna_ferramentas.ferramenta_escolhida.connect(self._ferramenta_escolhida)
         if hasattr(self.viewport_3d, "ferramenta_mudou"):
             self.viewport_3d.ferramenta_mudou.connect(self.coluna_ferramentas.definir_ferramenta)
+            self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "parede" and self._barra_parede_visivel(False))
+        from openbim_app.viewport.parede_opcoes import BarraOpcoesParede
+        self.barra_parede = BarraOpcoesParede()
+        self._tb_parede = QToolBar(self)
+        self._acao_barra_parede = self._tb_parede.addWidget(self.barra_parede)
+        self._acao_barra_parede.setVisible(False)
+        self._tb_parede.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_parede)
+        self.barra_parede.mudou.connect(self._barra_parede_mudou)
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
         self.painel_propriedades.setMinimumWidth(240)
@@ -272,14 +281,61 @@ class MainWindow(QMainWindow):
             menu.removeAction(self.coluna_ferramentas.toggleViewAction())
         return menu
 
+    def barra_parede_visivel(self) -> bool:
+        return self._acao_barra_parede.isVisible()
+
+    def _barra_parede_visivel(self, ligado):
+        self._acao_barra_parede.setVisible(ligado)
+
     def _ferramenta_escolhida(self, nome):
+        if nome == "parede":
+            self._iniciar_parede()
+            return
+        self._barra_parede_visivel(False)
         if nome == "medir" and hasattr(self.viewport_3d, "definir_modo_medicao"):
             modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
             self.viewport_3d.definir_modo_medicao(modo)
         if hasattr(self.viewport_3d, "definir_ferramenta"):  # nasce na N6a
             self.viewport_3d.definir_ferramenta(nome)
 
+    def _iniciar_parede(self) -> bool:
+        from openbim_app.viewport import parede_opcoes as PO  # tardio: regra 9
+        sair = lambda msg: (self._avisar_edicao(msg), self._barra_parede_visivel(False), self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para desenhar paredes."))
+        pr = self.projeto
+        try:
+            niveis, tipos = PO.ler_niveis_validos(pr.sessao), PO.ler_tipos(pr.sessao)
+        except ModeloOcupado:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        if not niveis:
+            return sair(self.tr("O modelo não tem nível válido para desenhar paredes."))
+        self.barra_parede.recarregar(niveis, tipos, simbolo)
+        molde = self.barra_parede.molde()
+        if molde is None:
+            return sair(self.tr("Altura inválida."))
+        b = self.barra_parede
+        if not self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=simbolo, encadear=b.encadear(),
+                                                topo_preso=b.topo_preso(), fabrica=b.fabrica()):
+            return sair(self.tr("Desenhar parede precisa do 3D pronto."))
+        self._simbolo_parede = simbolo
+        self._barra_parede_visivel(True)
+        self.coluna_ferramentas.definir_ferramenta("parede")
+        return True
+
+    def _barra_parede_mudou(self):
+        b = self.barra_parede
+        molde = b.molde()
+        if self.viewport_3d.parede_ativa() and molde is not None:
+            pr = self.projeto
+            self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=self._simbolo_parede, encadear=b.encadear(),
+                                            topo_preso=b.topo_preso(), fabrica=b.fabrica())
+
     def _acionar_comando(self, comando):
+        if comando == "parede":
+            self.coluna_ferramentas.escolher_ferramenta("parede")
+            return
         if comando == "medir":
             self.coluna_ferramentas.escolher_ferramenta("medir")
             return
@@ -626,6 +682,8 @@ class MainWindow(QMainWindow):
     def desfazer_global(self, refazer: bool = False) -> None:
         """Ctrl+Z e Ctrl+Y do projeto inteiro (modelo e pastas); a sessão das pastas guarda o mesmo histórico e avisa os ouvintes."""
         if self.projeto is not None and not self.abertura_em_curso():
+            if not refazer and self.viewport_3d.parede_ativa():
+                self.viewport_3d.encerrar_cadeia_parede()
             sp = self.painel_modelo.sessao_pastas
             self._aplicar_resumo((sp.refazer if refazer else sp.desfazer)())
         self._atualizar_menu_editar()
