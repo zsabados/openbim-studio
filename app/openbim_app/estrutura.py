@@ -973,3 +973,111 @@ def mudar_pilar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=N
 
 def mudar_viga(sessao, historico, guid, *, tipo=None, nivel=None, deslocamento=None):
     return _mudar(sessao, historico, guid, True, _pedido(True, tipo=tipo, nivel=nivel, deslocamento=deslocamento))
+
+def _lista(guids):
+    if not isinstance(guids, (list, tuple)) or any(not isinstance(g, str) for g in guids):
+        raise EstruturaInvalida("guids inválido")
+    return list(dict.fromkeys(guids))
+
+
+def _mover_pecas(sessao, historico, guids, vetor, viga):
+    from openbim_app import niveis as N
+    gs = _lista(guids)
+    if not isinstance(vetor, (list, tuple)) or len(vetor) != 3:
+        raise EstruturaInvalida("vetor inválido")
+    v = [_num(c, "vetor") for c in vetor]
+    if any(abs(c) > 1e6 for c in v) or v[2] != 0:
+        raise EstruturaInvalida("vetor fora de 1e6 m ou com dz")
+    if not gs or not any(v):
+        return None
+    nome = "viga" if viga else "pilar"
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        try:
+            k = P._k(f)
+            es = [_ent(f, g, "IfcBeam" if viga else "IfcColumn", nome) for g in gs]
+            mexe = {x for e in es for x in (e.GlobalId, *N.dependentes(f, e.GlobalId))}
+            for g in mexe:
+                e = f.by_guid(g)
+                if (e.ObjectPlacement is None and g in gs) or (e.ObjectPlacement is not None and not _placement_ok(e.ObjectPlacement)):
+                    raise EstruturaInvalida(f"{nome} sem posição ou em grade")
+            with historico.transacao(esc, rotulo="Mover") as t:
+                N._mover(f, gs, tuple(c * k for c in v))
+        except (EstruturaInvalida, HistoricoQuebrado):
+            raise
+        except Exception as e:
+            raise EstruturaInvalida(f"{nome} não pôde ser movido: {type(e).__name__}") from e
+    return t.resumo
+
+
+def mover_pilar(sessao, historico, guids, vetor):
+    return _mover_pecas(sessao, historico, guids, vetor, False)
+
+
+def mover_viga(sessao, historico, guids, vetor):
+    return _mover_pecas(sessao, historico, guids, vetor, True)
+
+
+def _apagar_pecas(sessao, historico, guids, viga):
+    from collections import Counter
+    from openbim_app import edicao as ED
+    gs = _lista(guids)
+    cls = "IfcBeam" if viga else "IfcColumn"
+    with sessao.escrever(espera=0.2) as esc:
+        a = esc.arquivo
+        try:
+            ok, rec = [], []
+            for g in gs:
+                e = ED._por_guid(a, g)
+                (ok if e is not None and e.is_a(cls) else rec).append(g)
+            if not ok:
+                return ED.ResultadoApagar(None, {}, rec)
+            feitas = {}
+            ED._cascata([a.by_guid(g) for g in ok], feitas)
+            contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
+            cand = set()
+            for g in feitas:
+                for x in ED._anexos(a.by_guid(g)):
+                    for raiz in (x.ObjectPlacement, x.Representation, *(r.RelatingMaterial for r in getattr(x, "HasAssociations", ())
+                                                                        if r.is_a("IfcRelAssociatesMaterial"))):
+                        if raiz is not None:
+                            cand |= {y.id() for y in a.traverse(raiz) if not y.is_a("IfcRoot") and not y.is_a("IfcRepresentationContext")}
+            with historico.transacao(esc, rotulo=ED.rotulo_apagar(contagem)) as t:
+                for g in feitas:  # Pset dividido com outra peça: a peça só sai da relação
+                    x = a.by_guid(g)
+                    if getattr(x, "Representation", None) is not None and a.get_total_inverses(x.Representation) > 1:
+                        x.Representation = None  # corpo dividido com outra peça fica com ela
+                    for r in list(getattr(x, "IsDefinedBy", ())):
+                        if not r.is_a("IfcRelDefinesByProperties"):
+                            continue
+                        if len(r.RelatedObjects) > 1:
+                            r.RelatedObjects = [o for o in r.RelatedObjects if o != x]
+                        elif r.RelatingPropertyDefinition is not None and a.get_total_inverses(r.RelatingPropertyDefinition) > 1:
+                            a.remove(r)
+                ED._remover(a, feitas)
+                mudou = True
+                while mudou:
+                    mudou = False
+                    for i in list(cand):
+                        try:
+                            y = a.by_id(i)
+                        except RuntimeError:
+                            cand.discard(i)
+                            continue
+                        if a.get_total_inverses(y) == 0:
+                            a.remove(y)
+                            cand.discard(i)
+                            mudou = True
+        except (EstruturaInvalida, HistoricoQuebrado):
+            raise
+        except Exception as e:
+            raise EstruturaInvalida(f"não foi possível apagar: {type(e).__name__}") from e
+    return ED.ResultadoApagar(t.resumo, dict(contagem), rec)
+
+
+def apagar_pilar(sessao, historico, guids):
+    return _apagar_pecas(sessao, historico, guids, False)
+
+
+def apagar_viga(sessao, historico, guids):
+    return _apagar_pecas(sessao, historico, guids, True)
