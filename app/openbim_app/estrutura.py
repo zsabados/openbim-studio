@@ -809,6 +809,11 @@ def _sair(f, rel, attr, elem):
 
 def _limpar(f, *velhos):  # só o que ficou sem dono (peça que divide a entidade não perde nada)
     for e in velhos:
+        inv = f.get_inverse(e) if e is not None and e.is_a("IfcProductDefinitionShape") else ()
+        if inv and all(i.is_a("IfcShapeAspect") for i in inv):  # corpo sem produto, só com aspecto: aspecto sai junto
+            for a in inv:
+                UE.remove_deep2(f, a)  # o último aspecto leva o PDS e o corpo junto
+            continue
         if e is not None and f.get_total_inverses(e) == 0:
             UE.remove_deep2(f, e)
 
@@ -1103,6 +1108,13 @@ def _nome_copia(f, cls, antigo, ocupado):  # "<nome> (seção antiga)", depois "
 def _repontar(f, x, velho, novo, grupo):  # Usage da peça: só ForProfileSet; Usage dividido com peça de fora do grupo: copia
     for rel in [r for r in x.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]:
         u = rel.RelatingMaterial
+        if u is not None and u == velho:  # peça ligada direto ao conjunto do tipo
+            if set(rel.RelatedObjects) <= grupo:
+                rel.RelatingMaterial = novo
+            else:
+                rel.RelatedObjects = [o for o in rel.RelatedObjects if o != x]
+                P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[x], RelatingMaterial=novo)
+            continue
         if u is None or not u.is_a("IfcMaterialProfileSetUsage") or u.ForProfileSet != velho:
             continue
         if {o for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects} <= grupo:
