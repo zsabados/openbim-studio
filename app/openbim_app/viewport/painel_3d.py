@@ -587,6 +587,28 @@ class PainelViewport3D(QWidget):
         if self._transparencias:
             self._aplicar_transparencias()
 
+    def atualizar_pecas(self, lote, remover) -> None:
+        """Troca peças na cena (F2-S04-C6b): `remover` sai, `lote` entra; caixas, seleção e ocultos seguem a cena."""
+        self._cena.atualizar(lote, list(remover))
+        novos = set()
+        for g in remover:
+            self._caixas.pop(g, None)
+        if lote is not None:
+            self._medicao_ctrl.invalidar_lote(lote)
+            for o in lote.objetos:
+                g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
+                mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
+                if g in novos:
+                    mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
+                novos.add(g)
+                self._caixas[g] = (mn, mx)
+        sel = tuple(g for g in self._guids_sel if g in self._caixas)
+        if sel != self._guids_sel:
+            self._definir_sel(sel)
+        self._destacar_nativo(self._guids_sel)  # a cena perde o destaque e o oculto da peça que volta
+        self._aplicar_ocultos()
+        self._aplicar_transparencias()
+
     def limpar(self) -> None:
         self._motor().limpar()
         self._medicao_ctrl.limpar()
