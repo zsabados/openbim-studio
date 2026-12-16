@@ -225,6 +225,6 @@ def test_clique_ctrl_tira_e_soma_como_no_3d():
 def test_modulo_sem_qt_nem_geom():
     code = ("import sys, openbim_app.planta2d.selecao2d; "
             "bad=[m for m in ('PySide6','ifcopenshell.geom') if m in sys.modules]; assert not bad, bad")
-    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": os.pathsep.join(sys.path)}  # guarda: o subprocesso acha openbim_app como o pytest acha
     r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
