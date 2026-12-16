@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
+import logging
 import dataclasses
 import os
 import tempfile
@@ -2860,7 +2861,10 @@ class MainWindow(QMainWindow):
             self._error_box = None
         self._timer_fps.stop()
         if self._gerente_planta is not None:
-            self._gerente_planta.fechar()
+            try:
+                self._gerente_planta.fechar()
+            except Exception:
+                logging.getLogger(__name__).warning("gerente da planta: fechar falhou", exc_info=True)
         self._geracao_abertura += 1
         self._abertura_em_curso = None
         if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):

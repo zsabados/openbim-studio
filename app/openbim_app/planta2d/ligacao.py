@@ -103,6 +103,7 @@ class LigacaoPlanta(QObject):
         self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
         self._params = None  # (nivel, z_c, faixa, desl); so a tela grava
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
+        self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
         self._volta.connect(self._na_tela)
         self._ligacoes = [(self._v.pecas_mudaram, self._ao_lote), (self._v.cena_limpa, self._ao_limpar),
                           (self._v.selecao_mudou, self._espelhar_selecao),
@@ -117,7 +118,6 @@ class LigacaoPlanta(QObject):
         self.widget.definir_escondidos(self._v.escondidos())
         self.ferramenta = None
         self._simpl, self._chave, self._completo, self._rev_leve = True, None, None, {}  # completo: (revisao, grupos)
-        self._ger = janela.gerente_planta()
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -142,8 +142,12 @@ class LigacaoPlanta(QObject):
         if not self._aberta:
             return
         pr = self._pr
-        self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
-                                      revisao=pr.historico.revisao, leitura=pr.sessao.ler)
+        try:
+            self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
+                                          revisao=pr.historico.revisao, leitura=pr.sessao.ler)
+        except Exception:  # tambem e slot do QTimer: nao pode levantar
+            log.warning("planta %s: pedido do completo falhou", self.gid, exc_info=True)
+            self._definir_simplificada(True)
 
     @Slot(str, object)
     def _ao_pronto(self, chave, dados) -> None:
@@ -155,11 +159,14 @@ class LigacaoPlanta(QObject):
         def ler():
             from openbim_app.planta2d import completo  # pelo modulo: o teste troca
             try:
+                rev = dados.get("revisao")
+                if rev is None:
+                    raise ValueError("completo sem revisao")
                 p = completo.ler(dados["svg"], desl)
             except Exception:
                 log.warning("planta %s: SVG do completo invalido", self.gid, exc_info=True)
                 return gl, None
-            return gl, (dados.get("revisao"), p.grupos, bool(dados.get("incompleta") or p.incompleta))
+            return gl, (rev, p.grupos, bool(dados.get("incompleta") or p.incompleta))
         self._submeter(ler, self._completo_lido)
 
     @Slot(str, str)
@@ -391,6 +398,7 @@ class LigacaoPlanta(QObject):
     @Slot()
     def _ao_limpar(self) -> None:
         self._gl, self._pend = self._gl + 1, []
+        self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
         self._completo, self._rev_leve = None, {}
         self._definir_simplificada(True)
