@@ -26,6 +26,7 @@ from openbim_app.sessao_modelo import ModeloOcupado
 
 from . import corte_3d
 from .medicao_controle import ControladorMedicao, _criar_flutuante
+from .parede_controle import ControladorParede
 from .viewport_qrhi.adaptador import AdaptadorCarga
 from .viewport_qrhi.cubo_rhi import CuboViewport
 from .viewport_qrhi import destaque
@@ -101,6 +102,7 @@ class PainelViewport3D(QWidget):
     corte_mudou = Signal()
     ferramenta_mudou = Signal(str)
     medida_mudou = Signal(str)
+    parede_criada = Signal(str)
 
     _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                           QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
@@ -212,6 +214,7 @@ class PainelViewport3D(QWidget):
         self._criar_botao_camadas()
         self._criar_botao_corte()
         self._medicao_ctrl = ControladorMedicao(self, parent=self)
+        self._parede_ctrl = ControladorParede(self, parent=self)
         self._marcas = collections.deque(maxlen=256)  # quadros do qrhi (ms); o obimcore tem relogio proprio
         if self._cubo is not None:
             self._cubo.frameSubmitted.connect(self._marcar_quadro)
@@ -364,6 +367,7 @@ class PainelViewport3D(QWidget):
             self._posicionar_sobreposto(bc, QPoint(x_bc, y_bc), cabe_bc and visivel, topo)
         if hasattr(self, "_medicao_ctrl"):
             self._medicao_ctrl.reposicionar_flutuantes()
+            self._parede_ctrl.reposicionar()
             self._reposicionar_rotulos_eixos()
 
     def resizeEvent(self, ev):
@@ -442,7 +446,7 @@ class PainelViewport3D(QWidget):
             return False
         if tipo == QEvent.MouseButtonPress:
             self._focar_superficie()
-        if self._medicao_ctrl.processar_evento(ev):
+        if self._medicao_ctrl.processar_evento(ev) or self._parede_ctrl.processar_evento(ev):
             return True
         if self._processar_evento_alca(ev) or self._processar_evento_plano(ev):
             return True
@@ -532,7 +536,23 @@ class PainelViewport3D(QWidget):
             w.setFocus()
 
     def definir_ferramenta(self, nome: str) -> None:
+        self._parede_ctrl.parar()
         self._medicao_ctrl.definir_ferramenta(nome)
+
+    def iniciar_parede(self, sessao, historico, molde, *, cota, simbolo="m", encadear=True, topo_preso=False, fabrica=None, criar=None) -> bool:
+        return self._parede_ctrl.iniciar(sessao, historico, molde, cota, simbolo, encadear, topo_preso, fabrica, criar)
+
+    def parar_parede(self) -> None:
+        self._parede_ctrl.parar()
+
+    def parede_ativa(self) -> bool:
+        return self._parede_ctrl.ativo()
+
+    def encerrar_cadeia_parede(self) -> None:
+        self._parede_ctrl.encerrar_cadeia()
+
+    def parede_cartao(self) -> tuple[str, bool]:
+        return self._parede_ctrl.cartao_info()
 
     def definir_modo_medicao(self, modo: str) -> None:
         self._medicao_ctrl.definir_modo(modo)
@@ -546,6 +566,7 @@ class PainelViewport3D(QWidget):
         ativo = (
             self.navegacao.em_voo()
             or self._medicao_ctrl.precisa_rastreio_mouse()
+            or self._parede_ctrl.ativo()
             or (self._corte_ativo and (self._corte_modo == "caixa" or self._corte_plano is None))
         )
         for s in self._superficies:
@@ -1109,6 +1130,9 @@ class PainelViewport3D(QWidget):
                     cor = np.vstack((cor, cor_m))
                 else:
                     seg, cor = seg_m, cor_m
+        seg_p, cor_p = self._parede_ctrl.linhas()
+        if len(seg_p) > 0:
+            seg, cor = np.vstack((seg, seg_p)), np.vstack((cor, cor_p))
         seg_e, cor_e = self._linhas_eixos()
         if len(seg_e) > 0:
             seg, cor = np.vstack((seg, seg_e)), np.vstack((cor, cor_e))
@@ -1465,6 +1489,7 @@ class PainelViewport3D(QWidget):
         for w in self.__dict__.get("_rotulos_w", []):
             w.hide()
         self._medicao_ctrl.fechar()
+        self._parede_ctrl.fechar()
         self._timer_cam.stop()
         self._timer_voo.stop()
         self.navegacao.sair_voo()
