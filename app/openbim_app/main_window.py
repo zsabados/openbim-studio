@@ -770,6 +770,8 @@ class MainWindow(QMainWindow):
             from openbim_app.planta2d.ligacao import LigacaoPlanta  # tardio: puxa obim_geometria (regra 9)
             lig = LigacaoPlanta(self, vista, parent=self)
             self._ligacoes[vista["gid"]] = lig
+            gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
+            lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
             self.abas.trocar_pagina(i, lig.widget)
         return i
 

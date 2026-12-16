@@ -103,24 +103,34 @@ class LigacaoPlanta(QObject):
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._volta.connect(self._na_tela)
         self._ligacoes = [(self._v.pecas_mudaram, self._ao_lote), (self._v.cena_limpa, self._ao_limpar),
-                          (self._v.selecao_mudou, self.widget.definir_selecao),
-                          (self._v.escondidos_mudaram, self._espelhar_escondidos),
-                          (self.widget.selecao_pedida, self._ao_pedir_selecao)]
+                          (self._v.selecao_mudou, self._espelhar_selecao),
+                          (self._v.escondidos_mudaram, self._espelhar_escondidos)]
         for sinal, slot in self._ligacoes:
             sinal.connect(slot)
+        self.widget.selecao_pedida.connect(self._ao_pedir_selecao)  # morre com o widget; fora da lista de desligar
+        self._carregada = False
+        self.planta_atualizada.connect(self._repintar)  # metodo, nao widget.update: o slot nao fica preso na conexao
         self.widget.destroyed.connect(lambda *_: self.fechar())
         self.widget.definir_selecao(self._v.guids_selecionados())
         self.widget.definir_escondidos(self._v.escondidos())
         self.ferramenta = None
         threading.Thread(target=self._laco, daemon=True).start()
         desl = self._desl_3d()
-        self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl), self._depois_params)
+        self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl))
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)
     def _ao_pedir_selecao(self, gs) -> None:
+        if not self._aberta:
+            return
         self._v.definir_selecao(gs)  # o 3D e o dono; ele recusa guid sem desenho
         self.widget.definir_selecao(self._v.guids_selecionados())
+
+    def _espelhar_selecao(self, gs) -> None:
+        self.widget.definir_selecao(gs)
+
+    def _repintar(self) -> None:
+        self.widget.update()
 
     @Slot()
     def _espelhar_escondidos(self) -> None:
@@ -172,6 +182,7 @@ class LigacaoPlanta(QObject):
             except (RuntimeError, TypeError):
                 pass
         self._fila.put(None)
+        self.deleteLater()
 
     def _desl_3d(self) -> tuple:
         return tuple(float(x) for x in self._v._adaptador.deslocamento)
@@ -271,11 +282,8 @@ class LigacaoPlanta(QObject):
 
     def _depois_calculo(self, calc) -> None:
         if self.aplicar(calc):
-            self.planta_atualizada.emit()
-
-    def _depois_params(self, calc) -> None:
-        if self.aplicar(calc):
-            if self._v._cena is not None:
+            if not self._carregada and self._v._cena is not None:  # 1a vez com parametros gravados, de qualquer resultado
+                self._carregada = True
                 self._carga_inicial()
             self.planta_atualizada.emit()
 
