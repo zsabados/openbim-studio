@@ -25,6 +25,7 @@ class ControladorPropriedades(QObject):
         self._txt_vazio = painel.lbl_vazio.text()
         self._unidade = None
         self._guids: tuple = ()
+        self.fonte_edicao = None  # () -> (sessao, historico) | None; a janela liga
 
     def refrescar(self) -> None:
         """Refaz a ficha da selecao atual (renomeou) ou limpa se a peca sumiu (apagou)."""
@@ -64,6 +65,14 @@ class ControladorPropriedades(QObject):
             except ModeloOcupado:
                 self._painel.limpar()
                 self._painel.lbl_vazio.setText(self._painel.tr("Modelo ocupado, tente de novo."))
+        self._painel_parede(guids)
+
+    def _painel_parede(self, guids) -> None:
+        fonte = self.fonte_edicao() if self.fonte_edicao and len(guids) == 1 else None
+        if fonte is None:
+            self._painel.painel_parede.limpar()
+        else:
+            self._painel.painel_parede.mostrar(guids[0], *fonte, self._unidade["comprimento"] if self._unidade else None)
 
     def _exibir(self, modelo, guids) -> None:
         if len(guids) > LIMITE_COMBINAR:
