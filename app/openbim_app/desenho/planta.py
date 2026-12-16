@@ -276,6 +276,13 @@ def gerar_planta(
                 raise
             if leitura is not None:  # janela da retentativa: IFC reduzido sem arquivo + chave em grafo
                 janela.enter_context(leitura())
+                try:  # o filho calculou sem trava: o estado pode ter mudado; nunca gravar o modelo inteiro na janela
+                    ifc.by_guid(gid_vista)
+                    ok = all(getattr(ifc.by_id(i), "GlobalId", None) == g for i, g in pedido["elementos"])
+                except (RuntimeError, TypeError):
+                    ok = False
+                if not ok:
+                    raise SelecaoInvalida("estado mudou durante o desenho")
             ch_grafo = _chave() if cache is not None else None
             r_exec, _ = _executar_planta(_preparar_planta(None, None), None)
             return r_exec, None, True, ch_grafo

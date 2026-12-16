@@ -36,8 +36,8 @@ def _chave_cache(cache, ifc, pedido_peca: dict, cancelar=None, *, arquivo=None, 
 
 def _existe(ifc, ident, guid) -> bool:
     try:
-        return ifc.by_id(ident).GlobalId == guid
-    except RuntimeError:
+        return getattr(ifc.by_id(ident), "GlobalId", None) == guid
+    except (RuntimeError, TypeError):
         return False
 
 
@@ -115,7 +115,13 @@ def refinar_pesados(
             if leitura is not None:
                 janela.enter_context(leitura())
             guid, ident = peca["guid"], peca["id"]
-            if leitura is not None and not _existe(ifc, ident, guid):
+            vista_ok = True
+            if leitura is not None:
+                try:
+                    ifc.by_guid(pedido["vista"]["guid"])
+                except RuntimeError:
+                    vista_ok = False
+            if leitura is not None and not (vista_ok and _existe(ifc, ident, guid)):
                 falhas.append({"guid": guid, "erro": "peça removida do modelo"})
                 if progresso is not None:
                     progresso(f"peça {n}/{total} falhou: {guid}")

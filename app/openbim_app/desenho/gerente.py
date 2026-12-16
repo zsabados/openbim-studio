@@ -233,7 +233,7 @@ def _aceita(motor, nome: str) -> bool:
     try:
         params = inspect.signature(motor).parameters.values()
     except (TypeError, ValueError):
-        return True  # nao da para saber: o _rodar so repassa se declarar
+        return False  # assinatura ilegivel: o _rodar nao repassaria a leitura
     return any(p.name == nome or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
 
 
@@ -444,8 +444,8 @@ class GerenteDesenho(QObject):
         if self._cache is not None:
             dados = self._cache.obter(chave)
             if dados is not None:
-                if leitura is not None:
-                    dados = {**dados, "revisao": revisao}
+                if ped.leitura is not None:
+                    dados = ped.leitura.carimbar(dados, revisao)
                 self._ativos[chave] = self._por_vista[vista_guid] = ped
                 self._evento.emit(ped, "pronto", dados)  # fila: nunca sincrono
                 return chave
