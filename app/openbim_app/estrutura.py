@@ -411,7 +411,10 @@ def _id(guid):  # None se o GlobalId não cabe no lateral
 
 
 def _num_ok(v):
-    return isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # int maior que o maior float
+        return False
 
 
 def _reg_ok(r, classe):  # limite de confiança: .obim editado fora
@@ -982,11 +985,36 @@ def _regravar(f, col, g1, viga, n):  # grava a peça inteira de novo a partir do
         pr = _criar_perfil(f, col.Name, "retangular" if viga else g1.forma, g1.largura,
                            g1.altura if viga else g1.profundidade, None if viga else g1.diametro)
     rep, pl = col.Representation, col.ObjectPlacement
+    velhas = {r.RepresentationIdentifier: r for r in rep.Representations} if rep is not None else {}
     if viga:
         _gravar_viga(f, col, n, pr, g1.p1, g1.p2, g1.deslocamento, g1.altura)
     else:
         _gravar_pilar(f, col, n, pr, *g1.ponto, g1.base, g1.altura, g1.rotacao)
+    if rep is not None:
+        _herdar(f, col, rep, velhas)
     _limpar(f, rep, pl)
+
+
+def _herdar(f, col, pds, velhas):  # camada, cor e reps extras do corpo velho passam ao novo; o que é dividido fica e é copiado
+    vai = {pds} if f.get_total_inverses(pds) == 0 else set()
+    novas = {r.RepresentationIdentifier: r for r in col.Representation.Representations}
+    pares = [(velhas[nm], novas[nm]) for nm in ("Body", "Axis") if nm in velhas and nm in novas]
+    pares += [(o.Items[0], n.Items[0]) for o, n in list(pares) if len(o.Items) == 1 and len(n.Items) == 1]
+    for o, n in pares:
+        inv = list(f.get_inverse(o))
+        if all(i in vai or i.is_a("IfcStyledItem") or i.is_a("IfcPresentationLayerAssignment") for i in inv):
+            vai.add(o)
+        for i in inv:
+            if i.is_a("IfcPresentationLayerAssignment"):
+                i.AssignedItems = [*(x for x in i.AssignedItems if x != o or o not in vai), n]
+            elif i.is_a("IfcStyledItem"):
+                (i if o in vai else UE.copy(f, i)).Item = n
+    for r in pds.Representations:
+        if r.RepresentationIdentifier in ("Body", "Axis"):
+            continue
+        if pds in vai:
+            pds.Representations = [x for x in pds.Representations if x != r]
+        col.Representation.Representations = [*col.Representation.Representations, r if pds in vai else UE.copy_deep(f, r, exclude=["IfcRepresentationContext"])]
 
 
 def _mudar(sessao, historico, guid, viga, ped):
