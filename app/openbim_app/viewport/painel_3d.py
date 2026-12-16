@@ -71,6 +71,9 @@ def _icone_corte() -> QIcon:
     return QIcon(pix)
 
 
+COR_SETA_SELECAO = (1.0, 0.55, 0.1)
+
+
 class _Alvo(QObject):
     """Alvo do AdaptadorCarga: repassa ao painel (que sabe qual motor usar) e repete `contexto_perdido`."""
 
@@ -114,6 +117,7 @@ class PainelViewport3D(QWidget):
         self.mostrar_dialogos = True
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
         self._eixos, self._eixos_vis, self._eixos_desl, self._eixos_rot = [], True, np.zeros(3), []  # eixos no mundo
+        self._seta_par = None  # seta da parede selecionada: ((x,y,z),(x,y,z)) no mundo
         self._guids_sel = ()
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()
@@ -1131,6 +1135,9 @@ class PainelViewport3D(QWidget):
                     cor = np.vstack((cor, cor_m))
                 else:
                     seg, cor = seg_m, cor_m
+        seg_s, cor_s = self._linhas_seta()
+        if len(seg_s) > 0:
+            seg, cor = np.vstack((seg, seg_s)), np.vstack((cor, cor_s))
         seg_p, cor_p = self._parede_ctrl.linhas()
         if len(seg_p) > 0:
             seg, cor = np.vstack((seg, seg_p)), np.vstack((cor, cor_p))
@@ -1140,6 +1147,24 @@ class PainelViewport3D(QWidget):
         self._cena.definir_linhas(seg, cor)
 
     _COR_EIXOS = (0.93, 0.31, 0.62)
+
+    def definir_seta_parede(self, par) -> None:
+        self._seta_par = par
+        self._atualizar_linhas()
+
+    def _linhas_seta(self):
+        par = self._seta_par
+        vazio = (np.empty((0, 2, 3)), np.empty((0, 3)))
+        if par is None:
+            return vazio
+        a, b = (np.array(q, float) - self._eixos_desl for q in par)
+        L = float(np.linalg.norm(b - a))
+        if L < 1e-9:
+            return vazio
+        u = (b - a) / L
+        n, c, k = np.array((-u[1], u[0], 0.0)), (a + b) / 2, min(0.3, L / 4)
+        seg = np.array([(a, b), (c, c - u * k + n * k / 2), (c, c - u * k - n * k / 2)], float)
+        return seg, np.tile(COR_SETA_SELECAO, (3, 1))
 
     def definir_eixos(self, segmentos, cotas_niveis=None) -> None:
         """Eixos da grade (nome, a, b) em metros no mundo; None ou [] limpa. Rótulo só no nível mais baixo."""
