@@ -185,6 +185,7 @@ class MainWindow(QMainWindow):
         self._fora_copia = frozenset()  # peças da sessão que a cópia da recarga não tem
         self._grav_pendente = None
         self._grav_cancel = None  # Event da gravação da cópia em curso (thread de trabalho)
+        self._ligacoes = {}  # gid da vista -> LigacaoPlanta (F2-V2D-A-C7)
         self._parcial_pend, self._parcial_gen = [], 0  # Resumos esperando o lote parcial do 3D (F2-S04-C6b)
         self._grav_fim.connect(self._ao_fim_gravacao)
         self._fora_arvore = frozenset()  # peças fora da árvore atual e fora da sessão (apagadas); se voltam, a árvore remonta
@@ -288,6 +289,10 @@ class MainWindow(QMainWindow):
             self.abas.aba_anterior()
             return True
         foco = QApplication.focusWidget()
+        lig = self.ligacao_ativa()  # planta na frente: E/M/I/P vao a ferramenta 2D que espera ponto
+        if lig is not None and not isinstance(foco, (QLineEdit, QAbstractSpinBox)) and lig.tecla_para_ferramenta(ev.key(), mods):
+            self.despachante_atalhos.limpar()
+            return True
         return self.despachante_atalhos.alimentar_tecla(
             ev.key(), ev.text(), ev.modifiers(),
             foco_editavel=isinstance(foco, (QLineEdit, QAbstractSpinBox)),
@@ -760,10 +765,36 @@ class MainWindow(QMainWindow):
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
 
     def abrir_planta(self, vista):
-        return self.abas.abrir_planta(vista)
+        i = self.abas.abrir_planta(vista)
+        if self.projeto is not None and self.ligacao_planta(vista["gid"]) is None:
+            from openbim_app.planta2d.ligacao import LigacaoPlanta  # tardio: puxa obim_geometria (regra 9)
+            lig = LigacaoPlanta(self, vista, parent=self)
+            self._ligacoes[vista["gid"]] = lig
+            gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
+            lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
+            self.abas.trocar_pagina(i, lig.widget)
+        return i
+
+    def ligacao_planta(self, gid):
+        lig = self._ligacoes.get(gid)
+        return lig if lig is not None and lig.aberta() else None
+
+    def ligacao_ativa(self):
+        if self.abas.aba_3d_ativa():
+            return None
+        return self.ligacao_planta(getattr(self.abas.pilha.currentWidget(), "_gid_vista", None))
+
+    def _fechar_ligacoes(self) -> None:
+        for lig in self._ligacoes.values():
+            lig.fechar()
+        self._ligacoes.clear()
 
     def fechar_aba(self, indice):
-        return self.abas.fechar_aba(indice)
+        gid = getattr(self.abas.pilha.widget(indice), "_gid_vista", None)
+        ok = self.abas.fechar_aba(indice)
+        if ok and (lig := self._ligacoes.pop(gid, None)) is not None:
+            lig.fechar()
+        return ok
 
     def _acao_editar(self, texto, teclas, fn):
         ac = QAction(texto, self)
@@ -843,6 +874,9 @@ class MainWindow(QMainWindow):
         self._atualizar_menu_editar()
         if not self._seguir_niveis() and resumo is not None and pr is not None and self.viewport_3d._cena is not None:
             self._pedir_parcial(pr, resumo)
+        if resumo is not None:
+            for lig in list(self._ligacoes.values()):
+                lig.passo(resumo)
 
     def _parede_criada(self, guid: str) -> None:
         from openbim_app.transacao import Resumo
@@ -1838,6 +1872,7 @@ class MainWindow(QMainWindow):
 
     def _fechar_projeto_atual(self):
         self._desligar_parede()
+        self._fechar_ligacoes()
         self.abas.fechar_plantas()
         self._soltar_recarga()
         self._eixos_ult = None
@@ -2370,6 +2405,7 @@ class MainWindow(QMainWindow):
         self._despachar_adiada(chave)
 
     def _ligar_projeto(self, pr):
+        self._fechar_ligacoes()
         self.abas.fechar_plantas()
         trocando = self.projeto is not None
         if trocando:

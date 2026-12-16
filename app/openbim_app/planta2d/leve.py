@@ -110,17 +110,26 @@ class CamadaLeve:
 
     # --- operacoes ---
     def adicionar(self, malhas) -> None:
+        self.aplicar(self.preparar(malhas))
+
+    def preparar(self, malhas) -> dict:
+        """Parte pura (pode rodar no fundo): guid -> dados da peca, ou None quando a peca sai. Nao toca a camada."""
+        saida = {}
         for g, m in malhas.items():
-            eixo = self._p[g]["eixo"] if g in self._p else None
             try:
-                d = self._montar(m)
+                saida[g] = self._montar(m)
             except Exception:  # peca ruim vira retangulo provisorio e nao derruba o lote
                 logging.getLogger(__name__).warning("peca %s: corte falhou, retangulo provisorio", g, exc_info=True)
-                d = self._retangulo_prov(m)
+                saida[g] = self._retangulo_prov(m)
+        return saida
+
+    def aplicar(self, preparado) -> None:
+        """Muda a camada (so na thread da tela) pelo funil _por/_tirar."""
+        for g, d in preparado.items():
             if d is None:
                 self._tirar(g)
             else:
-                d["eixo"] = eixo
+                d["eixo"] = self._p[g]["eixo"] if g in self._p else None
                 self._por(g, d)
 
     def _retangulo_prov(self, m):

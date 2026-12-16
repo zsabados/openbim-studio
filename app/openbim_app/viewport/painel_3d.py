@@ -106,6 +106,9 @@ class PainelViewport3D(QWidget):
     ferramenta_mudou = Signal(str)
     medida_mudou = Signal(str)
     parede_criada = Signal(str)
+    pecas_mudaram = Signal(object, tuple)  # (lote | None, remover): fim de adicionar_lote e de atualizar_pecas (F2-V2D-A-C7)
+    cena_limpa = Signal()
+    escondidos_mudaram = Signal()  # ocultos ou apagados mudaram (F2-V2D-A-C7)
 
     _EVENTOS = frozenset((QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseMove,
                           QEvent.MouseButtonRelease, QEvent.Wheel, QEvent.KeyPress, QEvent.KeyRelease,
@@ -611,6 +614,11 @@ class PainelViewport3D(QWidget):
             self._aplicar_ocultos()
         if self._transparencias:
             self._aplicar_transparencias()
+        self.pecas_mudaram.emit(lote, ())
+
+    def geometria_peca(self, guid, max_triangulos):
+        """(verts, tris) da peca no espaco local da cena, ou None; so na thread da tela."""
+        return None if self._cena is None else self._cena.geometria(guid, max_triangulos)
 
     def atualizar_pecas(self, lote, remover) -> None:
         """Troca peças na cena (F2-S04-C6b): `remover` sai, `lote` entra; caixas, seleção e ocultos seguem a cena."""
@@ -633,6 +641,7 @@ class PainelViewport3D(QWidget):
         self._destacar_nativo(self._guids_sel)  # a cena perde o destaque e o oculto da peça que volta
         self._aplicar_ocultos()
         self._aplicar_transparencias()
+        self.pecas_mudaram.emit(lote, tuple(remover))
 
     def limpar(self) -> None:
         self._motor().limpar()
@@ -642,6 +651,7 @@ class PainelViewport3D(QWidget):
         self._eixos_desl = np.zeros(3)
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()
+        self.escondidos_mudaram.emit()
         self._transparencias = {}
         estava_aguardando = self._aguardando_pontos_plano()
         mudou = (
@@ -662,6 +672,7 @@ class PainelViewport3D(QWidget):
         if mudou:
             self.corte_mudou.emit()
         self._definir_sel(())
+        self.cena_limpa.emit()
 
     def enquadrar(self) -> None:
         if self._camera_salva_aplicada or self._navegou_na_carga:
@@ -829,6 +840,7 @@ class PainelViewport3D(QWidget):
             return
         self._guids_apagados = novos
         self._aplicar_ocultos()
+        self.escondidos_mudaram.emit()
         if novos & set(self._guids_sel):
             self._definir_sel(tuple(g for g in self._guids_sel if g not in novos))
 
@@ -836,6 +848,7 @@ class PainelViewport3D(QWidget):
         """Define o conjunto de GUIDs ocultos na cena 3D."""
         self._guids_ocultos = tuple(dict.fromkeys(guids))
         self._aplicar_ocultos()
+        self.escondidos_mudaram.emit()
 
     def _aplicar_transparencias(self) -> None:
         if self._cena is None or not hasattr(self._cena, "definir_transparencias"):
