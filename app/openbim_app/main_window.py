@@ -44,7 +44,7 @@ from openbim_app.dialogos_projeto import (
     dialogo_projeto_travado,
     dialogo_recente_ausente,
 )
-from openbim_app import edicao, eixos, niveis as nv
+from openbim_app import edicao, eixos, niveis as nv, paredes
 import ifcopenshell.util.unit as UU
 from openbim_app.divergencia import IfcInvalido, LateralIncompativel
 from openbim_app.gravacao_atomica import FalhaGravacao
@@ -349,7 +349,58 @@ class MainWindow(QMainWindow):
             self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=self._simbolo_parede, encadear=b.encadear(),
                                             topo_preso=b.topo_preso(), fabrica=b.fabrica())
 
+    def _paredes_de(self, guids):
+        try:
+            with self.projeto.sessao.ler(espera=0) as a:
+                out = []
+                for g in guids:
+                    try:
+                        if a.by_guid(g).is_a("IfcWall"):
+                            out.append(g)
+                    except RuntimeError:
+                        pass
+                return out
+        except ModeloOcupado:
+            return None
+
+    def acao_mover_arvore(self, guids):
+        if not self._edicao_ligada() or not self._paredes_de(guids):
+            return None
+        ac = QAction(self.tr("Mover"), self)
+        ac.triggered.connect(lambda _c=False: self._iniciar_mover(tuple(guids)))
+        return ac
+
+    def _iniciar_mover(self, guids) -> bool:
+        if not self._edicao_ligada():
+            self._avisar_edicao(self.tr("Ligue a edição para mover paredes."))
+            return False
+        ws = self._paredes_de(guids)
+        if ws is None:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        if not ws:
+            self._avisar_edicao(self.tr("Selecione uma ou mais paredes para mover."))
+            return False
+        self._desligar_parede()
+        pr = self.projeto
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        return self.viewport_3d._parede_ctrl.iniciar_mover(ws, lambda v: self._mover_paredes(ws, v), simbolo)
+
+    def _mover_paredes(self, guids, vetor):
+        pr = self.projeto
+        try:
+            r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except paredes.ParedeInvalida as e:
+            return self._avisar_edicao(str(e))
+        if r is not None:
+            self._aplicar_resumo(r)
+
     def _acionar_comando(self, comando):
+        if comando == "mover":
+            self._iniciar_mover(self.viewport_3d.guids_selecionados())
+            return
         if comando == "parede":
             self.coluna_ferramentas.escolher_ferramenta("parede")
             return
@@ -629,7 +680,7 @@ class MainWindow(QMainWindow):
         self.acao_niveis.triggered.connect(lambda _c=False: self.abrir_niveis())
         self.acao_eixos = self.menu_modelo.addAction(self.tr("Eixos…"))
         self.acao_eixos.triggered.connect(lambda _c=False: self.abrir_eixos())
-        self.controle_visibilidade.ao_niveis = self.acao_nivel_arvore
+        self.controle_visibilidade.ao_niveis = lambda g: self.acao_nivel_arvore(g) or self.acao_mover_arvore(g)
         self.controle_visibilidade.ao_apagar = self.apagar_guids
         self.controle_visibilidade.ao_renomear = self.renomear_guid
         self.controle_visibilidade.edicao_ligada = self._edicao_ligada
