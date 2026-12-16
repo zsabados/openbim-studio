@@ -224,10 +224,6 @@ class VistaPlanta(QWidget):
         self._pan = self._press = self._caixa = None
         super().focusOutEvent(ev)
 
-    def leaveEvent(self, ev):
-        self.definir_preselecao(None)
-        super().leaveEvent(ev)
-
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.MiddleButton:
             self._pan = None
