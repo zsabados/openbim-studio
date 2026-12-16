@@ -339,7 +339,9 @@ def test_close_event_chama_fechar(qapp, monkeypatch):
     w = MainWindow()
     w.show_error_dialogs = False
     try:
-        assert w.centralWidget() is w.viewport_3d and isinstance(w.viewport_3d, m.PainelViewport3D)
+        assert isinstance(w.viewport_3d, m.PainelViewport3D)
+        assert w.centralWidget() is not w.viewport_3d and w.centralWidget().isAncestorOf(w.viewport_3d)
+        assert w.abas is w.centralWidget() and w.abas.aba_3d_ativa()
         w.show()
         _rodar(qapp, 0.05)
         assert w.close() is True and w.close() is True

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
 )
 
-from openbim_app import __version__, autosave, caminhos, unidades, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
+from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
@@ -65,6 +65,7 @@ from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
+from openbim_app.vistas_abas import AbasVistas
 from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
@@ -145,7 +146,8 @@ class MainWindow(QMainWindow):
         self._ponte_abertura.falhou.connect(self._ao_falhar_abertura)
 
         self.viewport_3d = PainelViewport3D(self)
-        self.setCentralWidget(self.viewport_3d)
+        self.abas = AbasVistas(self.viewport_3d, self)
+        self.setCentralWidget(self.abas)
         # Fora do widget central: a janela nativa do 3D nao a cobre.
         self.coluna_ferramentas = ColunaFerramentas(self)
         self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, self.coluna_ferramentas)
@@ -274,6 +276,17 @@ class MainWindow(QMainWindow):
             return False
         if not (obj in self.viewport_3d._superficies or (isinstance(obj, QWidget) and obj.window() is self)):
             return False
+        mods = ev.modifiers()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        shift = Qt.KeyboardModifier.ShiftModifier
+        if ev.key() == Qt.Key.Key_Tab and mods == ctrl:
+            self.abas.proxima_aba()
+            return True
+        if (ev.key() == Qt.Key.Key_Backtab and bool(mods & ctrl)) or (
+            ev.key() == Qt.Key.Key_Tab and mods == (ctrl | shift)
+        ):
+            self.abas.aba_anterior()
+            return True
         foco = QApplication.focusWidget()
         return self.despachante_atalhos.alimentar_tecla(
             ev.key(), ev.text(), ev.modifiers(),
@@ -705,6 +718,8 @@ class MainWindow(QMainWindow):
         self.acao_grade_eixos.setChecked(True)
         self.acao_grade_eixos.toggled.connect(lambda v: self.viewport_3d.definir_eixos_visiveis(v))
         view_menu.addAction(self.acao_grade_eixos)
+        self.menu_plantas = view_menu.addMenu(self.tr("Plantas"))
+        self.menu_plantas.aboutToShow.connect(self._atualizar_menu_plantas)
 
         help_menu = self.menuBar().addMenu(self.tr("A&juda"))
         self.action_about = QAction(self.tr("Sobre"), self)
@@ -719,6 +734,36 @@ class MainWindow(QMainWindow):
             self.action_menu_linux.triggered.connect(self._alternar_menu_linux)
             help_menu.addAction(self.action_menu_linux)
             self._atualizar_acao_menu_linux()
+
+    def _atualizar_menu_plantas(self):
+        try:
+            pr = self.projeto
+            if pr is None:
+                self.menu_plantas.clear()
+                self.menu_plantas.setEnabled(False)
+                return
+            try:
+                with pr.sessao.ler(espera=0.05) as arq:
+                    vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == "PLANTA"]
+            except ModeloOcupado as exc:
+                registro.log.warning("Menu de plantas adiado, sessão ocupada: %s", exc)
+                return
+            self.menu_plantas.clear()
+            for vista in vistas:
+                nome = vista.get("nome")
+                if not isinstance(nome, str) or not nome.strip():
+                    nome = vista["gid"]
+                acao = self.menu_plantas.addAction(nome)
+                acao.triggered.connect(lambda _c=False, v=vista: self.abrir_planta(v))
+            self.menu_plantas.setEnabled(bool(vistas))
+        except Exception as exc:
+            registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
+
+    def abrir_planta(self, vista):
+        return self.abas.abrir_planta(vista)
+
+    def fechar_aba(self, indice):
+        return self.abas.fechar_aba(indice)
 
     def _acao_editar(self, texto, teclas, fn):
         ac = QAction(texto, self)
@@ -1793,11 +1838,13 @@ class MainWindow(QMainWindow):
 
     def _fechar_projeto_atual(self):
         self._desligar_parede()
+        self.abas.fechar_plantas()
         self._soltar_recarga()
         self._eixos_ult = None
         self.viewport_3d.definir_eixos([], [])
         pr = self.projeto
         self.projeto = None
+        self._atualizar_menu_plantas()
         self._parcial_pend, self._parcial_gen = [], self._parcial_gen + 1  # resultado do parcial em curso é descartado
         self._estado_inicial_pendente = None
         if pr is not None:
@@ -1808,6 +1855,7 @@ class MainWindow(QMainWindow):
     def _abortar_projeto_por_erro(self, pr, exc):
         if self.projeto is pr:
             self.projeto = None
+        self._atualizar_menu_plantas()
         self._encerrar_projeto(pr)
         self._limpar_interface_projeto()
         self._soltar_estado_abertura()
@@ -2322,6 +2370,7 @@ class MainWindow(QMainWindow):
         self._despachar_adiada(chave)
 
     def _ligar_projeto(self, pr):
+        self.abas.fechar_plantas()
         trocando = self.projeto is not None
         if trocando:
             if self._abertura_s10 is not None:
@@ -2378,6 +2427,8 @@ class MainWindow(QMainWindow):
                 self._desfazer_abertura(erro=self._mensagem_erro_usuario(exc), projeto_falho=pr)
             else:
                 self._abortar_projeto_por_erro(pr, exc)
+        else:
+            self._atualizar_menu_plantas()
 
     def _ao_primeiro_lote(self):
         self._primeiro_lote_3d = True

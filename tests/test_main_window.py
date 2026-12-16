@@ -34,8 +34,9 @@ def test_menus(window):
 def test_central_viewport_and_status(window):
     from openbim_app.viewport.painel_3d import PainelViewport3D
     central = window.centralWidget()
-    assert isinstance(central, PainelViewport3D)
-    assert central is window.viewport_3d
+    assert isinstance(window.viewport_3d, PainelViewport3D)
+    assert central is not window.viewport_3d and central.isAncestorOf(window.viewport_3d)
+    assert window.abas is central and window.abas.aba_3d_ativa()
     assert window.statusBar() is not None
 
 
