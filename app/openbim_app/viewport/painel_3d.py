@@ -632,6 +632,7 @@ class PainelViewport3D(QWidget):
 
     def limpar(self) -> None:
         self._motor().limpar()
+        self._parede_ctrl.parar()
         self._medicao_ctrl.limpar()
         self._caixas.clear()
         self._eixos_desl = np.zeros(3)
