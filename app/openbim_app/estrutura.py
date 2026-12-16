@@ -996,7 +996,7 @@ def _regravar(f, col, g1, viga, n):  # grava a peça inteira de novo a partir do
 
 
 def _herdar(f, col, pds, velhas):  # camada, cor e reps extras do corpo velho passam ao novo; o que é dividido fica e é copiado
-    vai = {pds} if f.get_total_inverses(pds) == 0 else set()
+    vai = {pds} if all(i.is_a("IfcShapeAspect") for i in f.get_inverse(pds)) else set()
     novas = {r.RepresentationIdentifier: r for r in col.Representation.Representations}
     pares = [(velhas[nm], novas[nm]) for nm in ("Body", "Axis") if nm in velhas and nm in novas]
     pares += [(o.Items[0], n.Items[0]) for o, n in list(pares) if len(o.Items) == 1 and len(n.Items) == 1]
