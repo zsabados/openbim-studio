@@ -137,6 +137,8 @@ def apagar(sessao, historico, guids):
             for i, g, _ in paredes.registros(t.lado):  # o registro de topo da parede apagada sai no mesmo passo; id lixo fica
                 if g in feitas:
                     t.lado.apagar("paredes", i)
+            from openbim_app import estrutura
+            estrutura.limpar_vinculos(t.lado, list(feitas))
             _remover(a, feitas)
     return ResultadoApagar(t.resumo, dict(contagem), recusados)
 

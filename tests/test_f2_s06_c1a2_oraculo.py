@@ -99,7 +99,8 @@ def test_criar_tipo_recusa_args_e_c6(novo):
                lambda: E.criar_tipo_pilar(m.s, m.h, "X", "retangular", "Concreto", largura=0.2, profundidade=0.2, diametro=0.2), lambda: E.criar_tipo_pilar(m.s, m.h, "X", "circular", "Concreto", diametro=0.04),
                lambda: E.criar_tipo_viga(m.s, m.h, " DupV ", 0.25, 0.40, "Concreto"), lambda: E.criar_tipo_viga(m.s, m.h, "XV", 0.04, 0.40, "Concreto"), lambda: E.criar_tipo_viga(m.s, m.h, "XV", 0.20, 5.01, "Concreto")):
         _recusa(m, fn, True)
-    assert "C6" in str(_recusa(m, lambda: E.criar_pilar(m.s, m.h, geop(m), topo_preso=True), True)) and "C6" in str(_recusa(m, lambda: E.criar_viga(m.s, m.h, geov(m), vincular_nivel=True), True))
+    # C6 entrou: topo_preso/vincular_nivel válidos passam (oráculo c6); topo preso sem nível acima continua recusado antes da transação
+    _recusa(m, lambda: E.criar_pilar(m.s, m.h, geop(m, "Cobertura"), topo_preso=True), True)
 
 
 def test_fabrica_nome_ocupado_msg_propria(novo):
