@@ -103,7 +103,8 @@ class ControladorParede(QObject):
 
     def encerrar_cadeia(self):
         if self._d is not None:
-            self._d._inicio, self._d.texto_digitado = None, ""
+            self._d._inicio = None
+            self._d.limpar_textos()
             self._atualizar()
 
     def fechar(self):
@@ -290,7 +291,12 @@ class ControladorParede(QObject):
             return True
         if d._inicio is None:
             return False
-        if k == Qt.Key_Backspace or (ev.text() and all(c in _TEXTO for c in ev.text())):
+        if k in (Qt.Key_Tab, Qt.Key_Backtab):
+            d.tab()
+            self._atualizar()
+            return True
+        permitido = _TEXTO | {"-"} if d.campo == "angulo" else _TEXTO
+        if k == Qt.Key_Backspace or (ev.text() and all(c in permitido for c in ev.text())):
             d.digitar("\b" if k == Qt.Key_Backspace else ev.text())
             self._atualizar()
             return True
