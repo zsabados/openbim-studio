@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Camada leve da planta 2D: corte, aneis e arestas por peca, com indice em grade (F2-V2D-A-C2, spec §6.1).
+Sem Qt e sem geometria do ifcopenshell. O corte e os aneis vem de obim_geometria (importados, nao copiados).
+Thread: a CamadaLeve nao e thread-safe; calcular no fundo e aplicar so na thread da tela (a trava e do C7)."""
+from __future__ import annotations
+
+import logging
+from collections import namedtuple
+from dataclasses import dataclass
+
+import numpy as np
+from obim_geometria.aneis import aneis_de_segmentos
+from obim_geometria.corte_plano import cortar_malha_no_plano
+from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA, analisar
+
+FOLGA_PLANO = 1e-6  # o plano de corte fica em z_c + FOLGA_PLANO (face horizontal em z_c nao some)
+_CELULA = 5.0  # m, lado da celula da grade
+_GRADE_SOLDA = 1e-5  # mesma grade do analisar; o corte exige malha soldada
+
+Malha = namedtuple("Malha", "verts tris nivel caixa", defaults=(None,))
+
+
+@dataclass(frozen=True)
+class Peca:
+    nivel: str
+    segmentos: np.ndarray
+    aneis: tuple
+    arestas: np.ndarray
+    caixa: tuple
+    outro_nivel: bool
+    provisoria: bool
+    eixo: np.ndarray | None
+
+
+def _limpar_colineares(anel: np.ndarray, tol: float = 1e-6) -> np.ndarray:
+    while len(anel) > 3:
+        a, b = np.roll(anel, 1, axis=0), np.roll(anel, -1, axis=0)
+        d = b - a
+        comp = np.hypot(d[:, 0], d[:, 1])
+        cruz = np.abs(d[:, 0] * (anel[:, 1] - a[:, 1]) - d[:, 1] * (anel[:, 0] - a[:, 0]))
+        dist = np.where(comp > 1e-12, cruz / np.maximum(comp, 1e-12), np.hypot(*(anel - a).T))
+        ruim = dist <= tol
+        ruim &= ~np.roll(ruim, 1)  # nunca dois vizinhos juntos: um depende do outro
+        if not ruim.any():
+            break
+        anel = anel[~ruim]
+    return anel
+
+
+def _aneis(segs: np.ndarray) -> tuple:
+    if not len(segs):
+        return ()
+    return tuple(_limpar_colineares(np.asarray(r, float)) for r in aneis_de_segmentos(segs)[0])
+
+
+def _retangulo(x0, y0, x1, y1) -> np.ndarray:
+    return np.array([(x0, y0, x1, y0), (x1, y0, x1, y1), (x0, y1, x1, y1), (x0, y0, x0, y1)], float)
+
+
+def _area_anel(a: np.ndarray) -> float:
+    x, y = a[:, 0], a[:, 1]
+    return abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))) / 2
+
+
+def _caixa_de(*grupos) -> tuple:
+    pts = np.vstack([np.asarray(g, float).reshape(-1, 2) for g in grupos if len(g)])
+    return (*pts.min(axis=0), *pts.max(axis=0))
+
+
+def _arestas_de_vista(v: np.ndarray, t: np.ndarray) -> np.ndarray:
+    ar = analisar(v, t).arestas[:, :, :2].reshape(-1, 4)
+    ar = ar[np.hypot(ar[:, 2] - ar[:, 0], ar[:, 3] - ar[:, 1]) >= 1e-9]
+    a, b = ar[:, :2], ar[:, 2:]
+    troca = (a[:, 0] > b[:, 0]) | ((a[:, 0] == b[:, 0]) & (a[:, 1] > b[:, 1]))
+    norm = np.where(troca[:, None], ar[:, (2, 3, 0, 1)], ar)
+    _, idx = np.unique(np.round(norm, 9), axis=0, return_index=True)
+    return ar[np.sort(idx)]
+
+
+class CamadaLeve:
+    def __init__(self, nivel, z_c, faixa, *, max_triangulos=MAX_TRIANGULOS_CAPTURA):
+        self.nivel, self.z_c, self.faixa, self.max_triangulos = nivel, z_c, faixa, max_triangulos
+        self._p: dict[str, dict] = {}
+        self._grade: dict[tuple, set] = {}
+
+    # --- indice em grade ---
+    def _celulas(self, cx):
+        i0, j0, i1, j1 = (int(np.floor(c / _CELULA)) for c in cx)
+        return [(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
+
+    def _indexar(self, g, ligar):
+        for c in self._celulas(self._p[g]["caixa"]):
+            if ligar:
+                self._grade.setdefault(c, set()).add(g)
+            elif c in self._grade:
+                self._grade[c].discard(g)
+                if not self._grade[c]:
+                    del self._grade[c]
+
+    def _por(self, g, d):  # troca os dados da peca e refaz o indice
+        if g in self._p:
+            self._indexar(g, False)
+        self._p[g] = d
+        self._indexar(g, True)
+
+    def _tirar(self, g):
+        if g in self._p:
+            self._indexar(g, False)
+            del self._p[g]
+
+    # --- operacoes ---
+    def adicionar(self, malhas) -> None:
+        for g, m in malhas.items():
+            eixo = self._p[g]["eixo"] if g in self._p else None
+            try:
+                d = self._montar(m)
+            except Exception:  # peca ruim vira retangulo provisorio e nao derruba o lote
+                logging.getLogger(__name__).warning("peca %s: corte falhou, retangulo provisorio", g, exc_info=True)
+                d = self._retangulo_prov(m)
+            if d is None:
+                self._tirar(g)
+            else:
+                d["eixo"] = eixo
+                self._por(g, d)
+
+    def _retangulo_prov(self, m):
+        v = None if m.verts is None else np.asarray(m.verts, np.float64)
+        cx = m.caixa if v is None or not len(v) else (*v.min(axis=0), *v.max(axis=0))
+        r = _retangulo(cx[0], cx[1], cx[3], cx[4])
+        return {"nivel": m.nivel, "outro": m.nivel != self.nivel, "eixo": None, "segs": np.zeros((0, 4)),
+                "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True}
+
+    def _montar(self, m):
+        outro = m.nivel != self.nivel
+        zp = self.z_c + FOLGA_PLANO
+        v = None if m.verts is None else np.asarray(m.verts, np.float64)
+        if v is None or not len(v):
+            z0, z1 = m.caixa[2], m.caixa[5]
+        else:
+            z0, z1 = float(v[:, 2].min()), float(v[:, 2].max())
+        cruza = z0 < zp < z1
+        if outro and not cruza:
+            return None
+        base = {"nivel": m.nivel, "outro": outro, "eixo": None}
+        t = None if m.tris is None else np.asarray(m.tris).reshape(-1, 3)
+        if v is None or t is None or len(t) > self.max_triangulos:
+            cx = m.caixa if v is None else (*v.min(axis=0), *v.max(axis=0))
+            r = _retangulo(cx[0], cx[1], cx[3], cx[4])
+            return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True}
+        if cruza:
+            chaves = np.round(v / _GRADE_SOLDA).astype(np.int64)
+            _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
+            segs = cortar_malha_no_plano(v[prim], inv.reshape(-1)[t], zp)[2]
+            aneis = _aneis(segs)
+            if not any(_area_anel(a) > 1e-12 for a in aneis):
+                raise ValueError("corte sem anel com area")
+            return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
+                    "caixa": _caixa_de(segs), "prov": False}
+        ar = _arestas_de_vista(v, t)
+        if not len(ar):
+            raise ValueError("peca sem aresta de vista")
+        return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False}
+
+    def remover(self, guids) -> None:
+        for g in guids:
+            self._tirar(g)
+
+    def trocar_provisoria(self, guid, segmentos) -> None:
+        segs = np.array(segmentos, float).reshape(-1, 4)  # copia: o buffer do chamador pode mudar
+        if not len(segs):
+            raise ValueError("segmentos vazios; use remover")
+        antigo = self._p.get(guid)
+        d = {"nivel": self.nivel, "outro": False, "eixo": None} if antigo is None else \
+            {k: antigo[k] for k in ("nivel", "outro", "eixo")}
+        self._por(guid, {**d, "segs": segs, "aneis": _aneis(segs), "ar": np.zeros((0, 4)),
+                         "caixa": _caixa_de(segs), "prov": True})
+
+    def transladar(self, guids, vetor) -> None:
+        dx, dy = float(vetor[0]), float(vetor[1])
+        for g in guids:
+            if g not in self._p:
+                continue
+            d = dict(self._p[g])
+            d["segs"] = d["segs"] + (dx, dy, dx, dy)
+            d["ar"] = d["ar"] + (dx, dy, dx, dy)
+            d["aneis"] = tuple(a + (dx, dy) for a in d["aneis"])
+            d["caixa"] = (d["caixa"][0] + dx, d["caixa"][1] + dy, d["caixa"][2] + dx, d["caixa"][3] + dy)
+            d["eixo"] = None if d["eixo"] is None else d["eixo"] + (dx, dy)
+            d["prov"] = True
+            self._por(g, d)
+
+    def consultar_caixa(self, xmin, ymin, xmax, ymax):
+        i0, j0, i1, j1 = (int(np.floor(c / _CELULA)) for c in (xmin, ymin, xmax, ymax))
+        cand = set().union(*(g for (i, j), g in self._grade.items() if i0 <= i <= i1 and j0 <= j <= j1))
+        return [g for g in cand if (c := self._p[g]["caixa"])[0] <= xmax and c[2] >= xmin and c[1] <= ymax and c[3] >= ymin]
+
+    def eixos(self, guid, linha) -> None:
+        e = None if linha is None else np.asarray(linha, float).reshape(2, 2)
+        if e is not None and np.linalg.norm(e[1] - e[0]) < 1e-9:
+            raise ValueError("eixo de comprimento zero")
+        self._p[guid]["eixo"] = e
+
+    def peca(self, guid):
+        d = self._p.get(guid)
+        if d is None:
+            return None
+        return Peca(d["nivel"], d["segs"].copy(), tuple(a.copy() for a in d["aneis"]), d["ar"].copy(), tuple(d["caixa"]),
+                    d["outro"], d["prov"], None if d["eixo"] is None else d["eixo"].copy())
+
+    def guids(self):
+        return list(self._p)
+
+
+def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:
+    """4 lados do corpo da parede; mesmo lado e deslocamento de paredes._gravar."""
+    from openbim_app.paredes import LINHAS
+    a, b = np.asarray(p1, float), np.asarray(p2, float)
+    comp = np.linalg.norm(b - a)
+    if comp < 1e-9:
+        raise ValueError("parede de comprimento zero")
+    u = (b - a) / comp
+    n = np.array((-u[1], u[0])) * espessura  # normal a esquerda de p1->p2
+    off = LINHAS[linha]
+    c = [a + n * off, b + n * off, b + n * (off + 1), a + n * (off + 1)]
+    return np.array([(*c[i], *c[(i + 1) % 4]) for i in range(4)], float)
+
+
+def z_corte(ifc, gid_vista, desl_z) -> float:
+    """z_c local = Planta.altura_corte do gerar_planta menos o deslocamento z da cena."""
+    import ifcopenshell.util.unit
+    from openbim_app import vistas_ifc
+    from openbim_app.desenho.planta import _altura_corte, _origem_pavimento
+    from openbim_app.desenho.selecao import SelecaoInvalida, _resolver_pavimento
+    tipo = vistas_ifc.ler_vista(ifc, gid_vista).get("tipo")
+    if tipo != "PLANTA":
+        raise SelecaoInvalida(f"Vista {gid_vista} nao e do tipo PLANTA (tipo={tipo})")
+    anot = ifc.by_guid(gid_vista)
+    pav = _resolver_pavimento(ifc, anot, None)
+    if pav is None:
+        raise SelecaoInvalida(f"vista {gid_vista} sem pavimento")
+    if getattr(pav, "Elevation", None) is None:
+        raise SelecaoInvalida(f"Pavimento {pav.Name or pav.GlobalId} sem cota (Elevation)")
+    escala = float(ifcopenshell.util.unit.calculate_unit_scale(ifc))
+    return _origem_pavimento(ifc, pav)[2] * escala + _altura_corte(ifc, anot) - float(desl_z)
