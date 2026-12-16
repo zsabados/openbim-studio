@@ -10,7 +10,7 @@ import threading
 from collections import namedtuple
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from openbim_app.planta2d import leve
@@ -20,6 +20,7 @@ from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
 log = logging.getLogger(__name__)
 LETRAS_SNAP = frozenset("EMIP")
 ESPERA_LER = 5.0
+ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
 _EPS = 1e-6
 Calculo = namedtuple("Calculo", "gl gp params preparado remover")  # gl: geracao da limpeza; gp: do parcial (None com cena)
 
@@ -90,6 +91,7 @@ def na_faixa(zmin, zmax, faixa) -> bool:
 
 class LigacaoPlanta(QObject):
     planta_atualizada = Signal()
+    simplificada_mudou = Signal(bool)
     _volta = Signal(object)  # fundo -> tela (enfileirado)
 
     def __init__(self, janela, vista: dict, parent=None):
@@ -114,9 +116,70 @@ class LigacaoPlanta(QObject):
         self.widget.definir_selecao(self._v.guids_selecionados())
         self.widget.definir_escondidos(self._v.escondidos())
         self.ferramenta = None
+        self._simpl, self._chave, self._completo, self._rev_leve = True, None, None, {}  # completo: (revisao, grupos)
+        self._ger = janela.gerente_planta()
+        self._ger.pronto.connect(self._ao_pronto)
+        self._ger.falhou.connect(self._ao_falhou)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(ATRASO_COMPLETO_MS)
+        self._timer.timeout.connect(self.pedir_completo)
         threading.Thread(target=self._laco, daemon=True).start()
         desl = self._desl_3d()
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl))
+        self.pedir_completo()
+
+    # --- desenho completo (C8c) ---
+    def simplificada(self) -> bool:
+        return self._simpl
+
+    def _definir_simplificada(self, v) -> None:
+        if v != self._simpl:
+            self._simpl = v
+            self.simplificada_mudou.emit(v)
+
+    def pedir_completo(self) -> None:
+        if not self._aberta:
+            return
+        pr = self._pr
+        self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
+                                      revisao=pr.historico.revisao, leitura=pr.sessao.ler)
+
+    @Slot(str, object)
+    def _ao_pronto(self, chave, dados) -> None:
+        if not self._aberta or chave != self._chave:
+            return
+        self._chave, gl = None, self._gl
+        desl = (self._params[3] if self._params is not None else self._desl_3d())[:2]
+
+        def ler():
+            from openbim_app.planta2d import completo  # pelo modulo: o teste troca
+            try:
+                p = completo.ler(dados["svg"], desl)
+            except Exception:
+                log.warning("planta %s: SVG do completo invalido", self.gid, exc_info=True)
+                return gl, None
+            return gl, (dados.get("revisao"), p.grupos, bool(dados.get("incompleta") or p.incompleta))
+        self._submeter(ler, self._completo_lido)
+
+    @Slot(str, str)
+    def _ao_falhou(self, chave, _msg) -> None:
+        if self._aberta and chave == self._chave:
+            self._chave = None
+            self._completo_lido((self._gl, None))
+
+    def _completo_lido(self, r) -> None:
+        gl, c = r
+        if not self._aberta or gl != self._gl:
+            return
+        self._completo = c and c[:2]
+        self._definir_simplificada(c is None or c[2])
+        self._trocar()
+
+    def _trocar(self) -> None:
+        """Mostra o grupo do completo so se a peca nao mudou na camada leve depois da revisao dele."""
+        c, r = self._completo, self._rev_leve
+        self.widget.definir_completo({} if c is None else {g: x for g, x in c[1].items() if r.get(g, -1) <= c[0]})
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)
@@ -176,6 +239,14 @@ class LigacaoPlanta(QObject):
         if not self._aberta:
             return
         self._aberta, self._gl = False, self._gl + 1
+        self._timer.stop()
+        self._cancelar_pedido()
+        for sinal, slot in ((self._ger.pronto, self._ao_pronto), (self._ger.falhou, self._ao_falhou)):
+            try:
+                sinal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self.simplificada_mudou.emit(self._simpl)
         for sinal, slot in self._ligacoes:
             try:
                 sinal.disconnect(slot)
@@ -183,6 +254,11 @@ class LigacaoPlanta(QObject):
                 pass
         self._fila.put(None)
         self.deleteLater()
+
+    def _cancelar_pedido(self) -> None:
+        if self._chave is not None:
+            self._ger.cancelar(self._chave)
+            self._chave = None
 
     def _desl_3d(self) -> tuple:
         return tuple(float(x) for x in self._v._adaptador.deslocamento)
@@ -268,6 +344,9 @@ class LigacaoPlanta(QObject):
             self._pend = []
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
+        rev = self._pr.historico.revisao
+        self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado), rev))
+        self._trocar()
         return True
 
     @Slot(object)
@@ -312,12 +391,19 @@ class LigacaoPlanta(QObject):
     @Slot()
     def _ao_limpar(self) -> None:
         self._gl, self._pend = self._gl + 1, []
+        self._cancelar_pedido()
+        self._completo, self._rev_leve = None, {}
+        self._definir_simplificada(True)
         self.camada.remover(self.camada.guids())
+        self._trocar()
         self.planta_atualizada.emit()
 
     def passo(self, resumo) -> None:
         """Sem cena (reserva): parcial proprio. Com cena o lote vem pelo pecas_mudaram e aqui nao se faz nada."""
-        if not self._aberta or resumo is None or self._v._cena is not None:
+        if not self._aberta or resumo is None:
+            return
+        self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
+        if self._v._cena is not None:
             return
         self._pend.append(resumo)
         self._gp += 1
