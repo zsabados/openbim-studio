@@ -18,6 +18,8 @@ class DesenhoParede:
         self._inicio = None
         self._cursor = None
         self.texto_digitado = ""
+        self.texto_angulo = ""
+        self.campo = "distancia"  # campo que recebe o texto: "distancia" | "angulo"
         self.paredes_pedidas: list = []
 
     def _plano(self, p):
@@ -61,7 +63,15 @@ class DesenhoParede:
             return
         self.paredes_pedidas.append((self._inicio, fim))
         self._inicio = fim if self._encadear else None
-        self.texto_digitado = ""
+        self.limpar_textos()
+
+    def limpar_textos(self):
+        self.texto_digitado = self.texto_angulo = ""
+        self.campo = "distancia"
+
+    def tab(self):
+        if self._inicio is not None:
+            self.campo = "angulo" if self.campo == "distancia" else "distancia"
 
     def fantasma(self):
         fim = self._fim()
@@ -81,18 +91,43 @@ class DesenhoParede:
         m = v * unidades.metros_por(self.simbolo)
         return m if 0 < m <= _MAX_M else None  # NaN/inf/enorme falham a comparacao
 
+    def _angulo(self):
+        """Angulo digitado em graus; None se vazio ou invalido (virgula vale ponto)."""
+        try:
+            a = float(self.texto_angulo.replace(",", "."))
+        except ValueError:
+            return None
+        return a if math.isfinite(a) else None
+
     @property
     def texto_invalido(self) -> bool:
-        return bool(self.texto_digitado) and self._valor_m() is None
+        return (bool(self.texto_digitado) and self._valor_m() is None) or (bool(self.texto_angulo) and self._angulo() is None)
 
     def digitar(self, texto: str):
         if self._inicio is None:
             return
         for c in texto:
-            self.texto_digitado = self.texto_digitado[:-1] if c == "\b" else self.texto_digitado + c
+            if self.campo == "angulo":
+                self.texto_angulo = self.texto_angulo[:-1] if c == "\b" else self.texto_angulo + c
+            else:
+                self.texto_digitado = self.texto_digitado[:-1] if c == "\b" else self.texto_digitado + c
+
+    def _enter_angulo(self, valor, ang):
+        """Enter com angulo: direcao travada; sem distancia digitada usa |projecao do cursor|."""
+        u = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
+        if valor is None:
+            if self.texto_digitado or (fim := self._fim()) is None:
+                return
+            valor = abs((fim[0] - self._inicio[0]) * u[0] + (fim[1] - self._inicio[1]) * u[1])
+        x0, y0, z = self._inicio
+        self._fechar((x0 + valor * u[0], y0 + valor * u[1], z))
 
     def enter(self):
+        if self.texto_invalido:
+            return
         fim, valor = self._fim(), self._valor_m()
+        if self.texto_angulo:
+            return self._enter_angulo(valor, self._angulo())
         if fim is None or valor is None:
             return
         d = self._distancia(fim)
@@ -102,10 +137,11 @@ class DesenhoParede:
         self._fechar(tuple(a + (b - a) * k for a, b in zip(self._inicio, fim)))
 
     def esc(self) -> str:
-        if self.texto_digitado:
-            self.texto_digitado = ""
+        if self.texto_digitado or self.texto_angulo:
+            self.limpar_textos()
             return "texto"
         if self._inicio is not None:
             self._inicio = None
+            self.campo = "distancia"
             return "ponto"
         return "sair"
