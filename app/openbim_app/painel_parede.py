@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Painel da parede (F2-S04-C8a, spec §5.1): campos da parede selecionada, 1 passo por edicao."""
 from PySide6.QtCore import QT_TR_NOOP, Signal
-from PySide6.QtWidgets import QComboBox, QGridLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QWidget
+from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QWidget
 
 from openbim_app import niveis as N
 from openbim_app import paredes, unidades
+from openbim_app.dialogo_tipo_parede import DialogoTipoParede
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.viewport import parede_opcoes as PO
@@ -45,6 +46,8 @@ class PainelParede(QWidget):
         self.btn_inverter.clicked.connect(lambda: self._aplicar(inverter=True))
         self.btn_editar_tipo.clicked.connect(lambda: self.editar_tipo_pedido.emit(self.cmb_tipo.currentData() or ""))
         self.btn_novo_tipo.clicked.connect(self.novo_tipo_pedido.emit)
+        self.editar_tipo_pedido.connect(lambda g: g and self._abrir_tipo(g))
+        self.novo_tipo_pedido.connect(lambda: self._abrir_tipo(None))
         self.hide()
 
     def _ctl(self):
@@ -65,8 +68,14 @@ class PainelParede(QWidget):
     def _mostrar(self, guid, sessao, historico, unidade):
         self._ctx, self._edit = (guid, sessao, historico, unidade), False
         simbolo, mpu, casas = unidade or ("m", 1.0, 2)
-        tipos = PO.ler_tipos(sessao)  # abre o proprio ler(): fora do nosso (sem reentrada)
-        with sessao.ler() as f:
+        with sessao.ler(espera=0.5) as f:  # espera curta: nao trava a tela; tipos lidos aqui (sem ler dentro de ler)
+            tipos = []
+            for t in f.by_type("IfcWallType"):
+                try:
+                    tipos.append(PO.TipoParede(t.GlobalId, t.Name or "", float(paredes._esp(f, t))))
+                except paredes.ParedeInvalida:
+                    pass
+            tipos.sort(key=lambda t: t.nome)
             try:
                 w = f.by_guid(guid)
                 ok = w.is_a("IfcWall")
@@ -169,3 +178,13 @@ class PainelParede(QWidget):
         if r is not None:
             self.editou.emit(r)
         self.mostrar(*self._ctx)
+
+    def _abrir_tipo(self, tipo):
+        if self._ctx is None or not self._edit:
+            return
+        guid, sessao, historico, unidade = self._ctx
+        d = DialogoTipoParede(sessao, historico, unidade, tipo=tipo, parent=self)
+        if d.exec() == QDialog.DialogCode.Accepted and d.resumo is not None:
+            self.editou.emit(d.resumo)
+        if self._ctx is not None:
+            self.mostrar(*self._ctx)
