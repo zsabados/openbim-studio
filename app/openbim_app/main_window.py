@@ -206,6 +206,7 @@ class MainWindow(QMainWindow):
         self.barra_estado.unidade_pedida.connect(lambda: self.abrir_configuracoes("Unidades"))
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
+        v.parede_criada.connect(self._parede_criada)
         v.dica_mudou.connect(self.barra_estado.definir_dica)
         if hasattr(v, "medida_mudou"):
             v.medida_mudou.connect(self.barra_estado.definir_medida)
@@ -213,6 +214,10 @@ class MainWindow(QMainWindow):
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
+        self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
+        pp = self.painel_propriedades.painel_parede
+        pp.editou.connect(lambda r: self._aplicar_resumo(r))
+        pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
         v.camadas_pedido.connect(self._abrir_camadas)
         if v.botao_corte is not None:
@@ -742,6 +747,10 @@ class MainWindow(QMainWindow):
         self._atualizar_menu_editar()
         if not self._seguir_niveis() and resumo is not None and pr is not None and self.viewport_3d._cena is not None:
             self._pedir_parcial(pr, resumo)
+
+    def _parede_criada(self, guid: str) -> None:
+        from openbim_app.transacao import Resumo
+        self._aplicar_resumo(Resumo((guid,), (), (), (), (), ()))
 
     def _pedir_parcial(self, pr, resumo) -> None:
         """Lote parcial das peças afetadas pelo passo: geometria numa thread sob ler(); passo novo descarta o resultado velho."""
