@@ -1,0 +1,9 @@
+tests/test_f2_s06_c3a_oraculo.py
+tests/test_f2_s06_c3b_oraculo.py
+tests/test_f2_s06_c3c_oraculo.py
+tests/test_f2_s06_c3d_oraculo.py
+tests/test_f2_s06_c3e_oraculo.py
+tests/test_f2_s06_c3f_oraculo.py
+tests/test_f2_s06_c5a_oraculo.py
+tests/test_f2_s06_c5b_oraculo.py
+tests/test_f2_s06_c5c_oraculo.py

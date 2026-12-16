@@ -96,7 +96,7 @@ jobs:
       matrix:
         # Partes 1, 2 e 8 em diante: divisão em scripts/ci_partes.py (parte 1 = todo o resto, teste novo cai nela sozinho;
         # 8 em diante = arquivos listados em .github/ci/parte-N.txt, pelo tempo medido). 3 a 7 = os que usam o módulo.
-        parte: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+        parte: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         include:
           - {parte: 1, modulo: false}
           - {parte: 2, modulo: false}
@@ -111,6 +111,9 @@ jobs:
           - {parte: 11, modulo: false}
           - {parte: 12, modulo: false}
           - {parte: 13, modulo: false}
+          - {parte: 14, modulo: false}
+          - {parte: 15, modulo: false}
+          - {parte: 16, modulo: false}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -285,7 +288,7 @@ jobs:
       matrix:
         include:
           # Os testes de cada parte estão em scripts/ci_partes.py. 1 = todo o resto (teste novo cai nela); 2, 3 e 6 = lentos e medições;
-          # 4, 5, 7 e 8 = s06 por nome; 9 em diante = arquivos listados em .github/ci/win-N.txt (9 e 10 saíram da 1; 11 saiu da 7 e da 8).
+          # 4, 5, 7 e 8 = s06 por nome; 9 em diante = arquivos listados em .github/ci/win-N.txt (9 e 10 saíram da 1; 11 saiu da 7 e da 8; 12 e 14 = test_f2_s06_* (c1 e c2; c3 e c5), 13 = test_f2_s04_*, pesados de validate IFC saíram da 1).
           - {parte: 1}
           - {parte: 2}
           - {parte: 3}
@@ -297,6 +300,9 @@ jobs:
           - {parte: 9}
           - {parte: 10}
           - {parte: 11}
+          - {parte: 12}
+          - {parte: 13}
+          - {parte: 14}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
