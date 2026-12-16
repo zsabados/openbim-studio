@@ -10,27 +10,32 @@ O chamador NAO deve alterar o ifc enquanto houver pedido em voo.
 """
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import itertools
 import math
 import os
 import threading
+import time
 import weakref
 from collections import deque
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
+from openbim_app import registro
 from openbim_app.desenho.auxiliar import DesenhoCancelado, ErroAuxiliar
 from openbim_app.desenho.cache import arquivo_resolvido, pasta_geometria, resolver_assinatura
 from openbim_app.desenho.filho import FilhoIndisponivel, FilhoPersistente
 from openbim_app.desenho.selecao import SessaoSelecao
+from openbim_app.sessao_modelo import ModeloOcupado, ReentradaProibida
 
 TIPOS = ("planta", "corte")
 
 
-def _motor_padrao(tipo, ifc, vista_guid, opcoes, *, cancelar, progresso, cache, previa=None, sessao_selecao=None, filho=None):
+def _motor_padrao(tipo, ifc, vista_guid, opcoes, *, cancelar, progresso, cache, previa=None, sessao_selecao=None, filho=None,
+                 leitura=None):
     from openbim_app.desenho.corte import gerar_corte
     from openbim_app.desenho.planta import gerar_planta
 
@@ -60,6 +65,7 @@ def _motor_padrao(tipo, ifc, vista_guid, opcoes, *, cancelar, progresso, cache, 
     kw_sessao = {"sessao_selecao": sessao_selecao} if sessao_selecao is not None else {}
     if filho is not None:
         kw_sessao["filho"] = filho
+    kw_leitura = {"leitura": leitura} if leitura is not None else {}
     opcoes = dict(opcoes)
     sig_inicio = opcoes.pop("assinatura_ifc", None)
     caminho_refino = opcoes.get("caminho_ifc")
@@ -79,7 +85,7 @@ def _motor_padrao(tipo, ifc, vista_guid, opcoes, *, cancelar, progresso, cache, 
                 opcoes["pasta_cache_geometria"] = str(cand)
     else:
         opcoes.pop("pasta_cache_geometria", None)
-    r = gerar(ifc, vista_guid, cache=cache, cancelar=cancelar, **kw_sessao, **opcoes)
+    r = gerar(ifc, vista_guid, cache=cache, cancelar=cancelar, **kw_sessao, **kw_leitura, **opcoes)
     dados = {
         "svg": r.svg,
         "n_paths": r.n_paths,
@@ -114,6 +120,7 @@ def _motor_padrao(tipo, ifc, vista_guid, opcoes, *, cancelar, progresso, cache, 
             progresso=progresso,
             caminho_ifc=caminho_refino,
             assinatura_ifc=sig_refino,
+            **kw_leitura,
         )
     return dados
 
@@ -185,12 +192,59 @@ def _medir_rss_conjunto_mb() -> float:
     return total / (1024.0 * 1024.0)
 
 
+class _Leitura:
+    """Embrulho do provedor de leitura da sessao (so na thread de fundo): espera em passos curtos olhando o
+    cancelamento e mede cada janela (do depois de entrar ate antes de sair)."""
+    PASSO_S = 0.05
+
+    def __init__(self, provedor, cancelar):
+        self._provedor, self._cancelar = provedor, cancelar
+        self.janelas: list[float] = []
+
+    @contextlib.contextmanager
+    def __call__(self):
+        with contextlib.ExitStack() as pilha:
+            while True:
+                if self._cancelar.is_set():
+                    raise DesenhoCancelado("cancelado na espera da trava de leitura")
+                try:
+                    arq = pilha.enter_context(self._provedor(espera=self.PASSO_S))
+                    break
+                except ReentradaProibida:
+                    raise
+                except ModeloOcupado:
+                    continue
+            t0 = time.perf_counter()
+            try:
+                yield arq
+            finally:
+                self.janelas.append(time.perf_counter() - t0)
+
+    def carimbar(self, dados: dict, revisao) -> dict:
+        j = self.janelas
+        tempos = {**(dados.get("tempos") or {}), "trava_n": len(j), "trava_max_s": max(j, default=0.0),
+                  "trava_total_s": sum(j)}
+        registro.log.info("desenho: trava_n=%d trava_max_s=%.4f trava_total_s=%.4f revisao=%s",
+                          tempos["trava_n"], tempos["trava_max_s"], tempos["trava_total_s"], revisao)
+        return {**dados, "tempos": tempos, "revisao": revisao}
+
+
+def _aceita(motor, nome: str) -> bool:
+    try:
+        params = inspect.signature(motor).parameters.values()
+    except (TypeError, ValueError):
+        return False  # assinatura ilegivel: o _rodar nao repassaria a leitura
+    return any(p.name == nome or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
 class _Pedido:
-    def __init__(self, chave, vista, filho=None, geracao=0):
+    def __init__(self, chave, vista, filho=None, geracao=0, leitura=None, revisao=None):
         self.chave, self.vista = chave, vista
+        self.revisao = revisao
         self.filho = filho
         self.geracao = geracao
         self.cancelar = threading.Event()
+        self.leitura = _Leitura(leitura, self.cancelar) if leitura is not None else None
         self.thread = None
 
 
@@ -347,9 +401,17 @@ class GerenteDesenho(QObject):
             with self._cond_vaga:
                 self._cond_vaga.notify_all()
 
-    def pedir(self, tipo, ifc, vista_guid, *, caminho_ifc=None, revisao_salva=None, revisao=None, **opcoes) -> str:
+    def pedir(self, tipo, ifc, vista_guid, *, caminho_ifc=None, revisao_salva=None, revisao=None,
+              leitura=None, **opcoes) -> str:
         if tipo not in TIPOS:
             raise ValueError(f"tipo de desenho invalido: {tipo!r}")
+        if leitura is not None:
+            if not callable(leitura):
+                raise TypeError(f"leitura invalida: {leitura!r} (esperado chamavel ou None)")
+            if tipo != "planta":
+                raise ValueError("leitura so vale para planta (o corte fica para a V2D-B)")
+            if not _aceita(self._motor, "leitura"):
+                raise TypeError("motor nao declara o parametro leitura")
         caminho_resolvido, sig = _resolver_ifc_com_assinatura(caminho_ifc, revisao, revisao_salva)
         if caminho_resolvido is not None and sig is not None:
             opcoes["caminho_ifc"] = caminho_resolvido
@@ -378,10 +440,12 @@ class GerenteDesenho(QObject):
             self.cancelar(antigo.chave)  # estado novo da mesma vista
         for f in filhos_atuais:
             f.podar()
-        ped = _Pedido(chave, vista_guid, filho, geracao)
+        ped = _Pedido(chave, vista_guid, filho, geracao, leitura, revisao)
         if self._cache is not None:
             dados = self._cache.obter(chave)
             if dados is not None:
+                if ped.leitura is not None:
+                    dados = ped.leitura.carimbar(dados, revisao)
                 self._ativos[chave] = self._por_vista[vista_guid] = ped
                 self._evento.emit(ped, "pronto", dados)  # fila: nunca sincrono
                 return chave
@@ -587,6 +651,8 @@ class GerenteDesenho(QObject):
                 extra["previa"] = lambda d: self._evento.emit(ped, "previa", d)
             if sessao is not None and ("sessao_selecao" in nomes or tem_kw):
                 extra["sessao_selecao"] = sessao
+            if ped.leitura is not None and ("leitura" in nomes or tem_kw):
+                extra["leitura"] = ped.leitura
             filho = getattr(ped, "filho", None) if mesma_geracao else None
             if filho is not None and ("filho" in nomes or tem_kw):
                 extra["filho"] = filho
@@ -597,6 +663,8 @@ class GerenteDesenho(QObject):
                 return
             if self._cache is not None:
                 self._cache.guardar(ped.chave, dados)
+            if ped.leitura is not None:
+                dados = ped.leitura.carimbar(dados, ped.revisao)
             self._evento.emit(ped, "pronto", dados)
         except DesenhoCancelado:
             pass

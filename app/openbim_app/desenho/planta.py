@@ -2,7 +2,9 @@
 """Geração de planta 2D bruta em SVG: cliente do processo auxiliar (ADR-006 §2, §3 item 0 e §4)."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import functools
 import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
@@ -92,6 +94,16 @@ def _origem_pavimento(ifc: ifcopenshell.file, pav) -> tuple[float, float, float]
     return 0.0, 0.0, float(getattr(pav, "Elevation", 0.0) or 0.0)
 
 
+def _com_pilha(fn):
+    """Entrega `_pilha` (ExitStack) a fn: janela de leitura e IFC reduzido fecham aqui, mesmo com erro."""
+    @functools.wraps(fn)
+    def f(*a, **k):
+        with contextlib.ExitStack() as pilha:
+            return fn(*a, _pilha=pilha, **k)
+    return f
+
+
+@_com_pilha
 def gerar_planta(
     ifc: ifcopenshell.file,
     gid_vista: str,
@@ -117,7 +129,14 @@ def gerar_planta(
     sessao_selecao: selecao.SessaoSelecao | None = None,
     filho=None,
     pasta_cache_geometria: str | Path | None = None,
+    leitura=None,
+    _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
+    # Com `leitura` (sessao.ler embrulhado): a janela abre aqui, cobre selecao, chave do cache e IFC reduzido,
+    # e fecha antes do filho calcular (C8a). Sem `leitura`, nada muda.
+    janela = _pilha.enter_context(contextlib.ExitStack())
+    if leitura is not None:
+        janela.enter_context(leitura())
     selecao._validar_filho(filho)
     if pasta_cache_geometria is not None and not isinstance(pasta_cache_geometria, (str, Path)):
         raise TypeError(
@@ -213,7 +232,7 @@ def gerar_planta(
     else:
         arq_cache, sig_chave = resolver_assinatura(caminho_ifc)
 
-    def _executar_planta(caminho_atual, sig_atual):
+    def _preparar_planta(caminho_atual, sig_atual):
         ped_exec = dict(pedido)
         if caminho_atual is not None and sig_atual is not None and pasta_geo_str:
             ped_exec["pasta_cache_geometria"] = pasta_geo_str
@@ -224,29 +243,49 @@ def gerar_planta(
             if (caminho_atual is not None and sig_atual is not None)
             else {}
         )
-        with auxiliar.preparar(ifc, ped_exec, **kw_prep) as p:
-            sig_prep = (getattr(p, "pedido", None) or {}).get("assinatura")
-            return (
-                auxiliar.executar(
-                    p,
-                    limite_s=limite_s,
-                    cancelar=cancelar,
-                    executor=executor,
-                    previa=previa,
-                    filho=filho if caminho_atual is not None else None,
-                ),
-                sig_prep,
-            )
+        p = _pilha.enter_context(auxiliar.preparar(ifc, ped_exec, **kw_prep))
+        return p, (getattr(p, "pedido", None) or {}).get("assinatura")
 
-    def _executar_com_retry():
+    def _chave(**kw):
         try:
-            r_exec, sig_prep = _executar_planta(arq_cache, sig_chave)
-            return r_exec, sig_prep, False
+            return cache.chave(ifc, pedido, cancelar=cancelar, **kw)
+        except CacheCancelado as exc:
+            raise auxiliar.DesenhoCancelado("Operação cancelada no cálculo da chave do cache") from exc
+
+    def _executar_planta(prep, caminho_atual):
+        p, sig_prep = prep
+        janela.close()  # a trava de leitura solta antes do filho
+        return (
+            auxiliar.executar(
+                p,
+                limite_s=limite_s,
+                cancelar=cancelar,
+                executor=executor,
+                previa=previa,
+                filho=filho if caminho_atual is not None else None,
+            ),
+            sig_prep,
+        )
+
+    def _executar_com_retry(prep):
+        try:
+            r_exec, sig_prep = _executar_planta(prep, arq_cache)
+            return r_exec, sig_prep, False, None
         except auxiliar.Divergente:
             if arq_cache is None:
                 raise
-            r_exec, _ = _executar_planta(None, None)
-            return r_exec, None, True
+            if leitura is not None:  # janela da retentativa: IFC reduzido sem arquivo + chave em grafo
+                janela.enter_context(leitura())
+                try:  # o filho calculou sem trava: o estado pode ter mudado; nunca gravar o modelo inteiro na janela
+                    ifc.by_guid(gid_vista)
+                    ok = all(getattr(ifc.by_id(i), "GlobalId", None) == g for i, g in pedido["elementos"])
+                except (RuntimeError, TypeError):
+                    ok = False
+                if not ok:
+                    raise SelecaoInvalida("estado mudou durante o desenho")
+            ch_grafo = _chave() if cache is not None else None
+            r_exec, _ = _executar_planta(_preparar_planta(None, None), None)
+            return r_exec, None, True, ch_grafo
 
     divergente = False
     if cache is not None:
@@ -255,27 +294,21 @@ def gerar_planta(
             if (arq_cache is not None and sig_chave is not None)
             else {}
         )
-        try:
-            ch = cache.chave(ifc, pedido, cancelar=cancelar, **kw_chave)
-        except CacheCancelado as exc:
-            raise auxiliar.DesenhoCancelado("Operação cancelada no cálculo da chave do cache") from exc
+        ch = _chave(**kw_chave)
         r = cache.obter(ch)
         if r is None:
-            r, sig_prep, divergente = _executar_com_retry()
+            r, sig_prep, divergente, ch_grafo = _executar_com_retry(_preparar_planta(arq_cache, sig_chave))
             if cancelar is not None and cancelar.is_set():
                 raise auxiliar.DesenhoCancelado("Operação cancelada antes de gravar no cache")
             if divergente:
-                try:
-                    ch_grafo = cache.chave(ifc, pedido, cancelar=cancelar)
-                except CacheCancelado as exc:
-                    raise auxiliar.DesenhoCancelado("Operação cancelada no cálculo da chave do cache") from exc
                 _guardar_no_cache(cache, ch_grafo, r)
             elif arq_cache is None or (
                 sig_prep == list(sig_chave) and assinatura_arquivo(arq_cache) == sig_chave
             ):
                 _guardar_no_cache(cache, ch, r)
     else:
-        r, _, divergente = _executar_com_retry()
+        r, _, divergente, _ = _executar_com_retry(_preparar_planta(arq_cache, sig_chave))
+    janela.close()  # acerto de cache: nao ha filho, a janela fecha aqui
 
     _registrar_telemetria("planta", r)
     return Planta(
