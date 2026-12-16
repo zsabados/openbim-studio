@@ -10,7 +10,7 @@ import threading
 from collections import namedtuple
 
 import numpy as np
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, Qt, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from openbim_app.planta2d import leve
@@ -103,14 +103,46 @@ class LigacaoPlanta(QObject):
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._volta.connect(self._na_tela)
         self._ligacoes = [(self._v.pecas_mudaram, self._ao_lote), (self._v.cena_limpa, self._ao_limpar),
-                          (self._v.selecao_mudou, self.widget.definir_selecao)]
+                          (self._v.selecao_mudou, self.widget.definir_selecao),
+                          (self._v.escondidos_mudaram, self._espelhar_escondidos),
+                          (self.widget.selecao_pedida, self._ao_pedir_selecao)]
         for sinal, slot in self._ligacoes:
             sinal.connect(slot)
         self.widget.destroyed.connect(lambda *_: self.fechar())
         self.widget.definir_selecao(self._v.guids_selecionados())
+        self.widget.definir_escondidos(self._v.escondidos())
+        self.ferramenta = None
         threading.Thread(target=self._laco, daemon=True).start()
         desl = self._desl_3d()
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl), self._depois_params)
+
+    # --- selecao, escondidos e teclas (C7b) ---
+    @Slot(tuple)
+    def _ao_pedir_selecao(self, gs) -> None:
+        self._v.definir_selecao(gs)  # o 3D e o dono; ele recusa guid sem desenho
+        self.widget.definir_selecao(self._v.guids_selecionados())
+
+    @Slot()
+    def _espelhar_escondidos(self) -> None:
+        self.widget.definir_escondidos(self._v.escondidos())
+
+    def definir_ferramenta(self, f) -> None:
+        self.ferramenta = f
+
+    def tecla_para_ferramenta(self, tecla, mods) -> bool:
+        """True (consumida) so se a ferramenta espera ponto e a tecla e E/M/I/P sem Ctrl/Alt/Meta."""
+        f = self.ferramenta
+        sem = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
+        if f is None or mods & sem or not f.espera_ponto():
+            return False
+        try:
+            letra = chr(int(tecla)).upper()
+        except (ValueError, OverflowError):
+            return False
+        if letra not in LETRAS_SNAP:
+            return False
+        f.tecla_snap(letra)
+        return True
 
     # --- estado ---
     def pronta(self) -> bool:

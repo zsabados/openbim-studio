@@ -289,6 +289,10 @@ class MainWindow(QMainWindow):
             self.abas.aba_anterior()
             return True
         foco = QApplication.focusWidget()
+        lig = self.ligacao_ativa()  # planta na frente: E/M/I/P vao a ferramenta 2D que espera ponto
+        if lig is not None and not isinstance(foco, (QLineEdit, QAbstractSpinBox)) and lig.tecla_para_ferramenta(ev.key(), mods):
+            self.despachante_atalhos.limpar()
+            return True
         return self.despachante_atalhos.alimentar_tecla(
             ev.key(), ev.text(), ev.modifiers(),
             foco_editavel=isinstance(foco, (QLineEdit, QAbstractSpinBox)),
