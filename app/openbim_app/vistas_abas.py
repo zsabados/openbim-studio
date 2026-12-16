@@ -28,6 +28,7 @@ class AbasVistas(QWidget):
         self.barra = QTabBar(self)
         self.barra.setTabsClosable(True)
         self.barra.setExpanding(False)
+        self.barra.setUsesScrollButtons(False)  # sem botoes de rolagem a barra nao impoe largura minima (oraculo n5b)
         self.barra.setDrawBase(False)
         self.barra.setStyleSheet(_ESTILO_BARRA)
         self.pilha = QStackedWidget(self)
