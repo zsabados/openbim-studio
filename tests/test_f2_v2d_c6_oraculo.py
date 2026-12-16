@@ -45,7 +45,10 @@ def _sinais(vista):
 
 @pytest.fixture(scope="module")
 def qapp():
-    return QApplication.instance() or QApplication([])
+    app = QApplication.instance() or QApplication([])
+    for w in app.topLevelWidgets():  # guarda: janela solta de outro teste na mesma particao do CI intercepta o QTest.mouseMove
+        w.hide()
+    return app
 
 
 @pytest.fixture
