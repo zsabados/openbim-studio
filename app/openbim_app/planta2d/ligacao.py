@@ -1,0 +1,295 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Ligacao da aba de planta com o 3D (F2-V2D-A-C7a): camada leve alimentada pelas malhas do 3D ou por parcial proprio.
+Calcula no fundo (1 thread por ligacao, fila FIFO) e aplica na CamadaLeve so na thread da tela. Nunca copia a sessao.
+Contrato: docs/state/reports/F2-V2D/C7-api-oraculo.md. Nao importa a janela (a janela importa este modulo, tardio)."""
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+from collections import namedtuple
+
+import numpy as np
+from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtWidgets import QApplication
+
+from openbim_app.planta2d import leve
+from openbim_app.planta2d.vista import VistaPlanta
+from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
+
+log = logging.getLogger(__name__)
+LETRAS_SNAP = frozenset("EMIP")
+ESPERA_LER = 5.0
+_EPS = 1e-6
+Calculo = namedtuple("Calculo", "gl gp params preparado remover")  # gl: geracao da limpeza; gp: do parcial (None com cena)
+
+
+def _ligados(e):
+    """Candidatos a nivel, na ordem: contencao propria, hospedeiro (vao/janela), o todo."""
+    for r in getattr(e, "ContainedInStructure", ()) or ():
+        yield r.RelatingStructure
+    for r in getattr(e, "FillsVoids", ()) or ():
+        yield r.RelatingOpeningElement
+    for r in getattr(e, "VoidsElements", ()) or ():
+        yield r.RelatingBuildingElement
+    for r in getattr(e, "Decomposes", ()) or ():
+        yield r.RelatingObject
+
+
+def _nivel(e, vistos):
+    if e is None or e.id() in vistos:
+        return None
+    vistos.add(e.id())
+    if e.is_a("IfcBuildingStorey"):
+        return e.GlobalId
+    return next((n for c in _ligados(e) if (n := _nivel(c, vistos))), None)
+
+
+def niveis_das_pecas(arquivo, guids=None) -> dict:
+    if guids is None:
+        pecas = arquivo.by_type("IfcProduct")
+    else:
+        pecas = []
+        for g in guids:
+            try:
+                pecas.append(arquivo.by_guid(g))
+            except Exception:
+                pass
+    saida = {}
+    for p in pecas:
+        if (n := _nivel(p, set())) is not None:
+            saida[p.GlobalId] = n
+    return saida
+
+
+def malhas_do_lote(lote) -> dict:
+    saida = {}
+    for o in lote.objetos:
+        pv, nv, pi, ni = (int(o[k]) for k in ("primeiro_vertice", "n_vertices", "primeiro_indice", "n_indices"))
+        g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
+        saida[g] = (np.asarray(lote.vertices["pos"][pv:pv + nv], np.float64),
+                    (np.asarray(lote.indices[pi:pi + ni], np.int64) - pv).reshape(-1, 3))
+    return saida
+
+
+def _z_nivel(arquivo, pav, desl_z) -> float:
+    import ifcopenshell.util.unit
+    from openbim_app.desenho.planta import _origem_pavimento
+    return _origem_pavimento(arquivo, pav)[2] * float(ifcopenshell.util.unit.calculate_unit_scale(arquivo)) - float(desl_z)
+
+
+def faixa_do_nivel(arquivo, nivel_gid, desl_z) -> tuple:
+    z0 = _z_nivel(arquivo, arquivo.by_guid(nivel_gid), desl_z)
+    acima = [z for n in arquivo.by_type("IfcBuildingStorey") if (z := _z_nivel(arquivo, n, desl_z)) > z0 + 1e-9]
+    return z0, min(acima, default=float("inf"))
+
+
+def na_faixa(zmin, zmax, faixa) -> bool:
+    return zmax >= faixa[0] - _EPS and zmin < faixa[1]
+
+
+class LigacaoPlanta(QObject):
+    planta_atualizada = Signal()
+    _volta = Signal(object)  # fundo -> tela (enfileirado)
+
+    def __init__(self, janela, vista: dict, parent=None):
+        super().__init__(parent)
+        self._j, self._v, self._pr = janela, janela.viewport_3d, janela.projeto
+        self.gid = vista["gid"]
+        self.camada = leve.CamadaLeve(None, 0.0, (-float("inf"), float("inf")))
+        self.widget = VistaPlanta(self.camada)
+        self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
+        self._params = None  # (nivel, z_c, faixa, desl); so a tela grava
+        self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
+        self._volta.connect(self._na_tela)
+        self._ligacoes = [(self._v.pecas_mudaram, self._ao_lote), (self._v.cena_limpa, self._ao_limpar),
+                          (self._v.selecao_mudou, self.widget.definir_selecao)]
+        for sinal, slot in self._ligacoes:
+            sinal.connect(slot)
+        self.widget.destroyed.connect(lambda *_: self.fechar())
+        self.widget.definir_selecao(self._v.guids_selecionados())
+        threading.Thread(target=self._laco, daemon=True).start()
+        desl = self._desl_3d()
+        self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl), self._depois_params)
+
+    # --- estado ---
+    def pronta(self) -> bool:
+        return self._params is not None
+
+    def aberta(self) -> bool:
+        return self._aberta
+
+    def ocupada(self) -> bool:
+        return self._fundo > 0
+
+    def aguardar(self, limite_s) -> bool:
+        import time
+        fim = time.monotonic() + limite_s
+        while (self._fundo or self._postados) and time.monotonic() < fim:
+            QApplication.processEvents()
+            time.sleep(0.005)
+        return not (self._fundo or self._postados)
+
+    def fechar(self) -> None:
+        if not self._aberta:
+            return
+        self._aberta, self._gl = False, self._gl + 1
+        for sinal, slot in self._ligacoes:
+            try:
+                sinal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        self._fila.put(None)
+
+    def _desl_3d(self) -> tuple:
+        return tuple(float(x) for x in self._v._adaptador.deslocamento)
+
+    # --- fundo ---
+    def _submeter(self, fn, depois=None) -> None:
+        with self._tr:
+            self._fundo += 1
+        self._fila.put((self._gl, fn, depois or self._depois_calculo))
+
+    def _laco(self) -> None:
+        while (item := self._fila.get()) is not None:
+            gl, fn, depois = item
+            r = None
+            try:
+                r = fn() if gl == self._gl else None
+            except Exception:  # ModeloOcupado, vista sem nivel...: sem resultado, a camada fica como esta
+                log.warning("planta %s: calculo no fundo falhou", self.gid, exc_info=True)
+            if r is not None:
+                with self._tr:
+                    self._postados += 1
+                try:
+                    self._volta.emit((depois, r))
+                except RuntimeError:  # objeto destruido
+                    with self._tr:
+                        self._postados -= 1
+            with self._tr:
+                self._fundo -= 1
+
+    def _ler_params(self, a, desl) -> tuple:
+        from openbim_app.desenho.selecao import _resolver_pavimento
+        z_c = leve.z_corte(a, self.gid, desl[2])
+        niv = _resolver_pavimento(a, a.by_guid(self.gid), None).GlobalId
+        return niv, z_c, faixa_do_nivel(a, niv, desl[2]), tuple(desl)
+
+    def _trabalho(self, obter, gl, gp, desl):
+        """Fundo: sob ler() pega itens/remover, niveis e parametros; fora da trava corta. itens: guid -> (verts, tris[, caixa])."""
+        with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+            if gl != self._gl or (gp is not None and gp != self._gp):
+                return None  # velho: outro pedido chegou enquanto esperava o ler()
+            itens, remover = obter(a)
+            niveis = niveis_das_pecas(a, list(itens))
+            params = self._params
+            if params is None or not np.allclose(desl, params[3]):
+                params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
+        malhas = {}
+        for g, it in itens.items():
+            v, t, cx = it[0], it[1], (it[2] if len(it) > 2 else None)
+            if v is None or not len(v):
+                v = t = None
+            if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
+                malhas[g] = leve.Malha(v, t, niveis[g], cx)
+        return self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)
+
+    def _calcular(self, malhas, remover, params, gl, gp) -> Calculo:
+        nivel, z_c, faixa, _ = params
+        dentro = {}
+        fora = []
+        for g, m in malhas.items():
+            z0, z1 = (m.verts[:, 2].min(), m.verts[:, 2].max()) if m.verts is not None else (m.caixa[2], m.caixa[5])
+            if na_faixa(z0, z1, faixa):
+                dentro[g] = m
+            else:
+                fora.append(g)
+        prep = leve.CamadaLeve(nivel, z_c, faixa).preparar(dentro)  # camada de rascunho: o corte nao toca a real
+        return Calculo(gl, gp, params, prep, (*remover, *fora))
+
+    def calcular(self, malhas, remover=()) -> Calculo:
+        if self._params is None:
+            raise RuntimeError("ligacao nao pronta")
+        return self._calcular(malhas, tuple(remover), self._params, self._gl, None)
+
+    # --- tela ---
+    def aplicar(self, calculo) -> bool:
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("aplicar so na thread da tela")
+        if not self._aberta or calculo.gl != self._gl or (calculo.gp is not None and calculo.gp != self._gp):
+            return False
+        if calculo.params != self._params:
+            self._params = calculo.params
+            self.camada.nivel, self.camada.z_c, self.camada.faixa = calculo.params[:3]
+        if calculo.gp is not None:
+            self._pend = []
+        self.camada.remover(calculo.remover)
+        self.camada.aplicar(calculo.preparado)
+        return True
+
+    @Slot(object)
+    def _na_tela(self, par) -> None:
+        depois, r = par
+        try:
+            if self._aberta:
+                depois(r)
+        finally:
+            with self._tr:
+                self._postados -= 1
+
+    def _depois_calculo(self, calc) -> None:
+        if self.aplicar(calc):
+            self.planta_atualizada.emit()
+
+    def _depois_params(self, calc) -> None:
+        if self.aplicar(calc):
+            if self._v._cena is not None:
+                self._carga_inicial()
+            self.planta_atualizada.emit()
+
+    def _carga_inicial(self) -> None:
+        """Com cena: so quem cruza a faixa pede malha (§6.2); geometria da cena so aqui, na tela."""
+        v, itens = self._v, {}
+        for g, (mn, mx) in list(v._caixas.items()):
+            if na_faixa(mn[2], mx[2], self._params[2]):
+                geo = v.geometria_peca(g, MAX_TRIANGULOS_CAPTURA)
+                itens[g] = (*(geo if geo is not None else (None, None)), (*mn, *mx))
+        gl, desl = self._gl, self._params[3]
+        self._submeter(lambda: self._trabalho(lambda a: (itens, ()), gl, None, desl))
+
+    @Slot(object, tuple)
+    def _ao_lote(self, lote, remover) -> None:
+        if not self._aberta:
+            return
+        gl, desl = self._gl, getattr(lote, "deslocamento", None)
+        desl = tuple(float(x) for x in (self._desl_3d() if desl is None else desl))
+
+        def fn():
+            itens = malhas_do_lote(lote) if lote is not None else {}
+            return self._trabalho(lambda a: (itens, tuple(remover)), gl, None, desl)
+        self._submeter(fn)
+
+    @Slot()
+    def _ao_limpar(self) -> None:
+        self._gl, self._pend = self._gl + 1, []
+        self.camada.remover(self.camada.guids())
+        self.planta_atualizada.emit()
+
+    def passo(self, resumo) -> None:
+        """Sem cena (reserva): parcial proprio. Com cena o lote vem pelo pecas_mudaram e aqui nao se faz nada."""
+        if not self._aberta or resumo is None or self._v._cena is not None:
+            return
+        self._pend.append(resumo)
+        self._gp += 1
+        gl, gp, pend, desl = self._gl, self._gp, list(self._pend), self._desl_3d()
+
+        def obter(a):
+            from openbim_app.viewport import atualizacao_3d as A3  # tardio: puxa obim_geometria
+            afs = [A3.afetados(a, r) for r in pend]
+            af = A3.Afetados(frozenset().union(*(x.refazer for x in afs)), frozenset().union(*(x.remover for x in afs)))
+            if A3.passa_do_teto(af):  # so o remover; o completo (C8) refaz
+                log.warning("planta %s: passo acima do teto de pecas, so remocoes", self.gid)
+                return {}, sorted(af.remover)
+            lote = A3.lote_parcial(a, sorted(af.refazer), desl)
+            return (malhas_do_lote(lote) if lote is not None else {}), sorted(af.remover)
+        self._submeter(lambda: self._trabalho(obter, gl, gp, desl))

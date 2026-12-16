@@ -90,6 +90,15 @@ class AbasVistas(QWidget):
         self._ativar(indice)
         return indice
 
+    def trocar_pagina(self, indice: int, pagina) -> None:
+        """Troca a página vazia de uma aba de planta pela vista (mesmo índice e mesmo _gid_vista)."""
+        velha = self.pilha.widget(indice)
+        pagina._gid_vista = velha._gid_vista
+        self.pilha.removeWidget(velha)
+        velha.deleteLater()
+        self.pilha.insertWidget(indice, pagina)
+        self.pilha.setCurrentIndex(self.barra.currentIndex())
+
     def fechar_aba(self, indice: int) -> bool:
         if indice == 0 or not (0 <= indice < self.barra.count()):
             return False
