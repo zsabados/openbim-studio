@@ -267,6 +267,6 @@ def test_import_da_vista_nao_puxa_main_window_nem_geom():
     code = ("import sys, openbim_app.planta2d.vista; "
             "bad=[m for m in ('openbim_app.main_window','ifcopenshell.geom') if m in sys.modules]; "
             "assert not bad, bad")
-    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "PYTHONPATH": os.pathsep.join(sys.path)}  # guarda: o subprocesso acha openbim_app como o pytest acha
     r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
