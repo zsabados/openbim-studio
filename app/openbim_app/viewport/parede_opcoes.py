@@ -116,14 +116,10 @@ class BarraOpcoesParede(QWidget):
         self._emitir()
 
     def travar_nivel(self, g):
-        """Nivel da planta da frente: a barra segue a vista e o combo fica desligado (F2-V2D-A-C9)."""
+        """Nivel da planta da frente: a barra segue a vista e o combo fica desligado; `None` volta a habilitar (C9)."""
         self._travado = g if g in {n.guid for n in self._niveis} else None
         if self._travado is not None:
             self._nivel = self._travado
-        self._sync()
-
-    def destravar_nivel(self):
-        self._travado = None
         self._sync()
 
     def tipo(self):

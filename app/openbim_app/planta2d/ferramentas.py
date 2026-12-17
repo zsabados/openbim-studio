@@ -65,8 +65,7 @@ class FerramentaPontos2D(QObject):
         return self._mundo
 
     def cartao_info(self):
-        f = self.desenho.fantasma()
-        if f is None:
+        if (f := self.desenho.fantasma()) is None:
             return ("", False)
         if self.desenho.texto_invalido:
             return (self.desenho.texto_digitado or self.desenho.texto_angulo, True)
@@ -80,14 +79,10 @@ class FerramentaPontos2D(QObject):
 
     def comandos(self):
         """Linhas do fantasma em metros locais, para a vista desenhar: [(tipo, [(x0, y0, x1, y1), ...])]."""
-        f = self.desenho.fantasma()
-        if f is None:
+        if (f := self.desenho.fantasma()) is None:
             return []
         a, b = (float(f[0][0]), float(f[0][1])), (float(f[1][0]), float(f[1][1]))
-        linhas = list(self._contorno(a, b))
-        linhas.append((*a, *b))
-        linhas += self._seta(a, b)
-        return [("fantasma", linhas)]
+        return [("fantasma", [*self._contorno(a, b), (*a, *b), *self._seta(a, b)])]
 
     def _contorno(self, a, b):
         m = self._molde() if self._molde is not None else None
@@ -155,8 +150,9 @@ class FerramentaPontos2D(QObject):
             self._lig.widget.update()
             return True
         if tecla in (Qt.Key_Return, Qt.Key_Enter):
-            self.desenho.enter()
-            self._despachar()
+            if not getattr(self.desenho, "texto_invalido", False):  # texto invalido: Enter nao fecha nem estoura
+                self.desenho.enter()
+                self._despachar()
             self._lig.widget.update()
             return True
         if tecla in (Qt.Key_Tab, Qt.Key_Backtab):
@@ -188,8 +184,7 @@ class FerramentaPontos2D(QObject):
         self.snaps.limpar_letra()
         self._lig.definir_ferramenta(None)
         self._aviso()
-        v = getattr(self._lig, "_v", None)
-        if v is not None:
+        if (v := getattr(self._lig, "_v", None)) is not None:
             v.ferramenta_mudou.emit("selecionar")
         self._lig.widget.update()
 
