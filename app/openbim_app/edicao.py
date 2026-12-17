@@ -130,6 +130,17 @@ def _remover(a, feitas):  # apaga o que a _cascata juntou, sem transação próp
     _limpar_relacoes(a, sorted(set(relacoes)))
 
 
+def previa_apagar(sessao, guids):
+    """(contagem {classe: n}, tem_pavimento) do que `apagar` levaria, sem mexer no modelo.
+    tem_pavimento: a lista traz um pavimento/espaço (o nível fica, o conteúdo some) e pede confirmação."""
+    with sessao.ler() as a:
+        alvos, recusados = apagaveis(a, guids)
+        tem = any((e := _por_guid(a, g)) is not None and e.is_a("IfcSpatialStructureElement") for g in recusados)
+        feitas = {}
+        _cascata([a.by_guid(g) for g in alvos], feitas)
+        return dict(Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))), tem
+
+
 def apagar(sessao, historico, guids):
     with sessao.escrever(espera=0.2) as esc:
         a = esc.arquivo
