@@ -32,6 +32,7 @@ OPACIDADE_OUTRO_NIVEL = 0.4
 COR_FANTASMA = "#33CC66"
 LARGURA_FANTASMA = 1.5
 COR_SNAP = "#0D99FF"
+ALTURA_ROTULO = 18.0
 COR_CARTAO_INVALIDO = "#C00000"
 _NOME_SNAP = {"final": QT_TR_NOOP("Ponto final"), "meio": QT_TR_NOOP("Meio"), "intersecao": QT_TR_NOOP("Interseção"),
               "perpendicular": QT_TR_NOOP("Perpendicular"), "bloqueado": QT_TR_NOOP("Sem snap")}
@@ -238,6 +239,7 @@ class VistaPlanta(QWidget):
                 pt.drawLine(QPointF(ax, ay), QPointF(bx, by))
         pt.setOpacity(1.0)
         self._pintar_ferramenta(pt)
+        self._pintar_rotulos(pt)
         pt.end()
 
     def _pintar_ferramenta(self, pt):
@@ -260,6 +262,26 @@ class VistaPlanta(QWidget):
             pt.setPen(QPen(QColor(COR_CARTAO_INVALIDO if invalido else COR_CORTE), 1.0))
             pt.drawText(r, Qt.AlignmentFlag.AlignCenter, texto)
             pt.setBrush(Qt.BrushStyle.NoBrush)
+
+    def _pintar_rotulos(self, pt):
+        """Numero da medida ao lado do meio do trecho (C11b): caixa clara para ler sobre o desenho."""
+        f = self._ferramenta()
+        rotulos = None if f is None else getattr(f, "rotulos", None)
+        if rotulos is None:
+            return
+        fm = pt.fontMetrics()
+        for texto, ponto in rotulos():
+            cx, cy = self.mundo_para_tela(*ponto)
+            largura = fm.horizontalAdvance(texto) + 10.0
+            r = QRectF(cx - largura / 2, cy - ALTURA_ROTULO - 6.0, largura, ALTURA_ROTULO)
+            if not r.intersects(QRectF(self.rect())):
+                continue
+            pt.setPen(QPen(QColor(COR_VISTA), 1.0))
+            pt.setBrush(QColor("#FFFFFF"))
+            pt.drawRoundedRect(r, 3.0, 3.0)
+            pt.setPen(QPen(QColor(COR_CORTE), 1.0))
+            pt.drawText(r, Qt.AlignmentFlag.AlignCenter, texto)
+        pt.setBrush(Qt.BrushStyle.NoBrush)
 
     @staticmethod
     def _pintar_snap(pt, tipo, px, py):
