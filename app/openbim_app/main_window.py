@@ -153,6 +153,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.LeftToolBarArea, self.coluna_ferramentas)
         self.coluna_ferramentas.definir_medir_disponivel(self.viewport_3d.motor_ativo() == "obimcore")
         self.coluna_ferramentas.ferramenta_escolhida.connect(self._ferramenta_escolhida)
+        self.abas.barra.currentChanged.connect(self._ao_mudar_aba_vistas)  # C9: depois do AbasVistas trocar a pagina
         if hasattr(self.viewport_3d, "ferramenta_mudou"):
             self.viewport_3d.ferramenta_mudou.connect(self.coluna_ferramentas.definir_ferramenta)
             self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "parede" and self._barra_parede_visivel(False))
@@ -314,7 +315,7 @@ class MainWindow(QMainWindow):
         self._tb_parede.setVisible(ligado)
 
     def _desligar_parede(self):
-        if self.coluna_ferramentas.ferramenta() != "parede" and not self.viewport_3d.parede_ativa():
+        if self.coluna_ferramentas.ferramenta() != "parede" and not self.viewport_3d.parede_ativa() and not any(lig.ferramenta for lig in self._ligacoes.values()):
             return  # Parede inativa: nao mexer na ferramenta atual (ex.: Medir)
         self._parar_ferramentas_planta()
         self.viewport_3d.parar_parede()
@@ -323,14 +324,15 @@ class MainWindow(QMainWindow):
 
     def _ferramenta_escolhida(self, nome):
         if nome == "parede":
-            self._iniciar_parede()
-            return
+            return self._iniciar_parede()
+        self._parar_ferramentas_planta()  # Selecionar/Medir desarmam a ferramenta da planta (C9): barra some, clique nao cria
         self._barra_parede_visivel(False)
         if nome == "medir" and hasattr(self.viewport_3d, "definir_modo_medicao"):
             modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
             self.viewport_3d.definir_modo_medicao(modo)
         if hasattr(self.viewport_3d, "definir_ferramenta"):  # nasce na N6a
             self.viewport_3d.definir_ferramenta(nome)
+        self.coluna_ferramentas.definir_ferramenta(nome)  # parar() emitiu "selecionar": a coluna segue a escolha do usuario
 
     def _iniciar_parede(self) -> bool:
         from openbim_app.viewport import parede_opcoes as PO  # tardio: regra 9
@@ -349,10 +351,7 @@ class MainWindow(QMainWindow):
         self.barra_parede.recarregar(niveis, tipos, simbolo)
         lig = self.ligacao_ativa()  # aba da planta na frente: desenhar na planta, nivel travado (C9)
         self._parar_ferramentas_planta()
-        if lig is not None:
-            self.barra_parede.travar_nivel(lig.camada.nivel)
-        else:
-            self.barra_parede.destravar_nivel()
+        self.barra_parede.travar_nivel(None if lig is None else lig.camada.nivel)  # sem planta: destrava o Nivel
         molde = self.barra_parede.molde()
         if molde is None:  # repoe a altura valida: senao a barra fica presa no texto invalido
             self.barra_parede.digitar_altura(unidades.numero(PO.ALTURA_PADRAO / unidades.metros_por(simbolo), simbolo))
@@ -382,19 +381,30 @@ class MainWindow(QMainWindow):
         f.dica()
         return True
 
-    def _parar_ferramentas_planta(self) -> None:
+    def _parar_ferramentas_planta(self, exceto=None) -> None:
         for lig in list(self._ligacoes.values()):
-            if lig.ferramenta is not None:
-                lig.ferramenta.parar()
+            f = lig.ferramenta
+            if lig is not exceto and f is not None and hasattr(f, "parar"):
+                f.parar()
+
+    def _ao_mudar_aba_vistas(self, _indice=None) -> None:
+        """Troca de aba (C9): a ferramenta nao atravessa abas; a barra fica e o Nivel segue a aba da frente."""
+        lig = self.ligacao_ativa()
+        if any(l is not lig and l.ferramenta is not None for l in self._ligacoes.values()):
+            self._parar_ferramentas_planta(lig)
+            self._barra_parede_visivel(True)  # parar() escondeu a barra: a parede segue escolhida na coluna
+            self.coluna_ferramentas.definir_ferramenta("parede")
+        self.barra_parede.travar_nivel(None if lig is None else lig.camada.nivel)
 
     def _parede_da_planta(self, lig, b) -> None:
         f = lig.ferramenta
         if f is None:
             return
-        pedidos, f.desenho.paredes_pedidas[:] = list(f.desenho.paredes_pedidas), []
-        molde = b.molde()
-        if not pedidos or molde is None:
+        if (molde := b.molde()) is None:  # altura invalida nao engole o clique: avisa e guarda o trecho
+            return self.viewport_3d.aviso_estado.emit(self.tr("Altura inválida."), 4000)
+        if not (pedidos := list(f.desenho.paredes_pedidas)):
             return
+        f.desenho.paredes_pedidas[:] = []
         from openbim_app.planta2d import leve  # tardio: puxa obim_geometria (regra 9)
         pr = self.projeto
         dx, dy = (float(v) for v in self.viewport_3d._eixos_desl[:2])  # planta em coordenadas locais da cena
