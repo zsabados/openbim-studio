@@ -82,6 +82,8 @@ class CamadaLeve:
         self.nivel, self.z_c, self.faixa, self.max_triangulos = nivel, z_c, faixa, max_triangulos
         self._p: dict[str, dict] = {}
         self._grade: dict[tuple, set] = {}
+        self.versao = 0
+        self._segs_cache = None
 
     # --- indice em grade ---
     def _celulas(self, cx):
@@ -102,11 +104,13 @@ class CamadaLeve:
             self._indexar(g, False)
         self._p[g] = d
         self._indexar(g, True)
+        self.versao += 1
 
     def _tirar(self, g):
         if g in self._p:
             self._indexar(g, False)
             del self._p[g]
+            self.versao += 1
 
     # --- operacoes ---
     def adicionar(self, malhas) -> None:
@@ -208,6 +212,7 @@ class CamadaLeve:
         if e is not None and np.linalg.norm(e[1] - e[0]) < 1e-9:
             raise ValueError("eixo de comprimento zero")
         self._p[guid]["eixo"] = e
+        self.versao += 1
 
     def peca(self, guid):
         d = self._p.get(guid)
@@ -218,6 +223,44 @@ class CamadaLeve:
 
     def guids(self):
         return list(self._p)
+
+    @staticmethod
+    def _segmentos_de(d) -> np.ndarray:
+        partes = []
+        for anel in d["aneis"]:
+            a = np.asarray(anel, float).reshape(-1, 2)
+            if len(a) > 1 and np.allclose(a[0], a[-1]):
+                a = a[:-1]
+            if len(a) >= 2:
+                partes.append(np.hstack([a, np.roll(a, -1, axis=0)]))
+        if len(d["ar"]):
+            partes.append(np.asarray(d["ar"], float).reshape(-1, 4))
+        if d["eixo"] is not None:
+            partes.append(np.asarray(d["eixo"], float).reshape(1, 4))
+        return np.vstack(partes) if partes else np.empty((0, 4))
+
+    def segmentos(self, ocultos=()) -> np.ndarray:
+        """Segmentos (n, 4) das pecas visiveis: um array em cache pela versao da camada."""
+        if self._segs_cache is None or self._segs_cache[0] != self.versao:
+            partes, faixas, n = [], {}, 0
+            for g, d in self._p.items():
+                seg = self._segmentos_de(d)
+                if len(seg):
+                    partes.append(seg)
+                    faixas[g] = (n, n + len(seg))
+                    n += len(seg)
+            segs = np.vstack(partes) if partes else np.empty((0, 4))
+            self._segs_cache = (self.versao, segs, faixas)
+        _, segs, faixas = self._segs_cache
+        ocultos = set(ocultos)
+        if not any(g in faixas for g in ocultos):
+            return segs
+        mask = np.ones(len(segs), bool)
+        for g in ocultos:
+            if g in faixas:
+                i, j = faixas[g]
+                mask[i:j] = False
+        return segs[mask]
 
 
 def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:
