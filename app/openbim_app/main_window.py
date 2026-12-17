@@ -375,6 +375,7 @@ class MainWindow(QMainWindow):
         f = FerramentaPontos2D(lig, d, lambda: self._parede_da_planta(lig, b), molde=b.molde)
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
+        self.viewport_3d.parar_parede()  # uma parede por vez: o 3D nao fica armado atras da planta
         self._simbolo_parede = simbolo
         self._barra_parede_visivel(True)
         self.coluna_ferramentas.definir_ferramenta("parede")
@@ -388,12 +389,14 @@ class MainWindow(QMainWindow):
                 f.parar()
 
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
-        """Troca de aba (C9): a ferramenta nao atravessa abas; a barra fica e o Nivel segue a aba da frente."""
+        """Troca de aba (C9): rearma a parede na aba da frente (a coluna nunca fica em Parede sem ferramenta)."""
         lig = self.ligacao_ativa()
-        if any(l is not lig and l.ferramenta is not None for l in self._ligacoes.values()):
-            self._parar_ferramentas_planta(lig)
-            self._barra_parede_visivel(True)  # parar() escondeu a barra: a parede segue escolhida na coluna
-            self.coluna_ferramentas.definir_ferramenta("parede")
+        if lig is None and not self.abas.aba_3d_ativa():
+            return  # aba de planta recem-aberta, pagina ainda vazia: abrir_planta chama de novo com a ligacao
+        armada = self.viewport_3d.parede_ativa() if lig is None else lig.ferramenta is not None
+        if not armada and (self.coluna_ferramentas.ferramenta() == "parede"
+                           or any(l.ferramenta is not None for l in self._ligacoes.values())):
+            self._iniciar_parede()  # sem isto o proprio botao Parede nao responde (ja marcado) e o clique nao desenha
         self.barra_parede.travar_nivel(None if lig is None else lig.camada.nivel)
 
     def _parede_da_planta(self, lig, b) -> None:
@@ -845,6 +848,7 @@ class MainWindow(QMainWindow):
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
             self.abas.trocar_pagina(i, lig.widget)
+            self._ao_mudar_aba_vistas()  # a ligacao so nasce aqui: a troca de aba ja passou sem ela para armar a parede
         return i
 
     def ligacao_planta(self, gid):
