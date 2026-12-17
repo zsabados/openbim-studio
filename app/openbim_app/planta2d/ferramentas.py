@@ -26,6 +26,9 @@ class PecasDaCamada(Mapping):
     def __init__(self, camada):
         self._camada = camada
 
+    def segmentos(self, ocultos=()):
+        return self._camada.segmentos(ocultos)
+
     def __getitem__(self, guid):
         p = self._camada.peca(guid)
         if p is None:

@@ -31,7 +31,7 @@ class Resultado(NamedTuple):
     bloqueado: bool
 
 
-def _segmentos(pecas: Mapping, ocultos) -> np.ndarray:
+def _segmentos_das_pecas(pecas: Mapping, ocultos) -> np.ndarray:
     """Todos os segmentos (n, 4) das pecas visiveis: lados dos aneis, arestas e eixo."""
     partes = []
     for guid, p in pecas.items():
@@ -50,6 +50,13 @@ def _segmentos(pecas: Mapping, ocultos) -> np.ndarray:
     return np.vstack(partes) if partes else np.empty((0, 4))
 
 
+def _segmentos(pecas: Mapping, ocultos) -> np.ndarray:
+    """Segmentos da camada; quando `pecas` cacheia a camada, reutiliza o array sem recopiar as pecas."""
+    if hasattr(pecas, "segmentos"):
+        return pecas.segmentos(ocultos)
+    return _segmentos_das_pecas(pecas, ocultos)
+
+
 def _perpendiculares(seg, cursor, inicio, raio_m) -> list[tuple]:
     a, b = seg[:, :2], seg[:, 2:]
     ab = b - a
@@ -63,6 +70,17 @@ def _perpendiculares(seg, cursor, inicio, raio_m) -> list[tuple]:
     return [(float(x), float(y)) for x, y in pes]
 
 
+def _segmentos_perto(seg, cursor, raio_m) -> np.ndarray:
+    """Descarta segmentos longe do cursor: nenhum vertice, meio, intersecao ou pe cai fora do raio."""
+    a, b = seg[:, :2], seg[:, 2:]
+    ab = b - a
+    l2 = np.sum(ab * ab, axis=1)
+    t = np.sum((cursor - a) * ab, axis=1) / np.where(l2 > 1e-24, l2, 1.0)
+    np.clip(t, 0.0, 1.0, out=t)
+    dif = cursor - (a + t[:, None] * ab)
+    return seg[np.sum(dif * dif, axis=1) <= raio_m * raio_m]
+
+
 def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=()) -> list[Snap]:
     """Candidatos dentro do raio: final, intersecao, meio, perpendicular; empate pela menor dist_px."""
     seg = _segmentos(pecas, ocultos)
@@ -70,6 +88,9 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=()) -> list[Sn
         return []
     cur = np.asarray(cursor, float)
     mpp = float(metros_por_px)
+    seg = _segmentos_perto(seg, cur, (RAIO_CAPTURA_PX + 1.0) * mpp + 1e-9)
+    if not len(seg):
+        return []
     a3 = np.zeros((len(seg), 2, 3))
     a3[:, 0, :2], a3[:, 1, :2] = seg[:, :2], seg[:, 2:]
     geo = GeometriaCaptura(a3.reshape(-1, 3), a3, (), ())
