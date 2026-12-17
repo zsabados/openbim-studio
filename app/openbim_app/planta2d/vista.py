@@ -352,6 +352,7 @@ class VistaPlanta(QWidget):
     def focusOutEvent(self, ev):
         # release perdido (alt-tab, popup): sem isto o arrasto do meio fica preso
         self._pan = self._press = self._caixa = self._mv = None
+        self.update()
         super().focusOutEvent(ev)
 
     def mouseReleaseEvent(self, ev):
