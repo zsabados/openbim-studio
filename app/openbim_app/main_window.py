@@ -155,6 +155,7 @@ class MainWindow(QMainWindow):
         self.coluna_ferramentas.definir_medir_disponivel(self.viewport_3d.motor_ativo() == "obimcore")
         self.coluna_ferramentas.ferramenta_escolhida.connect(self._ferramenta_escolhida)
         self.abas.barra.currentChanged.connect(self._ao_mudar_aba_vistas)  # C9: depois do AbasVistas trocar a pagina
+        self.abas.aba_fechada.connect(self._ao_aba_fechada)
         if hasattr(self.viewport_3d, "ferramenta_mudou"):
             self.viewport_3d.ferramenta_mudou.connect(self.coluna_ferramentas.definir_ferramenta)
             self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "parede" and self._barra_parede_visivel(False))
@@ -409,8 +410,9 @@ class MainWindow(QMainWindow):
         f.dica()
         return True
 
-    def _parar_ferramentas_planta(self, exceto=None) -> None:
-        for lig in list(self._ligacoes.values()):
+    def _parar_ferramentas_planta(self, exceto=None, alvo=None) -> None:
+        ligs = [alvo] if alvo is not None else self._ligacoes.values()
+        for lig in list(ligs):
             f = lig.ferramenta
             if lig is not exceto and f is not None and hasattr(f, "parar"):
                 f.parar()
@@ -954,17 +956,22 @@ class MainWindow(QMainWindow):
             return None
         return self.ligacao_planta(getattr(self.abas.pilha.currentWidget(), "_gid_vista", None))
 
+    def _ao_aba_fechada(self, gid) -> None:
+        """Fechar aba de planta (X, fechar_aba ou fechar_plantas): desarma so a ferramenta da ligacao fechada."""
+        lig = self._ligacoes.pop(gid, None)
+        if lig is not None:
+            self._parar_ferramentas_planta(alvo=lig)
+            lig.fechar()
+        self._ao_mudar_aba_vistas()
+
     def _fechar_ligacoes(self) -> None:
         for lig in self._ligacoes.values():
+            self._parar_ferramentas_planta(alvo=lig)  # troca de projeto: nada armado sobre ligacao morta
             lig.fechar()
         self._ligacoes.clear()
 
     def fechar_aba(self, indice):
-        gid = getattr(self.abas.pilha.widget(indice), "_gid_vista", None)
-        ok = self.abas.fechar_aba(indice)
-        if ok and (lig := self._ligacoes.pop(gid, None)) is not None:
-            lig.fechar()
-        return ok
+        return self.abas.fechar_aba(indice)  # o sinal aba_fechada cuida do desarme e da ligacao
 
     def _acao_editar(self, texto, teclas, fn):
         ac = QAction(texto, self)
