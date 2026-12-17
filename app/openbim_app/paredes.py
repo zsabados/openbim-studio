@@ -255,6 +255,18 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
     return t.resumo
 
 
+def _checar_mover(f, guids, v):  # posição que não se calcula (sem posição, grade, eixo nulo, 2D) não move
+    k = _k(f)
+    mexe = {g for g0 in guids for g in (g0, *N.dependentes(f, g0))}
+    for g in mexe:
+        e = f.by_guid(g)
+        m = U.get_local_placement(e.ObjectPlacement) if e.ObjectPlacement else None
+        if (m is None and e.is_a("IfcWall")) or (m is not None and not numpy.isfinite(m).all()):
+            raise ParedeInvalida("posição que não se calcula")
+        if m is not None and e.is_a("IfcWall") and (abs(m[:2, 3] / k + numpy.array(v[:2])) > 1e6).any():
+            raise ParedeInvalida("destino fora de 1e6 m")
+
+
 def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lote inteiro (e dependentes) no mundo, num passo
     if not isinstance(guids, (list, tuple)) or any(not isinstance(g, str) for g in guids) \
             or not isinstance(vetor, (list, tuple)) or len(vetor) != 3:
@@ -268,14 +280,7 @@ def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lo
         f, k = esc.arquivo, _k(esc.arquivo)
         ws = [_ent(f, g, "IfcWall", "parede") for g in dict.fromkeys(guids)]
         try:
-            mexe = {g.GlobalId for w in ws for g in (w, *(f.by_guid(d) for d in N.dependentes(f, w.GlobalId)))}
-            for g in mexe:  # posição que não se calcula (sem posição, grade, eixo nulo, 2D) não move
-                e = f.by_guid(g)
-                m = U.get_local_placement(e.ObjectPlacement) if e.ObjectPlacement else None
-                if (m is None and e.is_a("IfcWall")) or (m is not None and not numpy.isfinite(m).all()):
-                    raise ParedeInvalida("posição que não se calcula")
-                if m is not None and e.is_a("IfcWall") and (abs(m[:2, 3] / k + numpy.array(v[:2])) > 1e6).any():
-                    raise ParedeInvalida("destino fora de 1e6 m")
+            _checar_mover(f, [w.GlobalId for w in ws], v)
             with historico.transacao(esc, rotulo="Mover") as t:
                 N._mover(f, [w.GlobalId for w in ws], tuple(c * k for c in v))
         except ParedeInvalida:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
 from PySide6.QtCore import QT_TR_NOOP, QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
@@ -24,6 +25,7 @@ COR_CORTE = "#000000"
 LARGURA_CORTE = 2.0
 COR_VISTA = "#374C69"
 LARGURA_VISTA = 1.0
+LARGURA_HACHURA = 0.5
 COR_REALCE = "#0D99FF"
 LARGURA_REALCE = 2.0
 OPACIDADE_OUTRO_NIVEL = 0.4
@@ -45,6 +47,7 @@ class Comando:
     largura: float
     tracejado: bool = False
     opacidade: float = 1.0
+    camada: str = "leve"  # "leve" | "completo"
 
 
 def _xy(p):
@@ -67,6 +70,7 @@ class VistaPlanta(QWidget):
         self._sel: tuple = ()
         self._pre = None
         self._esc: tuple = ()
+        self._completo: dict = {}  # guid -> completo.Grupo ja filtrado pela ligacao (C8c)
         self._ciclo = selecao2d.Ciclo()
         self._caixa = None  # (x0, y0, x1, y1) em px
         self._press = None  # (pos QPointF, ctrl, candidato) do botao esquerdo
@@ -125,6 +129,10 @@ class VistaPlanta(QWidget):
         self._esc = tuple(guids)
         self.update()
 
+    def definir_completo(self, grupos):
+        self._completo = dict(grupos)
+        self.update()
+
     # --- vista ---
     def definir_vista(self, centro, metros_por_px):
         self._centro = (float(centro[0]), float(centro[1]))
@@ -165,19 +173,33 @@ class VistaPlanta(QWidget):
         return [(float(a[i][0]), float(a[i][1]), float(a[(i + 1) % len(a)][0]), float(a[(i + 1) % len(a)][1]))
                 for a in p.aneis for i in range(len(a))]
 
-    def _cmds(self, tipo, guid, linhas, cor, largura, tracejado=False, opacidade=1.0):
+    def _cmds(self, tipo, guid, linhas, cor, largura, tracejado=False, opacidade=1.0, camada="leve"):
         saida = []
         for x0, y0, x1, y1 in linhas:
             pts = (self.mundo_para_tela(x0, y0), self.mundo_para_tela(x1, y1))
-            saida.append(Comando(tipo, guid, pts, cor, largura, tracejado, opacidade))
+            saida.append(Comando(tipo, guid, pts, cor, largura, tracejado, opacidade, camada))
+        return saida
+
+    def _cmds_completo(self, g, grupo):
+        saida = []
+        for tipo, polis, cor, larg in (("corte", grupo.corte, COR_CORTE, LARGURA_CORTE),
+                                       ("vista", grupo.vista, COR_VISTA, LARGURA_VISTA),
+                                       ("hachura", grupo.hachura, COR_VISTA, LARGURA_HACHURA)):
+            for a in polis:
+                saida += self._cmds(tipo, g, np.hstack([a[:-1], a[1:]]), cor, larg, camada="completo")
         return saida
 
     def comandos_desenho(self):
         esc, cmds = set(self._esc), []
+        for g, grupo in self._completo.items():
+            if g not in esc:
+                cmds += self._cmds_completo(g, grupo)
         for g in self.camada.guids():
             if g in esc:
                 continue
             p = self.camada.peca(g)
+            if g in self._completo:
+                continue  # trocada pelo completo; a camada leve segue dona de clique e realce
             op = OPACIDADE_OUTRO_NIVEL if p.outro_nivel else 1.0
             cmds += self._cmds("corte", g, p.segmentos, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
             cmds += self._cmds("vista", g, p.arestas, COR_VISTA, LARGURA_VISTA, p.provisoria, op)
