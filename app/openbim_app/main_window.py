@@ -503,6 +503,8 @@ class MainWindow(QMainWindow):
         pend = list(f.desenho.vetores_pedidos)
         f.desenho.paredes_pedidas.clear()
         if not pend:
+            self.viewport_3d.aviso_estado.emit(self.tr("Clique o destino (Shift ortogonal, digite a distância)") if f.desenho._inicio is not None
+                                               else self.tr("Clique o ponto base do movimento"), 0)
             return
         f.parar()
         self._mover_paredes(guids, pend[0])
@@ -510,7 +512,11 @@ class MainWindow(QMainWindow):
 
     def _mover_arrastado(self, guids, vetor) -> None:
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
+        if not self._edicao_ligada():
+            return self._avisar_edicao(self.tr("Ligue a edição para mover paredes."))
         ws = self._paredes_de(guids)
+        if ws is None:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
         if not ws:
             return self._avisar_edicao(self.tr("Mover esta peça vem depois."))
         self._mover_paredes(ws, (float(vetor[0]), float(vetor[1]), 0.0))
