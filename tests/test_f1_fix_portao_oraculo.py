@@ -9,6 +9,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 
 from openbim_app.propriedades_modelo import _ler_qtos
+from test_f2_s01_c6_oraculo import _pastas_isoladas  # noqa: F401  fixture autouse: config isolada
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 _APP = QApplication.instance() or QApplication([])
@@ -50,9 +51,14 @@ def test_painel_com_nome_longo_nao_impoe_largura():
     assert p.minimumSizeHint().width() <= max(antes, 400)
 
 
-def test_paineis_reabrem_pelo_menu_vista():
-    from openbim_app.main_window import MainWindow
-    j = MainWindow()
+def test_paineis_reabrem_pelo_menu_vista(tmp_path, monkeypatch):
+    # janela isolada (config temporaria, sem dialogo de 1a execucao) e fechada no fim: nada vaza
+    from test_f1_s08_c6b1_oraculo import _janela_c6b
+    with _janela_c6b(tmp_path, monkeypatch) as (j, _avisos):
+        _verifica_menu_vista(j)
+
+
+def _verifica_menu_vista(j):
     j.show()
     menu = next(a.menu() for a in j.menuBar().actions() if "ista" in a.text())
     for painel in (j.painel_propriedades, j.painel_modelo):
