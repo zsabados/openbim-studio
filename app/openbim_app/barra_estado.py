@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QCoreApplication, QElapsedTimer, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QFontMetrics
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStatusBar, QWidget
 
 _TR_CONTEXTO = "BarraEstadoStudio"
@@ -116,7 +116,7 @@ class BarraEstadoStudio(QObject):
         self._btn_sem_desenho.setStyleSheet("text-decoration: underline;")
         self._btn_sem_desenho.clicked.connect(self.sem_desenho_pedido.emit)
 
-        self.botao_desfazer = QPushButton(self.tr("Desfazer"))  # vale enquanto a mensagem de Apagado estiver na barra
+        self.botao_desfazer = QPushButton(self.tr("Desfazer"), barra)  # filho da barra: fica logo depois do texto de Apagado
         self.botao_desfazer.setFlat(True)
         self.botao_desfazer.setCursor(Qt.CursorShape.PointingHandCursor)
         self.botao_desfazer.clicked.connect(self.botao_desfazer.hide)
@@ -129,7 +129,6 @@ class BarraEstadoStudio(QObject):
             self._medida,
             self._progresso_box,
             self._btn_sem_desenho,
-            self.botao_desfazer,
             self._eco,
             self._voo,
             self._fps,
@@ -166,7 +165,14 @@ class BarraEstadoStudio(QObject):
     def mostrar_apagado(self, texto: str, duracao_ms: int = 8000) -> None:
         self._msg_desfazer = texto
         self._barra.showMessage(texto, duracao_ms)
+        fonte = QFont(self._barra.font())
+        fonte.setWeight(QFont.Weight.DemiBold)  # a barra desenha o aviso em peso 600
+        x = QFontMetrics(fonte).horizontalAdvance(texto) + 16
+        self.botao_desfazer.adjustSize()
+        self.botao_desfazer.move(min(x, max(0, self._barra.width() - self.botao_desfazer.width() - 4)),
+                                 max(0, (self._barra.height() - self.botao_desfazer.height()) // 2))
         self.botao_desfazer.show()
+        self.botao_desfazer.raise_()
 
     def definir_eco(self, texto: str) -> None:
         self._eco.setText(texto)
