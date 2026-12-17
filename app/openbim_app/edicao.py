@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Motor de Apagar e Renomear (spec F2-S01 §4.5 e §4.6). Sem Qt. `ModeloOcupado` sobe para a tela."""
+"""Motor de Apagar, Renomear e Mover (spec F2-S01 §4.5 e §4.6, F2-V2D §7.4). Sem Qt. `ModeloOcupado` sobe para a tela."""
+import math
+import numbers
 from collections import Counter, namedtuple
 
 import ifcopenshell.api.feature
@@ -13,6 +15,10 @@ from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 
 class NomeInvalido(ValueError):
     """Nome vazio, longo demais ou item que não existe."""
+
+
+class MoverInvalido(ValueError):
+    """Classe que não move, alvo inexistente, posição em grade ou vetor/lista inválidos."""
 
 
 ResultadoApagar = namedtuple("ResultadoApagar", "resumo contagem_por_classe recusados")
@@ -141,6 +147,57 @@ def apagar(sessao, historico, guids):
             estrutura.limpar_vinculos(t.lado, list(feitas))
             _remover(a, feitas)
     return ResultadoApagar(t.resumo, dict(contagem), recusados)
+
+
+def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no mesmo passo "Mover"; outra classe recusa
+    v = _metros(vetor)
+    if not isinstance(guids, (list, tuple)) or any(not isinstance(g, str) for g in guids):
+        raise MoverInvalido("guids inválido")
+    gs = list(dict.fromkeys(guids))
+    if not gs or not any(v):
+        return None
+    from openbim_app import estrutura, niveis
+    from openbim_app.transacao import HistoricoQuebrado
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        muros, pecas = [], []
+        for g in gs:
+            e = _por_guid(f, g)
+            if e is None:
+                raise MoverInvalido("item não encontrado no modelo")
+            if e.is_a("IfcWall"):
+                muros.append(g)
+            elif e.is_a("IfcColumn") or e.is_a("IfcBeam"):
+                pecas.append(g)
+            else:
+                raise MoverInvalido("esta peça não se move: só parede, pilar e viga")
+        try:
+            k = paredes._k(f)
+            if muros:
+                paredes._checar_mover(f, muros, v)
+            if pecas:
+                estrutura._checar_mover(f, pecas, "peça")
+            with historico.transacao(esc, rotulo="Mover") as t:
+                niveis._mover(f, gs, tuple(c * k for c in v))
+        except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, HistoricoQuebrado):
+            raise
+        except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
+            raise MoverInvalido("não foi possível mover") from e
+    return t.resumo
+
+
+def _metros(vetor):  # (dx, dy, dz) em m; dz != 0, fora de 1e6 m ou não número não move
+    try:
+        ok = isinstance(vetor, (list, tuple)) and len(vetor) == 3 and all(
+            isinstance(c, numbers.Real) and not isinstance(c, bool) and math.isfinite(c) for c in vetor)
+    except OverflowError:
+        ok = False
+    if not ok:
+        raise MoverInvalido("vetor inválido")
+    v = [float(c) for c in vetor]
+    if v[2] != 0 or any(abs(c) > 1e6 for c in v):
+        raise MoverInvalido("vetor fora de 1e6 m ou com dz")
+    return v
 
 
 def renomear(sessao, historico, guid, nome):
