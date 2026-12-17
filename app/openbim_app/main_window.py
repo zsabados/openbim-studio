@@ -326,12 +326,11 @@ class MainWindow(QMainWindow):
         if nome == "parede":
             return self._iniciar_parede()
         lig = self.ligacao_ativa()  # aba da planta na frente: medir na planta, o medidor do 3D nao entra (C11)
-        tinha = lig is not None and lig.ferramenta is not None  # C9 §2: a ferramenta da planta em curso so para
         self._parar_ferramentas_planta()  # Selecionar/Medir desarmam a ferramenta da planta (C9): barra some, clique nao cria
         self._barra_parede_visivel(False)
         if lig is not None:
             self.viewport_3d.definir_ferramenta("selecionar")
-            if nome == "medir" and not tinha:
+            if nome == "medir":  # Medir na coluna SEMPRE arma a medicao da planta, com ou sem ferramenta em curso (REV-C11 §1)
                 return self._iniciar_medicao_planta(lig)
             return self.coluna_ferramentas.definir_ferramenta(nome)
         if nome == "medir" and hasattr(self.viewport_3d, "definir_modo_medicao"):
@@ -344,6 +343,7 @@ class MainWindow(QMainWindow):
     def _iniciar_medicao_planta(self, lig) -> bool:
         """Medir na planta (C11, spec §7.5): ferramenta de pontos com os snaps 2D e o rodape do 3D."""
         from openbim_app.planta2d.ferramentas import FerramentaMedir2D
+        self._parar_ferramentas_planta()  # uma ferramenta da planta por vez, inclusive a medicao anterior da aba
         simbolo, mpu, casas = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"]
         f = FerramentaMedir2D(lig, simbolo, mpu, casas)
         lig.definir_ferramenta(f)
@@ -409,14 +409,22 @@ class MainWindow(QMainWindow):
                 f.parar()
 
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
-        """Troca de aba (C9): rearma a parede na aba da frente (a coluna nunca fica em Parede sem ferramenta)."""
+        """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
         if lig is None and not self.abas.aba_3d_ativa():
             return  # aba de planta recem-aberta, pagina ainda vazia: abrir_planta chama de novo com a ligacao
         armada = self.viewport_3d.parede_ativa() if lig is None else lig.ferramenta is not None
-        if not armada and (self.coluna_ferramentas.ferramenta() == "parede"
-                           or any(l.ferramenta is not None for l in self._ligacoes.values())):
+        coluna = self.coluna_ferramentas.ferramenta()
+        if not armada and coluna == "medir":  # Medir marcado: a medicao arma na aba que chega (REV-C11 §3)
+            if lig is not None:
+                self._iniciar_medicao_planta(lig)
+            else:
+                self._ferramenta_escolhida("medir")
+        elif not armada and coluna == "parede":
             self._iniciar_parede()  # sem isto o proprio botao Parede nao responde (ja marcado) e o clique nao desenha
+        elif not armada:
+            self._parar_ferramentas_planta()  # selecionar (ou nada) nao arma ferramenta nenhuma na aba nova
+            self.coluna_ferramentas.definir_ferramenta("selecionar")
         self.barra_parede.travar_nivel(None if lig is None else lig.camada.nivel)
 
     def _parede_da_planta(self, lig, b) -> None:

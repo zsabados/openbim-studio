@@ -240,7 +240,7 @@ class DesenhoMedir:
             self._inicio = self.med.pontos[-1] if self.med.estado == medicao.UM_PONTO else None
 
     def ortogonal(self, ligado: bool) -> None:
-        pass  # Shift nao trava eixo na medicao (o medidor do 3D tambem ignora)
+        pass  # quem trava o eixo no Shift e o SnapsMedir2D.resolver (o desenho nao mexe no ponto)
 
     def tab(self) -> None:
         pass
@@ -302,6 +302,7 @@ class FerramentaMedir2D(FerramentaPontos2D):
         super().__init__(ligacao, DesenhoMedir(simbolo, metros_por_unidade, casas), self._publicar, None, parent)
         self.snaps = SnapsMedir2D(PecasDaCamada(ligacao.camada))
         self._ultimo = ""
+        self._fase = 0
 
     def comandos(self):
         """Linhas do trecho medido e da previa ate o cursor, sem contorno nem seta de parede."""
@@ -316,6 +317,8 @@ class FerramentaMedir2D(FerramentaPontos2D):
         self._publicar()
 
     def encerrar_cadeia(self) -> None:
+        if self.desenho.med.estado != medicao.UM_PONTO:
+            return  # medida pronta (ou ociosa): o duplo clique nao apaga, como no 3D (REV-C11 §2)
         self.desenho.med.esc()
         self.desenho._inicio = None
         self._snap = None
@@ -334,7 +337,11 @@ class FerramentaMedir2D(FerramentaPontos2D):
     def _publicar(self) -> None:
         texto = self.desenho.texto_rodape()
         v = getattr(self._lig, "_v", None)
-        if v is None or texto == self._ultimo:
+        if v is None:
             return
-        self._ultimo = texto
-        v.medida_mudou.emit(texto)
+        if (fase := len(self.desenho.med.pontos)) != self._fase:  # a instrucao acompanha os pontos (REV-C11 §5)
+            self._fase = fase
+            v.aviso_estado.emit(self.tr("Clique o primeiro ponto") if fase == 0 else self.tr("Clique o segundo ponto"), 0)
+        if texto != self._ultimo:
+            self._ultimo = texto
+            v.medida_mudou.emit(texto)
