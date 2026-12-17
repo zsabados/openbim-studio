@@ -966,15 +966,12 @@ class MainWindow(QMainWindow):
 
     def _fechar_ligacoes(self) -> None:
         for lig in self._ligacoes.values():
+            self._parar_ferramentas_planta(alvo=lig)  # troca de projeto: nada armado sobre ligacao morta
             lig.fechar()
         self._ligacoes.clear()
 
     def fechar_aba(self, indice):
-        gid = getattr(self.abas.pilha.widget(indice), "_gid_vista", None)
-        ok = self.abas.fechar_aba(indice)
-        if ok and (lig := self._ligacoes.pop(gid, None)) is not None:
-            lig.fechar()
-        return ok
+        return self.abas.fechar_aba(indice)  # o sinal aba_fechada cuida do desarme e da ligacao
 
     def _acao_editar(self, texto, teclas, fn):
         ac = QAction(texto, self)
