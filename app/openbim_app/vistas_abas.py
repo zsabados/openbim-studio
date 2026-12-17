@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Abas de vista da janela (spec §4): aba 3D fixa e abas de planta abertas por Vista > Plantas."""
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import QStackedWidget, QTabBar, QVBoxLayout, QWidget
 
 # Design v4 (página 06): aba plana, traço inferior 2 px #0D99FF na ativa.
@@ -20,6 +20,8 @@ QTabBar::tab:selected { border-bottom: 2px solid #0D99FF; }
 
 class AbasVistas(QWidget):
     """Contêiner central: barra de abas acima da pilha (3D fixa na página/aba 0)."""
+
+    aba_fechada = Signal(str)
 
     def __init__(self, viewport_3d, parent=None):
         super().__init__(parent)
@@ -105,21 +107,24 @@ class AbasVistas(QWidget):
         ativo_antes = self.barra.currentIndex()
         era_ativa = indice == ativo_antes
         pagina = self.pilha.widget(indice)
+        gid = getattr(pagina, "_gid_vista", None)
         with QSignalBlocker(self.barra):
             self.barra.removeTab(indice)
             self.pilha.removeWidget(pagina)
-        if pagina is not None:
-            pagina.deleteLater()
-        if not era_ativa:
-            self._ativar(ativo_antes - 1 if indice < ativo_antes else ativo_antes)
-            return True
-        total = self.barra.count()
-        if total <= 1:
-            self._ativar(0)
-        elif indice < total:
-            self._ativar(indice)
-        else:
-            self._ativar(indice - 1)
+            if pagina is not None:
+                pagina.deleteLater()
+            if not era_ativa:
+                self._ativar(ativo_antes - 1 if indice < ativo_antes else ativo_antes)
+            else:
+                total = self.barra.count()
+                if total <= 1:
+                    self._ativar(0)
+                elif indice < total:
+                    self._ativar(indice)
+                else:
+                    self._ativar(indice - 1)
+        if gid is not None:
+            self.aba_fechada.emit(gid)
         return True
 
     def fechar_plantas(self) -> None:
