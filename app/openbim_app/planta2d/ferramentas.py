@@ -79,6 +79,10 @@ class FerramentaPontos2D(QObject):
             return (self._snap.tipo, tuple(float(v) for v in self._snap.ponto[:2]))
         return ("bloqueado", self._mundo) if self._bloqueado and self._mundo is not None else None
 
+    def rotulos(self):
+        """Numero escrito no desenho em metros locais: [(texto, (x, y))] (C11b); nenhum por padrao."""
+        return ()
+
     def comandos(self):
         """Linhas do fantasma em metros locais, para a vista desenhar: [(tipo, [(x0, y0, x1, y1), ...])]."""
         if (f := self.desenho.fantasma()) is None:
@@ -266,6 +270,17 @@ class DesenhoMedir:
             return None
         return (self._inicio, self._cursor, math.dist(self._inicio[:2], self._cursor[:2]))
 
+    def rotulo(self):
+        """Numero da distancia ao lado do meio do trecho (C11b): acompanha o cursor ate o 2o ponto, depois fica."""
+        if self.med.estado == medicao.CONCLUIDA:
+            a, b = self.med.pontos[0], self.med.pontos[1]
+        elif self.med.estado == medicao.UM_PONTO and self._inicio is not None and self._cursor is not None:
+            a, b = self._inicio, self._cursor
+        else:
+            return None
+        return (medicao.formatar_comprimento(math.dist(a[:2], b[:2]), self.simbolo, self.mpu, self.casas),
+                ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+
     def texto_rodape(self) -> str:
         previa = self._cursor if len(self.med.pontos) == 1 else None
         res = medicao.resultado(self.med.pontos, previa, self.med.modo)
@@ -311,6 +326,11 @@ class FerramentaMedir2D(FerramentaPontos2D):
         if (f := self.desenho.fantasma()) is not None:
             linhas.append((*f[0][:2], *f[1][:2]))
         return [("fantasma", linhas)] if linhas else []
+
+    def rotulos(self):
+        """Numero da distancia ao lado do meio do trecho medido (C11b)."""
+        r = self.desenho.rotulo()
+        return () if r is None else (r,)
 
     def mouse_mover(self, x, y, shift=False) -> None:
         super().mouse_mover(x, y, shift)
