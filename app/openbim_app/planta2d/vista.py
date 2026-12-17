@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Vista 2D da planta (F2-V2D-A-C6): widget Qt sobre a CamadaLeve. Coordenadas do mundo em metros (y para cima).
-O desenho e a inspecao saem da mesma lista de Comando (comandos_desenho). Selecao e caixa vem de selecao2d (C4)."""
+O desenho e a inspecao saem da mesma lista de Comando (comandos_desenho). Selecao e caixa vem de selecao2d (C4).
+Mover arrastando (C10b): aperto numa peca ja selecionada + movimento passa de LIMITE_ARRASTO_PX; base com snap no
+aperto, fantasma transladado, destino com snap (Shift trava H/V); soltar emite mover_pedido, Esc cancela sem emitir."""
 from __future__ import annotations
 
 import math
@@ -11,7 +13,7 @@ from PySide6.QtCore import QT_TR_NOOP, QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from openbim_app.planta2d import selecao2d
+from openbim_app.planta2d import ferramentas, selecao2d, snaps2d
 
 MPP_INICIAL = 0.01
 MPP_MIN = 1e-4
@@ -54,6 +56,7 @@ def _xy(p):
 
 class VistaPlanta(QWidget):
     selecao_pedida = Signal(tuple)
+    mover_pedido = Signal(tuple, tuple)
     realce_mudou = Signal(object)
     cursor_movido = Signal(float, float)
     vista_mudou = Signal()
@@ -70,7 +73,9 @@ class VistaPlanta(QWidget):
         self._ciclo = selecao2d.Ciclo()
         self._caixa = None  # (x0, y0, x1, y1) em px
         self._press = None  # (pos QPointF, ctrl, candidato) do botao esquerdo
+        self._mv = None  # {"base": ponto do snap no aperto, "delta": (dx, dy), "ativo": bool} do arrasto de mover
         self._pan = None  # ultima posicao do arrasto com o botao do meio
+        self._pecas = None  # PecasDaCamada: vista viva da camada para os snaps do arrasto
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
 
@@ -160,6 +165,13 @@ class VistaPlanta(QWidget):
     def _contorno(self, p):
         return p.segmentos if len(p.segmentos) else p.arestas
 
+    def _lados(self, p):
+        """Lados do contorno (anel fechado do corte, senao segmentos/arestas), em metros locais."""
+        if not len(p.aneis):
+            return [tuple(float(v) for v in lado) for lado in self._contorno(p)]
+        return [(float(a[i][0]), float(a[i][1]), float(a[(i + 1) % len(a)][0]), float(a[(i + 1) % len(a)][1]))
+                for a in p.aneis for i in range(len(a))]
+
     def _cmds(self, tipo, guid, linhas, cor, largura, tracejado=False, opacidade=1.0, camada="leve"):
         saida = []
         for x0, y0, x1, y1 in linhas:
@@ -195,6 +207,13 @@ class VistaPlanta(QWidget):
                 if g in esc or g not in self.camada.guids():
                     continue
                 cmds += self._cmds(tipo, g, self._contorno(self.camada.peca(g)), COR_REALCE, LARGURA_REALCE)
+        if self._mv is not None and self._mv["ativo"]:  # fantasma do arrasto: contorno transladado pelo destino
+            dx, dy = self._mv["delta"]
+            for g in self._sel:
+                if g in esc or g not in self.camada.guids():
+                    continue
+                linhas = [(x0 + dx, y0 + dy, x1 + dx, y1 + dy) for x0, y0, x1, y1 in self._lados(self.camada.peca(g))]
+                cmds += self._cmds("fantasma", g, linhas, COR_FANTASMA, LARGURA_FANTASMA)
         f = self._ferramenta()
         desenhar = None if f is None else getattr(f, "comandos", None)
         if desenhar is not None:
@@ -265,12 +284,31 @@ class VistaPlanta(QWidget):
         self.definir_preselecao(self._ciclo.atual)
         return x, y
 
+    def _snap(self, x, y):
+        """Ponto do snap sob o cursor (prioridade do C3), senao o proprio ponto."""
+        if self._pecas is None:
+            self._pecas = ferramentas.PecasDaCamada(self.camada)
+        cands = snaps2d.candidatos(self._pecas, (x, y), self._mpp, None, set(self._esc))
+        return tuple(cands[0].ponto) if cands else (float(x), float(y))
+
+    def _delta_mover(self, x, y, shift):
+        """Translacao do fantasma: destino com snap; Shift trava na horizontal/vertical do ponto base."""
+        base = self._mv["base"]
+        dx, dy = self._snap(x, y)
+        if shift:
+            dx, dy = (dx, base[1]) if abs(x - base[0]) >= abs(y - base[1]) else (base[0], dy)
+        return (dx - base[0], dy - base[1])
+
     def wheelEvent(self, ev):
         d = ev.angleDelta().y()
         if d:
             self.aplicar_zoom(FATOR_ZOOM ** (d / 120.0), ev.position())
 
     def event(self, ev):
+        if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape and self._mv is not None:
+            self._mv = None  # Esc cancela o arrasto: nada grava e o fantasma some
+            self.update()
+            return True
         if ev.type() == QEvent.KeyPress and not ev.isAutoRepeat():
             f = self._ferramenta()
             if f is not None and hasattr(f, "tecla") and f.tecla(ev.key(), ev.text(), ev.modifiers()):
@@ -293,7 +331,11 @@ class VistaPlanta(QWidget):
                 f.mouse_clicar(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
                 return
             self._hover(pos.x(), pos.y())
-            self._press = (pos, bool(ev.modifiers() & Qt.ControlModifier), self._ciclo.atual)
+            cand, ctrl = self._ciclo.atual, bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            self._press = (pos, ctrl, cand)
+            if cand is not None and cand in self._sel and not ctrl:  # peca ja selecionada: o arrasto pode mover (C10b)
+                x, y = self.tela_para_mundo(pos.x(), pos.y())
+                self._mv = {"base": self._snap(x, y), "delta": (0.0, 0.0), "ativo": False}
 
     def mouseDoubleClickEvent(self, ev):
         f = self._ferramenta_mouse() if ev.button() == Qt.LeftButton else None
@@ -315,15 +357,24 @@ class VistaPlanta(QWidget):
             return
         x, y = self._hover(pos.x(), pos.y())
         self.cursor_movido.emit(x, y)
-        if self._press and self._press[2] is None:
-            p0 = self._press[0]
-            if self._caixa or math.hypot(pos.x() - p0.x(), pos.y() - p0.y()) > LIMITE_ARRASTO_PX:
-                self._caixa = (p0.x(), p0.y(), pos.x(), pos.y())
+        if not self._press:
+            return
+        p0, cand = self._press[0], self._press[2]
+        longe = math.hypot(pos.x() - p0.x(), pos.y() - p0.y()) > LIMITE_ARRASTO_PX
+        if self._mv is not None:  # arrasto de mover iniciado no aperto
+            if longe:
+                self._mv["ativo"] = True
+                self._mv["delta"] = self._delta_mover(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
                 self.update()
+            return
+        if cand is None and (self._caixa or longe):  # no vazio continua a caixa de selecao (C6)
+            self._caixa = (p0.x(), p0.y(), pos.x(), pos.y())
+            self.update()
 
     def focusOutEvent(self, ev):
         # release perdido (alt-tab, popup): sem isto o arrasto do meio fica preso
-        self._pan = self._press = self._caixa = None
+        self._pan = self._press = self._caixa = self._mv = None
+        self.update()
         super().focusOutEvent(ev)
 
     def mouseReleaseEvent(self, ev):
@@ -332,8 +383,15 @@ class VistaPlanta(QWidget):
         elif ev.button() == Qt.LeftButton and self._ferramenta_mouse() is not None:
             self._press = None
         elif ev.button() == Qt.LeftButton and self._press:
+            mv, self._mv = self._mv, None
             (p0, ctrl, cand), self._press, self._caixa = self._press, None, None
             pos = ev.position()
+            if mv is not None and mv["ativo"]:  # soltar grava UM passo pela mesma via do MM; a selecao nao muda
+                dx, dy = mv["delta"]
+                self.update()
+                if math.hypot(dx, dy) > 0:
+                    self.mover_pedido.emit(tuple(self._sel), (dx, dy))
+                return
             if math.hypot(pos.x() - p0.x(), pos.y() - p0.y()) <= LIMITE_ARRASTO_PX:
                 self._sel = selecao2d.clique(self._sel, cand, ctrl)
             elif cand is None:
@@ -341,6 +399,6 @@ class VistaPlanta(QWidget):
                                             self.tela_para_mundo(pos.x(), pos.y()), self._esc, self._sel, ctrl)
             else:
                 self.update()
-                return  # mover peca e do C10b
+                return  # arrasto comecado em peca nao selecionada nao move (C6)
             self.selecao_pedida.emit(self._sel)
             self.update()

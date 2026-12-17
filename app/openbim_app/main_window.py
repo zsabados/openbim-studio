@@ -479,12 +479,54 @@ class MainWindow(QMainWindow):
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
             return False
         if not ws:
-            self._avisar_edicao(self.tr("Selecione uma ou mais paredes para mover."))
+            # peca de classe que ainda nao move (porta, janela, movel, laje): §7.4, so apaga por enquanto
+            self._avisar_edicao(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione uma ou mais paredes para mover."))
             return False
         self._desligar_parede()
         pr = self.projeto
         simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        lig = self.ligacao_ativa()  # aba da planta na frente: mover na planta, o 3D nao fica armado atras
+        if lig is not None:
+            return self._iniciar_mover_planta(lig, ws, simbolo)
         return self.viewport_3d._parede_ctrl.iniciar_mover(ws, lambda v: self._mover_paredes(ws, v), simbolo)
+
+    def _iniciar_mover_planta(self, lig, guids, simbolo) -> bool:
+        """Ferramenta de pontos da planta (C10b): ponto base, destino por clique ou distancia + Tab + Enter."""
+        from openbim_app.planta2d.ferramentas import FerramentaPontos2D
+        from openbim_app.viewport.parede_controle import DesenhoMover
+        f = FerramentaPontos2D(lig, DesenhoMover(0.0, simbolo), lambda: self._mover_selecao_planta(lig, guids))
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.viewport_3d.parar_parede()
+        self.viewport_3d.aviso_estado.emit(self.tr("Clique o ponto base do movimento"), 0)
+        lig.widget.update()
+        return True
+
+    def _mover_selecao_planta(self, lig, guids) -> None:
+        """`despachar` da ferramenta de mover da planta: um vetor por vez, soma o deslocamento e grava."""
+        f = lig.ferramenta
+        if f is None:
+            return
+        pend = list(f.desenho.vetores_pedidos)
+        f.desenho.paredes_pedidas.clear()
+        if not pend:
+            self.viewport_3d.aviso_estado.emit(self.tr("Clique o destino (Shift ortogonal, digite a distância)") if f.desenho._inicio is not None
+                                               else self.tr("Clique o ponto base do movimento"), 0)
+            return
+        f.parar()
+        self._mover_paredes(guids, pend[0])
+        lig.widget.update()
+
+    def _mover_arrastado(self, guids, vetor) -> None:
+        """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
+        if not self._edicao_ligada():
+            return self._avisar_edicao(self.tr("Ligue a edição para mover paredes."))
+        ws = self._paredes_de(guids)
+        if ws is None:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        if not ws:
+            return self._avisar_edicao(self.tr("Mover esta peça vem depois."))
+        self._mover_paredes(ws, (float(vetor[0]), float(vetor[1]), 0.0))
 
     def _mover_paredes(self, guids, vetor):
         pr = self.projeto
@@ -855,6 +897,7 @@ class MainWindow(QMainWindow):
             self._ligacoes[vista["gid"]] = lig
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
+            lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
             self.abas.trocar_pagina(i, lig.widget)
             self._ao_mudar_aba_vistas()  # a ligacao so nasce aqui: a troca de aba ja passou sem ela para armar a parede
             self._atualizar_aviso_planta()

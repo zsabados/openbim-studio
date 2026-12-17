@@ -18,7 +18,7 @@ _MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModif
 _EPS = 1e-9
 
 
-class _PecasDaCamada(Mapping):
+class PecasDaCamada(Mapping):
     """Vista viva da camada leve (guid -> Peca): o snap le o estado atual sem copiar as pecas a cada pixel."""
 
     def __init__(self, camada):
@@ -44,7 +44,7 @@ class FerramentaPontos2D(QObject):
         self.desenho = desenho
         self._despachar = despachar
         self._molde = molde  # callable -> Geo do molde (contorno do fantasma), ou None
-        self.snaps = snaps2d.SnapsPlanta(_PecasDaCamada(ligacao.camada))
+        self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada))
         self._ativa = True
         self._mundo = None
         self._snap = None
