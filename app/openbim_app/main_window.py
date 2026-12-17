@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
+import logging
 import dataclasses
 import os
 import tempfile
@@ -16,7 +17,7 @@ import shiboken6
 from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
+    QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
 )
 
 from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
@@ -186,6 +187,12 @@ class MainWindow(QMainWindow):
         self._grav_pendente = None
         self._grav_cancel = None  # Event da gravação da cópia em curso (thread de trabalho)
         self._ligacoes = {}  # gid da vista -> LigacaoPlanta (F2-V2D-A-C7)
+        self._gerente_planta = None  # GerenteDesenho da janela, criado na 1a planta (C8c)
+        self._aviso_planta = QLabel(self.tr("Planta simplificada"), self)
+        self._aviso_planta.setObjectName("aviso_planta_simplificada")
+        self._aviso_planta.hide()
+        self.statusBar().addPermanentWidget(self._aviso_planta)
+        self.abas.barra.currentChanged.connect(self._atualizar_aviso_planta)
         self._parcial_pend, self._parcial_gen = [], 0  # Resumos esperando o lote parcial do 3D (F2-S04-C6b)
         self._grav_fim.connect(self._ao_fim_gravacao)
         self._fora_arvore = frozenset()  # peças fora da árvore atual e fora da sessão (apagadas); se voltam, a árvore remonta
@@ -769,11 +776,27 @@ class MainWindow(QMainWindow):
         if self.projeto is not None and self.ligacao_planta(vista["gid"]) is None:
             from openbim_app.planta2d.ligacao import LigacaoPlanta  # tardio: puxa obim_geometria (regra 9)
             lig = LigacaoPlanta(self, vista, parent=self)
+            lig.simplificada_mudou.connect(self._atualizar_aviso_planta)
             self._ligacoes[vista["gid"]] = lig
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
             self.abas.trocar_pagina(i, lig.widget)
+            self._atualizar_aviso_planta()
         return i
+
+    def gerente_planta(self):
+        if self._gerente_planta is None:
+            from openbim_app.desenho.gerente import GerenteDesenho  # tardio (ADR-004)
+            self._gerente_planta = GerenteDesenho(parent=self)
+        return self._gerente_planta
+
+    def _atualizar_aviso_planta(self, *_) -> None:
+        """Aviso na barra so com uma planta simplificada na frente (nao usa showMessage: ele apagaria o aviso)."""
+        try:
+            lig = self.ligacao_ativa()
+            self._aviso_planta.setVisible(lig is not None and lig.simplificada())
+        except RuntimeError:  # janela em destruicao
+            pass
 
     def ligacao_planta(self, gid):
         lig = self._ligacoes.get(gid)
@@ -2837,6 +2860,11 @@ class MainWindow(QMainWindow):
             self._error_box.close()
             self._error_box = None
         self._timer_fps.stop()
+        if self._gerente_planta is not None:
+            try:
+                self._gerente_planta.fechar()
+            except Exception:
+                logging.getLogger(__name__).warning("gerente da planta: fechar falhou", exc_info=True)
         self._geracao_abertura += 1
         self._abertura_em_curso = None
         if self._abertura_s10 is not None and self._abertura_s10.get("recarregando_anterior"):
