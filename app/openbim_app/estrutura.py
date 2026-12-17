@@ -1104,6 +1104,15 @@ def _lista(guids):
     return list(dict.fromkeys(guids))
 
 
+def _checar_mover(f, guids, nome):  # posição das peças e dos dependentes: sem posição ou em grade não move
+    from openbim_app import niveis as N
+    mexe = {x for g in guids for x in (g, *N.dependentes(f, g))}
+    for g in mexe:
+        e = f.by_guid(g)
+        if (e.ObjectPlacement is None and g in guids) or (e.ObjectPlacement is not None and not _placement_ok(e.ObjectPlacement)):
+            raise EstruturaInvalida(f"{nome} sem posição ou em grade")
+
+
 def _mover_pecas(sessao, historico, guids, vetor, viga):
     from openbim_app import niveis as N
     gs = _lista(guids)
@@ -1120,11 +1129,7 @@ def _mover_pecas(sessao, historico, guids, vetor, viga):
         try:
             k = P._k(f)
             es = [_ent(f, g, "IfcBeam" if viga else "IfcColumn", nome) for g in gs]
-            mexe = {x for e in es for x in (e.GlobalId, *N.dependentes(f, e.GlobalId))}
-            for g in mexe:
-                e = f.by_guid(g)
-                if (e.ObjectPlacement is None and g in gs) or (e.ObjectPlacement is not None and not _placement_ok(e.ObjectPlacement)):
-                    raise EstruturaInvalida(f"{nome} sem posição ou em grade")
+            _checar_mover(f, [e.GlobalId for e in es], nome)
             with historico.transacao(esc, rotulo="Mover") as t:
                 N._mover(f, gs, tuple(c * k for c in v))
         except (EstruturaInvalida, HistoricoQuebrado):
