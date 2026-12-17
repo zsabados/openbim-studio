@@ -316,6 +316,7 @@ class MainWindow(QMainWindow):
     def _desligar_parede(self):
         if self.coluna_ferramentas.ferramenta() != "parede" and not self.viewport_3d.parede_ativa():
             return  # Parede inativa: nao mexer na ferramenta atual (ex.: Medir)
+        self._parar_ferramentas_planta()
         self.viewport_3d.parar_parede()
         self._barra_parede_visivel(False)
         self.coluna_ferramentas.definir_ferramenta("selecionar")
@@ -346,11 +347,19 @@ class MainWindow(QMainWindow):
         if not niveis:
             return sair(self.tr("O modelo não tem nível válido para desenhar paredes."))
         self.barra_parede.recarregar(niveis, tipos, simbolo)
+        lig = self.ligacao_ativa()  # aba da planta na frente: desenhar na planta, nivel travado (C9)
+        self._parar_ferramentas_planta()
+        if lig is not None:
+            self.barra_parede.travar_nivel(lig.camada.nivel)
+        else:
+            self.barra_parede.destravar_nivel()
         molde = self.barra_parede.molde()
         if molde is None:  # repoe a altura valida: senao a barra fica presa no texto invalido
             self.barra_parede.digitar_altura(unidades.numero(PO.ALTURA_PADRAO / unidades.metros_por(simbolo), simbolo))
             return sair(self.tr("Altura inválida."))
         b = self.barra_parede
+        if lig is not None:
+            return self._iniciar_parede_planta(lig, b, simbolo)
         if not self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=simbolo, encadear=b.encadear(),
                                                 topo_preso=b.topo_preso(), fabrica=b.fabrica()):
             return sair(self.tr("Desenhar parede precisa do 3D pronto."))
@@ -359,9 +368,62 @@ class MainWindow(QMainWindow):
         self.coluna_ferramentas.definir_ferramenta("parede")
         return True
 
+    def _iniciar_parede_planta(self, lig, b, simbolo) -> bool:
+        """Ferramenta de pontos da planta (C9): mesma barra, nivel da vista travado, grava por paredes.criar."""
+        from openbim_app.planta2d.ferramentas import FerramentaPontos2D
+        from openbim_app.viewport import parede_desenho as PD
+        d = PD.DesenhoParede(b.cota(), simbolo, b.encadear())
+        f = FerramentaPontos2D(lig, d, lambda: self._parede_da_planta(lig, b), molde=b.molde)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self._simbolo_parede = simbolo
+        self._barra_parede_visivel(True)
+        self.coluna_ferramentas.definir_ferramenta("parede")
+        f.dica()
+        return True
+
+    def _parar_ferramentas_planta(self) -> None:
+        for lig in list(self._ligacoes.values()):
+            if lig.ferramenta is not None:
+                lig.ferramenta.parar()
+
+    def _parede_da_planta(self, lig, b) -> None:
+        f = lig.ferramenta
+        if f is None:
+            return
+        pedidos, f.desenho.paredes_pedidas[:] = list(f.desenho.paredes_pedidas), []
+        molde = b.molde()
+        if not pedidos or molde is None:
+            return
+        from openbim_app.planta2d import leve  # tardio: puxa obim_geometria (regra 9)
+        pr = self.projeto
+        dx, dy = (float(v) for v in self.viewport_3d._eixos_desl[:2])  # planta em coordenadas locais da cena
+        for a, c in pedidos:
+            geo = molde._replace(p1=(a[0] + dx, a[1] + dy), p2=(c[0] + dx, c[1] + dy))
+            try:
+                guid = paredes.criar(pr.sessao, pr.historico, geo, b.topo_preso(), fabrica=b.fabrica())
+            except paredes.ParedeInvalida as e:
+                self.viewport_3d.aviso_estado.emit(str(e), 4000)
+                continue
+            except ModeloOcupado:
+                self.viewport_3d.aviso_estado.emit(self.tr("Modelo ocupado, tente de novo."), 4000)
+                continue
+            try:  # forma provisoria na hora; o lote parcial do 3D troca pela malha real
+                lig.camada.trocar_provisoria(guid, leve.retangulo_parede(a[:2], c[:2], geo.espessura, geo.linha))
+            except ValueError:
+                pass
+            self.viewport_3d.parede_criada.emit(guid)
+        lig.widget.update()
+        f.dica()
+
     def _barra_parede_mudou(self):
         b = self.barra_parede
         molde = b.molde()
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and molde is not None:
+            lig.ferramenta.desenho.encadear(b.encadear())
+            lig.widget.update()
+            return
         if self.viewport_3d.parede_ativa() and molde is not None:
             pr = self.projeto
             self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=self._simbolo_parede, encadear=b.encadear(),
@@ -828,6 +890,9 @@ class MainWindow(QMainWindow):
         if self.projeto is not None and not self.abertura_em_curso():
             if not refazer and self.viewport_3d.parede_ativa():
                 self.viewport_3d.encerrar_cadeia_parede()
+            lig = None if refazer else self.ligacao_ativa()  # Ctrl+Z na cadeia da planta termina a cadeia (S04 §4.2)
+            if lig is not None and lig.ferramenta is not None:
+                lig.ferramenta.encerrar_cadeia()
             sp = self.painel_modelo.sessao_pastas
             self._aplicar_resumo((sp.refazer if refazer else sp.desfazer)())
         self._atualizar_menu_editar()

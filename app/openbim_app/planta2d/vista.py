@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QT_TR_NOOP, QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
@@ -25,6 +25,12 @@ LARGURA_VISTA = 1.0
 COR_REALCE = "#0D99FF"
 LARGURA_REALCE = 2.0
 OPACIDADE_OUTRO_NIVEL = 0.4
+COR_FANTASMA = "#33CC66"
+LARGURA_FANTASMA = 1.5
+COR_SNAP = "#0D99FF"
+COR_CARTAO_INVALIDO = "#C00000"
+_NOME_SNAP = {"final": QT_TR_NOOP("Ponto final"), "meio": QT_TR_NOOP("Meio"), "intersecao": QT_TR_NOOP("Interseção"),
+              "perpendicular": QT_TR_NOOP("Perpendicular"), "bloqueado": QT_TR_NOOP("Sem snap")}
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,7 @@ class VistaPlanta(QWidget):
         self._pre = None
         self._esc: tuple = ()
         self._ciclo = selecao2d.Ciclo()
+        self.ferramenta = None  # FerramentaPontos2D ativa (C9): enquanto existe, o mouse e as teclas vao para ela
         self._caixa = None  # (x0, y0, x1, y1) em px
         self._press = None  # (pos QPointF, ctrl, candidato) do botao esquerdo
         self._pan = None  # ultima posicao do arrasto com o botao do meio
@@ -82,6 +89,19 @@ class VistaPlanta(QWidget):
 
     def caixa_ativa(self):
         return self._caixa
+
+    def _ferramenta(self):
+        """Ferramenta de pontos da aba (C9): a propria, ou a que a ligacao da janela guardou para esta vista."""
+        if self.ferramenta is not None:
+            return self.ferramenta
+        ativa = getattr(self.window(), "ligacao_ativa", None)
+        lig = None if ativa is None else ativa()
+        return None if lig is None or lig.widget is not self else lig.ferramenta
+
+    def _ferramenta_mouse(self):
+        """So a ferramenta que trata o mouse de verdade (a das letras de snap do C7 nao trata)."""
+        f = self._ferramenta()
+        return f if f is not None and hasattr(f, "mouse_clicar") else None
 
     def mundo_para_tela(self, x, y):
         return (self.width() / 2 + (x - self._centro[0]) / self._mpp, self.height() / 2 - (y - self._centro[1]) / self._mpp)
@@ -157,6 +177,11 @@ class VistaPlanta(QWidget):
                 if g in esc or g not in self.camada.guids():
                     continue
                 cmds += self._cmds(tipo, g, self._contorno(self.camada.peca(g)), COR_REALCE, LARGURA_REALCE)
+        f = self._ferramenta()
+        desenhar = None if f is None else getattr(f, "comandos", None)
+        if desenhar is not None:
+            for tipo, linhas in desenhar():
+                cmds += self._cmds(tipo, None, linhas, COR_FANTASMA, LARGURA_FANTASMA)
         if self._caixa:
             x0, y0, x1, y1 = self._caixa
             cmds.append(Comando("caixa", None, ((x0, y0), (x1, y1)), COR_REALCE, 1.0, tracejado=x1 < x0))
@@ -174,7 +199,52 @@ class VistaPlanta(QWidget):
                 pt.drawRect(QRectF(QPointF(ax, ay), QPointF(bx, by)).normalized())
             else:
                 pt.drawLine(QPointF(ax, ay), QPointF(bx, by))
+        pt.setOpacity(1.0)
+        self._pintar_ferramenta(pt)
         pt.end()
+
+    # --- ferramenta de pontos: indicador de snap e cartao (C9) ---
+    def _pintar_ferramenta(self, pt):
+        f = self._ferramenta()
+        if f is None or not hasattr(f, "indicador"):
+            return
+        ind = f.indicador()
+        if ind is not None:
+            tipo, ponto = ind
+            px, py = self.mundo_para_tela(*ponto)
+            self._pintar_snap(pt, tipo, px, py)
+            if (nome := _NOME_SNAP.get(tipo)) is not None:
+                pt.setPen(QPen(QColor(COR_SNAP), 1.0))
+                pt.drawText(QPointF(px + 12, py - 10), self.tr(nome))
+        texto, invalido = f.cartao_info()
+        cur = f.ponto_cursor()
+        if texto and cur is not None:
+            cx, cy = self.mundo_para_tela(*cur)
+            r = QRectF(cx + 14, cy + 12, pt.fontMetrics().horizontalAdvance(texto) + 12, 20.0)
+            pt.setPen(QPen(QColor(COR_CARTAO_INVALIDO if invalido else COR_VISTA), 1.0))
+            pt.setBrush(QColor("#FFFFFF"))
+            pt.drawRoundedRect(r, 3.0, 3.0)
+            pt.setPen(QPen(QColor(COR_CARTAO_INVALIDO if invalido else COR_CORTE), 1.0))
+            pt.drawText(r, Qt.AlignmentFlag.AlignCenter, texto)
+            pt.setBrush(Qt.BrushStyle.NoBrush)
+
+    @staticmethod
+    def _pintar_snap(pt, tipo, px, py):
+        cor = QColor(COR_CARTAO_INVALIDO if tipo == "bloqueado" else COR_SNAP)
+        pt.setPen(QPen(cor, 1.5))
+        d = 5.0
+        if tipo == "intersecao" or tipo == "bloqueado":
+            pt.drawLine(QPointF(px - d, py - d), QPointF(px + d, py + d))
+            pt.drawLine(QPointF(px - d, py + d), QPointF(px + d, py - d))
+            return
+        if tipo == "meio":
+            pt.drawPolygon([QPointF(px, py - d - 1), QPointF(px - d, py + d), QPointF(px + d, py + d)])
+            return
+        if tipo == "perpendicular":
+            pt.drawLine(QPointF(px - d, py - d), QPointF(px - d, py + d))
+            pt.drawLine(QPointF(px - d, py + d), QPointF(px + d, py + d))
+            return
+        pt.drawRect(QRectF(px - d, py - d, 2 * d, 2 * d))
 
     # --- entrada ---
     def _hover(self, px, py):
@@ -189,6 +259,11 @@ class VistaPlanta(QWidget):
             self.aplicar_zoom(FATOR_ZOOM ** (d / 120.0), ev.position())
 
     def event(self, ev):
+        if ev.type() == QEvent.KeyPress and not ev.isAutoRepeat():
+            f = self._ferramenta()
+            tecla = None if f is None else getattr(f, "tecla", None)
+            if tecla is not None and tecla(ev.key(), ev.text(), ev.modifiers()):
+                return True
         # Tab/Shift+Tab ciclam candidatos e nao trocam o foco; Ctrl+Tab e da janela
         if ev.type() == QEvent.KeyPress and ev.key() in (Qt.Key_Tab, Qt.Key_Backtab) and not ev.modifiers() & Qt.ControlModifier:
             (self._ciclo.proximo if ev.key() == Qt.Key_Tab else self._ciclo.anterior)()
@@ -202,14 +277,32 @@ class VistaPlanta(QWidget):
             self._pan = pos
         elif ev.button() == Qt.LeftButton:
             self.setFocus()
+            f = self._ferramenta_mouse()
+            if f is not None:
+                x, y = self.tela_para_mundo(pos.x(), pos.y())
+                f.mouse_clicar(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+                return
             self._hover(pos.x(), pos.y())
             self._press = (pos, bool(ev.modifiers() & Qt.ControlModifier), self._ciclo.atual)
+
+    def mouseDoubleClickEvent(self, ev):
+        f = self._ferramenta_mouse()
+        if f is None or ev.button() != Qt.LeftButton:
+            super().mouseDoubleClickEvent(ev)
+            return
+        x, y = self.tela_para_mundo(ev.position().x(), ev.position().y())
+        f.mouse_duplo(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
 
     def mouseMoveEvent(self, ev):
         pos = ev.position()
         if self._pan is not None:
             self.arrastar(pos.x() - self._pan.x(), pos.y() - self._pan.y())
             self._pan = pos
+            return
+        if (f := self._ferramenta_mouse()) is not None:
+            x, y = self.tela_para_mundo(pos.x(), pos.y())
+            f.mouse_mover(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+            self.cursor_movido.emit(x, y)
             return
         x, y = self._hover(pos.x(), pos.y())
         self.cursor_movido.emit(x, y)
@@ -227,6 +320,8 @@ class VistaPlanta(QWidget):
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.MiddleButton:
             self._pan = None
+        elif ev.button() == Qt.LeftButton and self._ferramenta_mouse() is not None:
+            self._press = None
         elif ev.button() == Qt.LeftButton and self._press:
             (p0, ctrl, cand), self._press, self._caixa = self._press, None, None
             pos = ev.position()

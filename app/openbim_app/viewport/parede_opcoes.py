@@ -52,7 +52,7 @@ class BarraOpcoesParede(QWidget):
         super().__init__(parent)
         self.setObjectName("BarraOpcoesParede")
         self._niveis, self._tipos, self._simbolo = [], [], "m"
-        self._nivel = self._tipo = None
+        self._nivel = self._tipo = self._travado = None
         self._linha, self._topo, self._enc = "eixo", False, True
         self._altura = ALTURA_PADRAO
         self._cb_n, self._cb_t, self._cb_l = QComboBox(), QComboBox(), QComboBox()
@@ -78,7 +78,9 @@ class BarraOpcoesParede(QWidget):
 
     def recarregar(self, niveis, tipos, simbolo="m"):
         self._niveis, self._tipos, self._simbolo = list(niveis), list(tipos), simbolo
-        if self._nivel not in {n.guid for n in niveis}:
+        if self._travado in {n.guid for n in niveis}:
+            self._nivel = self._travado
+        elif self._nivel not in {n.guid for n in niveis}:
             self._nivel = nivel_padrao(self._niveis)
         if self._tipo not in {t.guid for t in tipos}:
             self._tipo = tipos[0].guid if tipos else None
@@ -89,7 +91,8 @@ class BarraOpcoesParede(QWidget):
 
     def _sync(self):
         self._topo = self.topo_preso()  # nivel sem nivel acima solta o topo
-        self._cb_n.setCurrentIndex(next((i for i, n in enumerate(self._niveis) if n.guid == self._nivel), -1))
+        self._cb_n.setCurrentIndex(next((i for i, n in enumerate(self._niveis) if n.guid == (self._travado or self._nivel)), -1))
+        self._cb_n.setEnabled(self._travado is None)
         self._cb_t.setCurrentIndex(next((i for i, t in enumerate(self._tipos) if t.guid == self._tipo), -1))
         self._cb_l.setCurrentIndex(LINHAS.index(self._linha))
         self._cb_topo.setCurrentIndex(int(self.topo_preso()))
@@ -107,8 +110,21 @@ class BarraOpcoesParede(QWidget):
         return self._nivel
 
     def definir_nivel(self, g):
+        if self._travado is not None:
+            return
         self._nivel = g
         self._emitir()
+
+    def travar_nivel(self, g):
+        """Nivel da planta da frente: a barra segue a vista e o combo fica desligado (F2-V2D-A-C9)."""
+        self._travado = g if g in {n.guid for n in self._niveis} else None
+        if self._travado is not None:
+            self._nivel = self._travado
+        self._sync()
+
+    def destravar_nivel(self):
+        self._travado = None
+        self._sync()
 
     def tipo(self):
         return self._tipo
