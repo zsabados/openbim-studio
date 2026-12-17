@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Ferramenta de pontos 2D da planta (F2-V2D-A-C9, spec §7.1 e §7.3): snaps, letras E/M/I/P, Shift, texto e Esc em camadas.
 Reutilizavel por parede, mover, medir, pilar, viga e piso: recebe o `desenho` (DesenhoParede/DesenhoMover) e um `despachar()`
-sem argumento, que roda depois de cada clique, duplo clique e Enter. Nao conhece parede nem a janela."""
+sem argumento, que roda depois de cada clique, duplo clique e Enter. Nao conhece parede nem a janela.
+C11: `FerramentaMedir2D` mede na planta com o `viewport.medicao.Medicao` do 3D (z ignorado, §7.5) e escreve no rodape."""
 from __future__ import annotations
 
 import math
@@ -11,6 +12,7 @@ from PySide6.QtCore import QObject, Qt
 
 from openbim_app import unidades
 from openbim_app.planta2d import leve, snaps2d
+from openbim_app.viewport import medicao
 
 _TEXTO = frozenset("0123456789,.")
 _LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P"}
@@ -211,3 +213,128 @@ class FerramentaPontos2D(QObject):
 
     def dica(self) -> None:
         self._aviso(self.tr("Clique o fim") if self.desenho._inicio is not None else self.tr("Clique o início"))
+
+
+class DesenhoMedir:
+    """Estado puro da medicao na planta (C11, spec §7.5): a mesma `viewport.medicao.Medicao` do 3D, z ignorado."""
+
+    def __init__(self, simbolo: str = "m", metros_por_unidade: float = 1.0, casas: int | None = None):
+        self.med = medicao.Medicao()
+        self.simbolo, self.mpu, self.casas = simbolo, float(metros_por_unidade), casas
+        self.cota = 0.0  # distancia em planta: os dois pontos ficam em z = 0
+        self.campo = "distancia"  # a medicao nao digita distancia: so dados para a ferramenta de pontos
+        self.texto_digitado = self.texto_angulo = ""
+        self.texto_invalido = False
+        self._inicio = None
+        self._cursor = None
+
+    def mover(self, p) -> None:
+        if all(map(math.isfinite, p[:2])):
+            self._cursor = (float(p[0]), float(p[1]), 0.0)
+
+    def clicar(self, p) -> None:
+        if not all(map(math.isfinite, p[:2])):
+            return
+        self.mover(p)
+        if self.med.clicar(self._cursor):
+            self._inicio = self.med.pontos[-1] if self.med.estado == medicao.UM_PONTO else None
+
+    def ortogonal(self, ligado: bool) -> None:
+        pass  # Shift nao trava eixo na medicao (o medidor do 3D tambem ignora)
+
+    def tab(self) -> None:
+        pass
+
+    def enter(self) -> None:
+        pass
+
+    def digitar(self, texto: str) -> None:
+        pass
+
+    def limpar_textos(self) -> None:
+        pass
+
+    def esc(self) -> str:
+        if self.med.esc():  # ja estava ocioso: o Esc sai da ferramenta
+            return "sair"
+        self._inicio = None
+        return "ponto"
+
+    def fantasma(self):
+        """Trecho em curso (inicio, cursor, distancia) para o cartao do cursor."""
+        if self._inicio is None or self._cursor is None:
+            return None
+        return (self._inicio, self._cursor, math.dist(self._inicio[:2], self._cursor[:2]))
+
+    def texto_rodape(self) -> str:
+        previa = self._cursor if len(self.med.pontos) == 1 else None
+        res = medicao.resultado(self.med.pontos, previa, self.med.modo)
+        return medicao.texto_barra(res, self.simbolo, self.mpu, self.casas)
+
+
+class SnapsMedir2D(snaps2d.SnapsPlanta):
+    """Snaps da medicao: a perpendicular sai no pe da face sob o cursor mais perto do ponto inicial (C11)."""
+
+    def resolver(self, cursor, metros_por_px, *, inicio=None, shift=False):
+        if inicio is None:
+            return super().resolver(cursor, metros_por_px, inicio=inicio, shift=shift)
+        cands = snaps2d.candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos)
+        if self.letra:
+            cands = [s for s in cands if s.tipo == snaps2d.LETRAS[self.letra]]
+            if not cands:
+                return snaps2d.Resultado(None, None, True)
+        snap = cands[0] if cands else None
+        if snap is not None and snap.tipo == "perpendicular":  # o pe mais perto do ponto inicial, nao do cursor
+            snap = min(cands, key=lambda s: math.hypot(s.ponto[0] - inicio[0], s.ponto[1] - inicio[1]))
+        x, y = snap.ponto if snap else (float(cursor[0]), float(cursor[1]))
+        if shift:
+            if abs(float(cursor[0]) - inicio[0]) >= abs(float(cursor[1]) - inicio[1]):
+                y = float(inicio[1])
+            else:
+                x = float(inicio[0])
+        return snaps2d.Resultado((x, y), snap, False)
+
+
+class FerramentaMedir2D(FerramentaPontos2D):
+    """Medir na planta (C11): snaps 2D e letras do C9; resultado no rodape pela `medida_mudou` do 3D (§7.5)."""
+
+    def __init__(self, ligacao, simbolo="m", metros_por_unidade=1.0, casas=None, parent=None):
+        super().__init__(ligacao, DesenhoMedir(simbolo, metros_por_unidade, casas), self._publicar, None, parent)
+        self.snaps = SnapsMedir2D(PecasDaCamada(ligacao.camada))
+        self._ultimo = ""
+
+    def comandos(self):
+        """Linhas do trecho medido e da previa ate o cursor, sem contorno nem seta de parede."""
+        pts = self.desenho.med.pontos
+        linhas = [(*a[:2], *b[:2]) for a, b in zip(pts, pts[1:])]
+        if (f := self.desenho.fantasma()) is not None:
+            linhas.append((*f[0][:2], *f[1][:2]))
+        return [("fantasma", linhas)] if linhas else []
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        super().mouse_mover(x, y, shift)
+        self._publicar()
+
+    def encerrar_cadeia(self) -> None:
+        self.desenho.med.esc()
+        self.desenho._inicio = None
+        self._snap = None
+        self._publicar()
+        self._lig.widget.update()
+
+    def parar(self) -> None:
+        super().parar()
+        self.desenho.med.esc()
+        self._publicar()
+
+    def _esc(self) -> None:
+        super()._esc()
+        self._publicar()
+
+    def _publicar(self) -> None:
+        texto = self.desenho.texto_rodape()
+        v = getattr(self._lig, "_v", None)
+        if v is None or texto == self._ultimo:
+            return
+        self._ultimo = texto
+        v.medida_mudou.emit(texto)

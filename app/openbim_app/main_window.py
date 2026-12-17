@@ -325,14 +325,34 @@ class MainWindow(QMainWindow):
     def _ferramenta_escolhida(self, nome):
         if nome == "parede":
             return self._iniciar_parede()
+        lig = self.ligacao_ativa()  # aba da planta na frente: medir na planta, o medidor do 3D nao entra (C11)
+        tinha = lig is not None and lig.ferramenta is not None  # C9 §2: a ferramenta da planta em curso so para
         self._parar_ferramentas_planta()  # Selecionar/Medir desarmam a ferramenta da planta (C9): barra some, clique nao cria
         self._barra_parede_visivel(False)
+        if lig is not None:
+            self.viewport_3d.definir_ferramenta("selecionar")
+            if nome == "medir" and not tinha:
+                return self._iniciar_medicao_planta(lig)
+            return self.coluna_ferramentas.definir_ferramenta(nome)
         if nome == "medir" and hasattr(self.viewport_3d, "definir_modo_medicao"):
             modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
             self.viewport_3d.definir_modo_medicao(modo)
         if hasattr(self.viewport_3d, "definir_ferramenta"):  # nasce na N6a
             self.viewport_3d.definir_ferramenta(nome)
         self.coluna_ferramentas.definir_ferramenta(nome)  # parar() emitiu "selecionar": a coluna segue a escolha do usuario
+
+    def _iniciar_medicao_planta(self, lig) -> bool:
+        """Medir na planta (C11, spec §7.5): ferramenta de pontos com os snaps 2D e o rodape do 3D."""
+        from openbim_app.planta2d.ferramentas import FerramentaMedir2D
+        simbolo, mpu, casas = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"]
+        f = FerramentaMedir2D(lig, simbolo, mpu, casas)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.viewport_3d.definir_ferramenta("selecionar")
+        self.coluna_ferramentas.definir_ferramenta("medir")
+        self.viewport_3d.aviso_estado.emit(self.tr("Clique o primeiro ponto"), 0)
+        lig.widget.update()
+        return True
 
     def _iniciar_parede(self) -> bool:
         from openbim_app.viewport import parede_opcoes as PO  # tardio: regra 9
