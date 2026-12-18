@@ -1235,6 +1235,7 @@ class PainelViewport3D(QWidget):
         proj = np.asarray(self._cena.projetar(pts), float) if len(pts) else np.zeros((0, 2))
         while len(pool) < len(rot):
             pool.append(_criar_flutuante(self, self.font(), "1px 4px"))
+        ocupados = []  # retângulos já usados: rótulo que sobrepõe outro some (zoom out empilhava tudo num ponto)
         for i, w in enumerate(pool):
             if i < len(rot) and np.isfinite(proj[i, :2]).all():
                 if not self._superficies[0].rect().contains(round(float(proj[i, 0])), round(float(proj[i, 1]))):
@@ -1244,6 +1245,10 @@ class PainelViewport3D(QWidget):
                 w.adjustSize()
                 g = self._superficies[0].mapToGlobal(QPoint(round(float(proj[i, 0])), round(float(proj[i, 1]))))
                 w.move(g - QPoint(w.width() // 2, w.height() // 2))
+                if any(w.geometry().intersects(r) for r in ocupados):
+                    w.hide()
+                    continue
+                ocupados.append(w.geometry())
                 w.show()
             else:
                 w.hide()
