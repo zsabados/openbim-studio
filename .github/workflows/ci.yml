@@ -128,7 +128,7 @@ jobs:
           # Em caso de falha, as últimas linhas viram anotação pública (o log completo exige login no GitHub).
           set +e
           ALVO=$(python scripts/ci_partes.py linux ${{ matrix.parte }}) || exit 1
-          OBIM_S05_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -q -rs $ALVO > pytest.log 2>&1  # S05: pulo vira falha (só guarda)
+          OBIM_S05_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -v -rs -p faulthandler -o faulthandler_timeout=0 $ALVO > pytest.log 2>&1  # S05: pulo vira falha (só guarda)
           rc=$?
           cat pytest.log
           if [ $rc -ne 0 ]; then
