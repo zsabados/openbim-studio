@@ -48,3 +48,28 @@ def test_selecao_da_arvore_azul_cheio_texto_branco():
     qss = m.widget().styleSheet()
     assert "QTreeView::item:selected" in qss and "#0975C7" in qss and "#FFFFFF" in qss
     assert "#F0F4F8" in qss and "min-height: 22px" in qss
+
+
+def test_ajustes_inverter_so_icone_combos_estilo_e_links():
+    _qapp()
+    pp = PainelParede()
+    assert pp.btn_inverter.text() == "" and not pp.btn_inverter.icon().isNull() and pp.btn_inverter.toolTip() == "Inverter lado"
+    g = pp.layout()
+    assert g.getItemPosition(g.indexOf(pp.btn_inverter))[0] == g.getItemPosition(g.indexOf(pp.cmb_linha))[0]
+    r, c, rs, cs = g.getItemPosition(g.indexOf(pp.cmb_tipo))
+    assert cs == 2 and g.getItemPosition(g.indexOf(pp.rad_nivel))[3] == 3  # tipo em largura inteira; radio com texto visivel
+    ss = pp.styleSheet()
+    assert f"QComboBox {{ background: {TOKENS['bg-subtle']}" in ss and TOKENS["border-control"] in ss and TOKENS["bg-subtle"] == "#FAFAFA"
+    assert TOKENS["accent-pressed"] == "#0975C7" and TOKENS["accent-pressed"] in ss
+    assert pp.btn_editar_tipo.isFlat() and pp.btn_novo_tipo.isFlat()
+
+
+def test_seta_ao_lado_de_editar_tipo_abre_menu_com_novo_tipo():
+    _qapp()
+    pp = PainelParede()
+    vistos = []
+    pp.novo_tipo_pedido.connect(lambda: vistos.append(1))
+    assert pp.btn_novo_tipo.isHidden() and pp.btn_mais_tipo.parent() is pp.btn_editar_tipo.parent() is pp.cont_tipo
+    assert [a.text() for a in pp.menu_tipo.actions()] == ["Novo tipo…"]
+    pp.act_novo_tipo.trigger()
+    assert vistos == [1]
