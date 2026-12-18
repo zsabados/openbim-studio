@@ -30,6 +30,8 @@ QToolBar#ColunaFerramentas QToolButton:hover {{ background: {T['bg-hover']}; }}
 QToolBar#ColunaFerramentas QToolButton:checked {{ background: {T['accent-solid']}; color: {T['text-on-accent']}; }}
 QToolBar#ColunaFerramentas QToolButton:disabled {{ color: {T['text-disabled']}; background: transparent; }}
 QToolBar#ColunaFerramentas QToolButton::menu-button {{ border: 0; background: transparent; image: none; width: 10px; height: 10px; subcontrol-origin: padding; subcontrol-position: bottom right; }}
+QToolBar#ColunaFerramentas QToolButton::menu-arrow {{ image: none; width: 0; height: 0; }}
+QToolBar#ColunaFerramentas QToolButton::menu-indicator {{ image: none; width: 0; height: 0; }}
 QLabel#TituloGrupo {{ color: {T['text-muted']}; font-size: 10px; font-weight: 600; padding: 1px 6px 2px; background: transparent; }}
 """
 
