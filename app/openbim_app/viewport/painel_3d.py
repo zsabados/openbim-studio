@@ -365,7 +365,7 @@ class PainelViewport3D(QWidget):
         cabe_btn = cabe and x_btn >= 0 and self.height() >= (btn.height() if shiboken6.isValid(btn) else 0)
         if shiboken6.isValid(btn):
             y_btn = max(0, min(m, self.height() - btn.height()))
-            self._posicionar_sobreposto(btn, QPoint(x_btn, y_btn), cabe_btn and visivel, topo)
+            self._posicionar_sobreposto(btn, QPoint(x_btn, y_btn), False, topo)  # C4a: Camadas agora fica na faixa de abas; este fica escondido
         bc = self.botao_corte
         if shiboken6.isValid(bc):
             x_bc = x_btn - m - bc.width()

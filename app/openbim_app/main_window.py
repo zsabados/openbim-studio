@@ -236,6 +236,7 @@ class MainWindow(QMainWindow):
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
         v.camadas_pedido.connect(self._abrir_camadas)
+        self.abas.camadas_pedido.connect(self._abrir_camadas)
         if v.botao_corte is not None:
             v.botao_corte.clicked.disconnect(v._alternar_corte)
             v.botao_corte.clicked.connect(self._ao_clicar_corte)
@@ -2237,7 +2238,7 @@ class MainWindow(QMainWindow):
     def _abrir_camadas(self):
         if self._bloquear_se_abrindo():
             return
-        self.controle_visibilidade.abrir_camadas(self.viewport_3d.botao_camadas)
+        self.controle_visibilidade.abrir_camadas(self.abas.botao_camadas)
 
     def _pedir_menu_arvore(self, guids, pos):
         if self._bloquear_se_abrindo():
