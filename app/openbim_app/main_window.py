@@ -904,6 +904,8 @@ class MainWindow(QMainWindow):
             try:
                 with pr.sessao.ler(espera=0.05) as arq:
                     vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == "PLANTA"]
+                    sem = [] if pr.somente_leitura else [(p.GlobalId, p.Name or p.GlobalId)
+                                                         for p in vistas_ifc.pavimentos_sem_planta(arq)]
             except ModeloOcupado as exc:
                 registro.log.warning("Menu de plantas adiado, sessão ocupada: %s", exc)
                 return
@@ -914,9 +916,26 @@ class MainWindow(QMainWindow):
                     nome = vista["gid"]
                 acao = self.menu_plantas.addAction(nome)
                 acao.triggered.connect(lambda _c=False, v=vista: self.abrir_planta(v))
-            self.menu_plantas.setEnabled(bool(vistas))
+            for gid, nome in sem:  # IFC de fora: a planta nasce no primeiro clique
+                acao = self.menu_plantas.addAction(nome)
+                acao.triggered.connect(lambda _c=False, g=gid, n=nome: self._criar_planta_do_pavimento(g, n))
+            self.menu_plantas.setEnabled(bool(vistas or sem))
         except Exception as exc:
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
+
+    def _criar_planta_do_pavimento(self, gid_pav, nome_pav):
+        pr = self.projeto
+        try:
+            with pr.sessao.escrever(espera=1.0) as esc:
+                with pr.historico.transacao(esc, rotulo="Criar planta"):  # IFC so grava em passo desfazivel
+                    gid = vistas_ifc.criar_planta_do_pavimento(
+                        esc.arquivo, esc.arquivo.by_guid(gid_pav), self.tr("Planta") + " " + nome_pav)
+            with pr.sessao.ler(espera=1.0) as arq:
+                vista = vistas_ifc.ler_vista(arq, gid)
+        except Exception as exc:
+            registro.log.warning("Falha ao criar a planta do pavimento: %s", exc)
+            return
+        self.abrir_planta(vista)
 
     def abrir_planta(self, vista):
         i = self.abas.abrir_planta(vista)
