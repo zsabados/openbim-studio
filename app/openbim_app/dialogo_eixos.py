@@ -41,7 +41,7 @@ class DialogoEixos(QDialog):
         self.btn_renumerar = self._botao("btn_renumerar", self.tr("Renumerar"), self._renumerar)
         self.rotulo_motivo = QLabel()
         self.rotulo_motivo.setObjectName("rotulo_motivo")
-        self.rotulo_motivo.setStyleSheet("color: #b03030;")
+        self.rotulo_motivo.setStyleSheet("color: #C92A2A;")
         self.btn_ok = self.btn_criar = self._botao("btn_ok", self.tr("OK"), self._ok)
         self.btn_cancelar = self._botao("btn_cancelar", self.tr("Cancelar"), self.reject)
 
@@ -164,7 +164,7 @@ class DialogoEixos(QDialog):
         for l in range(tab.rowCount()):
             for c in (NOME, POS):
                 m = self.motivo(l, c)
-                tab.item(l, c).setBackground(QColor("#f8c8c8") if m else QColor(Qt.GlobalColor.transparent))
+                tab.item(l, c).setBackground(QColor("#FFF5F5") if m else QColor(Qt.GlobalColor.transparent))
                 tab.item(l, c).setToolTip(m)
                 motivos += [m] if m else []
         if self.modo == "criar":

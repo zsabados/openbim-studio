@@ -276,7 +276,7 @@ class PainelViewport3D(QWidget):
         btn.setStyleSheet(
             "QToolButton#BotaoCamadas { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
             " border-radius: 6px; padding: 0px; }"
-            "QToolButton#BotaoCamadas:hover { background-color: #F2F2F2; }"
+            "QToolButton#BotaoCamadas:hover { background-color: #F0F4F8; }"
         )
         if self._cena is not None:
             btn.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
@@ -302,8 +302,8 @@ class PainelViewport3D(QWidget):
         btn.setStyleSheet(
             "QToolButton#BotaoCorte { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
             " border-radius: 6px; padding: 0px 10px 0px 2px; }"
-            "QToolButton#BotaoCorte:hover { background-color: #F2F2F2; }"
-            "QToolButton#BotaoCorte:checked { background-color: #E3EFFD; border-color: #4A90E2; }"
+            "QToolButton#BotaoCorte:hover { background-color: #F0F4F8; }"
+            "QToolButton#BotaoCorte:checked { background-color: #E6EFF8; border-color: #0D99FF; }"
         )
         menu = QMenu(btn)
         grupo = QActionGroup(menu)
@@ -365,7 +365,7 @@ class PainelViewport3D(QWidget):
         cabe_btn = cabe and x_btn >= 0 and self.height() >= (btn.height() if shiboken6.isValid(btn) else 0)
         if shiboken6.isValid(btn):
             y_btn = max(0, min(m, self.height() - btn.height()))
-            self._posicionar_sobreposto(btn, QPoint(x_btn, y_btn), cabe_btn and visivel, topo)
+            self._posicionar_sobreposto(btn, QPoint(x_btn, y_btn), False, topo)  # C4a: Camadas agora fica na faixa de abas; este fica escondido
         bc = self.botao_corte
         if shiboken6.isValid(bc):
             x_bc = x_btn - m - bc.width()
@@ -1235,6 +1235,7 @@ class PainelViewport3D(QWidget):
         proj = np.asarray(self._cena.projetar(pts), float) if len(pts) else np.zeros((0, 2))
         while len(pool) < len(rot):
             pool.append(_criar_flutuante(self, self.font(), "1px 4px"))
+        ocupados = []  # retângulos já usados: rótulo que sobrepõe outro some (zoom out empilhava tudo num ponto)
         for i, w in enumerate(pool):
             if i < len(rot) and np.isfinite(proj[i, :2]).all():
                 if not self._superficies[0].rect().contains(round(float(proj[i, 0])), round(float(proj[i, 1]))):
@@ -1244,6 +1245,10 @@ class PainelViewport3D(QWidget):
                 w.adjustSize()
                 g = self._superficies[0].mapToGlobal(QPoint(round(float(proj[i, 0])), round(float(proj[i, 1]))))
                 w.move(g - QPoint(w.width() // 2, w.height() // 2))
+                if any(w.geometry().intersects(r) for r in ocupados):
+                    w.hide()
+                    continue
+                ocupados.append(w.geometry())
                 w.show()
             else:
                 w.hide()

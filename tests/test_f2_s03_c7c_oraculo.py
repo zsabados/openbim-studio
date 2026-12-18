@@ -80,16 +80,22 @@ def test_01c_limpar_e_fechar_projeto_limpam_eixos(tmp_path, monkeypatch, novo):
         assert w.viewport_3d._eixos == [] and w.viewport_3d.rotulos_eixos() == []
 
 
+def _espalhar(fora=lambda i: False):  # rotulo i em x = 40 + 70*i (nao se tocam); fora(i) -> x = -50
+    return lambda pts: np.c_[[-50.0 if fora(i) else 40.0 + 70.0 * i for i in range(len(pts))], np.full(len(pts), 50.0)]
+
+
 def test_02_rotulo_fora_da_superficie_some(pn):
+    # F2-FIX-S03C: posicoes espalhadas; rotulos empilhados agora contam 1 (oraculo em test_f2_fix_s03c_oraculo.py)
     pn.definir_eixos(seg((0.0,)), [0.0])
     n = len(pn.rotulos_eixos())
-    pn._cena.projetar = lambda p: np.c_[np.where(np.arange(len(p)) % 2 == 0, 50.0, -50.0), np.full(len(p), 50.0)]
+    assert 40.0 + 70.0 * (n - 1) < pn._superficies[0].rect().width() - 20, "superficie pequena para o caso"
+    pn._cena.projetar = _espalhar(fora=lambda i: i % 2 == 1)
     pn._reposicionar_rotulos_eixos()
     assert len(visiveis(pn)) == (n + 1) // 2, "x<0 some, x dentro fica"
     pn._cena.projetar = lambda p: np.c_[np.full(len(p), pn._superficies[0].rect().width() + 50.0), np.full(len(p), 50.0)]
     pn._reposicionar_rotulos_eixos()
     assert visiveis(pn) == [], "x > largura some"
-    pn._cena.projetar = lambda p: np.full((len(p), 2), 50.0)
+    pn._cena.projetar = _espalhar()
     pn._reposicionar_rotulos_eixos()
     assert len(visiveis(pn)) == n
 
@@ -121,7 +127,7 @@ def test_04_tracejado_so_regera_quando_algo_muda(pn, monkeypatch):
 
 def test_05_fechar_esconde_rotulos(pn):
     pn.definir_eixos(seg((0.0,)), [0.0])
-    pn._cena.projetar = lambda p: np.full((len(p), 2), 50.0)  # todos dentro da superfície
+    pn._cena.projetar = _espalhar()  # todos dentro da superficie e separados (F2-FIX-S03C)
     pn._reposicionar_rotulos_eixos()
     assert len(visiveis(pn)) == 7
     pn._cena.parar = lambda: None  # duble sem parar()

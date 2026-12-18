@@ -21,9 +21,10 @@ QFrame#PopoverCamadas { background-color: #FFFFFF; border: 1px solid #DCDCDC; bo
 QLabel { color: #1E1E1E; background: transparent; }
 QLabel#TituloPainel { font-weight: 600; font-size: 13px; }
 QLineEdit { background-color: #F5F5F5; border: 1px solid #DCDCDC; border-radius: 5px; padding: 5px 8px; color: #1E1E1E; }
-QListWidget { background-color: #FFFFFF; border: none; color: #1E1E1E; }
+QListWidget { background-color: #FFFFFF; border: none; color: #1E1E1E; outline: none; }
 QListWidget::item { padding: 4px 2px; }
-QListWidget::item:hover { background-color: #F0F4F8; }
+QListWidget::item:hover { background-color: #F0F4F8; color: #1E1E1E; }
+QListWidget::item:selected, QListWidget::item:selected:active { background-color: transparent; color: #1E1E1E; }
 QPushButton#BotaoSecundario { background-color: #FFFFFF; color: #1E1E1E; border: 1px solid #DCDCDC; border-radius: 5px; padding: 5px 12px; }
 QPushButton#BotaoSecundario:hover { background-color: #F0F4F8; }
 QPushButton#BotaoSecundario:disabled { color: #C2C2C2; }
@@ -58,7 +59,7 @@ class _DelegateCamada(QStyledItemDelegate):
         topo = ret.top() + (ret.height() - altura) // 2
         selo_rect = ret.adjusted(ret.width() - largura - 4, topo - ret.top(), -4, topo + altura - ret.bottom() - 1)
         if oculta:
-            painter.setPen(QPen(QColor("#8C8C8C"), 1, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor("#757575"), 1, Qt.PenStyle.DashLine))
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.drawRoundedRect(selo_rect, 5, 5)
             painter.setPen(QColor("#595959"))
@@ -118,6 +119,7 @@ class PopoverCamadas(QFrame):
         layout.addWidget(self.campo_busca)
 
         self.lista = QListWidget(self)
+        self.lista.setSelectionMode(QListWidget.SelectionMode.NoSelection)  # linha nunca fica azul
         self.lista.setItemDelegate(_DelegateCamada(self.lista))
         self.lista.itemChanged.connect(self._ao_alternar_item)
         layout.addWidget(self.lista)

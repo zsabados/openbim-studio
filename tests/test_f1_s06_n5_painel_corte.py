@@ -248,19 +248,31 @@ def test_botao_corte_existe_a_esquerda_do_camadas_sem_atalho(painel_duble):
     assert isinstance(bc, QToolButton)
     assert bc.objectName() == "BotaoCorte"
     assert not bc.icon().isNull()
-    assert bc.isVisible() and bm.isVisible()
+    assert bc.isVisible() and not bm.isVisible()  # C4a: Camadas novo vive na faixa de abas; o antigo e so a ancora de posicao
     assert bc.shortcut().isEmpty()
     for a in painel_duble.findChildren(QAction):
         assert "corte" not in a.text().lower() or a.shortcut().isEmpty()
     for s in painel_duble.findChildren(QShortcut):
         assert not s.key().toString() or "corte" not in (s.objectName() or "").lower()
 
-    rc = bc.geometry()
-    rm = bm.geometry()
+    assert not bc.geometry().intersects(painel_duble.cubo_vistas.geometry())
+
+
+def test_botao_corte_fica_a_esquerda_do_camadas_da_faixa_de_abas(qapp, tmp_path, monkeypatch):
+    from openbim_app.main_window import MainWindow
+
+    monkeypatch.setenv("OBIM_PASTA_CONFIG", str(tmp_path / "cfg-n5-j"))
+    j = MainWindow()
+    j.resize(1200, 800)
+    j.show()
+    qapp.processEvents()
+    bc, bm = j.viewport_3d.botao_corte, j.abas.botao_camadas
+    rc = bc.rect().translated(bc.mapTo(j.abas, bc.rect().topLeft()))
+    rm = bm.rect().translated(bm.mapTo(j.abas, bm.rect().topLeft()))
+    assert bm.isVisible() and bc.isVisible()
     assert rc.right() < rm.left()
-    assert abs(rc.top() - rm.top()) <= 2
     assert not rc.intersects(rm)
-    assert not rc.intersects(painel_duble.cubo_vistas.geometry())
+    j.close()
 
 
 def test_botao_corte_move_com_janela_e_some_quando_nao_cabe(painel_duble, qapp):
