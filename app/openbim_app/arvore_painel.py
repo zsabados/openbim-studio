@@ -601,7 +601,7 @@ class PainelModelo(QDockWidget):
         else:
             self.aviso_conexoes.hide()
 
-        filtrado = filtrar_classes(editar_arvore(self._raiz_original, self._apagados, self._nomes_novos), self._classes_ativas)
+        filtrado = filtrar_classes(editar_arvore(self._raiz_original, self._apagados, self._nomes_novos), self._classes_ativas, manter_vazios=True)
         termo = _normalizar(self.campo_busca.text().strip())
         busca_ativa = bool(termo)
         if busca_ativa:

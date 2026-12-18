@@ -91,7 +91,8 @@ def construir_arvore(modelo) -> No:
     return No("projeto", projeto.Name or "Sem nome", projeto.GlobalId, None, sum(x.contagem for x in filhos), tuple(filhos))
 
 
-def filtrar_classes(raiz: No, classes) -> No:
+def filtrar_classes(raiz: No, classes, manter_vazios: bool = False) -> No:
+    """manter_vazios: pavimento que ja nao tinha elemento nenhum antes do filtro continua (contagem 0)."""
     if classes is None or not guids_do_no(raiz):
         return raiz  # modelo sem nenhum elemento: a estrutura espacial vazia fica visivel
 
@@ -99,6 +100,8 @@ def filtrar_classes(raiz: No, classes) -> No:
         if no.tipo == "elemento":
             return no if no.classe in classes else None
         fs = tuple(x for x in map(f, no.filhos) if x is not None)
+        if not fs and manter_vazios and no.tipo == "pavimento" and no.contagem == 0:
+            return no
         return replace(no, filhos=fs, contagem=sum(x.contagem for x in fs)) if fs else None
 
     return f(raiz) or replace(raiz, filhos=(), contagem=0)

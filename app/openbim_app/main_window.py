@@ -510,7 +510,7 @@ class MainWindow(QMainWindow):
             return False
         if not ws:
             # peca de classe que ainda nao move (porta, janela, movel, laje): §7.4, so apaga por enquanto
-            self._avisar_edicao(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione uma ou mais paredes para mover."))
+            self._avisar_edicao(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione um ou mais elementos para mover."))
             return False
         self._desligar_parede()
         pr = self.projeto
