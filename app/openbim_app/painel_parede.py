@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Painel da parede (F2-S04-C8a, spec §5.1): campos da parede selecionada, 1 passo por edicao."""
 from PySide6.QtCore import QEvent, QT_TR_NOOP, Qt, Signal
-from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QLabel, QHBoxLayout, QLineEdit, QMenu, QPushButton, QRadioButton, QToolButton, QWidget
+from PySide6.QtWidgets import QComboBox, QDialog, QFrame, QGridLayout, QLabel, QHBoxLayout, QLineEdit, QMenu, QPushButton, QRadioButton, QToolButton, QWidget
 
 from openbim_app import niveis as N
 from openbim_app.icones import PASTA as _ICONES, icone
@@ -47,6 +47,8 @@ class PainelParede(QWidget):
         seta = (_ICONES / "down.svg").as_posix()
         self.setStyleSheet(
             f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
+            f"QFrame#CaixaTipo {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; }}\n"
+            f"QComboBox#ComboTipo {{ background: transparent; border: none; }}\n"
             f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
             f"QComboBox::down-arrow {{ image: url({seta}); width: 10px; height: 10px; }}\n"
             f"QPushButton#LinkTipo, QToolButton#LinkTipo {{ background: transparent; border: none; color: {TOKENS['accent-pressed']}; padding: 0 2px; }}\n"
@@ -70,16 +72,17 @@ class PainelParede(QWidget):
         self.menu_tipo = QMenu(self.btn_mais_tipo)
         self.act_novo_tipo = self.menu_tipo.addAction(self.tr("Novo tipo…"), self.btn_novo_tipo.click)
         self.btn_mais_tipo.setMenu(self.menu_tipo)
-        self.cont_tipo = QWidget(self)
+        self.cont_tipo = QFrame(self)  # caixa unica do design: nome do tipo a esquerda, "Editar tipo…" + seta a direita
+        self.cont_tipo.setObjectName("CaixaTipo")
+        self.cmb_tipo.setObjectName("ComboTipo")
         h = QHBoxLayout(self.cont_tipo)
-        h.setContentsMargins(0, 0, 0, 0)
+        h.setContentsMargins(4, 0, 6, 0)
         h.setSpacing(0)
+        h.addWidget(self.cmb_tipo, 1)
         h.addWidget(self.btn_editar_tipo)
         h.addWidget(self.btn_mais_tipo)
-        h.addStretch(1)
         # (widget, linha, coluna, colunas): colunas 1 (estica) e 2 (fixa) ao lado dos rótulos
-        for w, r, c, n in ((QLabel(self.tr("Tipo"), self), 0, 0, 1), (self.cmb_tipo, 0, 1, 2),
-                           (self.cont_tipo, 1, 1, 2),
+        for w, r, c, n in ((self.cont_tipo, 0, 0, 3),
                            (self.rad_fixa, 2, 0, 1), (self.edt_altura, 2, 1, 2), (self.rad_nivel, 3, 0, 3),
                            (QLabel(self.tr("Linha"), self), 4, 0, 1), (self.cmb_linha, 4, 1, 1), (self.btn_inverter, 4, 2, 1),
                            (self.lbl_motivo, 5, 0, 3), (self.lbl_aviso, 6, 0, 3)):
