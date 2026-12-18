@@ -5,24 +5,26 @@ from __future__ import annotations
 import ifcopenshell.util.unit
 
 
-def _material_direto(ent):
+def _material_direto(ent, escala):
     for rel in getattr(ent, "HasAssociations", ()) or ():
         if rel.is_a("IfcRelAssociatesMaterial"):
-            return rel.RelatingMaterial
+            res = _interpretar(rel.RelatingMaterial, escala)
+            if res is not None:
+                return res
     return None
 
 
-def _material_da_peca(peca):
+def _material_da_peca(peca, escala):
     # Instancia prevalece sobre tipo porque Usage (sentido e deslocamento) fica na peca.
-    mat = _material_direto(peca)
-    if mat is not None:
-        return mat
+    res = _material_direto(peca, escala)
+    if res is not None:
+        return res
     # IFC4 guarda a relacao com o tipo em IsTypedBy; IFC2X3 em IsDefinedBy.
     for rel in (*(getattr(peca, "IsTypedBy", ()) or ()), *(getattr(peca, "IsDefinedBy", ()) or ())):
         if rel.is_a("IfcRelDefinesByType") and rel.RelatingType is not None:
-            mat = _material_direto(rel.RelatingType)
-            if mat is not None:
-                return mat
+            res = _material_direto(rel.RelatingType, escala)
+            if res is not None:
+                return res
     return None
 
 
@@ -38,9 +40,9 @@ def _extrair_camadas(ls, escala, inverter, deslocamento):
     # Categoria vem da camada mais espessa, independente da inversao.
     cat = max(itens, key=lambda c: c[1] if c[1] is not None else -1.0)[2] if itens else None
     camadas = [(n, e) for n, e, _ in itens]
+    nome = getattr(ls, "LayerSetName", None) or (camadas[0][0] if camadas else "")
     if inverter:
         camadas.reverse()
-    nome = getattr(ls, "LayerSetName", None) or (camadas[0][0] if camadas else "")
     return (nome, cat, camadas, deslocamento)
 
 
@@ -94,4 +96,4 @@ def materiais_das_pecas(ifc, guids=None):
                 p = None
             if p is not None:
                 pecas.append(p)
-    return {p.GlobalId: _interpretar(_material_da_peca(p), escala) for p in pecas}
+    return {p.GlobalId: _material_da_peca(p, escala) for p in pecas}
