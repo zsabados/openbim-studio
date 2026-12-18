@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Coluna de ferramentas (esquerda): Selecionar e Medir, formato icone + nome (148 px; v4 formato 3)."""
-from pathlib import Path
-
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup
+from PySide6.QtGui import QAction, QActionGroup, QColor, QPainter, QPolygon
+from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QLabel, QMenu, QToolBar, QToolButton, QWidget
 
 from openbim_app.icones import icone
@@ -23,7 +22,6 @@ def formato_para_largura(px: float) -> int:
     return 44 if px < 60 else 76 if px <= 110 else 148
 
 
-_CANTO = (Path(__file__).parent / "recursos" / "menu-canto.svg").as_posix()
 _ESTILO = f"""
 QToolBar#ColunaFerramentas {{ background: {T['bg-canvas']}; border: 0; border-right: 1px solid {T['border-frame']}; spacing: 2px; padding: 6px 4px; }}
 QToolBar#ColunaFerramentas::separator:vertical {{ background: {T['border-divider']}; height: 1px; margin: 3px 2px; }}
@@ -31,9 +29,31 @@ QToolBar#ColunaFerramentas QToolButton {{ border: 0; border-radius: 4px; padding
 QToolBar#ColunaFerramentas QToolButton:hover {{ background: {T['bg-hover']}; }}
 QToolBar#ColunaFerramentas QToolButton:checked {{ background: {T['accent-solid']}; color: {T['text-on-accent']}; }}
 QToolBar#ColunaFerramentas QToolButton:disabled {{ color: {T['text-disabled']}; background: transparent; }}
-QToolBar#ColunaFerramentas QToolButton::menu-button {{ border: 0; background: transparent; image: url({_CANTO}); width: 6px; height: 6px; subcontrol-origin: padding; subcontrol-position: bottom right; margin: 0 3px 3px 0; }}
+QToolBar#ColunaFerramentas QToolButton::menu-button {{ border: 0; background: transparent; image: none; width: 10px; height: 10px; subcontrol-origin: padding; subcontrol-position: bottom right; }}
 QLabel#TituloGrupo {{ color: {T['text-muted']}; font-size: 10px; font-weight: 600; padding: 1px 6px 2px; background: transparent; }}
 """
+
+
+class _Canto(QWidget):
+    """Triangulo pequeno colado ao canto inferior direito do botao (indica menu); nao pega o mouse."""
+
+    def __init__(self, botao):
+        super().__init__(botao)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        botao.installEventFilter(self)
+        self.setGeometry(botao.rect())
+
+    def eventFilter(self, o, e):
+        if e.type() == QEvent.Resize:
+            self.setGeometry(o.rect())
+        return False
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(T["text-muted"]))
+        x, y = self.width() - 2, self.height() - 2  # margem 2 px
+        p.drawPolygon(QPolygon([QPoint(x, y - 5), QPoint(x, y), QPoint(x - 5, y)]))
 
 
 class _Alca(QWidget):
@@ -121,6 +141,7 @@ class ColunaFerramentas(QToolBar):
         self._acoes["medir"].setMenu(menu)
         btn = self.widgetForAction(self._acoes["medir"])
         btn.setPopupMode(QToolButton.MenuButtonPopup)
+        self._canto = _Canto(btn)
         btn.setContextMenuPolicy(Qt.CustomContextMenu)
         btn.customContextMenuRequested.connect(
             lambda pos, b=btn, m=menu: m.popup(b.mapToGlobal(pos)) if self._medir_disponivel else None
