@@ -388,6 +388,8 @@ class PainelViewport3D(QWidget):
     def showEvent(self, ev):
         super().showEvent(ev)
         self._posicionar_cubo()
+        # ao voltar da planta a projeção ainda não vale no showEvent (layout e superfície pendentes): refaz no laço seguinte
+        QTimer.singleShot(0, lambda: shiboken6.isValid(self) and self._reposicionar_rotulos_eixos())
 
     def hideEvent(self, ev):
         super().hideEvent(ev)
