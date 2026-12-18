@@ -153,7 +153,7 @@ def test_parede_3_camadas_ordem_direction_sense(esquema, sentido, esperado):
     w = _parede_3_camadas(f, oh, sentido=sentido, offset=-0.09, categoria_ext="plaster" if esquema == "IFC4" else None)
     res = M.materiais_das_pecas(f, [w.GlobalId])
     assert w.GlobalId in res and res[w.GlobalId] is not None
-    _nome, cat, camadas, desl = res[w.GlobalId]
+    nome, cat, camadas, desl = res[w.GlobalId]
     assert [c[0] for c in camadas] == esperado
     assert [c[1] for c in camadas] == pytest.approx([0.02, 0.14, 0.02] if sentido == "POSITIVE" else [0.02, 0.14, 0.02])
     assert desl == pytest.approx(-0.09)
