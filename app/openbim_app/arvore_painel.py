@@ -23,6 +23,7 @@ from openbim_app.arvore_modelo import No, construir_arvore, editar_arvore, filtr
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
+from openbim_app.tema import qss_painel, titulo_painel
 
 CLASSE_CONEXAO = "IfcDistributionPort"
 MARCADOR_OCULTO = " [Oculto]"
@@ -266,6 +267,7 @@ class PainelModelo(QDockWidget):
     arvore_pronta = Signal()
     modelo_ifc_pronto = Signal(object)
     selecao_pedida = Signal(tuple)
+    pavimento_pedido = Signal(str)  # clique num pavimento sozinho: propriedades e Renomear agem sobre ele
     foco_pedido = Signal()
     menu_contexto_pedido = Signal(tuple, object)
     _carga_concluida = Signal(int, object, object)
@@ -286,7 +288,9 @@ class PainelModelo(QDockWidget):
         self._apagados: frozenset = frozenset()  # edicoes da sessao refletidas sem remontar a arvore
         self._nomes_novos: dict[str, str] = {}
 
+        self.setTitleBarWidget(titulo_painel(self.tr("Navegador do projeto"), self))  # windowTitle segue "Modelo"
         conteudo = QWidget(self)
+        conteudo.setStyleSheet(qss_painel())
         layout = QVBoxLayout(conteudo)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
@@ -407,6 +411,10 @@ class PainelModelo(QDockWidget):
                 for g in guids_do_no(no):
                     vistos.setdefault(g, None)
         self.selecao_pedida.emit(tuple(vistos))
+        linhas = sm.selectedRows()
+        no = linhas[0].internalPointer() if len(linhas) == 1 else None
+        if no is not None and no.tipo == "pavimento" and no.guid:
+            self.pavimento_pedido.emit(no.guid)
 
     def _ao_ativar(self, index: QModelIndex) -> None:
         if index.isValid() and self._raiz_original is not None:

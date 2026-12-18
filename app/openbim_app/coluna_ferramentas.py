@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Coluna de ferramentas (esquerda): Selecionar e Medir, formato icone + nome (148 px; v4 formato 3)."""
-from PySide6.QtCore import QEvent, QPointF, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QMenu, QToolBar, QToolButton, QWidget
+
+from openbim_app.icones import icone
 
 LARGURA_PADRAO = 148
 LARGURAS = (44, 76, 148)  # so icones / 2 colunas so icones / icone e nome (design v4)
@@ -51,39 +53,6 @@ class _Alca(QWidget):
             self._arrastando = False
 
 
-def _icone(desenho) -> QIcon:
-    """Icone de 16 px desenhado em codigo: escuro em repouso, branco quando ativo, cinza quando desativado."""
-    icone = QIcon()
-    for cor, modo, estado in (("#1E1E1E", QIcon.Normal, QIcon.Off), ("#FFFFFF", QIcon.Normal, QIcon.On),
-                              ("#C2C2C2", QIcon.Disabled, QIcon.Off)):
-        pix = QPixmap(16, 16)
-        pix.fill(Qt.transparent)
-        p = QPainter(pix)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(cor), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        desenho(p)
-        p.end()
-        icone.addPixmap(pix, modo, estado)
-    return icone
-
-
-def _desenho_seta(p):
-    p.drawPolyline([QPointF(4, 2), QPointF(4, 13), QPointF(7, 10), QPointF(10, 14.5)])
-    p.drawPolyline([QPointF(7, 10), QPointF(11.5, 10)])
-    p.drawLine(QPointF(4, 2), QPointF(11.5, 10))
-
-
-def _desenho_parede(p):
-    p.drawRect(2, 6, 12, 4)
-    p.drawLine(2, 6, 14, 10)
-
-
-def _desenho_regua(p):
-    p.drawRect(1, 5, 14, 6)
-    for x in (4, 7, 10, 13):
-        p.drawLine(x, 5, x, 8)
-
-
 class ColunaFerramentas(QToolBar):
     """Dois botoes exclusivos. `ferramenta_escolhida` so sai quando o USUARIO escolhe; `definir_ferramenta` nao reemite."""
 
@@ -105,10 +74,10 @@ class ColunaFerramentas(QToolBar):
         grupo = QActionGroup(self)
         grupo.setExclusive(True)
         self._acoes = {}
-        for nome, rotulo, dica, desenho in (("selecionar", "Selecionar", DICA_SELECIONAR, _desenho_seta),
-                                            ("medir", "Medir", DICA_MEDIR, _desenho_regua),
-                                            ("parede", "Parede", DICA_PAREDE, _desenho_parede)):
-            a = QAction(_icone(desenho), rotulo, self)
+        for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
+                                            ("medir", "Medir", DICA_MEDIR, "me"),
+                                            ("parede", "Parede", DICA_PAREDE, "wa")):
+            a = QAction(icone(codigo), rotulo, self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
             a.setToolTip(dica)

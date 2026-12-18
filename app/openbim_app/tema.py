@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel
 
 TOKENS = {
     "bg-canvas": "#FFFFFF", "bg-panel": "#FFFFFF", "bg-subtle": "#FAFAFA", "bg-field": "#F5F5F5",
@@ -28,6 +28,31 @@ def montar_qss(t: dict[str, str] = TOKENS) -> str:
         f"QMenu {{ background: {t['bg-canvas']}; border: 1px solid {t['border-control']}; }}\n"
         f"QMenu::item:selected {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}\n"
         f"QMenu::item:disabled {{ color: {t['text-disabled']}; }}\n"
+    )
+
+
+def titulo_painel(texto: str, pai, t: dict[str, str] = TOKENS) -> QLabel:
+    """Cabeçalho de 36 px dos painéis laterais (usar com QDockWidget.setTitleBarWidget)."""
+    lbl = QLabel(texto, pai)
+    lbl.setObjectName("TituloPainel")
+    lbl.setFixedHeight(36)
+    lbl.setStyleSheet(
+        f"QLabel#TituloPainel {{ font-weight: 600; font-size: 12px; color: {t['text-primary']}; background: {t['bg-canvas']};"
+        f" padding: 0 12px; border-bottom: 1px solid {t['border-divider']}; }}"
+    )
+    return lbl
+
+
+def qss_painel(t: dict[str, str] = TOKENS) -> str:
+    """QSS local dos painéis direito/esquerdo: busca, árvore compacta, campos silenciosos e erro."""
+    return (
+        f"QLineEdit {{ background: {t['bg-field']}; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; }}\n"
+        f"QLineEdit:hover {{ border: 1px solid {t['border-control']}; }}\n"
+        f"QLineEdit:focus {{ background: {t['accent-tint']}; border: 1px solid {t['accent-solid']}; }}\n"
+        f"QTreeView {{ background: {t['bg-canvas']}; border: none; outline: 0; }}\n"
+        f"QTreeView::item {{ min-height: 22px; border-radius: 5px; }}\n"
+        f"QTreeView::item:hover {{ background: {t['bg-hover']}; }}\n"
+        f"QTreeView::item:selected {{ background: {t['accent-pressed']}; color: {t['text-on-accent']}; }}\n"
     )
 
 

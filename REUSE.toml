@@ -21,3 +21,10 @@ path = "app/openbim_app/recursos/ascii-art-01.svg"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 OpenBIM Studio contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
+
+# Icones SVG do v4 (design do proprio PO, projeto OpenBIM Studio).
+[[annotations]]
+path = "app/openbim_app/recursos/icones/*.svg"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 OpenBIM Studio project"
+SPDX-License-Identifier = "AGPL-3.0-or-later"

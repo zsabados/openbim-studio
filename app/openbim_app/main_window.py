@@ -24,6 +24,7 @@ from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, e
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
+from openbim_app.barra_superior import BarraSuperior
 from openbim_app.barra_estado import BarraEstadoStudio, texto_etapa
 from openbim_app.caminhos import ErroCaminho
 from openbim_app.camera_3d import EstadoCamera
@@ -112,6 +113,7 @@ def icone_aplicacao() -> QIcon:
 
 
 class MainWindow(QMainWindow):
+    _pavimento_ativo = None  # GlobalId do pavimento clicado na árvore; a seleção do 3D o desfaz
     _grav_fim = Signal(object)  # resultado da gravação da cópia (thread de trabalho -> interface)
     niveis_mudaram = Signal()  # lista de níveis (GlobalId, nome, cota) mudou: painel, Ctrl+Z, Ctrl+Y; nunca em peça
 
@@ -226,12 +228,15 @@ class MainWindow(QMainWindow):
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
+        v.selecao_mudou.connect(lambda _g: setattr(self, "_pavimento_ativo", None))
+        self.painel_modelo.pavimento_pedido.connect(self._ao_pedir_pavimento)
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
         v.camadas_pedido.connect(self._abrir_camadas)
+        self.abas.camadas_pedido.connect(self._abrir_camadas)
         if v.botao_corte is not None:
             v.botao_corte.clicked.disconnect(v._alternar_corte)
             v.botao_corte.clicked.connect(self._ao_clicar_corte)
@@ -253,6 +258,7 @@ class MainWindow(QMainWindow):
         self._timer_fps.start()
 
         self._build_menus()
+        self.barra_superior = BarraSuperior(self)
         self.statusBar().showMessage(self.tr("Pronto"))
 
         # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
@@ -823,7 +829,7 @@ class MainWindow(QMainWindow):
         self.action_quit = QAction(self.tr("Sair"), self)
         self.action_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.action_quit.triggered.connect(self.close)
-        self.action_preferences = QAction(self.tr("Preferências…"), self)
+        self.action_preferences = QAction(self.tr("Configurações…"), self)
         self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
         self.action_preferences.triggered.connect(self._abrir_configuracoes)
         file_menu.addAction(self.action_new)
@@ -877,6 +883,9 @@ class MainWindow(QMainWindow):
         self.acao_grade_eixos.setChecked(True)
         self.acao_grade_eixos.toggled.connect(lambda v: self.viewport_3d.definir_eixos_visiveis(v))
         view_menu.addAction(self.acao_grade_eixos)
+        view_menu.addSeparator()
+        view_menu.addAction(self.painel_propriedades.toggleViewAction())
+        view_menu.addAction(self.painel_modelo.toggleViewAction())
         self.menu_plantas = view_menu.addMenu(self.tr("Plantas"))
         self.menu_plantas.aboutToShow.connect(self._atualizar_menu_plantas)
 
@@ -904,6 +913,8 @@ class MainWindow(QMainWindow):
             try:
                 with pr.sessao.ler(espera=0.05) as arq:
                     vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == "PLANTA"]
+                    sem = [] if not self._edicao_ligada() else [(p.GlobalId, p.Name or p.GlobalId)
+                                                         for p in vistas_ifc.pavimentos_sem_planta(arq)]
             except ModeloOcupado as exc:
                 registro.log.warning("Menu de plantas adiado, sessão ocupada: %s", exc)
                 return
@@ -914,9 +925,31 @@ class MainWindow(QMainWindow):
                     nome = vista["gid"]
                 acao = self.menu_plantas.addAction(nome)
                 acao.triggered.connect(lambda _c=False, v=vista: self.abrir_planta(v))
-            self.menu_plantas.setEnabled(bool(vistas))
+            for gid, nome in sem:  # IFC de fora: a planta nasce no primeiro clique
+                acao = self.menu_plantas.addAction(nome)
+                acao.triggered.connect(lambda _c=False, g=gid, n=nome: self._criar_planta_do_pavimento(g, n))
+            self.menu_plantas.setEnabled(bool(vistas or sem))
         except Exception as exc:
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
+
+    def _criar_planta_do_pavimento(self, gid_pav, nome_pav):
+        if not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            with pr.sessao.escrever(espera=1.0) as esc:
+                with pr.historico.transacao(esc, rotulo="Criar planta") as t:  # IFC so grava em passo desfazivel
+                    gid = vistas_ifc.criar_planta_do_pavimento(
+                        esc.arquivo, esc.arquivo.by_guid(gid_pav), self.tr("Planta") + " " + nome_pav)
+            with pr.sessao.ler(espera=1.0) as arq:
+                vista = vistas_ifc.ler_vista(arq, gid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except Exception as exc:
+            registro.log.warning("Falha ao criar a planta do pavimento: %s", exc)
+            return self._avisar_edicao(self.tr("Não foi possível criar a planta deste pavimento."))
+        self._aplicar_resumo(t.resumo)
+        self.abrir_planta(vista)
 
     def abrir_planta(self, vista):
         i = self.abas.abrir_planta(vista)
@@ -927,6 +960,7 @@ class MainWindow(QMainWindow):
             self._ligacoes[vista["gid"]] = lig
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
+            lig.widget.cursor_movido.connect(self.barra_estado.definir_xy)  # X/Y da barra seguem o mouse na planta
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
             self.abas.trocar_pagina(i, lig.widget)
             self._ao_mudar_aba_vistas()  # a ligacao so nasce aqui: a troca de aba ja passou sem ela para armar a parede
@@ -996,9 +1030,11 @@ class MainWindow(QMainWindow):
             ac.setEnabled(bool(pode))
         sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
         self.action_apagar.setEnabled(sel > 0)
-        self.action_renomear.setEnabled(sel == 1)
+        self.action_renomear.setEnabled(sel == 1 or (self._edicao_ligada() and self._pavimento_ativo is not None))
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
+        if hasattr(self, "barra_superior"):
+            self.barra_superior.atualizar()
 
     def desfazer_global(self, refazer: bool = False) -> None:
         """Ctrl+Z e Ctrl+Y do projeto inteiro (modelo e pastas); a sessão das pastas guarda o mesmo histórico e avisa os ouvintes."""
@@ -1047,6 +1083,7 @@ class MainWindow(QMainWindow):
                 self.controle_visibilidade.apagados = frozenset(apagados)
                 self.painel_modelo.aplicar_edicao(apagados, nomes)
                 self._ctrl_propriedades.refrescar()
+        self._fechar_abas_orfas()
         if cancelar:
             self.viewport_3d.limpar_selecao()
             self.viewport_3d._medicao_ctrl.limpar()
@@ -1057,6 +1094,26 @@ class MainWindow(QMainWindow):
         if resumo is not None:
             for lig in list(self._ligacoes.values()):
                 lig.passo(resumo)
+
+    def _fechar_abas_orfas(self) -> None:
+        """Desfazer/refazer: fecha abas de vista cujo gid sumiu do IFC (o sinal aba_fechada solta a ligacao)."""
+        gids = [g for g in (getattr(self.abas.pilha.widget(i), "_gid_vista", None) for i in range(1, self.abas.barra.count())) if g]
+        if not gids or self.projeto is None:
+            return
+        try:
+            with self.projeto.sessao.ler(espera=0) as a:
+                vivos = set()
+                for g in gids:
+                    try:
+                        a.by_guid(g)
+                        vivos.add(g)
+                    except RuntimeError:
+                        pass
+        except ModeloOcupado:
+            return
+        for g in gids:
+            if g not in vivos and (i := self.abas.indice_da_vista(g)) is not None:
+                self.abas.fechar_aba(i)
 
     def _parede_criada(self, guid: str) -> None:
         from openbim_app.transacao import Resumo
@@ -1370,9 +1427,16 @@ class MainWindow(QMainWindow):
         if not self._foco_em_texto():
             self.apagar_guids(self.viewport_3d.guids_selecionados())
 
+    def _ao_pedir_pavimento(self, guid: str) -> None:
+        self._ctrl_propriedades.selecao_mudou((guid,))
+        self._pavimento_ativo = guid
+        self._atualizar_menu_editar()
+
     def renomear_selecao(self) -> None:
         sel = self.viewport_3d.guids_selecionados()
-        if len(sel) == 1 and not self._foco_em_texto():
+        if self._pavimento_ativo and not self._foco_em_texto():
+            self.renomear_guid(self._pavimento_ativo)
+        elif len(sel) == 1 and not self._foco_em_texto():
             self.renomear_guid(sel[0])
 
     def _avisar_edicao(self, msg: str) -> None:
@@ -1963,6 +2027,8 @@ class MainWindow(QMainWindow):
         else:
             self._titulo_modificado = False
             self.setWindowTitle(base)
+        if hasattr(self, "barra_superior"):
+            self.barra_superior.atualizar()
 
     def _registrar_erro_abertura(self, texto, *, titulo=None):
         self.last_error = texto
@@ -2173,7 +2239,7 @@ class MainWindow(QMainWindow):
     def _abrir_camadas(self):
         if self._bloquear_se_abrindo():
             return
-        self.controle_visibilidade.abrir_camadas(self.viewport_3d.botao_camadas)
+        self.controle_visibilidade.abrir_camadas(self.abas.botao_camadas)
 
     def _pedir_menu_arvore(self, guids, pos):
         if self._bloquear_se_abrindo():
