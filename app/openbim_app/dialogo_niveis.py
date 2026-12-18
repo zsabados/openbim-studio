@@ -116,7 +116,8 @@ class DialogoNiveis(QDialog):
             cima = rows[linha - 1][2] if linha > 0 else None
             baixo = rows[linha + 1][2] if linha + 1 < len(rows) else None
             if (cima is not None and rows[linha][2] >= cima) or (baixo is not None and rows[linha][2] <= baixo):
-                a, b = (self._fmt(x, True) if x is not None else None for x in (baixo, cima))
+                f = lambda i: self._fmt(rows[i][2], True) + " (" + rows[i][1] + ")"
+                a, b = (f(i) if 0 <= i < len(rows) else None for i in (linha + 1, linha - 1))
                 if a and b:
                     return self.tr("A cota deve ficar entre %1 e %2.").replace("%1", a).replace("%2", b)
                 return (self.tr("A cota deve ficar abaixo de %1.").replace("%1", b) if b else self.tr("A cota deve ficar acima de %1.").replace("%1", a))
@@ -225,7 +226,7 @@ class DialogoNiveis(QDialog):
             cx.setDetailedText(t)
         else:
             cx = QMessageBox(QMessageBox.Icon.Question, self.tr("Níveis"), t, parent=self)
-        cx.addButton(aceitar or self.tr("Apagar"), QMessageBox.ButtonRole.AcceptRole)
+        cx.addButton(aceitar or self.tr("Continuar"), QMessageBox.ButtonRole.AcceptRole)
         cx.addButton(recusar or self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
         cx.exec()
         return cx.buttonRole(cx.clickedButton()) == QMessageBox.ButtonRole.AcceptRole
