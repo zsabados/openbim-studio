@@ -904,7 +904,7 @@ class MainWindow(QMainWindow):
             try:
                 with pr.sessao.ler(espera=0.05) as arq:
                     vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == "PLANTA"]
-                    sem = [] if pr.somente_leitura else [(p.GlobalId, p.Name or p.GlobalId)
+                    sem = [] if not self._edicao_ligada() else [(p.GlobalId, p.Name or p.GlobalId)
                                                          for p in vistas_ifc.pavimentos_sem_planta(arq)]
             except ModeloOcupado as exc:
                 registro.log.warning("Menu de plantas adiado, sessão ocupada: %s", exc)
@@ -924,17 +924,22 @@ class MainWindow(QMainWindow):
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
 
     def _criar_planta_do_pavimento(self, gid_pav, nome_pav):
+        if not self._edicao_ligada():
+            return
         pr = self.projeto
         try:
             with pr.sessao.escrever(espera=1.0) as esc:
-                with pr.historico.transacao(esc, rotulo="Criar planta"):  # IFC so grava em passo desfazivel
+                with pr.historico.transacao(esc, rotulo="Criar planta") as t:  # IFC so grava em passo desfazivel
                     gid = vistas_ifc.criar_planta_do_pavimento(
                         esc.arquivo, esc.arquivo.by_guid(gid_pav), self.tr("Planta") + " " + nome_pav)
             with pr.sessao.ler(espera=1.0) as arq:
                 vista = vistas_ifc.ler_vista(arq, gid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
         except Exception as exc:
             registro.log.warning("Falha ao criar a planta do pavimento: %s", exc)
-            return
+            return self._avisar_edicao(self.tr("Não foi possível criar a planta deste pavimento."))
+        self._aplicar_resumo(t.resumo)
         self.abrir_planta(vista)
 
     def abrir_planta(self, vista):
@@ -1066,6 +1071,7 @@ class MainWindow(QMainWindow):
                 self.controle_visibilidade.apagados = frozenset(apagados)
                 self.painel_modelo.aplicar_edicao(apagados, nomes)
                 self._ctrl_propriedades.refrescar()
+        self._fechar_abas_orfas()
         if cancelar:
             self.viewport_3d.limpar_selecao()
             self.viewport_3d._medicao_ctrl.limpar()
@@ -1076,6 +1082,26 @@ class MainWindow(QMainWindow):
         if resumo is not None:
             for lig in list(self._ligacoes.values()):
                 lig.passo(resumo)
+
+    def _fechar_abas_orfas(self) -> None:
+        """Desfazer/refazer: fecha abas de vista cujo gid sumiu do IFC (o sinal aba_fechada solta a ligacao)."""
+        gids = [g for g in (getattr(self.abas.pilha.widget(i), "_gid_vista", None) for i in range(1, self.abas.barra.count())) if g]
+        if not gids or self.projeto is None:
+            return
+        try:
+            with self.projeto.sessao.ler(espera=0) as a:
+                vivos = set()
+                for g in gids:
+                    try:
+                        a.by_guid(g)
+                        vivos.add(g)
+                    except RuntimeError:
+                        pass
+        except ModeloOcupado:
+            return
+        for g in gids:
+            if g not in vivos and (i := self.abas.indice_da_vista(g)) is not None:
+                self.abas.fechar_aba(i)
 
     def _parede_criada(self, guid: str) -> None:
         from openbim_app.transacao import Resumo
