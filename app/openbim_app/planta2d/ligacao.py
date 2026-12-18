@@ -113,6 +113,7 @@ class LigacaoPlanta(QObject):
         self.widget = VistaPlanta(self.camada)
         self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
         self._params = None  # (nivel, z_c, faixa, desl, ref); ref = (gid, faixa) do nivel de baixo ou None; so a tela grava
+        self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
         self._ligado, self._guarda = True, {}  # nivel de baixo ligado; malhas do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
@@ -318,8 +319,14 @@ class LigacaoPlanta(QObject):
         if v == self._ligado:
             return
         self._ligado = v
-        if self._params is None or not self._aberta:
-            return  # o primeiro calculo ja le o estado
+        if not self._aberta:
+            return
+        if self._params is None:
+            self._refazer_pendente = True  # calculo em voo pode ter lido o estado velho
+            return
+        self._refazer_referencia()
+
+    def _refazer_referencia(self) -> None:
         gl = self._gl
 
         def fn():
@@ -400,6 +407,9 @@ class LigacaoPlanta(QObject):
         rev = self._pr.historico.revisao
         self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado), rev))
         self._trocar()
+        if self._refazer_pendente:
+            self._refazer_pendente = False
+            self._refazer_referencia()
         return True
 
     @Slot(object)
