@@ -13,6 +13,7 @@ from PySide6.QtCore import QTimer
 from . import __version__, registro
 from .localidade import criar_aplicacao, numerico_ok
 from .main_window import MainWindow, icone_aplicacao
+from .tema import aplicar_tema
 
 _ENV_VISIB_NATIVO = "OBIM_VISIB_NATIVO"
 _OPCOES_COM_VALOR = frozenset({
@@ -135,6 +136,7 @@ def main(argv=None) -> int:
     preferir_x11_no_wayland()
     _definir_app_user_model_id()
     app = criar_aplicacao(argv)
+    aplicar_tema(app)
     registro.instalar_qt()
     motor_visib = preparar_motor_visib()  # depois da QApplication: o aviso da reserva so abre dialogo com ela
     app.setApplicationName("OpenBIM Studio")
