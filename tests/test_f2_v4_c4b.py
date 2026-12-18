@@ -56,8 +56,9 @@ def test_ajustes_inverter_so_icone_combos_estilo_e_links():
     assert pp.btn_inverter.text() == "" and not pp.btn_inverter.icon().isNull() and pp.btn_inverter.toolTip() == "Inverter lado"
     g = pp.layout()
     assert g.getItemPosition(g.indexOf(pp.btn_inverter))[0] == g.getItemPosition(g.indexOf(pp.cmb_linha))[0]
-    r, c, rs, cs = g.getItemPosition(g.indexOf(pp.cmb_tipo))
-    assert cs == 2 and g.getItemPosition(g.indexOf(pp.rad_nivel))[3] == 3  # tipo em largura inteira; radio com texto visivel
+    assert pp.cmb_tipo.parent() is pp.cont_tipo is pp.btn_editar_tipo.parent() and g.getItemPosition(g.indexOf(pp.cont_tipo))[3] == 3
+    assert not [w for w in pp.findChildren(QLabel) if w.text() == "Tipo"]
+    assert g.getItemPosition(g.indexOf(pp.rad_nivel))[3] == 3  # tipo em largura inteira; radio com texto visivel
     ss = pp.styleSheet()
     assert f"QComboBox {{ background: {TOKENS['bg-subtle']}" in ss and TOKENS["border-control"] in ss and TOKENS["bg-subtle"] == "#FAFAFA"
     assert TOKENS["accent-pressed"] == "#0975C7" and TOKENS["accent-pressed"] in ss
