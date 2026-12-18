@@ -960,6 +960,7 @@ class MainWindow(QMainWindow):
             self._ligacoes[vista["gid"]] = lig
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
+            lig.widget.cursor_movido.connect(self.barra_estado.definir_xy)  # X/Y da barra seguem o mouse na planta
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
             self.abas.trocar_pagina(i, lig.widget)
             self._ao_mudar_aba_vistas()  # a ligacao so nasce aqui: a troca de aba ja passou sem ela para armar a parede
