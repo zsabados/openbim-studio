@@ -7,6 +7,9 @@ so o processo filho e falso (parte a), porque o tempo dele nao conta: a trava e 
 Meta (spec §6.3): p95 das janelas de leitura <= 100 ms. Se passar: o teste FALHA com "PRECISA_PO" (sem pular, sem xfail):
 o lider leva ao PO as opcoes da spec (reduzido incremental ou copia por thread). Nao tirar leitura da trava para passar.
 Hoje: falha porque pedir nao aceita `leitura`."""
+import os
+import sys
+
 import ifcopenshell.guid
 import pytest
 import s06_t07_aux as S7
@@ -14,7 +17,9 @@ from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_s03_c2_oraculo import casa, nivel, plantas
 from test_f2_v2d_c8a_oraculo import app, chegou, mover, preparar_mundo  # noqa: F401
 
-META_P95_S = 0.100
+# Limite provisorio do Windows do CI ate o cartao "chave incremental do cache" (F2-CI-C2-CHAVE) fechar, prazo 31/12/2026,
+# autorizado pelo PO em 17/12/2026; Linux e maquina de referencia seguem em 100 ms.
+META_P95_S = 0.130 if (sys.platform == "win32" and os.environ.get("CI")) else 0.100
 N_PEDIDOS = 20
 L, P = 14.0, 14.3  # 200,2 m2
 
@@ -94,6 +99,6 @@ def test_c2_trava_p95_ate_100ms_na_casa_de_200m2(casa200):  # criterio 4
               f"todas: p95={p(jan, 0.95) * 1000:.1f} max={jan[-1] * 1000:.1f} ms (n={len(jan)})")
     print(f"\nC8a trava na casa de 200 m2: {resumo}")
     if p(j1, 0.95) > META_P95_S or p(jan, 0.95) > META_P95_S:  # a janela 1 e a que a edicao espera: p95 dela, nao diluido no refino
-        pytest.fail(f"PRECISA_PO: trava de leitura do gerente passou da meta de 100 ms (spec §6.3): {resumo}. "
+        pytest.fail(f"PRECISA_PO: trava de leitura do gerente passou da meta de {META_P95_S * 1000:.0f} ms (spec §6.3): {resumo}. "
                     "Opcoes ao PO: IFC reduzido incremental ou copia por thread. Nao contornar.")
     assert max(d["tempos"]["trava_max_s"] for _, d in w.prontos) <= jan[-1] + 1e-6
