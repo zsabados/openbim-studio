@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Coluna de ferramentas (esquerda): Selecionar e Medir, formato icone + nome (148 px; v4 formato 3)."""
+from pathlib import Path
+
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QLabel, QMenu, QToolBar, QToolButton, QWidget
@@ -21,6 +23,7 @@ def formato_para_largura(px: float) -> int:
     return 44 if px < 60 else 76 if px <= 110 else 148
 
 
+_CANTO = (Path(__file__).parent / "recursos" / "menu-canto.svg").as_posix()
 _ESTILO = f"""
 QToolBar#ColunaFerramentas {{ background: {T['bg-canvas']}; border: 0; border-right: 1px solid {T['border-frame']}; spacing: 2px; padding: 6px 4px; }}
 QToolBar#ColunaFerramentas::separator:vertical {{ background: {T['border-divider']}; height: 1px; margin: 3px 2px; }}
@@ -28,6 +31,7 @@ QToolBar#ColunaFerramentas QToolButton {{ border: 0; border-radius: 4px; padding
 QToolBar#ColunaFerramentas QToolButton:hover {{ background: {T['bg-hover']}; }}
 QToolBar#ColunaFerramentas QToolButton:checked {{ background: {T['accent-solid']}; color: {T['text-on-accent']}; }}
 QToolBar#ColunaFerramentas QToolButton:disabled {{ color: {T['text-disabled']}; background: transparent; }}
+QToolBar#ColunaFerramentas QToolButton::menu-button {{ border: 0; background: transparent; image: url({_CANTO}); width: 6px; height: 6px; subcontrol-origin: padding; subcontrol-position: bottom right; margin: 0 3px 3px 0; }}
 QLabel#TituloGrupo {{ color: {T['text-muted']}; font-size: 10px; font-weight: 600; padding: 1px 6px 2px; background: transparent; }}
 """
 
