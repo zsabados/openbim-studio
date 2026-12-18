@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Tema global v4 (docs/design/s09/v4/DESIGN.md): tokens, paleta, QSS e fontes opcionais."""
+from pathlib import Path
+
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
+from PySide6.QtWidgets import QApplication
+
+TOKENS = {
+    "bg-canvas": "#FFFFFF", "bg-panel": "#FFFFFF", "bg-subtle": "#FAFAFA", "bg-field": "#F5F5F5",
+    "bg-hover": "#F0F4F8", "bg-active-subtle": "#E6EFF8",
+    "border-frame": "#E6E6E6", "border-divider": "#EFEFEF", "border-control": "#DCDCDC", "border-hover": "#B8C4D0",
+    "text-primary": "#1E1E1E", "text-secondary": "#595959", "text-muted": "#757575", "text-disabled": "#C2C2C2",
+    "text-on-accent": "#FFFFFF",
+    "accent-solid": "#0D99FF", "accent-hover": "#0B87E3", "accent-pressed": "#0975C7", "accent-tint": "#E8F5FF",
+    "accent-snap": "#2984CA", "ascii-strong": "#2E9BFF", "ascii-mid": "#5CB6FF", "ascii-soft": "#8FD0FF",
+    "cad-cut": "#000000", "cad-navy": "#1D3557", "cad-slate": "#374C69",
+    "danger": "#C92A2A", "danger-bg": "#FFF5F5",
+}
+FONTE_TEXTO = "Inter"
+FONTE_MONO = "JetBrains Mono"
+_PASTA_FONTES = Path(__file__).parent / "recursos" / "fontes"
+
+
+def montar_qss(t: dict[str, str] = TOKENS) -> str:
+    """QSS global enxuto; QSS local de cada widget vence este (C1 troca as cores locais)."""
+    return (
+        f"QToolTip {{ background: {t['bg-canvas']}; color: {t['text-primary']}; border: 1px solid {t['border-control']}; }}\n"
+        f"QMenu {{ background: {t['bg-canvas']}; border: 1px solid {t['border-control']}; }}\n"
+        f"QMenu::item:selected {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}\n"
+        f"QMenu::item:disabled {{ color: {t['text-disabled']}; }}\n"
+    )
+
+
+def montar_paleta(t: dict[str, str] = TOKENS) -> QPalette:
+    p = QPalette()
+    papeis = {
+        QPalette.ColorRole.Window: t["bg-canvas"], QPalette.ColorRole.Base: t["bg-canvas"],
+        QPalette.ColorRole.AlternateBase: t["bg-subtle"], QPalette.ColorRole.Button: t["bg-canvas"],
+        QPalette.ColorRole.ToolTipBase: t["bg-canvas"], QPalette.ColorRole.ToolTipText: t["text-primary"],
+        QPalette.ColorRole.WindowText: t["text-primary"], QPalette.ColorRole.Text: t["text-primary"],
+        QPalette.ColorRole.ButtonText: t["text-primary"], QPalette.ColorRole.PlaceholderText: t["text-muted"],
+        QPalette.ColorRole.Highlight: t["accent-pressed"], QPalette.ColorRole.HighlightedText: t["text-on-accent"],
+    }
+    for papel, cor in papeis.items():
+        p.setColor(papel, QColor(cor))
+    for papel in (QPalette.ColorRole.WindowText, QPalette.ColorRole.Text, QPalette.ColorRole.ButtonText):
+        p.setColor(QPalette.ColorGroup.Disabled, papel, QColor(t["text-disabled"]))
+    return p
+
+
+def carregar_fontes(pasta: Path = _PASTA_FONTES) -> list[str]:
+    """Registra os .ttf da pasta, se houver; sem arquivos ou com arquivo ruim, segue com a fonte do sistema."""
+    familias: list[str] = []
+    for ttf in sorted(pasta.glob("*.ttf")) if pasta.is_dir() else []:
+        ident = QFontDatabase.addApplicationFont(str(ttf))
+        if ident >= 0:
+            familias += QFontDatabase.applicationFontFamilies(ident)
+    return familias
+
+
+def aplicar_tema(app: QApplication) -> None:
+    app.setStyle("Fusion")
+    app.setPalette(montar_paleta())
+    app.setStyleSheet(montar_qss())
+    if FONTE_TEXTO in carregar_fontes():  # sem a Inter empacotada, mantém a fonte do sistema
+        fonte = QFont(FONTE_TEXTO)
+        fonte.setPixelSize(12)
+        app.setFont(fonte)
