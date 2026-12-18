@@ -66,12 +66,15 @@ def _icone(tipo):
     return icone
 
 
+ALTURA_CABECALHO = 36  # px; reusar nas próximas janelas
+
+
 class _FaixaAscii(QWidget):
-    """Cabeçalho: recorte da arte ASCII do v4 (56 px) com o título e a pílula sobre ele."""
+    """Cabeçalho: recorte da arte ASCII do v4 (ALTURA_CABECALHO px) com o título e a pílula sobre ele."""
 
     def __init__(self, titulo, selo, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(56)
+        self.setFixedHeight(ALTURA_CABECALHO)
         self._svg = QSvgRenderer(str(_ASCII))
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 0, 12, 0)
@@ -128,7 +131,7 @@ class JanelaConfiguracoes(QDialog):
         raiz = QVBoxLayout(self)
         raiz.setContentsMargins(0, 0, 0, 0)
         raiz.setSpacing(0)
-        raiz.addWidget(_FaixaAscii(self.tr("Configurações do OpenBIM Studio"), self.tr("Vale na hora · Esc")))
+        raiz.addWidget(_FaixaAscii(self.tr("Configurações"), self.tr("Vale na hora · Esc")))
 
         corpo = QHBoxLayout()
         corpo.setSpacing(0)

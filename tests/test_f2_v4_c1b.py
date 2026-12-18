@@ -22,7 +22,7 @@ def _j(qapp):
 def test_cabecalho(qapp):
     j = _j(qapp)
     textos = [q.text() for q in j.findChildren(QLabel)]
-    assert "Configurações do OpenBIM Studio" in textos and "Vale na hora · Esc" in textos
+    assert "Configurações" in textos and "Vale na hora · Esc" in textos
     assert "JetBrains Mono" in j.styleSheet()
 
 
