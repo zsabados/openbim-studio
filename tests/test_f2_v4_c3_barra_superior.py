@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""F2-V4-C3: barra superior de 36 px (monograma, ponto de mudança, Ctrl+K)."""
+"""F2-V4-C3: barra superior de 32 px (monograma, ponto de mudança, Ctrl+K)."""
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
@@ -22,8 +22,17 @@ def janela(app):
     j.close()
 
 
-def test_altura_36(janela):
-    assert janela.menuBar().height() == 36 or janela.menuBar().maximumHeight() == 36
+def test_altura_32(janela):
+    assert janela.menuBar().height() == 32 or janela.menuBar().maximumHeight() == 32
+
+
+def test_nome_centralizado(janela):
+    janela.resize(900, 600)
+    janela.show()
+    QTest.qWait(50)
+    mb, c = janela.menuBar(), janela.barra_superior.centro
+    assert abs(c.geometry().center().x() - mb.width() // 2) <= 2
+    assert janela.barra_superior.desfazer.x() < mb.width() // 4
 
 
 def test_monograma_menu_com_acoes_existentes(janela):
