@@ -22,7 +22,8 @@ LETRAS_SNAP = frozenset("EMIP")
 ESPERA_LER = 5.0
 ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
 _EPS = 1e-6
-Calculo = namedtuple("Calculo", "gl gp params preparado remover")  # gl: geracao da limpeza; gp: do parcial (None com cena)
+# gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda", defaults=(False, ({}, ())))
 
 
 def _ligados(e):
@@ -85,6 +86,16 @@ def faixa_do_nivel(arquivo, nivel_gid, desl_z) -> tuple:
     return z0, min(acima, default=float("inf"))
 
 
+def faixa_referencia(arquivo, nivel_gid, desl_z):
+    """(gid, faixa) do nivel de cota imediatamente abaixo, ou None no mais baixo."""
+    z0 = _z_nivel(arquivo, arquivo.by_guid(nivel_gid), desl_z)
+    baixo = [(z, n.GlobalId) for n in arquivo.by_type("IfcBuildingStorey") if (z := _z_nivel(arquivo, n, desl_z)) < z0 - 1e-9]
+    if not baixo:
+        return None
+    g = max(baixo)[1]
+    return g, faixa_do_nivel(arquivo, g, desl_z)
+
+
 def na_faixa(zmin, zmax, faixa) -> bool:
     return zmax >= faixa[0] - _EPS and zmin < faixa[1]
 
@@ -101,7 +112,8 @@ class LigacaoPlanta(QObject):
         self.camada = leve.CamadaLeve(None, 0.0, (-float("inf"), float("inf")))
         self.widget = VistaPlanta(self.camada)
         self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
-        self._params = None  # (nivel, z_c, faixa, desl); so a tela grava
+        self._params = None  # (nivel, z_c, faixa, desl, ref); ref = (gid, faixa) do nivel de baixo ou None; so a tela grava
+        self._ligado, self._guarda = True, {}  # nivel de baixo ligado; malhas do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
         self._volta.connect(self._na_tela)
@@ -186,7 +198,8 @@ class LigacaoPlanta(QObject):
     def _trocar(self) -> None:
         """Mostra o grupo do completo so se a peca nao mudou na camada leve depois da revisao dele."""
         c, r = self._completo, self._rev_leve
-        self.widget.definir_completo({} if c is None else {g: x for g, x in c[1].items() if r.get(g, -1) <= c[0]})
+        self.widget.definir_completo({} if c is None else {g: x for g, x in c[1].items()
+                                                           if r.get(g, -1) <= c[0] and not self.camada.eh_referencia(g)})
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)
@@ -295,11 +308,32 @@ class LigacaoPlanta(QObject):
             with self._tr:
                 self._fundo -= 1
 
+    # --- nivel de baixo (C14) ---
+    def nivel_baixo_ligado(self) -> bool:
+        return self._ligado
+
+    def definir_nivel_baixo(self, v) -> None:
+        """Na memoria: nao grava nem e passo. Refaz a camada pelo fundo a partir das malhas guardadas (sem pedir ao 3D)."""
+        v = bool(v)
+        if v == self._ligado:
+            return
+        self._ligado = v
+        if self._params is None or not self._aberta:
+            return  # o primeiro calculo ja le o estado
+        gl = self._gl
+
+        def fn():
+            with self._tr:
+                malhas = dict(self._guarda)
+            p = self._params
+            return None if p is None else self._calcular(malhas, (), p, gl, None)
+        self._submeter(fn)
+
     def _ler_params(self, a, desl) -> tuple:
         from openbim_app.desenho.selecao import _resolver_pavimento
         z_c = leve.z_corte(a, self.gid, desl[2])
         niv = _resolver_pavimento(a, a.by_guid(self.gid), None).GlobalId
-        return niv, z_c, faixa_do_nivel(a, niv, desl[2]), tuple(desl)
+        return niv, z_c, faixa_do_nivel(a, niv, desl[2]), tuple(desl), faixa_referencia(a, niv, desl[2])
 
     def _trabalho(self, obter, gl, gp, desl):
         """Fundo: sob ler() pega itens/remover, niveis e parametros; fora da trava corta. itens: guid -> (verts, tris[, caixa])."""
@@ -318,20 +352,30 @@ class LigacaoPlanta(QObject):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
                 malhas[g] = leve.Malha(v, t, niveis[g], cx)
-        return self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)
+        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)
+        with self._tr:
+            if gl == self._gl:
+                for g in calc.guarda[1]:
+                    self._guarda.pop(g, None)
+                self._guarda.update(calc.guarda[0])
+        return calc
 
     def _calcular(self, malhas, remover, params, gl, gp) -> Calculo:
-        nivel, z_c, faixa, _ = params
-        dentro = {}
-        fora = []
+        nivel, z_c, faixa, _, ref = params
+        ligado = self._ligado
+        dentro, fora, guarda = {}, [], {}
         for g, m in malhas.items():
             z0, z1 = (m.verts[:, 2].min(), m.verts[:, 2].max()) if m.verts is not None else (m.caixa[2], m.caixa[5])
-            if na_faixa(z0, z1, faixa):
+            meu, baixo = na_faixa(z0, z1, faixa), ref is not None and na_faixa(z0, z1, ref[1])
+            if ref is not None and m.nivel == ref[0] and (meu or baixo):
+                guarda[g] = m  # o religar refaz daqui, sem pedir ao 3D
+            if meu or (ligado and baixo):
                 dentro[g] = m
             else:
                 fora.append(g)
-        prep = leve.CamadaLeve(nivel, z_c, faixa).preparar(dentro)  # camada de rascunho: o corte nao toca a real
-        return Calculo(gl, gp, params, prep, (*remover, *fora))
+        refs = (ref[0],) if ligado and ref is not None else ()
+        prep = leve.CamadaLeve(nivel, z_c, faixa, niveis_referencia=refs).preparar(dentro)  # rascunho: o corte nao toca a real
+        return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
 
     def calcular(self, malhas, remover=()) -> Calculo:
         if self._params is None:
@@ -347,6 +391,8 @@ class LigacaoPlanta(QObject):
         if calculo.params != self._params:
             self._params = calculo.params
             self.camada.nivel, self.camada.z_c, self.camada.faixa = calculo.params[:3]
+        ref = calculo.params[4]
+        self.camada.niveis_referencia = frozenset((ref[0],)) if calculo.ligado and ref is not None else frozenset()
         if calculo.gp is not None:
             self._pend = []
         self.camada.remover(calculo.remover)
@@ -375,9 +421,9 @@ class LigacaoPlanta(QObject):
 
     def _carga_inicial(self) -> None:
         """Com cena: so quem cruza a faixa pede malha (§6.2); geometria da cena so aqui, na tela."""
-        v, itens = self._v, {}
+        v, itens, ref = self._v, {}, self._params[4]
         for g, (mn, mx) in list(v._caixas.items()):
-            if na_faixa(mn[2], mx[2], self._params[2]):
+            if na_faixa(mn[2], mx[2], self._params[2]) or (ref is not None and na_faixa(mn[2], mx[2], ref[1])):
                 geo = v.geometria_peca(g, MAX_TRIANGULOS_CAPTURA)
                 itens[g] = (*(geo if geo is not None else (None, None)), (*mn, *mx))
         gl, desl = self._gl, self._params[3]
@@ -401,6 +447,8 @@ class LigacaoPlanta(QObject):
         self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
         self._completo, self._rev_leve = None, {}
+        with self._tr:
+            self._guarda.clear()
         self._definir_simplificada(True)
         self.camada.remover(self.camada.guids())
         self._trocar()
