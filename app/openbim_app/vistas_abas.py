@@ -1,27 +1,52 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Abas de vista da janela (spec §4): aba 3D fixa e abas de planta abertas por Vista > Plantas."""
-from PySide6.QtCore import QSignalBlocker, Signal
-from PySide6.QtWidgets import QStackedWidget, QTabBar, QVBoxLayout, QWidget
+from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtWidgets import QHBoxLayout, QMenu, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget
+
+from openbim_app.icones import icone
 
 # Design v4 (página 06): aba plana, traço inferior 2 px #0D99FF na ativa.
 _ESTILO_BARRA = """
 QTabBar { background: transparent; }
 QTabBar::tab {
     background: transparent;
+    color: #595959;
     border: none;
     border-bottom: 2px solid transparent;
     padding: 0 10px;
     min-height: 30px;
     border-radius: 0px;
 }
-QTabBar::tab:selected { border-bottom: 2px solid #0D99FF; }
+QTabBar::tab:selected { border-bottom: 2px solid #0D99FF; color: #1E1E1E; font-weight: 500; }
+QTabBar::tab:hover:!selected { color: #1E1E1E; }
 """
+# Botoes da faixa de abas: compactos (24 px), borda #DCDCDC, raio 6, icone 16 px centralizado.
+_ESTILO_BOTAO = (
+    "QToolButton { background: #FFFFFF; border: 1px solid #DCDCDC; border-radius: 6px; padding: 0 8px; color: #1E1E1E; }"
+    "QToolButton:hover { background: #F5F5F5; }"
+    "QToolButton::menu-indicator { image: none; width: 0px; }"
+)
+
+
+def _botao(texto: str, codigo: str | None, parent) -> QToolButton:
+    b = QToolButton(parent)
+    b.setText(texto)
+    b.setFixedHeight(24)
+    b.setFocusPolicy(Qt.NoFocus)
+    if codigo:
+        b.setIcon(icone(codigo, 16, "repouso"))
+        b.setIconSize(QSize(16, 16))
+        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+    b.setStyleSheet(_ESTILO_BOTAO)
+    return b
+
 
 
 class AbasVistas(QWidget):
     """Contêiner central: barra de abas acima da pilha (3D fixa na página/aba 0)."""
 
     aba_fechada = Signal(str)
+    camadas_pedido = Signal()
 
     def __init__(self, viewport_3d, parent=None):
         super().__init__(parent)
@@ -35,7 +60,9 @@ class AbasVistas(QWidget):
         self.barra.setStyleSheet(_ESTILO_BARRA)
         self.pilha = QStackedWidget(self)
         self.pilha.addWidget(viewport_3d)
-        self.barra.addTab(self.tr("3D"))
+        self.barra.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.barra.setFixedHeight(32)  # largura minima 0; excesso vira o botao "N abas"
+        self.barra.addTab(icone("cube", 16, "repouso"), self.tr("3D"))
         # A aba 3D é fixa: sem × dos dois lados.
         for lado in (QTabBar.ButtonPosition.LeftSide, QTabBar.ButtonPosition.RightSide):
             self.barra.setTabButton(0, lado, None)
@@ -46,8 +73,58 @@ class AbasVistas(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.barra, 0)
+        # Faixa de abas FORA da pilha: a janela nativa do 3D so cobre a pilha, nunca estes botoes.
+        faixa = QHBoxLayout()
+        faixa.setContentsMargins(0, 0, 6, 0)
+        faixa.setSpacing(4)
+        self.botao_abas = _botao("", None, self)
+        self.botao_abas.setPopupMode(QToolButton.InstantPopup)
+        self.botao_abas.setMenu(QMenu(self.botao_abas))
+        self.botao_abas.menu().aboutToShow.connect(self._montar_menu_abas)
+        self.botao_abas.hide()
+        self.botao_camadas = _botao(self.tr("Camadas"), "layers", self)
+        self.botao_camadas.setObjectName("BotaoCamadasAbas")
+        self.botao_camadas.setToolTip(self.tr("Camadas"))
+        self.botao_camadas.clicked.connect(self.camadas_pedido)
+        faixa.addWidget(self.barra, 1)
+        faixa.addWidget(self.botao_abas, 0, Qt.AlignVCenter)
+        faixa.addWidget(self.botao_camadas, 0, Qt.AlignVCenter)
+        layout.addLayout(faixa, 0)
         layout.addWidget(self.pilha, 1)
+
+    def _botao_fechar(self, indice: int) -> None:
+        """X plano de 12 px no lugar do botao padrao do Fusion (caixa cinza)."""
+        b = QToolButton(self.barra)
+        b.setIcon(icone("x", 12, "repouso"))
+        b.setIconSize(QSize(12, 12))
+        b.setFixedSize(16, 16)
+        b.setFocusPolicy(Qt.NoFocus)
+        b.setStyleSheet("QToolButton { border: none; border-radius: 3px; background: transparent; }"
+                        "QToolButton:hover { background: #F0F4F8; }")
+        b.clicked.connect(lambda: self.fechar_aba(next(i for i in range(self.barra.count())
+                                                       if self.barra.tabButton(i, QTabBar.ButtonPosition.RightSide) is b)))
+        self.barra.setTabButton(indice, QTabBar.ButtonPosition.RightSide, b)
+
+    def _largura_abas(self) -> int:
+        return sum(self.barra.tabSizeHint(i).width() for i in range(self.barra.count()))
+
+    def _atualizar_excesso(self) -> None:
+        excesso = self.barra.count() > 1 and self._largura_abas() > self.barra.width()
+        self.botao_abas.setText(self.tr("%d abas") % self.barra.count())
+        self.botao_abas.setVisible(excesso)
+
+    def _montar_menu_abas(self) -> None:
+        menu = self.botao_abas.menu()
+        menu.clear()
+        for i in range(self.barra.count()):
+            ac = menu.addAction(self.barra.tabIcon(i), self.barra.tabText(i))
+            ac.setCheckable(True)
+            ac.setChecked(i == self.barra.currentIndex())
+            ac.triggered.connect(lambda _=False, i=i: self._ativar(i))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._atualizar_excesso()
 
     def _ao_mudar_aba(self, indice):
         if 0 <= indice < self.pilha.count():
@@ -88,8 +165,10 @@ class AbasVistas(QWidget):
         nome = vista.get("nome")
         if not isinstance(nome, str) or not nome.strip():
             nome = gid
-        self.barra.addTab(self.tr("Planta: %s") % nome)
+        self.barra.addTab(icone("plan", 16, "repouso"), self.tr("Planta: %s") % nome)
         self._ativar(indice)
+        self._botao_fechar(indice)
+        self._atualizar_excesso()
         return indice
 
     def trocar_pagina(self, indice: int, pagina) -> None:
@@ -123,6 +202,7 @@ class AbasVistas(QWidget):
                     self._ativar(indice)
                 else:
                     self._ativar(indice - 1)
+        self._atualizar_excesso()
         if gid is not None:
             self.aba_fechada.emit(gid)
         return True
