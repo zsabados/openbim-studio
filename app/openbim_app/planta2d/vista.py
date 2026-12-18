@@ -244,14 +244,15 @@ class VistaPlanta(QWidget):
 
     def _pintar_ferramenta(self, pt):
         f = self._ferramenta()
-        if f is None or not hasattr(f, "indicador") or (ind := f.indicador()) is None:
+        if f is None or not hasattr(f, "indicador"):
             return
-        tipo, ponto = ind
-        px, py = self.mundo_para_tela(*ponto)
-        self._pintar_snap(pt, tipo, px, py)
-        if (nome := _NOME_SNAP.get(tipo)) is not None:
-            pt.setPen(QPen(QColor(COR_SNAP), 1.0))
-            pt.drawText(QPointF(px + 12, py - 10), self.tr(nome))
+        if (ind := f.indicador()) is not None:  # o cartao nao depende do snap: segue o mouse livre
+            tipo, ponto = ind
+            px, py = self.mundo_para_tela(*ponto)
+            self._pintar_snap(pt, tipo, px, py)
+            if (nome := _NOME_SNAP.get(tipo)) is not None:
+                pt.setPen(QPen(QColor(COR_SNAP), 1.0))
+                pt.drawText(QPointF(px + 12, py - 10), self.tr(nome))
         texto, invalido = f.cartao_info()
         if texto and (cur := f.ponto_cursor()) is not None:
             cx, cy = self.mundo_para_tela(*cur)
