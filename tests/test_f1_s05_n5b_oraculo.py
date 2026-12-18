@@ -178,16 +178,20 @@ def test_menu_no_3d_no_fundo_emite_vazio_sem_limpar_selecao(painel):
     painel._cena = None
 
 
-def test_botao_camadas_existe_no_topo_direita_sem_cobrir_o_cubo(painel, qapp):
-    b = painel.botao_camadas
-    assert isinstance(b, QAbstractButton) and b.objectName() == "BotaoCamadas" and b.isVisible()
-    r = b.geometry() if b.parent() is painel else None
-    if r is not None:  # sem janela nativa o botao e filho direto do painel
-        assert 0 <= r.left() and r.right() <= painel.width() and r.top() < 60
-        assert r.center().x() > painel.width() * 0.5
-        cv = painel.cubo_vistas
-        if cv.parent() is painel and cv.isVisible():
-            assert not r.intersects(cv.geometry())
+def test_botao_camadas_existe_no_topo_direita_sem_cobrir_o_cubo(janela, qapp):
+    janela.show()
+    qapp.processEvents()
+    painel = janela.viewport_3d
+    assert not painel.botao_camadas.isVisible()  # C4a: o botao antigo do canto do 3D fica escondido
+    b = janela.abas.botao_camadas
+    assert isinstance(b, QAbstractButton) and b.objectName() == "BotaoCamadasAbas" and b.isVisible()
+    r = b.geometry()
+    assert 0 <= r.left() and r.right() <= janela.abas.width() and r.top() < 60
+    assert r.center().x() > janela.abas.width() * 0.5
+    cv = painel.cubo_vistas
+    if cv.isVisible():
+        rc = cv.rect().translated(cv.mapTo(janela.abas, cv.rect().topLeft()))
+        assert not r.intersects(rc)
 
 
 def test_clicar_no_botao_emite_camadas_pedido(painel):
@@ -225,8 +229,8 @@ def test_janela_liga_menu_do_3d_ao_controlador(janela):
 def test_janela_liga_botao_camadas_ao_controlador(janela):
     chamadas = []
     janela.controle_visibilidade.abrir_camadas = lambda ancora: chamadas.append(ancora)
-    janela.viewport_3d.camadas_pedido.emit()
-    assert chamadas == [janela.viewport_3d.botao_camadas]
+    janela.abas.camadas_pedido.emit()
+    assert chamadas == [janela.abas.botao_camadas]
 
 
 def test_abrir_camadas_um_so_por_vez_e_none_sem_modelo(janela, qapp):
