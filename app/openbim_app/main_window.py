@@ -24,6 +24,7 @@ from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, e
 from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
+from openbim_app.barra_superior import BarraSuperior
 from openbim_app.barra_estado import BarraEstadoStudio, texto_etapa
 from openbim_app.caminhos import ErroCaminho
 from openbim_app.camera_3d import EstadoCamera
@@ -253,6 +254,7 @@ class MainWindow(QMainWindow):
         self._timer_fps.start()
 
         self._build_menus()
+        self.barra_superior = BarraSuperior(self)
         self.statusBar().showMessage(self.tr("Pronto"))
 
         # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
@@ -823,7 +825,7 @@ class MainWindow(QMainWindow):
         self.action_quit = QAction(self.tr("Sair"), self)
         self.action_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.action_quit.triggered.connect(self.close)
-        self.action_preferences = QAction(self.tr("Preferências…"), self)
+        self.action_preferences = QAction(self.tr("Configurações…"), self)
         self.action_preferences.setShortcut(QKeySequence("Ctrl+,"))
         self.action_preferences.triggered.connect(self._abrir_configuracoes)
         file_menu.addAction(self.action_new)
@@ -999,6 +1001,8 @@ class MainWindow(QMainWindow):
         self.action_renomear.setEnabled(sel == 1)
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
+        if hasattr(self, "barra_superior"):
+            self.barra_superior.atualizar()
 
     def desfazer_global(self, refazer: bool = False) -> None:
         """Ctrl+Z e Ctrl+Y do projeto inteiro (modelo e pastas); a sessão das pastas guarda o mesmo histórico e avisa os ouvintes."""
@@ -1963,6 +1967,8 @@ class MainWindow(QMainWindow):
         else:
             self._titulo_modificado = False
             self.setWindowTitle(base)
+        if hasattr(self, "barra_superior"):
+            self.barra_superior.atualizar()
 
     def _registrar_erro_abertura(self, texto, *, titulo=None):
         self.last_error = texto
