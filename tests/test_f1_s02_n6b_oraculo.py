@@ -78,7 +78,7 @@ def _textos(d):
 
 
 def test_acao_no_menu_arquivo_com_atalho(janela):
-    assert janela.action_preferences.text() == "Preferências…"
+    assert janela.action_preferences.text() == "Configurações…"
     assert janela.action_preferences.shortcut() == QKeySequence("Ctrl+,")
     arquivo = next(a.menu() for a in janela.menuBar().actions() if a.text().replace("&", "") == "Arquivo")
     assert janela.action_preferences in arquivo.actions()

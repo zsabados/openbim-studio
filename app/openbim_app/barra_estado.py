@@ -2,10 +2,19 @@
 """Barra de estado do estudio: unidade, dica/aviso, eco de atalho, modo voo e FPS (medidor puro em `calcular_fps`)."""
 from __future__ import annotations
 
-from PySide6.QtCore import QCoreApplication, QElapsedTimer, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics
+from functools import lru_cache
+
+from PySide6.QtCore import QByteArray, QCoreApplication, QElapsedTimer, QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QImage, QPainter, QPixmap
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStatusBar, QWidget
 
+from openbim_app.icones import PASTA as _PASTA_ICONES
+from openbim_app.tema import FONTE_MONO, TOKENS
+
+ALTURA_BARRA = 27
+# ordem da barra; sem icone de intersecao no pacote, "x" (cruz) e o mais proximo
+_SNAPS = (("final", "snapEnd"), ("meio", "snapMid"), ("intersecao", "x"), ("perpendicular", "snapPerp"))
 _TR_CONTEXTO = "BarraEstadoStudio"
 _ORDEM_MODO = {"oculto": 0, "barra": 1, "etapa": 2}
 _TEXTOS_FASE = {
@@ -13,6 +22,23 @@ _TEXTOS_FASE = {
     "listando": "Listando as peças",
     "caixa": "Simplificando peças lentas",
 }
+
+
+@lru_cache(maxsize=None)
+def _icone_cor(codigo: str, cor: str, tamanho: int = 14) -> QPixmap:
+    svg = (_PASTA_ICONES / f"{codigo}.svg").read_text(encoding="utf-8").replace("currentColor", cor)
+    img = QImage(tamanho, tamanho, QImage.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
+    QSvgRenderer(QByteArray(svg.encode())).render(p)
+    p.end()
+    return QPixmap.fromImage(img)
+
+
+def formatar_xy(x: float | None, y: float | None) -> str:
+    if x is None or y is None:
+        return "X —  Y —"
+    return f"X {x:.2f}  Y {y:.2f}".replace(".", ",")
 
 
 def _tr_etapa(texto: str) -> str:
@@ -76,9 +102,10 @@ class BarraEstadoStudio(QObject):
 
     def __init__(self, barra: QStatusBar, parent=None):
         super().__init__(parent)
-        mono = QFont("JetBrains Mono")
+        mono = QFont(FONTE_MONO)
         mono.setStyleHint(QFont.StyleHint.Monospace)  # fallback monoespacado
         self._dica_lbl = QLabel()
+        self._dica_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # encolhe, nao empurra o resto
         self._medida = QLabel()
         self._unidade = QLabel("Unidade: m")
         self._unidade.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -86,17 +113,27 @@ class BarraEstadoStudio(QObject):
         self._fps = QLabel(formatar_fps(None))
         self._voo = QLabel()
         self._eco = QLabel()
+        self._xy = QLabel(formatar_xy(None, None))
+        self._escala = QLabel("1:50")  # shortcut: escala fixa do design; sem fonte de escala da vista ainda
+        self._snaps = {}
+        for tipo, cod in _SNAPS:
+            ind = QLabel()
+            ind.setFixedSize(20, 20)
+            ind.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ind.setPixmap(_icone_cor(cod, TOKENS["text-muted"]))
+            self._snaps[tipo] = ind
+        self._snap_ativo = None
 
         self._progresso_box = QWidget()
         layout_prog = QHBoxLayout(self._progresso_box)
         layout_prog.setContentsMargins(0, 0, 0, 0)
-        layout_prog.setSpacing(6)
+        layout_prog.setSpacing(4)
         self._etapa_lbl = QLabel()
         self._etapa_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self._progresso_barra = QProgressBar()
         self._progresso_barra.setTextVisible(False)
         self._progresso_barra.setFixedWidth(120)
-        self._progresso_barra.setFixedHeight(10)
+        self._progresso_barra.setFixedHeight(6)
         self._progresso_barra.setRange(0, 0)
         self._btn_cancelar = QPushButton(self.tr("Cancelar"))
         self._btn_cancelar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -122,16 +159,19 @@ class BarraEstadoStudio(QObject):
         self.botao_desfazer.clicked.connect(self.botao_desfazer.hide)
         self._msg_desfazer = ""
 
-        for rot in (self._medida, self._fps, self._eco):
+        for rot in (self._medida, self._fps, self._eco, self._xy, self._escala):
             rot.setFont(mono)
+        barra.addWidget(self._dica_lbl, 1)  # instrucao a esquerda; o aviso temporario a esconde
         for rot in (
-            self._dica_lbl,
-            self._medida,
             self._progresso_box,
             self._btn_sem_desenho,
             self._eco,
             self._voo,
+            *self._snaps.values(),
+            self._medida,
+            self._xy,
             self._fps,
+            self._escala,
             self._unidade,
         ):
             barra.addPermanentWidget(rot)
@@ -142,6 +182,8 @@ class BarraEstadoStudio(QObject):
         self._btn_sem_desenho.hide()
         self.botao_desfazer.hide()
         self._barra = barra
+        self._aviso_temp = False
+        barra.messageChanged.connect(lambda t: setattr(self, "_aviso_temp", self._aviso_temp and bool(t)))
         barra.messageChanged.connect(lambda t: t != self._msg_desfazer and self.botao_desfazer.hide())
         self._relogio = QElapsedTimer()
         self._timer_progresso = QTimer(self)
@@ -151,19 +193,43 @@ class BarraEstadoStudio(QObject):
         self._cancelavel = True
         self._aplicar_modo("oculto")
         # aviso = mensagem temporaria da propria barra (expira sozinha); peso 600, cor escura, sem fundo
-        barra.setStyleSheet("QStatusBar { font-weight: 600; color: #1E1E1E; background: transparent; }"
+        barra.setFixedHeight(ALTURA_BARRA)
+        barra.setStyleSheet(f"QStatusBar {{ font-weight: 600; color: {TOKENS['text-primary']}; background: transparent; }}"
                             " QStatusBar QLabel { font-weight: 400; }"
-                            " QStatusBar QPushButton { padding: 1px 8px; }")
+                            " QStatusBar::item { border: none; }"
+                            " QStatusBar QPushButton { padding: 0px 8px; min-height: 18px; max-height: 20px; }")
+
+    def definir_xy(self, x: float | None, y: float | None) -> None:
+        self._xy.setText(formatar_xy(x, y))
+
+    def definir_escala(self, texto: str) -> None:
+        self._escala.setText(texto)
+
+    def definir_snap_ativo(self, tipo: str | None, forcado: bool = False) -> None:
+        """Acende o indicador do tipo (so mostra; nao liga nem desliga imas). `None` apaga todos."""
+        if tipo is not None and tipo not in self._snaps:
+            tipo = None
+        self._snap_ativo = (tipo, bool(forcado)) if tipo else None
+        for t, cod in _SNAPS:
+            on = t == tipo
+            borda = f"1px solid {TOKENS['accent-snap']}" if on and forcado else "none"
+            self._snaps[t].setStyleSheet(
+                f"background: {TOKENS['accent-tint'] if on else 'transparent'}; border: {borda}; border-radius: 4px;")
+            self._snaps[t].setPixmap(_icone_cor(cod, TOKENS["accent-snap" if on else "text-muted"]))
 
     def definir_dica(self, texto: str) -> None:
+        if texto and self._barra.currentMessage() and not self._aviso_temp:
+            self._barra.clearMessage()  # mensagem fixa ("Pronto") cede lugar a instrucao; aviso temporario nao
         self._dica_lbl.setText(texto)
-        self._dica_lbl.setVisible(bool(texto))
+        self._dica_lbl.setVisible(bool(texto) and not self._barra.currentMessage())
 
     def mostrar_aviso(self, texto: str, duracao_ms: int = 4000) -> None:
+        self._aviso_temp = True
         self._barra.showMessage(texto, duracao_ms)
 
     def mostrar_apagado(self, texto: str, duracao_ms: int = 8000) -> None:
         self._msg_desfazer = texto
+        self._aviso_temp = True
         self._barra.showMessage(texto, duracao_ms)
         fonte = QFont(self._barra.font())
         fonte.setWeight(QFont.Weight.DemiBold)  # a barra desenha o aviso em peso 600
