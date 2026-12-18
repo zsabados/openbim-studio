@@ -266,6 +266,7 @@ class PainelModelo(QDockWidget):
     arvore_pronta = Signal()
     modelo_ifc_pronto = Signal(object)
     selecao_pedida = Signal(tuple)
+    pavimento_pedido = Signal(str)  # clique num pavimento sozinho: propriedades e Renomear agem sobre ele
     foco_pedido = Signal()
     menu_contexto_pedido = Signal(tuple, object)
     _carga_concluida = Signal(int, object, object)
@@ -407,6 +408,10 @@ class PainelModelo(QDockWidget):
                 for g in guids_do_no(no):
                     vistos.setdefault(g, None)
         self.selecao_pedida.emit(tuple(vistos))
+        linhas = sm.selectedRows()
+        no = linhas[0].internalPointer() if len(linhas) == 1 else None
+        if no is not None and no.tipo == "pavimento" and no.guid:
+            self.pavimento_pedido.emit(no.guid)
 
     def _ao_ativar(self, index: QModelIndex) -> None:
         if index.isValid() and self._raiz_original is not None:

@@ -112,6 +112,7 @@ def icone_aplicacao() -> QIcon:
 
 
 class MainWindow(QMainWindow):
+    _pavimento_ativo = None  # GlobalId do pavimento clicado na árvore; a seleção do 3D o desfaz
     _grav_fim = Signal(object)  # resultado da gravação da cópia (thread de trabalho -> interface)
     niveis_mudaram = Signal()  # lista de níveis (GlobalId, nome, cota) mudou: painel, Ctrl+Z, Ctrl+Y; nunca em peça
 
@@ -226,6 +227,8 @@ class MainWindow(QMainWindow):
         v.velocidade_voo_mudou.connect(self._velocidade_voo_mudou)
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
+        v.selecao_mudou.connect(lambda _g: setattr(self, "_pavimento_ativo", None))
+        self.painel_modelo.pavimento_pedido.connect(self._ao_pedir_pavimento)
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
@@ -999,7 +1002,7 @@ class MainWindow(QMainWindow):
             ac.setEnabled(bool(pode))
         sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
         self.action_apagar.setEnabled(sel > 0)
-        self.action_renomear.setEnabled(sel == 1)
+        self.action_renomear.setEnabled(sel == 1 or (self._edicao_ligada() and self._pavimento_ativo is not None))
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
 
@@ -1373,9 +1376,16 @@ class MainWindow(QMainWindow):
         if not self._foco_em_texto():
             self.apagar_guids(self.viewport_3d.guids_selecionados())
 
+    def _ao_pedir_pavimento(self, guid: str) -> None:
+        self._ctrl_propriedades.selecao_mudou((guid,))
+        self._pavimento_ativo = guid
+        self._atualizar_menu_editar()
+
     def renomear_selecao(self) -> None:
         sel = self.viewport_3d.guids_selecionados()
-        if len(sel) == 1 and not self._foco_em_texto():
+        if self._pavimento_ativo and not self._foco_em_texto():
+            self.renomear_guid(self._pavimento_ativo)
+        elif len(sel) == 1 and not self._foco_em_texto():
             self.renomear_guid(sel[0])
 
     def _avisar_edicao(self, msg: str) -> None:
