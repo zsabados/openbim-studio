@@ -57,9 +57,11 @@ class PainelPropriedades(QDockWidget):
         layout.addWidget(self.lbl_titulo)
 
         self.lbl_subtitulo = QLabel(conteudo)
+        self.lbl_subtitulo.setWordWrap(True)  # sem quebra, um nome longo impoe largura minima ao painel
         layout.addWidget(self.lbl_subtitulo)
 
         self.lbl_tipo = QLabel(conteudo)
+        self.lbl_tipo.setWordWrap(True)
         self.lbl_tipo.hide()
         layout.addWidget(self.lbl_tipo)
 

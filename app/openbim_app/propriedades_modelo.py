@@ -225,10 +225,21 @@ def _grupos_psets(elem, tipo, modelo=None, unidade=None) -> list[Grupo]:
     return grupos
 
 
+def _ler_qtos(elem) -> dict:
+    """Le as quantidades; a biblioteca quebra (KeyError 'class') em quantidade complexa com verbose=True."""
+    try:
+        return ifc_elem.get_psets(elem, qtos_only=True, should_inherit=False, verbose=True)
+    except KeyError:
+        try:
+            return ifc_elem.get_psets(elem, qtos_only=True, should_inherit=False)
+        except KeyError:
+            return {}
+
+
 def _grupos_qtos(elem, tipo, unidade_proj, modelo=None, unidade=None) -> list[Grupo]:
     """Monta grupos de quantidades (Qto) com suas respectivas unidades."""
-    qtos_tipo = ifc_elem.get_psets(tipo, qtos_only=True, should_inherit=False, verbose=True) if tipo else {}
-    qtos_elem = ifc_elem.get_psets(elem, qtos_only=True, should_inherit=False, verbose=True)
+    qtos_tipo = _ler_qtos(tipo) if tipo else {}
+    qtos_elem = _ler_qtos(elem)
     nomes = list(dict.fromkeys([*qtos_tipo.keys(), *qtos_elem.keys()]))
     grupos: list[Grupo] = []
     for nome_qto in nomes:
