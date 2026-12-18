@@ -877,6 +877,9 @@ class MainWindow(QMainWindow):
         self.acao_grade_eixos.setChecked(True)
         self.acao_grade_eixos.toggled.connect(lambda v: self.viewport_3d.definir_eixos_visiveis(v))
         view_menu.addAction(self.acao_grade_eixos)
+        view_menu.addSeparator()
+        view_menu.addAction(self.painel_propriedades.toggleViewAction())
+        view_menu.addAction(self.painel_modelo.toggleViewAction())
         self.menu_plantas = view_menu.addMenu(self.tr("Plantas"))
         self.menu_plantas.aboutToShow.connect(self._atualizar_menu_plantas)
 
