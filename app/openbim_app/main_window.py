@@ -513,7 +513,7 @@ class MainWindow(QMainWindow):
             return False
         if not ws:
             # peca de classe que ainda nao move (porta, janela, movel, laje): §7.4, so apaga por enquanto
-            self._avisar_edicao(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione uma ou mais paredes para mover."))
+            self._avisar_edicao(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione um ou mais elementos para mover."))
             return False
         self._desligar_parede()
         pr = self.projeto
@@ -1397,10 +1397,25 @@ class MainWindow(QMainWindow):
             partes.append(f"{n} {nome.lower() if classe in NOMES_CLASSES_PT else nome}")
         return self.tr("Apagado: %1.").replace("%1", partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + self.tr(" e ") + partes[-1])
 
+    def _confirmar_apagar_pavimento(self, texto: str) -> bool:
+        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Apagar o conteúdo do pavimento"), texto, parent=self)
+        sim = box.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        return box.clickedButton() is sim
+
     def apagar_guids(self, guids) -> None:
         if not guids or not self._edicao_ligada():
             return
         pr = self.projeto
+        try:
+            contagem, tem_pavimento = edicao.previa_apagar(pr.sessao, guids)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        if tem_pavimento and contagem:  # o pavimento não some, o conteúdo some: confirma com a contagem
+            quais = self._texto_apagado(contagem).removeprefix(self.tr("Apagado: ")).rstrip(".")
+            if not self._confirmar_apagar_pavimento(self.tr("O pavimento fica, mas vão sumir %1. Dá para desfazer. Apagar?").replace("%1", quais)):
+                return
         try:
             r = edicao.apagar(pr.sessao, pr.historico, guids)
         except ModeloOcupado:
