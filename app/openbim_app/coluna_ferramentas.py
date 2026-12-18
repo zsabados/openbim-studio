@@ -2,9 +2,10 @@
 """Coluna de ferramentas (esquerda): Selecionar e Medir, formato icone + nome (148 px; v4 formato 3)."""
 from PySide6.QtCore import QEvent, QSize, Qt, Signal
 from PySide6.QtGui import QAction, QActionGroup
-from PySide6.QtWidgets import QMenu, QToolBar, QToolButton, QWidget
+from PySide6.QtWidgets import QLabel, QMenu, QToolBar, QToolButton, QWidget
 
 from openbim_app.icones import icone
+from openbim_app.tema import TOKENS as T
 
 LARGURA_PADRAO = 148
 LARGURAS = (44, 76, 148)  # so icones / 2 colunas so icones / icone e nome (design v4)
@@ -20,12 +21,14 @@ def formato_para_largura(px: float) -> int:
     return 44 if px < 60 else 76 if px <= 110 else 148
 
 
-_ESTILO = """
-QToolBar#ColunaFerramentas { background: #FFFFFF; border: 0; border-right: 1px solid #E6E6E6; spacing: 2px; padding: 6px 4px; }
-QToolBar#ColunaFerramentas QToolButton { border: 0; padding: 6px 8px; color: #1E1E1E; text-align: left; }
-QToolBar#ColunaFerramentas QToolButton:hover { background: #F5F5F5; }
-QToolBar#ColunaFerramentas QToolButton:checked { background: #0D99FF; color: #FFFFFF; }
-QToolBar#ColunaFerramentas QToolButton:disabled { color: #C2C2C2; background: transparent; }
+_ESTILO = f"""
+QToolBar#ColunaFerramentas {{ background: {T['bg-canvas']}; border: 0; border-right: 1px solid {T['border-frame']}; spacing: 2px; padding: 6px 4px; }}
+QToolBar#ColunaFerramentas::separator:vertical {{ background: {T['border-divider']}; height: 1px; margin: 3px 2px; }}
+QToolBar#ColunaFerramentas QToolButton {{ border: 0; border-radius: 4px; padding: 4px 7px; color: {T['text-primary']}; text-align: left; }}
+QToolBar#ColunaFerramentas QToolButton:hover {{ background: {T['bg-hover']}; }}
+QToolBar#ColunaFerramentas QToolButton:checked {{ background: {T['accent-solid']}; color: {T['text-on-accent']}; }}
+QToolBar#ColunaFerramentas QToolButton:disabled {{ color: {T['text-disabled']}; background: transparent; }}
+QLabel#TituloGrupo {{ color: {T['text-muted']}; font-size: 10px; font-weight: 600; padding: 1px 6px 2px; background: transparent; }}
 """
 
 
@@ -74,10 +77,17 @@ class ColunaFerramentas(QToolBar):
         grupo = QActionGroup(self)
         grupo.setExclusive(True)
         self._acoes = {}
+        self._titulos, self._divisorias = [], []
+        grupos = {"selecionar": self.tr("Seleção"), "medir": self.tr("Modificar"), "parede": self.tr("Modelar")}
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
                                             ("medir", "Medir", DICA_MEDIR, "me"),
                                             ("parede", "Parede", DICA_PAREDE, "wa")):
-            a = QAction(icone(codigo), rotulo, self)
+            if nome != "selecionar":
+                self._divisorias.append(self.addSeparator())
+            titulo = QLabel(grupos[nome])
+            titulo.setObjectName("TituloGrupo")
+            self._titulos.append(self.addWidget(titulo))
+            a = QAction(icone(codigo), self.tr(rotulo), self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
             a.setToolTip(dica)
@@ -127,8 +137,14 @@ class ColunaFerramentas(QToolBar):
     def _aplicar(self):
         self.setFixedWidth(self._largura)
         self.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if self._largura == 148 else Qt.ToolButtonIconOnly)
+        for a in self._titulos:
+            a.setVisible(self._largura == 148)  # titulo de grupo so no formato largo
+        for a in self._divisorias:
+            a.setVisible(self._largura != 76)  # 76: 2 por linha, sem divisoria (tools de grupos diferentes dividem a linha)
         for a in self._acoes.values():
-            self.widgetForAction(a).setFixedWidth(33 if self._largura == 76 else self._largura - 8)  # 76: 2 por linha
+            b = self.widgetForAction(a)
+            b.setFixedWidth(33 if self._largura == 76 else self._largura - 8)
+            b.setFixedHeight(28 if self._largura == 148 else 31)
         self.updateGeometry()
         self._arrumar()
 
