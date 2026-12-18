@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QTreeView, QVBoxLayout, QWidget,
 )
 
+from openbim_app.tema import TOKENS, qss_painel, titulo_painel
 from openbim_app.painel_parede import PainelParede
 from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
@@ -49,6 +50,8 @@ class PainelPropriedades(QDockWidget):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
 
+        self.setTitleBarWidget(titulo_painel(self.tr("Ajustes"), self))  # windowTitle segue "Propriedades"
+        conteudo.setStyleSheet(qss_painel())
         self.lbl_titulo = QLabel(conteudo)
         fonte_titulo = self.lbl_titulo.font()
         fonte_titulo.setBold(True)
@@ -241,8 +244,9 @@ class PainelPropriedades(QDockWidget):
         fonte_negrito.setBold(True)
         fonte_italico = QFont(self.arvore_view.font())
         fonte_italico.setItalic(True)
-        pincel_selo = QBrush(QColor("#6B7280"))
+        pincel_selo = QBrush(QColor(TOKENS["text-secondary"]))
         pincel_busca = QBrush(QColor("#FEF3C7"))
+        pincel_selo_fundo = QBrush(QColor(TOKENS["bg-field"]))
 
         self._reconstruindo = True
         try:
@@ -297,6 +301,7 @@ class PainelPropriedades(QDockWidget):
                     it_selo.setEditable(False)
                     if ln.origem == "tipo":
                         it_selo.setForeground(pincel_selo)
+                        it_selo.setBackground(pincel_selo_fundo)
                     item_nome_grp.appendRow([it_nome, it_valor, it_selo])
 
                 if grupo.nome not in self._grupos_vistos:

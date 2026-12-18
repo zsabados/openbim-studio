@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Painel da parede (F2-S04-C8a, spec §5.1): campos da parede selecionada, 1 passo por edicao."""
-from PySide6.QtCore import QT_TR_NOOP, Signal
-from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QWidget
+from PySide6.QtCore import QEvent, QT_TR_NOOP, Qt, Signal
+from PySide6.QtWidgets import QComboBox, QDialog, QFrame, QGridLayout, QLabel, QHBoxLayout, QLineEdit, QMenu, QPushButton, QRadioButton, QToolButton, QWidget
 
 from openbim_app import niveis as N
+from openbim_app.icones import PASTA as _ICONES, icone
 from openbim_app import paredes, unidades
 from openbim_app.dialogo_tipo_parede import DialogoTipoParede
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import TOKENS
 from openbim_app.viewport import parede_opcoes as PO
 
 _MOTIVO = {"abertura": QT_TR_NOOP("Tem porta ou janela: só mover e apagar.")}
 _GERAL = QT_TR_NOOP("A forma desta parede não é editável aqui: só mover e apagar.")
+
+
+_COL_ROTULO = 88
 
 
 class PainelParede(QWidget):
@@ -28,16 +33,63 @@ class PainelParede(QWidget):
         self.btn_novo_tipo = QPushButton(self.tr("Novo tipo…"), self)
         self.rad_fixa, self.rad_nivel = QRadioButton(self.tr("Altura fixa"), self), QRadioButton(self)
         self.edt_altura = QLineEdit(self)
-        self.btn_inverter = QPushButton(self.tr("Inverter lado"), self)
+        self.btn_inverter = QPushButton(self)
+        self.btn_inverter.setIcon(icone("mi"))  # "mi" (espelho): o icone mais proximo de inverter lado
+        self.btn_inverter.setToolTip(self.tr("Inverter lado"))
+        self.btn_inverter.setFixedSize(26, 26)
         self.lbl_motivo, self.lbl_aviso = QLabel(self), QLabel(self)
         for r, t in PO._ROT.items():
             self.cmb_linha.addItem(self.tr(t), r)
         g = QGridLayout(self)
-        for i, ws in enumerate(((QLabel(self.tr("Tipo"), self), self.cmb_tipo), (self.btn_editar_tipo, self.btn_novo_tipo),
-                                (self.rad_fixa, self.edt_altura), (self.rad_nivel,), (QLabel(self.tr("Linha"), self), self.cmb_linha),
-                                (self.btn_inverter,), (self.lbl_motivo,), (self.lbl_aviso,))):
-            for j, x in enumerate(ws):
-                g.addWidget(x, i, j)
+        g.setColumnMinimumWidth(0, _COL_ROTULO)  # rótulos em coluna fixa (design v4)
+        g.setContentsMargins(0, 4, 0, 4)
+        g.setSpacing(4)
+        seta = (_ICONES / "down.svg").as_posix()
+        self.setStyleSheet(
+            f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
+            f"QFrame#CaixaTipo {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; }}\n"
+            f"QComboBox#ComboTipo {{ background: transparent; border: none; }}\n"
+            f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
+            f"QComboBox::down-arrow {{ image: url({seta}); width: 10px; height: 10px; }}\n"
+            f"QPushButton#LinkTipo, QToolButton#LinkTipo {{ background: transparent; border: none; color: {TOKENS['accent-pressed']}; padding: 0 2px; }}\n"
+            f"QToolButton#LinkTipo::menu-indicator {{ image: none; width: 0; }}\n"
+            f"QPushButton#LinkTipo:hover {{ text-decoration: underline; }}\n"
+            f"QLabel {{ color: {TOKENS['text-secondary']}; }}\n"
+            f"QLineEdit {{ background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; }}\n"
+            f"QLineEdit:hover {{ background: {TOKENS['bg-field']}; border: 1px solid {TOKENS['border-control']}; }}\n"
+            f"QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
+        )  # foco: o anel #E8F5FF não existe em QSS; aproximado só pela borda azul
+        for b in (self.btn_editar_tipo, self.btn_novo_tipo):
+            b.setObjectName("LinkTipo")
+            b.setFlat(True)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_novo_tipo.hide()  # oculto: o menu da seta chama este botao; mantido porque os oraculos o clicam
+        self.btn_mais_tipo = QToolButton(self)
+        self.btn_mais_tipo.setObjectName("LinkTipo")
+        self.btn_mais_tipo.setIcon(icone("down", 10, "repouso"))
+        self.btn_mais_tipo.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_mais_tipo.setToolTip(self.tr("Mais opções de tipo"))
+        self.menu_tipo = QMenu(self.btn_mais_tipo)
+        self.act_novo_tipo = self.menu_tipo.addAction(self.tr("Novo tipo…"), self.btn_novo_tipo.click)
+        self.btn_mais_tipo.setMenu(self.menu_tipo)
+        self.cont_tipo = QFrame(self)  # caixa unica do design: nome do tipo a esquerda, "Editar tipo…" + seta a direita
+        self.cont_tipo.setObjectName("CaixaTipo")
+        self.cmb_tipo.setObjectName("ComboTipo")
+        h = QHBoxLayout(self.cont_tipo)
+        h.setContentsMargins(4, 0, 6, 0)
+        h.setSpacing(0)
+        h.addWidget(self.cmb_tipo, 1)
+        h.addWidget(self.btn_editar_tipo)
+        h.addWidget(self.btn_mais_tipo)
+        # (widget, linha, coluna, colunas): colunas 1 (estica) e 2 (fixa) ao lado dos rótulos
+        for w, r, c, n in ((self.cont_tipo, 0, 0, 3),
+                           (self.rad_fixa, 2, 0, 1), (self.edt_altura, 2, 1, 2), (self.rad_nivel, 3, 0, 3),
+                           (QLabel(self.tr("Linha"), self), 4, 0, 1), (self.cmb_linha, 4, 1, 1), (self.btn_inverter, 4, 2, 1),
+                           (self.lbl_motivo, 5, 0, 3), (self.lbl_aviso, 6, 0, 3)):
+            g.addWidget(w, r, c, 1, n)
+            if c == 0 and isinstance(w, QLabel) and n == 1:
+                w.setFixedWidth(_COL_ROTULO)
+        g.setColumnStretch(1, 1)
         self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
         self.cmb_linha.activated.connect(lambda i: self._aplicar(linha=self.cmb_linha.itemData(i)))
         self.edt_altura.returnPressed.connect(self._altura)
@@ -48,10 +100,19 @@ class PainelParede(QWidget):
         self.btn_novo_tipo.clicked.connect(self.novo_tipo_pedido.emit)
         self.editar_tipo_pedido.connect(lambda g: g and self._abrir_tipo(g))
         self.novo_tipo_pedido.connect(lambda: self._abrir_tipo(None))
+        self.edt_altura.installEventFilter(self)
         self.hide()
 
+    def eventFilter(self, obj, ev):
+        if obj is self.edt_altura and ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape and self._txt is not None:
+            self.edt_altura.setText(self._txt)  # Esc: volta ao valor gravado
+            self.edt_altura.setStyleSheet("")
+            self.edt_altura.setProperty("invalido", False)
+            return True
+        return super().eventFilter(obj, ev)
+
     def _ctl(self):
-        return [self.cmb_tipo, self.btn_editar_tipo, self.btn_novo_tipo, self.rad_fixa, self.edt_altura, self.rad_nivel,
+        return [self.cmb_tipo, self.btn_editar_tipo, self.btn_novo_tipo, self.btn_mais_tipo, self.rad_fixa, self.edt_altura, self.rad_nivel,
                 self.cmb_linha, self.btn_inverter]
 
     def limpar(self):
@@ -157,7 +218,7 @@ class PainelParede(QWidget):
 
     def _invalido(self):
         self.edt_altura.setProperty("invalido", True)
-        self.edt_altura.setStyleSheet("background:#fdd")
+        self.edt_altura.setStyleSheet(f"border: 1px solid {TOKENS['danger']}; color: {TOKENS['danger']}")
 
     def _aplicar(self, _campo=False, **kw):
         if self._ctx is None or not self._edit:
