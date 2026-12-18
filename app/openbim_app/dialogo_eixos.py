@@ -38,6 +38,7 @@ class DialogoEixos(QDialog):
         self.tabela_eixos.itemChanged.connect(lambda _i: self._atualizar())
         self.btn_acrescentar = self._botao("btn_acrescentar", self.tr("Acrescentar eixo"), self._acrescentar)
         self.btn_apagar_eixo = self._botao("btn_apagar_eixo", self.tr("Apagar eixo"), self._apagar)
+        self.btn_renumerar = self._botao("btn_renumerar", self.tr("Renumerar"), self._renumerar)
         self.rotulo_motivo = QLabel()
         self.rotulo_motivo.setObjectName("rotulo_motivo")
         self.rotulo_motivo.setStyleSheet("color: #b03030;")
@@ -58,11 +59,13 @@ class DialogoEixos(QDialog):
             lay.addLayout(form)
             self.btn_acrescentar.hide()
             self.btn_apagar_eixo.hide()
+            self.btn_renumerar.hide()
         else:
             lay.addWidget(self.tabela_eixos)
             topo = QHBoxLayout()
             topo.addWidget(self.btn_acrescentar)
             topo.addWidget(self.btn_apagar_eixo)
+            topo.addWidget(self.btn_renumerar)
             topo.addStretch()
             lay.addLayout(topo)
             if self.modo == "editar":
@@ -120,6 +123,17 @@ class DialogoEixos(QDialog):
             self.tabela_eixos.removeRow(self.tabela_eixos.currentRow())
             self._atualizar()
 
+    def _renumerar(self):
+        # Só renomeia as linhas (A, B, C... e 1, 2, 3..., na ordem da tabela); o OK grava tudo num passo desfazível.
+        tab, novos = self.tabela_eixos, {"u": [], "v": []}
+        self._bloq = True
+        for l in range(tab.rowCount()):
+            d = self._direcao(l)
+            novos[d].append(eixos.nome_seguinte(novos[d], d))
+            tab.item(l, NOME).setText(novos[d][-1])
+        self._bloq = False
+        self._atualizar()
+
     # --- validação ---
     def motivo(self, linha, coluna=None) -> str:
         if isinstance(linha, str):
@@ -165,7 +179,7 @@ class DialogoEixos(QDialog):
             motivos.append(self.tr("Cada direção precisa de ao menos um eixo."))
         self.rotulo_motivo.setText(motivos[0] if motivos else "")
         self.btn_ok.setEnabled(not motivos and not fora)
-        for w in (tab, self.btn_acrescentar, self.btn_apagar_eixo):
+        for w in (tab, self.btn_acrescentar, self.btn_apagar_eixo, self.btn_renumerar):
             w.setEnabled(not fora)
 
     # --- gravação ---
