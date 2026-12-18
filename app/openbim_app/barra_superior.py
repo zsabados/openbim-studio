@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QMenu, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QToolButton, QVBoxLayout, QWidget
 
 from openbim_app.icones import icone
 from openbim_app.tema import TOKENS as T
@@ -50,9 +50,9 @@ class BarraSuperior(QObject):
             f"QMenuBar::item:pressed {{ background: {T['bg-active-subtle']}; }}"
         )
         # monograma: botão no canto esquerdo com o menu grande (mesmas ações do menu Arquivo)
-        self.monograma = _botao("brand", 24, janela.tr("Menu do programa"))
+        self.monograma = _botao("brand", 18, janela.tr("Menu do programa"))
         self.monograma.setObjectName("monograma")
-        self.monograma.setFixedSize(36, ALTURA_BARRA - 1)
+        self.monograma.setFixedSize(34, ALTURA_BARRA - 1)
         self.monograma.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.monograma.setStyleSheet(
             f"QToolButton {{ border: none; border-right: 1px solid {T['border-frame']}; border-radius: 0; }}"
@@ -68,18 +68,26 @@ class BarraSuperior(QObject):
         self.menu_programa.addSeparator()
         self.menu_programa.addAction(janela.action_quit)
         self.monograma.setMenu(self.menu_programa)
-        # canto esquerdo: monograma + desfazer/refazer, colados nos menus
         self.desfazer = _botao("undo", 13, janela.tr("Desfazer"))
         self.refazer = _botao("redo", 13, janela.tr("Refazer"))
         self.desfazer.clicked.connect(lambda _c=False: janela.desfazer_global())
         self.refazer.clicked.connect(lambda _c=False: janela.desfazer_global(refazer=True))
-        esq = self.canto_esquerdo = QWidget()  # referência: o PySide apaga o widget se ninguém o guarda
-        le = QHBoxLayout(esq)
-        le.setContentsMargins(0, 0, 4, 0)
-        le.setSpacing(2)
-        for w in (self.monograma, self.desfazer, self.refazer):
-            le.addWidget(w)
-        mb.setCornerWidget(esq, Qt.Corner.TopLeftCorner)
+        # container com layout: o QMenuBar reserva o sizeHint do canto, e o do QToolButton ignora o setFixedSize
+        self.canto_esquerdo = QWidget()  # referência: o PySide apaga o widget se ninguém o guarda
+        QHBoxLayout(self.canto_esquerdo).setContentsMargins(0, 0, 4, 0)  # 4 px de folga até o Arquivo
+        self.canto_esquerdo.layout().addWidget(self.monograma)
+        mb.setCornerWidget(self.canto_esquerdo, Qt.Corner.TopLeftCorner)
+        # desfazer/refazer: filho da barra, logo depois da última ação de menu, com divisor fino
+        self.grupo_desfazer = QWidget(mb)
+        lg = QHBoxLayout(self.grupo_desfazer)
+        lg.setContentsMargins(0, 0, 0, 0)
+        lg.setSpacing(2)
+        self.divisor = QFrame()
+        self.divisor.setFixedSize(1, 16)
+        self.divisor.setStyleSheet(f"background: {T['border-divider']};")
+        for w in (self.divisor, self.desfazer, self.refazer):
+            lg.addWidget(w)
+        lg.setSpacing(4)
         # centro: só o nome do projeto, com ponto azul se há mudança; filho da barra, centralizado no resize
         self.ponto = QLabel()
         self.ponto.setFixedSize(6, 6)
@@ -115,6 +123,11 @@ class BarraSuperior(QObject):
     def _centrar(self) -> None:
         mb = self.janela.menuBar()
         self.centro.adjustSize()
+        vis = [a for a in mb.actions() if a.isVisible()]
+        self.grupo_desfazer.adjustSize()
+        if vis:
+            r = mb.actionGeometry(vis[-1])
+            self.grupo_desfazer.move(r.right() + 8, (mb.height() - self.grupo_desfazer.height()) // 2)
         self.centro.move((mb.width() - self.centro.width()) // 2, (mb.height() - self.centro.height()) // 2)
 
     def atualizar(self) -> None:

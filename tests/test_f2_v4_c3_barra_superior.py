@@ -32,7 +32,12 @@ def test_nome_centralizado(janela):
     QTest.qWait(50)
     mb, c = janela.menuBar(), janela.barra_superior.centro
     assert abs(c.geometry().center().x() - mb.width() // 2) <= 2
-    assert janela.barra_superior.desfazer.x() < mb.width() // 4
+    b = janela.barra_superior
+    ult = mb.actionGeometry([a for a in mb.actions() if a.isVisible()][-1])
+    g = b.grupo_desfazer
+    assert mb.actionGeometry(mb.actions()[0]).left() >= b.monograma.width() + 4
+    assert g.x() > ult.right() and b.divisor.x() < b.desfazer.x() < b.refazer.x()
+    assert b.monograma.iconSize().height() <= 20
 
 
 def test_monograma_menu_com_acoes_existentes(janela):
