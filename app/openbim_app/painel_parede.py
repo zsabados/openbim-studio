@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Painel da parede (F2-S04-C8a, spec §5.1): campos da parede selecionada, 1 passo por edicao."""
-from PySide6.QtCore import QT_TR_NOOP, Signal
+from PySide6.QtCore import QEvent, QT_TR_NOOP, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QGridLayout, QLabel, QLineEdit, QPushButton, QRadioButton, QWidget
 
 from openbim_app import niveis as N
@@ -8,10 +8,14 @@ from openbim_app import paredes, unidades
 from openbim_app.dialogo_tipo_parede import DialogoTipoParede
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import TOKENS
 from openbim_app.viewport import parede_opcoes as PO
 
 _MOTIVO = {"abertura": QT_TR_NOOP("Tem porta ou janela: só mover e apagar.")}
 _GERAL = QT_TR_NOOP("A forma desta parede não é editável aqui: só mover e apagar.")
+
+
+_COL_ROTULO = 88
 
 
 class PainelParede(QWidget):
@@ -33,11 +37,22 @@ class PainelParede(QWidget):
         for r, t in PO._ROT.items():
             self.cmb_linha.addItem(self.tr(t), r)
         g = QGridLayout(self)
+        g.setColumnMinimumWidth(0, _COL_ROTULO)  # rótulos em coluna fixa (design v4)
+        g.setContentsMargins(0, 4, 0, 4)
+        g.setSpacing(4)
+        self.setStyleSheet(
+            f"QLabel {{ color: {TOKENS['text-secondary']}; }}\n"
+            f"QLineEdit {{ background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; }}\n"
+            f"QLineEdit:hover {{ background: {TOKENS['bg-field']}; border: 1px solid {TOKENS['border-control']}; }}\n"
+            f"QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
+        )  # foco: o anel #E8F5FF não existe em QSS; aproximado só pela borda azul
         for i, ws in enumerate(((QLabel(self.tr("Tipo"), self), self.cmb_tipo), (self.btn_editar_tipo, self.btn_novo_tipo),
                                 (self.rad_fixa, self.edt_altura), (self.rad_nivel,), (QLabel(self.tr("Linha"), self), self.cmb_linha),
                                 (self.btn_inverter,), (self.lbl_motivo,), (self.lbl_aviso,))):
             for j, x in enumerate(ws):
                 g.addWidget(x, i, j)
+                if j == 0 and isinstance(x, QLabel):
+                    x.setFixedWidth(_COL_ROTULO)
         self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
         self.cmb_linha.activated.connect(lambda i: self._aplicar(linha=self.cmb_linha.itemData(i)))
         self.edt_altura.returnPressed.connect(self._altura)
@@ -48,7 +63,16 @@ class PainelParede(QWidget):
         self.btn_novo_tipo.clicked.connect(self.novo_tipo_pedido.emit)
         self.editar_tipo_pedido.connect(lambda g: g and self._abrir_tipo(g))
         self.novo_tipo_pedido.connect(lambda: self._abrir_tipo(None))
+        self.edt_altura.installEventFilter(self)
         self.hide()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.edt_altura and ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape and self._txt is not None:
+            self.edt_altura.setText(self._txt)  # Esc: volta ao valor gravado
+            self.edt_altura.setStyleSheet("")
+            self.edt_altura.setProperty("invalido", False)
+            return True
+        return super().eventFilter(obj, ev)
 
     def _ctl(self):
         return [self.cmb_tipo, self.btn_editar_tipo, self.btn_novo_tipo, self.rad_fixa, self.edt_altura, self.rad_nivel,
@@ -157,7 +181,7 @@ class PainelParede(QWidget):
 
     def _invalido(self):
         self.edt_altura.setProperty("invalido", True)
-        self.edt_altura.setStyleSheet("background:#fdd")
+        self.edt_altura.setStyleSheet(f"border: 1px solid {TOKENS['danger']}; color: {TOKENS['danger']}")
 
     def _aplicar(self, _campo=False, **kw):
         if self._ctx is None or not self._edit:

@@ -23,6 +23,7 @@ from openbim_app.arvore_modelo import No, construir_arvore, editar_arvore, filtr
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
+from openbim_app.tema import qss_painel, titulo_painel
 
 CLASSE_CONEXAO = "IfcDistributionPort"
 MARCADOR_OCULTO = " [Oculto]"
@@ -286,7 +287,9 @@ class PainelModelo(QDockWidget):
         self._apagados: frozenset = frozenset()  # edicoes da sessao refletidas sem remontar a arvore
         self._nomes_novos: dict[str, str] = {}
 
+        self.setTitleBarWidget(titulo_painel(self.tr("Navegador do projeto"), self))  # windowTitle segue "Modelo"
         conteudo = QWidget(self)
+        conteudo.setStyleSheet(qss_painel())
         layout = QVBoxLayout(conteudo)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
