@@ -8,6 +8,16 @@ Nenhum código de terceiros foi copiado para o repositório até agora (2026-10-
 |---|---|---|---|---|---|
 | (nenhum copiado) | | | | | |
 
+## Fontes (copiadas para o repositório, 2026-12-18, com ok do PO)
+| Fonte | Versão | Licença SPDX | Origem | Arquivos | SHA-256 |
+|---|---|---|---|---|---|
+| Inter | 4.1 | OFL-1.1 | https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip (`extras/ttf/`) | `app/openbim_app/recursos/fontes/Inter-{Regular,Medium,SemiBold,Bold}.ttf` | ver lista abaixo |
+| JetBrains Mono | 2.304 | OFL-1.1 | https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip (`fonts/ttf/`) | `app/openbim_app/recursos/fontes/JetBrainsMono-{Regular,Medium,SemiBold}.ttf` | ver lista abaixo |
+
+Texto da licença e avisos de copyright: `LICENSES/OFL-1.1.txt` (também copiado para `licenses/` nos pacotes). Arquivos sem modificação.
+
+SHA-256: Inter-Regular `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`, Inter-Medium `97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872`, Inter-SemiBold `78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3`, Inter-Bold `288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f`, JetBrainsMono-Regular `a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f`, JetBrainsMono-Medium `31c92d01a8a08528b718a43addf0ad3df0af2ca4b7b3290a452f70f358e14d3d`, JetBrainsMono-SemiBold `1b3bfa1ed5665a4ce3f9feb68d2d4e40e70bf8b4b7d9a3edd418f321b4e166a0`.
+
 ## Distribuídos nos pacotes (não copiados para o repositório)
 O instalador e o AppImage levam centenas de pacotes de terceiros (Python, Qt, OCCT, IfcOpenShell e dependências). A lista exata, com versão e licença, é gerada do ambiente: `licenses/INVENTARIO.md` dentro de cada pacote e `license-inventory.md` no artefato do CI. A tabela gerada pelo CI (`license-inventory.md`, no artefato de cada execução) lista cada pacote com versão e licença SPDX; o texto das licenças que exigem aviso está em [packaging/licenses-texts/](packaging/licenses-texts/). Código copiado para o repositório entra na tabela acima.
 

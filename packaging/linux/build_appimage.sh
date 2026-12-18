@@ -113,6 +113,7 @@ cp "$HERE/openbim-studio.svg" "$APPDIR/openbim-studio.svg"
 # 3. Licencas, como trocar, fontes
 # Textos verbatim guardados no repositorio (packaging/licenses-texts/); a montagem FALHA se faltar algum.
 cp "$REPO/LICENSES/AGPL-3.0-or-later.txt" "$APPDIR/licenses/"
+cp "$REPO/LICENSES/OFL-1.1.txt" "$APPDIR/licenses/"  # fontes Inter e JetBrains Mono (vao junto com app/openbim_app)
 for f in LGPL-3.0 LGPL-2.1 GPL-3.0 OCCT-exception-1.0 nanobind-BSD-3-Clause tsl-robin-map-MIT; do
   [ -f "$REPO/packaging/licenses-texts/$f.txt" ] || { echo "falta packaging/licenses-texts/$f.txt" >&2; exit 1; }
   cp "$REPO/packaging/licenses-texts/$f.txt" "$APPDIR/licenses/"

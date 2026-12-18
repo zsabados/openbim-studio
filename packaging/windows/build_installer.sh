@@ -112,6 +112,7 @@ python -I "$HERE/ponte_no_pacote_win.py" vcrt "$(cygpath -w "$PKG")" || { echo "
 
 # 3. Licenças, como trocar, fontes
 cp "$REPO/LICENSES/AGPL-3.0-or-later.txt" "$PKG/licenses/"
+cp "$REPO/LICENSES/OFL-1.1.txt" "$PKG/licenses/"  # fontes Inter e JetBrains Mono (vao junto com app/openbim_app)
 for f in LGPL-3.0 LGPL-2.1 GPL-3.0 OCCT-exception-1.0 nanobind-BSD-3-Clause tsl-robin-map-MIT; do   # a montagem falha se faltar algum
   [ -f "$REPO/packaging/licenses-texts/$f.txt" ] || { echo "falta packaging/licenses-texts/$f.txt" >&2; exit 1; }
   cp "$REPO/packaging/licenses-texts/$f.txt" "$PKG/licenses/"
