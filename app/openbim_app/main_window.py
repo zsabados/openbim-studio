@@ -423,9 +423,15 @@ class MainWindow(QMainWindow):
             if lig is not exceto and f is not None and hasattr(f, "parar"):
                 f.parar()
 
+    def _sincronizar_nivel_baixo(self, lig) -> None:
+        """Menu Vista > Mostrar nivel de baixo espelha a planta da frente; sem planta na frente fica desabilitado."""
+        self.acao_nivel_baixo.setEnabled(lig is not None)
+        self.acao_nivel_baixo.setChecked(lig is None or lig.nivel_baixo_ligado())
+
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
+        self._sincronizar_nivel_baixo(lig)
         if lig is None and not self.abas.aba_3d_ativa():
             return  # aba de planta recem-aberta, pagina ainda vazia: abrir_planta chama de novo com a ligacao
         armada = self.viewport_3d.parede_ativa() if lig is None else lig.ferramenta is not None
@@ -883,6 +889,13 @@ class MainWindow(QMainWindow):
         self.acao_grade_eixos.setChecked(True)
         self.acao_grade_eixos.toggled.connect(lambda v: self.viewport_3d.definir_eixos_visiveis(v))
         view_menu.addAction(self.acao_grade_eixos)
+        self.acao_nivel_baixo = QAction(self.tr("Mostrar nível de baixo"), self)
+        self.acao_nivel_baixo.setCheckable(True)
+        self.acao_nivel_baixo.setChecked(True)
+        self.acao_nivel_baixo.setEnabled(False)
+        self.acao_nivel_baixo.triggered.connect(
+            lambda v: (lig := self.ligacao_ativa()) is not None and lig.definir_nivel_baixo(v))
+        view_menu.addAction(self.acao_nivel_baixo)
         view_menu.addSeparator()
         view_menu.addAction(self.painel_propriedades.toggleViewAction())
         view_menu.addAction(self.painel_modelo.toggleViewAction())
