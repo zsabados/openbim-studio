@@ -276,7 +276,7 @@ class PainelViewport3D(QWidget):
         btn.setStyleSheet(
             "QToolButton#BotaoCamadas { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
             " border-radius: 6px; padding: 0px; }"
-            "QToolButton#BotaoCamadas:hover { background-color: #F2F2F2; }"
+            "QToolButton#BotaoCamadas:hover { background-color: #F0F4F8; }"
         )
         if self._cena is not None:
             btn.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
@@ -302,8 +302,8 @@ class PainelViewport3D(QWidget):
         btn.setStyleSheet(
             "QToolButton#BotaoCorte { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
             " border-radius: 6px; padding: 0px 10px 0px 2px; }"
-            "QToolButton#BotaoCorte:hover { background-color: #F2F2F2; }"
-            "QToolButton#BotaoCorte:checked { background-color: #E3EFFD; border-color: #4A90E2; }"
+            "QToolButton#BotaoCorte:hover { background-color: #F0F4F8; }"
+            "QToolButton#BotaoCorte:checked { background-color: #E6EFF8; border-color: #0D99FF; }"
         )
         menu = QMenu(btn)
         grupo = QActionGroup(menu)

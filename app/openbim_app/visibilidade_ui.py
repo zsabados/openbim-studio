@@ -58,7 +58,7 @@ class _DelegateCamada(QStyledItemDelegate):
         topo = ret.top() + (ret.height() - altura) // 2
         selo_rect = ret.adjusted(ret.width() - largura - 4, topo - ret.top(), -4, topo + altura - ret.bottom() - 1)
         if oculta:
-            painter.setPen(QPen(QColor("#8C8C8C"), 1, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor("#757575"), 1, Qt.PenStyle.DashLine))
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.drawRoundedRect(selo_rect, 5, 5)
             painter.setPen(QColor("#595959"))
