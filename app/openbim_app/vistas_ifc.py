@@ -275,6 +275,25 @@ def listar_vistas(ifc):
     return [_vista_dict(ifc, a) for a in ifc.by_type("IfcAnnotation") if a.ObjectType == "DRAWING"]
 
 
+def pavimentos_sem_planta(ifc):
+    """Pavimentos sem nenhuma vista PLANTA contida neles (IFC vindo de fora não traz vistas)."""
+    com = {r.RelatingStructure.GlobalId for a in ifc.by_type("IfcAnnotation") if a.ObjectType == "DRAWING"
+           and _vista_dict(ifc, a)["tipo"] == "PLANTA" for r in a.ContainedInStructure}
+    return sorted((p for p in ifc.by_type("IfcBuildingStorey") if p.GlobalId not in com),
+                  key=lambda p: p.Elevation or 0.0)
+
+
+def criar_planta_do_pavimento(ifc, pavimento, nome, escala="1:50"):
+    """Cria a vista PLANTA do pavimento e a põe dentro dele (o corte vem do pavimento, não da caixa da vista)."""
+    import ifcopenshell.util.unit
+    por_metro = 1 / float(ifcopenshell.util.unit.calculate_unit_scale(ifc))
+    gid = criar_vista(ifc, nome, "PLANTA", escala, (0.0, 0.0, float(pavimento.Elevation or 0.0)),
+                      (10 * por_metro, 10 * por_metro, 3 * por_metro))
+    ifc.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
+                      RelatedElements=[ifc.by_guid(gid)], RelatingStructure=pavimento, **_kw(ifc))
+    return gid
+
+
 def _mapa_locais(ifc):
     mapa = {}
     for rel in ifc.by_type("IfcRelAssociatesDocument"):
