@@ -1,7 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela de Configurações (não modal): tudo vale na hora, sem OK nem Aplicar."""
 
-from PySide6.QtCore import Signal
+from pathlib import Path
+
+from PySide6.QtCore import QRectF, Signal
+from PySide6.QtGui import QPainter
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget,
     QPushButton, QRadioButton, QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget,
@@ -14,13 +18,32 @@ SECAO_MOUSE = "Mouse e 3D"
 SECAO_ATALHOS = "Atalhos"
 SECAO_UNIDADES = "Unidades"
 _ESTILO = """
-JanelaConfiguracoes, #lateral { background: #f7f7f5; color: #222; }
-QListWidget { background: #efeeea; border: none; color: #222; }
+JanelaConfiguracoes, #lateral { background: #FFFFFF; color: #1E1E1E; }
+QListWidget { background: #FAFAFA; border: none; color: #1E1E1E; }
 QListWidget::item { padding: 8px 12px; }
-QListWidget::item:selected { background: #dcdad2; color: #111; }
-#selo { background: #e3efe3; color: #245c2a; border-radius: 9px; padding: 2px 10px; }
-QLabel, QRadioButton, QCheckBox { color: #222; }
+QListWidget::item:selected { background: #E6EFF8; color: #1E1E1E; }
+#selo { background: #E8F5FF; color: #0975C7; border-radius: 9px; padding: 2px 10px; }
+QLabel, QRadioButton, QCheckBox { color: #1E1E1E; }
 """
+_ASCII = Path(__file__).parent / "recursos" / "ascii-art-01.svg"
+
+
+class _FaixaAscii(QWidget):
+    """Faixa recortada do topo da arte ASCII do v4 (largura total, 56 px)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedHeight(56)
+        self._svg = QSvgRenderer(str(_ASCII))
+
+    def paintEvent(self, _e):
+        if not self._svg.isValid():
+            return
+        p = QPainter(self)
+        t = self._svg.defaultSize()
+        esc = self.width() / t.width()
+        p.setClipRect(self.rect())
+        self._svg.render(p, QRectF(0, 0, self.width(), t.height() * esc))
 
 
 class JanelaConfiguracoes(QDialog):
@@ -37,6 +60,7 @@ class JanelaConfiguracoes(QDialog):
         self.resize(720, 420)
 
         raiz = QVBoxLayout(self)
+        raiz.addWidget(_FaixaAscii())
         topo = QHBoxLayout()
         titulo = QLabel(self.tr("Configurações"))
         titulo.setStyleSheet("font-size: 18px; font-weight: 600;")

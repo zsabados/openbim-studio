@@ -138,7 +138,7 @@ class ControladorParede(QObject):
         if f is None or not p.isVisible() or not p._superficies:
             self.cartao.hide()
             return
-        self.cartao.setStyleSheet(self.cartao.styleSheet().split(" /*")[0] + (" /*x*/ QLabel { color: #C00000; }" if self._d.texto_invalido else ""))
+        self.cartao.setStyleSheet(self.cartao.styleSheet().split(" /*")[0] + (" /*x*/ QLabel { color: #C92A2A; }" if self._d.texto_invalido else ""))
         self.cartao.setText(self.cartao_info()[0])
         self.cartao.adjustSize()
         a, b, _ = f

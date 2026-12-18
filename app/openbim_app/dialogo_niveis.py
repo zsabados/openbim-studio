@@ -63,7 +63,7 @@ class DialogoNiveis(QDialog):
         self.rotulo_previa.setObjectName("rotulo_previa")
         self.rotulo_motivo = QLabel()
         self.rotulo_motivo.setObjectName("rotulo_motivo")
-        self.rotulo_motivo.setStyleSheet("color: #b03030;")
+        self.rotulo_motivo.setStyleSheet("color: #C92A2A;")
         self.btn_ok = self._botao("btn_ok", self.tr("OK"), self._ok)
         self.btn_cancelar = self._botao("btn_cancelar", self.tr("Cancelar"), self.reject)
 
@@ -141,7 +141,7 @@ class DialogoNiveis(QDialog):
                 ed = Qt.ItemFlag.ItemIsEditable if c and (c < ALTURA or l) else Qt.ItemFlag(0)
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | ed)
                 m = self.motivo(l, c)
-                it.setBackground(QColor("#f8c8c8") if m else QColor(Qt.GlobalColor.transparent))
+                it.setBackground(QColor("#FFF5F5") if m else QColor(Qt.GlobalColor.transparent))
                 it.setToolTip(m)
         self._bloq = False
         self._atualizar()
