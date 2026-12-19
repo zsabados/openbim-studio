@@ -78,8 +78,9 @@ def _arestas_de_vista(v: np.ndarray, t: np.ndarray) -> np.ndarray:
 
 
 class CamadaLeve:
-    def __init__(self, nivel, z_c, faixa, *, max_triangulos=MAX_TRIANGULOS_CAPTURA):
+    def __init__(self, nivel, z_c, faixa, *, max_triangulos=MAX_TRIANGULOS_CAPTURA, niveis_referencia=()):
         self.nivel, self.z_c, self.faixa, self.max_triangulos = nivel, z_c, faixa, max_triangulos
+        self.niveis_referencia = frozenset(niveis_referencia)  # nivel de baixo: entra em vista mesmo sem cruzar o plano
         self._p: dict[str, dict] = {}
         self._grade: dict[tuple, set] = {}
         self.versao = 0
@@ -152,7 +153,7 @@ class CamadaLeve:
         else:
             z0, z1 = float(v[:, 2].min()), float(v[:, 2].max())
         cruza = z0 < zp < z1
-        if outro and not cruza:
+        if outro and not cruza and m.nivel not in self.niveis_referencia:
             return None
         base = {"nivel": m.nivel, "outro": outro, "eixo": None}
         t = None if m.tris is None else np.asarray(m.tris).reshape(-1, 3)
@@ -223,6 +224,10 @@ class CamadaLeve:
 
     def guids(self):
         return list(self._p)
+
+    def eh_referencia(self, guid) -> bool:
+        d = self._p.get(guid)
+        return d is not None and d["outro"] and d["nivel"] in self.niveis_referencia
 
     @staticmethod
     def _segmentos_de(d) -> np.ndarray:
