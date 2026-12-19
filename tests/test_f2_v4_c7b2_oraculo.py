@@ -154,22 +154,23 @@ def test_06_thread_trava_e_lote(t14, monkeypatch, erros):
     principal = threading.current_thread()
     sessao = t14.w.projeto.sessao
     orig_ler = sessao.ler
-    prof = [0]
+    prof = threading.local()
+    prof.n = 0
     chamadas = []
 
     @contextlib.contextmanager
     def ler_espiado(*args, **kwargs):
-        prof[0] += 1
+        prof.n = getattr(prof, 'n', 0) + 1
         try:
             with orig_ler(*args, **kwargs) as a:
                 yield a
         finally:
-            prof[0] -= 1
+            prof.n -= 1
 
     orig_mat = materiais.materiais_das_pecas
 
     def mat_espiado(ifc, guids):
-        chamadas.append((threading.current_thread(), prof[0], list(guids)))
+        chamadas.append((threading.current_thread(), getattr(prof, 'n', 0), list(guids)))
         return orig_mat(ifc, guids)
 
     monkeypatch.setattr(sessao, "ler", ler_espiado)
@@ -242,7 +243,7 @@ def test_09_excecao_em_materiais_nao_derruba_calculo(t14, monkeypatch, erros):
     monkeypatch.setattr(materiais, "materiais_das_pecas", quebrar)
     lig = abrir(t14, "Planta Térreo")
     assert lig.aguardar(15.0)
-    assert lig.materiais == {}
+    assert set(lig.materiais) == {g1, g2} and not any(lig.materiais.values()), "falha: None, nunca material velho"
     assert lig.camada.peca(g1) is not None
     assert lig.camada.peca(g2) is not None
     assert not erros
@@ -285,7 +286,7 @@ def test_11_calculo_antigo_sem_materiais(t14, monkeypatch, erros):
     assert t14.w.aguardar_3d(15.0)
     assert lig.aguardar(15.0)
     antigo = _sem_materiais(vistos[-1])
-    assert antigo.materiais == {}
+    assert not antigo.materiais
     antes = dict(lig.materiais)
     assert lig.aplicar(_trocar(antigo, remover=()))
     assert lig.materiais == antes
@@ -363,4 +364,20 @@ def test_15_referencia_desligada_e_religada_mantem_material(t14, erros):
     lig.definir_nivel_baixo(True)
     assert lig.aguardar(15.0)
     assert lig.material_de(r) == antes and lig.camada.peca(r) is not None
+    assert not erros
+
+
+def test_16_excecao_na_edicao_nao_deixa_material_velho(t14, monkeypatch, erros):
+    """Revisao Helium alto: leitura falha ao editar peca existente -> sem material velho (M10: pop/None omitido)."""
+    g1 = parede(t14, (0.0, 0.0), (4.0, 0.0), nivel="Térreo")
+    lig = abrir(t14, "Planta Térreo")
+    assert lig.aguardar(15.0) and lig.material_de(g1)
+
+    def quebrar(ifc, guids):
+        raise RuntimeError("falha simulada")
+
+    monkeypatch.setattr(materiais, "materiais_das_pecas", quebrar)
+    mover(t14, [g1], 0.3)
+    assert t14.w.aguardar_3d(15.0) and lig.aguardar(15.0)
+    assert lig.material_de(g1) is None and lig.camada.peca(g1) is not None
     assert not erros

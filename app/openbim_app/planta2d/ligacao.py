@@ -23,7 +23,7 @@ ESPERA_LER = 5.0
 ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
 _EPS = 1e-6
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais", defaults=(False, ({}, ()), {}))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais", defaults=(False, ({}, ()), None))
 
 
 def _ligados(e):
@@ -368,7 +368,7 @@ class LigacaoPlanta(QObject):
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
                 malhas[g] = leve.Malha(v, t, niveis[g], cx)
         calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)._replace(
-            materiais={g: m for g, m in mats.items() if g in malhas})  # sem malha a peca sai: sem material orfao
+            materiais={g: mats.get(g) for g in malhas})  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
@@ -414,12 +414,12 @@ class LigacaoPlanta(QObject):
         self.camada.niveis_referencia = frozenset((ref[0],)) if calculo.ligado and ref is not None else frozenset()
         if calculo.gp is not None:
             self._pend = []
+        self.camada.remover(calculo.remover)
+        self.camada.aplicar(calculo.preparado)
         for g in calculo.remover:
             if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
                 self.materiais.pop(g, None)
-        self.materiais.update(calculo.materiais)
-        self.camada.remover(calculo.remover)
-        self.camada.aplicar(calculo.preparado)
+        self.materiais.update(calculo.materiais or {})
         rev = self._pr.historico.revisao
         self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado), rev))
         self._trocar()
