@@ -62,6 +62,26 @@ def pytest_terminal_summary(terminalreporter):
 import pytest  # noqa: E402
 
 
+def _recolher_janelas_fechadas():
+    """MainWindow fechada nao se libera sozinha (laco C++/Python via lambdas): sem isto o shard acumula centenas de janelas,
+    cada setStyleSheet global fica mais lento (minutos no Windows) e o GC apaga objetos Qt em thread de trabalho (segfault)."""
+    import sys
+    mw = sys.modules.get("openbim_app.main_window")
+    if mw is None:
+        return
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QApplication
+    fechadas = [w for w in QApplication.topLevelWidgets() if isinstance(w, mw.MainWindow) and w._filtro_atalhos is None]  # None = closeEvent rodou
+    import threading
+    for th in threading.enumerate():  # thread de abertura ainda emite sinal do objeto que vai morrer (RuntimeError / segfault)
+        if th.name.startswith("abrir-projeto") and th is not threading.current_thread():
+            th.join(15)
+    for w in fechadas:
+        w.deleteLater()
+    if fechadas:
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+
 @pytest.fixture(autouse=True)
 def _registro_isolado(tmp_path, monkeypatch):
     """O registro de erros grava numa pasta do teste e solta os ganchos ao fim; nada vai à pasta real do usuário."""
@@ -75,6 +95,7 @@ def _registro_isolado(tmp_path, monkeypatch):
     yield
     from openbim_app import registro
     registro.parar()
+    _recolher_janelas_fechadas()
 
 
 @pytest.fixture(autouse=True)
