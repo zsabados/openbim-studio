@@ -13,7 +13,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from openbim_app.planta2d import leve
+from openbim_app.planta2d import leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
 
@@ -23,7 +23,7 @@ ESPERA_LER = 5.0
 ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
 _EPS = 1e-6
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda", defaults=(False, ({}, ())))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais", defaults=(False, ({}, ()), {}))
 
 
 def _ligados(e):
@@ -115,6 +115,7 @@ class LigacaoPlanta(QObject):
         self._params = None  # (nivel, z_c, faixa, desl, ref); ref = (gid, faixa) do nivel de baixo ou None; so a tela grava
         self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
         self._ligado, self._guarda = True, {}  # nivel de baixo ligado; malhas do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
+        self.materiais = {}
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
         self._volta.connect(self._na_tela)
@@ -349,6 +350,13 @@ class LigacaoPlanta(QObject):
                 return None  # velho: outro pedido chegou enquanto esperava o ler()
             itens, remover = obter(a)
             niveis = niveis_das_pecas(a, list(itens))
+            mats = {}
+            guids_mat = [g for g in itens if g in niveis]
+            if guids_mat:
+                try:
+                    mats = materiais.materiais_das_pecas(a, guids_mat)
+                except Exception:
+                    log.warning("erro ao ler materiais", exc_info=True)
             params = self._params
             if params is None or not np.allclose(desl, params[3]):
                 params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
@@ -359,7 +367,7 @@ class LigacaoPlanta(QObject):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
                 malhas[g] = leve.Malha(v, t, niveis[g], cx)
-        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)
+        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)._replace(materiais=mats)
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
@@ -390,6 +398,9 @@ class LigacaoPlanta(QObject):
         return self._calcular(malhas, tuple(remover), self._params, self._gl, None)
 
     # --- tela ---
+    def material_de(self, guid):
+        return self.materiais.get(guid)
+
     def aplicar(self, calculo) -> bool:
         if threading.current_thread() is not threading.main_thread():
             raise RuntimeError("aplicar so na thread da tela")
@@ -402,6 +413,9 @@ class LigacaoPlanta(QObject):
         self.camada.niveis_referencia = frozenset((ref[0],)) if calculo.ligado and ref is not None else frozenset()
         if calculo.gp is not None:
             self._pend = []
+        for g in calculo.remover:
+            self.materiais.pop(g, None)
+        self.materiais.update(calculo.materiais)
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
         rev = self._pr.historico.revisao
@@ -457,6 +471,7 @@ class LigacaoPlanta(QObject):
         self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
         self._completo, self._rev_leve = None, {}
+        self.materiais.clear()
         with self._tr:
             self._guarda.clear()
         self._definir_simplificada(True)
