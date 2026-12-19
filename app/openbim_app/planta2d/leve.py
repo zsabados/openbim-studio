@@ -5,19 +5,62 @@ Thread: a CamadaLeve nao e thread-safe; calcular no fundo e aplicar so na thread
 from __future__ import annotations
 
 import logging
+import math
 from collections import namedtuple
 from dataclasses import dataclass
 
 import numpy as np
 from obim_geometria.aneis import aneis_de_segmentos
 from obim_geometria.corte_plano import cortar_malha_no_plano
+from openbim_app.planta2d import hachura as H
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA, analisar
 
 FOLGA_PLANO = 1e-6  # o plano de corte fica em z_c + FOLGA_PLANO (face horizontal em z_c nao some)
+ESCALA_PADRAO = 100.0
 _CELULA = 5.0  # m, lado da celula da grade
 _GRADE_SOLDA = 1e-5  # mesma grade do analisar; o corte exige malha soldada
 
+MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
+_log = logging.getLogger(__name__)
+
 Malha = namedtuple("Malha", "verts tris nivel caixa", defaults=(None,))
+
+
+def escala_denominador(texto) -> float:
+    """Converte '1:50', '1/50' ou '2:100' no denominador em relacao a 1; invalido devolve ESCALA_PADRAO."""
+    if texto is None:
+        return ESCALA_PADRAO
+    partes = str(texto).strip().replace("/", ":").split(":")
+    if len(partes) != 2:
+        return ESCALA_PADRAO
+    try:
+        a, b = float(partes[0]), float(partes[1])
+    except (ValueError, TypeError):
+        return ESCALA_PADRAO
+    if not (math.isfinite(a) and math.isfinite(b)) or a <= 0 or b <= 0:
+        return ESCALA_PADRAO
+    r = b / a
+    return r if math.isfinite(r) and r > 0 else ESCALA_PADRAO
+
+
+def _estimar_hachura(aneis, padrao, esc) -> float:
+    """Limite superior barato do numero de segmentos de linhas_hachura (sem gerar nada)."""
+    E = H._arestas(aneis)
+    s = padrao.espacamento_mm * esc / 1000.0
+    if padrao.familia not in ("linhas", "cruzado", "pontos") or not len(E) or s <= 0:
+        return 0.0
+    angs = padrao.angulos[:1] if padrao.familia == "pontos" else padrao.angulos
+    n = 0.0
+    for ang in angs:  # cada reta cruza um numero par de vezes; segmentos = cruzamentos / 2
+        t = math.radians(ang)
+        d = np.abs((E[:, 2:] - E[:, :2]) @ np.array([-math.sin(t), math.cos(t)]))
+        n += float(np.sum(d / s + 1)) / 2
+    if padrao.familia == "pontos":
+        ps = padrao.passo_mm * esc / 1000.0
+        if ps <= 0:
+            return 0.0
+        n += sum(_area_anel(a) for a in aneis) / (s * ps)
+    return n
 
 
 @dataclass(frozen=True)
@@ -30,6 +73,7 @@ class Peca:
     outro_nivel: bool
     provisoria: bool
     eixo: np.ndarray | None
+    hachura: np.ndarray | None = None
 
 
 def _limpar_colineares(anel: np.ndarray, tol: float = 1e-6) -> np.ndarray:
@@ -78,9 +122,13 @@ def _arestas_de_vista(v: np.ndarray, t: np.ndarray) -> np.ndarray:
 
 
 class CamadaLeve:
-    def __init__(self, nivel, z_c, faixa, *, max_triangulos=MAX_TRIANGULOS_CAPTURA, niveis_referencia=()):
+    def __init__(self, nivel, z_c, faixa, *, max_triangulos=MAX_TRIANGULOS_CAPTURA, niveis_referencia=(),
+                 escala_denominador=ESCALA_PADRAO):
         self.nivel, self.z_c, self.faixa, self.max_triangulos = nivel, z_c, faixa, max_triangulos
         self.niveis_referencia = frozenset(niveis_referencia)  # nivel de baixo: entra em vista mesmo sem cruzar o plano
+        self.escala_denominador = float(escala_denominador)
+        if not (math.isfinite(self.escala_denominador) and self.escala_denominador > 0):
+            raise ValueError("escala_denominador deve ser finito e > 0")
         self._p: dict[str, dict] = {}
         self._grade: dict[tuple, set] = {}
         self.versao = 0
@@ -114,15 +162,16 @@ class CamadaLeve:
             self.versao += 1
 
     # --- operacoes ---
-    def adicionar(self, malhas) -> None:
-        self.aplicar(self.preparar(malhas))
+    def adicionar(self, malhas, materiais=None) -> None:
+        self.aplicar(self.preparar(malhas, materiais))
 
-    def preparar(self, malhas) -> dict:
+    def preparar(self, malhas, materiais=None) -> dict:
         """Parte pura (pode rodar no fundo): guid -> dados da peca, ou None quando a peca sai. Nao toca a camada."""
+        mats = materiais or {}
         saida = {}
         for g, m in malhas.items():
             try:
-                saida[g] = self._montar(m)
+                saida[g] = self._montar(m, mats.get(g))
             except Exception:  # peca ruim vira retangulo provisorio e nao derruba o lote
                 logging.getLogger(__name__).warning("peca %s: corte falhou, retangulo provisorio", g, exc_info=True)
                 saida[g] = self._retangulo_prov(m)
@@ -142,9 +191,9 @@ class CamadaLeve:
         cx = m.caixa if v is None or not len(v) else (*v.min(axis=0), *v.max(axis=0))
         r = _retangulo(cx[0], cx[1], cx[3], cx[4])
         return {"nivel": m.nivel, "outro": m.nivel != self.nivel, "eixo": None, "segs": np.zeros((0, 4)),
-                "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True}
+                "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True, "hachura": None}
 
-    def _montar(self, m):
+    def _montar(self, m, mat=None):
         outro = m.nivel != self.nivel
         zp = self.z_c + FOLGA_PLANO
         v = None if m.verts is None else np.asarray(m.verts, np.float64)
@@ -160,7 +209,8 @@ class CamadaLeve:
         if v is None or t is None or len(t) > self.max_triangulos:
             cx = m.caixa if v is None else (*v.min(axis=0), *v.max(axis=0))
             r = _retangulo(cx[0], cx[1], cx[3], cx[4])
-            return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True}
+            return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True,
+                    "hachura": None}
         if cruza:
             chaves = np.round(v / _GRADE_SOLDA).astype(np.int64)
             _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
@@ -168,12 +218,22 @@ class CamadaLeve:
             aneis = _aneis(segs)
             if not any(_area_anel(a) > 1e-12 for a in aneis):
                 raise ValueError("corte sem anel com area")
+            nome, cat_ifc = (mat[0], mat[1]) if mat is not None else (None, None)
+            padrao = H.PADROES[H.categoria_de(nome, cat_ifc)]
+            esc = self.escala_denominador
+            if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA:
+                padrao = H.PADROES["generica"]
+                _log.warning("hachura acima do teto de %d segmentos por peca (escala %s): padrao generico",
+                             MAX_SEGMENTOS_HACHURA, esc)
+            hach = (None if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA
+                    else H.linhas_hachura(aneis, padrao, esc))
             return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
-                    "caixa": _caixa_de(segs), "prov": False}
+                    "caixa": _caixa_de(segs), "prov": False, "hachura": hach}
         ar = _arestas_de_vista(v, t)
         if not len(ar):
             raise ValueError("peca sem aresta de vista")
-        return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False}
+        return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
+                "hachura": None}
 
     def remover(self, guids) -> None:
         for g in guids:
@@ -187,7 +247,7 @@ class CamadaLeve:
         d = {"nivel": self.nivel, "outro": False, "eixo": None} if antigo is None else \
             {k: antigo[k] for k in ("nivel", "outro", "eixo")}
         self._por(guid, {**d, "segs": segs, "aneis": _aneis(segs), "ar": np.zeros((0, 4)),
-                         "caixa": _caixa_de(segs), "prov": True})
+                         "caixa": _caixa_de(segs), "prov": True, "hachura": None})
 
     def transladar(self, guids, vetor) -> None:
         dx, dy = float(vetor[0]), float(vetor[1])
@@ -200,6 +260,8 @@ class CamadaLeve:
             d["aneis"] = tuple(a + (dx, dy) for a in d["aneis"])
             d["caixa"] = (d["caixa"][0] + dx, d["caixa"][1] + dy, d["caixa"][2] + dx, d["caixa"][3] + dy)
             d["eixo"] = None if d["eixo"] is None else d["eixo"] + (dx, dy)
+            if d.get("hachura") is not None:
+                d["hachura"] = d["hachura"] + (dx, dy, dx, dy)
             d["prov"] = True
             self._por(g, d)
 
@@ -219,8 +281,10 @@ class CamadaLeve:
         d = self._p.get(guid)
         if d is None:
             return None
+        hach = d.get("hachura")
         return Peca(d["nivel"], d["segs"].copy(), tuple(a.copy() for a in d["aneis"]), d["ar"].copy(), tuple(d["caixa"]),
-                    d["outro"], d["prov"], None if d["eixo"] is None else d["eixo"].copy())
+                    d["outro"], d["prov"], None if d["eixo"] is None else d["eixo"].copy(),
+                    None if hach is None else hach.copy())
 
     def guids(self):
         return list(self._p)
