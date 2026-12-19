@@ -349,3 +349,18 @@ def test_14_mudar_tipo_real_troca_material(t14, erros):
     assert lig.material_de(g1)[2][0][0] == "Concreto"
     assert len(lig.materiais) == 2
     assert not erros
+
+
+def test_15_referencia_desligada_e_religada_mantem_material(t14, erros):
+    """Achado da revisao: desligar o nivel de baixo tira a peca da camada mas nao pode perder o material (religar nao le de novo)."""
+    r = parede(t14, (0.0, 6.0), (4.0, 6.0), nivel="Térreo")
+    assert t14.w.aguardar_3d(15.0)
+    lig = abrir(t14, "Planta Cobertura")
+    assert r in lig.materiais
+    antes = lig.materiais[r]
+    lig.definir_nivel_baixo(False)
+    assert lig.aguardar(15.0)
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
+    assert lig.material_de(r) == antes and lig.camada.peca(r) is not None
+    assert not erros
