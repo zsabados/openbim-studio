@@ -367,7 +367,8 @@ class LigacaoPlanta(QObject):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
                 malhas[g] = leve.Malha(v, t, niveis[g], cx)
-        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)._replace(materiais=mats)
+        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)._replace(
+            materiais={g: m for g, m in mats.items() if g in malhas})  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
@@ -414,7 +415,8 @@ class LigacaoPlanta(QObject):
         if calculo.gp is not None:
             self._pend = []
         for g in calculo.remover:
-            self.materiais.pop(g, None)
+            if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
+                self.materiais.pop(g, None)
         self.materiais.update(calculo.materiais)
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
