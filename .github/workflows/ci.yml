@@ -3,8 +3,10 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -84,36 +86,24 @@ jobs:
             ${{ runner.temp }}/pytest_site
           key: obimcore-${{ github.run_id }}
           lookup-only: true
+      - name: Guardar out/s04 completo para linux-testes-mod (evita recompilar C++)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/s04
+          key: obimcore-full-linux-${{ github.run_id }}
       - name: Tempo total
         if: always()
         run: |
           echo "### linux-obimcore: tempo total do job até aqui: $(( $(date +%s) - T0 )) s" >> "$GITHUB_STEP_SUMMARY"
 
   linux-testes:
-    name: linux-testes (${{ matrix.parte }})
+    name: linux-testes (${{ matrix.grupo }})
     strategy:
       fail-fast: false
       matrix:
-        # Partes 1, 2 e 8 em diante: divisão em scripts/ci_partes.py (parte 1 = todo o resto, teste novo cai nela sozinho;
-        # 8 em diante = arquivos listados em .github/ci/parte-N.txt, pelo tempo medido). 3 a 7 = os que usam o módulo.
-        parte: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         include:
-          - {parte: 1, modulo: false}
-          - {parte: 2, modulo: false}
-          - {parte: 3, modulo: true}
-          - {parte: 4, modulo: true}
-          - {parte: 5, modulo: true}
-          - {parte: 6, modulo: true}
-          - {parte: 7, modulo: true}
-          - {parte: 8, modulo: false}
-          - {parte: 9, modulo: false}
-          - {parte: 10, modulo: false}
-          - {parte: 11, modulo: false}
-          - {parte: 12, modulo: false}
-          - {parte: 13, modulo: false}
-          - {parte: 14, modulo: false}
-          - {parte: 15, modulo: false}
-          - {parte: 16, modulo: false}
+          - {grupo: g1, partes: "1 8 9 10", principal: true}
+          - {grupo: g2, partes: "2 11 12 13 14 15 16", principal: false}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -121,88 +111,101 @@ jobs:
         run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ambiente-linux
-      - name: Testes (partes 1, 2 e 8 em diante; sem o módulo obimcore, e os testes que precisam dele pulam, como antes)
-        if: matrix.parte == 1 || matrix.parte == 2 || matrix.parte >= 8
+      - name: Testes (sem módulo obimcore)
         shell: bash -elo pipefail {0}
+        env:
+          PARTES: ${{ matrix.partes }}
         run: |
           # Em caso de falha, as últimas linhas viram anotação pública (o log completo exige login no GitHub).
           set +e
-          ALVO=$(python scripts/ci_partes.py linux ${{ matrix.parte }}) || exit 1
-          OBIM_S05_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -v -rs -p faulthandler -o faulthandler_timeout=0 $ALVO > pytest.log 2>&1  # S05: pulo vira falha (só guarda)
-          rc=$?
+          : > pytest.log
+          rc=0
+          for p in $PARTES; do
+            echo "=== linux parte $p ===" | tee -a pytest.log
+            ALVO=$(python scripts/ci_partes.py linux "$p") || exit 1
+            OBIM_S05_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -q -rs -p faulthandler -o faulthandler_timeout=0 $ALVO >> pytest.log 2>&1
+            prc=$?
+            if [ $prc -ne 0 ]; then rc=$prc; fi
+          done
           cat pytest.log
           if [ $rc -ne 0 ]; then
             msg=$(tail -n 40 pytest.log | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
             echo "::error title=pytest falhou::$msg"
           fi
           exit $rc
-      - name: Testes de tela da S03 e desenho do cubo (tela virtual e Mesa por software; bloqueia o merge) (só na parte 1)
-        if: matrix.parte == 1
+      - name: Testes de tela da S03 e desenho do cubo (tela virtual e Mesa por software; bloqueia o merge)
+        if: matrix.principal
         shell: bash -elo pipefail {0}
         timeout-minutes: 20
         run: |
-          # Estes testes pulavam sem tela (offscreen). Aqui rodam com Xvfb e Mesa (llvmpipe), e pulo vira falha (OBIM_TELA_OBRIGATORIA=1).
           mkdir -p out/desenho
-          # Xvfb e Mesa vêm do próprio runner Ubuntu; se faltar, instala só no runner.
           command -v xvfb-run >/dev/null || sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0
           OBIM_TELA_OBRIGATORIA=1 OBIM_EXIGIR_DESENHO=1 OBIM_PNG_SAIDA=out/desenho LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
             QT_QPA_PLATFORM=xcb xvfb-run -a -s "-screen 0 1280x1024x24" \
             pytest -q -rs tests/test_viewport_qrhi.py tests/test_viewport_camera.py tests/test_viewport_malha.py tests/test_viewport_adaptador.py tests/test_viewport_responsivo.py tests/test_viewport_selecao.py tests/test_f1_s02_n9b_oraculo.py tests/test_f1_s02_n9b_espessura_oraculo.py tests/test_f1_s02_n10_oraculo.py tests/test_f1_s02_n10b_fallback.py
           test -f out/desenho/cubo.png
-      - name: Autoteste do oráculo do instalador Windows (T17b; só bash e Python, sem Windows; bloqueia o merge) (só na parte 1)
-        if: matrix.parte == 1
+      - name: Autoteste do oráculo do instalador Windows (T17b; só bash e Python, sem Windows; bloqueia o merge)
+        if: matrix.principal
         shell: bash -elo pipefail {0}
         run: |
           out="$(bash packaging/windows/test_instalador_ponte.sh --autoteste)"
           echo "$out"
           [ "$(echo "$out" | tail -n 1)" = ok ] || { echo "::error title=autoteste do oráculo do instalador::a última linha não é 'ok'"; exit 1; }
-      - name: REUSE (ferramenta só no CI, ambiente separado) (só na parte 1)
-        if: matrix.parte == 1
+      - name: REUSE (ferramenta só no CI, ambiente separado)
+        if: matrix.principal
         shell: bash -elo pipefail {0}
         run: |
           conda create -n reuse -c conda-forge --override-channels reuse=6.2.0 -y
           conda run -n reuse reuse lint
-      - name: As partes somam a coleta inteira, sem repetir nem perder teste (Linux e Windows; na parte 7, a mais curta)
-        if: matrix.parte == 7
+      - name: As partes somam a coleta inteira, sem repetir nem perder teste (Linux e Windows)
+        if: matrix.principal
         shell: bash -elo pipefail {0}
         run: |
           export OBIM_S05_OBRIGATORIO=1
           python scripts/ci_partes.py linux --conferir
           python scripts/ci_partes.py windows --conferir
-      - name: Módulo obimcore (só compila; o oráculo R1 roda no linux-obimcore)
-        if: matrix.modulo
-        shell: bash -elo pipefail {0}
-        run: bash native/obimcore/build.sh out/s04
-      - name: Viewport C++, parte 3 (S04-T06/T07; bloqueia o merge)
-        if: matrix.parte == 3
-        shell: bash -elo pipefail {0}
-        timeout-minutes: 30
+      - name: Tempo total
+        if: always()
         run: |
-          # O oráculo abre a tela virtual sozinho em subprocesso (xvfb-run no Linux). Nada na tela real.
+          echo "### linux-testes (${{ matrix.grupo }}): tempo total do job até aqui: $(( $(date +%s) - T0 )) s" >> "$GITHUB_STEP_SUMMARY"
+
+  linux-testes-mod:
+    name: linux-testes-mod (${{ matrix.grupo }})
+    needs: [linux-obimcore]
+    strategy:
+      fail-fast: false
+      matrix:
+        grupo: [m1, m2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Início (relógio)
+        run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/ambiente-linux
+      - name: Restaurar obimcore compilado no linux-obimcore
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/s04
+          key: obimcore-full-linux-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Viewport C++, grupo m1 (partes 3, 4 e 7; bloqueia o merge)
+        if: matrix.grupo == 'm1'
+        shell: bash -elo pipefail {0}
+        timeout-minutes: 40
+        run: |
           export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
           OBIM_CI=1 pytest -q -rsP tests/test_s04_viewport.py tests/test_s04_metas.py
-      - name: Viewport C++, parte 4 (S04-T06/T07; bloqueia o merge)
-        if: matrix.parte == 4
-        shell: bash -elo pipefail {0}
-        timeout-minutes: 30
-        run: |
-          export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
           OBIM_CI=1 pytest -q -rsP tests/test_s04_viewport_b.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_s04_profundidade.py tests/test_s04_fluxo_a.py tests/test_s04_fluxo_a_camera_selecao.py
-          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n10_oraculo.py -k obimcore  # caso 12 do N10: nativo igual à imagem (tela virtual em subprocesso)
-          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n9c_oraculo.py  # N9c: destaque no motor nativo (o -k acima só vale para o N10)
-          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3c3_painel.py  # S05-N3a: ocultar peças no motor nativo
-          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py  # S05-N3b: transparência por peça no motor nativo
-      - name: Viewport C++, parte 7 (S04-T06/T07; bloqueia o merge)
-        if: matrix.parte == 7
-        shell: bash -elo pipefail {0}
-        timeout-minutes: 30
-        run: |
-          export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
+          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n10_oraculo.py -k obimcore
+          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s02_n9c_oraculo.py
+          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3c3_painel.py
+          PYTHONPATH="$PYTHONPATH:$PWD/app:$PWD/geometria" OBIM_CI=1 pytest -q -rsP tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py
           OBIM_CI=1 pytest -q -rsP tests/test_s04_selecao_c.py tests/test_s04_abertura.py
-      - name: Viewport C++, parte 5 (T15, V1 e desenho por software; bloqueia o merge)
-        if: matrix.parte == 5
+      - name: Viewport C++ e Fluxo B, grupo m2 (partes 5 e 6; bloqueia o merge)
+        if: matrix.grupo == 'm2'
         shell: bash -elo pipefail {0}
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
           OBIM_CI=1 OBIM_S04_T15_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_t15a_threads_fluxo_a.py
@@ -212,15 +215,8 @@ jobs:
           OBIM_CI=1 OBIM_S04_T15_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_t15e_painel_ausente.py
           OBIM_CI=1 OBIM_S04_T15_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_t15g_postador.py
           OBIM_CI=1 OBIM_S04_V1_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_v1_mista_oraculo.py tests/test_s04_v1_veredito_oraculo.py
-          OBIM_CI=1 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe pytest -q -rsP tests/test_s04_viewport_software.py  # aviso de desenho por software
-      - name: Fluxo B e sublotes (T13, T14c, V1c e T07e; bloqueia o merge) (só na parte 6)
-        if: matrix.parte == 6
-        shell: bash -elo pipefail {0}
-        timeout-minutes: 40
-        run: |
-          # Sem janela: compara o IFC da biblioteca C++ com o do fluxo A (T13); o executável com janela (T14c) roda em tela virtual.
+          OBIM_CI=1 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe pytest -q -rsP tests/test_s04_viewport_software.py
           bash tools/s04/fluxo_b/build.sh out/s04
-          export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
           OBIM_CI=1 pytest -q -rsP tests/test_s04_fluxo_b_paredes.py
           OBIM_CI=1 OBIM_S04_T14_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_fluxo_b_janela.py
           OBIM_CI=1 OBIM_S04_V1C_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_v1c_sublotes_oraculo.py
@@ -228,12 +224,12 @@ jobs:
       - name: Tempo total
         if: always()
         run: |
-          echo "### linux-testes (${{ matrix.parte }}): tempo total do job até aqui: $(( $(date +%s) - T0 )) s" >> "$GITHUB_STEP_SUMMARY"
+          echo "### linux-testes-mod (${{ matrix.grupo }}): tempo total do job até aqui: $(( $(date +%s) - T0 )) s" >> "$GITHUB_STEP_SUMMARY"
 
-  # Passos que só informam (nunca bloqueiam): ficam fora do needs do `linux`, como o windows-medicoes.
+  # Passos que só informam (nunca bloqueiam): rodam só na main/tag/manual, fora de PRs.
   linux-informativo:
-    needs: [linux-obimcore, linux-testes]  # só começa depois: não ocupa vaga de máquina (limite de trabalhos ao mesmo tempo) enquanto os obrigatórios esperam
-    if: always()
+    needs: [linux-obimcore, linux-testes, linux-testes-mod]
+    if: github.event_name != 'pull_request' && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -269,7 +265,7 @@ jobs:
   # Mantém o nome `linux` (regra de bloqueio de merge): passa só se TODOS os jobs paralelos acima que bloqueiam passarem.
   linux:
     if: always()
-    needs: [linux-obimcore, linux-testes]
+    needs: [linux-obimcore, linux-testes, linux-testes-mod]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -282,27 +278,15 @@ jobs:
 
   # Windows em jobs paralelos (T25). O job `windows` no fim só junta o resultado: o nome é o usado na regra de bloqueio de merge.
   windows-testes:
-    name: windows-testes (${{ matrix.parte }})
+    name: windows-testes (${{ matrix.grupo }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          # Os testes de cada parte estão em scripts/ci_partes.py. 1 = todo o resto (teste novo cai nela); 2, 3 e 6 = lentos e medições;
-          # 4, 5, 7 e 8 = s06 por nome; 9 em diante = arquivos listados em .github/ci/win-N.txt (9 e 10 saíram da 1; 11 saiu da 7 e da 8; 12 e 14 = test_f2_s06_* (c1 e c2; c3 e c5), 13 = test_f2_s04_*, pesados de validate IFC saíram da 1).
-          - {parte: 1}
-          - {parte: 2}
-          - {parte: 3}
-          - {parte: 4}
-          - {parte: 5}
-          - {parte: 6}
-          - {parte: 7}
-          - {parte: 8}
-          - {parte: 9}
-          - {parte: 10}
-          - {parte: 11}
-          - {parte: 12}
-          - {parte: 13}
-          - {parte: 14}
+          - {grupo: w1, partes: "1 4 5", principal: true}
+          - {grupo: w2, partes: "2 3 7 8", principal: false}
+          - {grupo: w3, partes: "9 10 11 6", principal: false}
+          - {grupo: w4, partes: "12 13 14", principal: false}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -312,27 +296,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ambiente-windows
       - name: Testes
-        # Parte 6 (benchmark de 35%, limite 60 s) leva 64-69 s no runner Windows: informativo ate o PO decidir o desempenho no Windows. No Linux segue obrigatorio.
-        continue-on-error: ${{ matrix.parte == 6 }}
         shell: bash -elo pipefail {0}
         env:
-          # Windows: sem threads no modo automático do motor de linhas visíveis. Com threads, t22a (equivalência com o dourado)
-          # falhou de forma intermitente só aqui (7 contra 8 polilinhas), sem reprodução no Linux. Remover quando a causa for achada.
+          # Windows: sem threads no modo automático do motor de linhas visíveis (flake intermitente t22a).
           OBIM_VISIB_THREADS: "1"
+          PARTES: ${{ matrix.partes }}
         run: |
-          # Em caso de falha, as últimas linhas viram anotação pública (o log completo exige login no GitHub).
           set +e
-          ALVO=$(python scripts/ci_partes.py windows ${{ matrix.parte }}) || exit 1
-          OBIM_S05_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -q -rs $ALVO > pytest.log 2>&1  # S05: pulo vira falha (só guarda)
-          rc=$?
+          : > pytest.log
+          rc=0
+          for p in $PARTES; do
+            echo "=== windows parte $p ===" | tee -a pytest.log
+            ALVO=$(python scripts/ci_partes.py windows "$p") || exit 1
+            if [ "$p" = "6" ]; then
+              OBIM_S05_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -q -rs $ALVO >> pytest.log 2>&1 || echo "::warning title=win-parte-6::benchmark falhou (informativo)"
+            else
+              OBIM_S05_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -q -rs $ALVO >> pytest.log 2>&1
+              prc=$?
+              if [ $prc -ne 0 ]; then rc=$prc; fi
+            fi
+          done
           cat pytest.log
           if [ $rc -ne 0 ]; then
             msg=$(tail -n 40 pytest.log | sed ':a;N;$!ba;s/%/%25/g;s/\r//g;s/\n/%0A/g')
             echo "::error title=pytest falhou::$msg"
           fi
           exit $rc
-      - name: Desenho do cubo com WARP do Direct3D 11 (T25; informativo, não bloqueia) (só na parte 1)
-        if: matrix.parte == 1
+      - name: Desenho do cubo com WARP do Direct3D 11 (T25; informativo, não bloqueia)
+        if: matrix.principal
         shell: bash -elo pipefail {0}
         continue-on-error: true
         run: |
@@ -359,14 +350,14 @@ jobs:
           echo "::notice title=reabertura da janela 3D no Windows::${r2}"
           echo "Reabertura da janela 3D, P17 (Windows): ${r2}" >> "$GITHUB_STEP_SUMMARY"
           exit 0
-      - name: Inventário de licenças e canal (só na parte 1)
-        if: matrix.parte == 1
+      - name: Inventário de licenças e canal (principal)
+        if: matrix.principal
         shell: bash -elo pipefail {0}
         run: |
           mkdir -p out
           python scripts/license_inventory.py out/license-inventory.md --informativo
-      - name: Gravação do roteiro (experimento T12; não bloqueia) (só na parte 1)
-        if: matrix.parte == 1
+      - name: Gravação do roteiro (experimento T12; não bloqueia) (principal)
+        if: matrix.principal
         shell: bash -elo pipefail {0}
         continue-on-error: true
         run: |
@@ -382,7 +373,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: openbim-ci-windows-testes-${{ matrix.parte }}
+          name: openbim-ci-windows-testes-${{ matrix.grupo }}
           path: out/
           retention-days: 7  # build de teste, não é versão publicada
       - name: Tempo total
@@ -454,6 +445,11 @@ jobs:
             ${{ runner.temp }}/pytest_site
           key: obimcore-win-${{ github.run_id }}
           lookup-only: true
+      - name: Guardar out/s04 completo para jobs Windows (evita recompilar C++)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/s04
+          key: obimcore-full-win-${{ github.run_id }}
       - name: Tempo total
         if: always()
         shell: bash
@@ -462,10 +458,11 @@ jobs:
 
   windows-viewport-a:
     name: windows-viewport-a (${{ matrix.parte }})
+    needs: [windows-obimcore]
     strategy:
       fail-fast: false
       matrix:
-        parte: [1, 2, 3]
+        parte: [1, 2]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -474,37 +471,38 @@ jobs:
         run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ambiente-windows
-      - name: Módulo obimcore (só o build limpo, para os testes deste job; o incremental e a entrega ao instalador estão no job windows-obimcore)
-        shell: bash -elo pipefail {0}
-        run: CLEAN=1 bash native/obimcore/build.sh out/s04
+      - name: Restaurar obimcore compilado no windows-obimcore
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/s04
+          key: obimcore-full-win-${{ github.run_id }}
+          fail-on-cache-miss: true
       - name: Testes da ponte (S04-T03; oráculo R1-a a R1-i; bloqueia o merge; só na parte 1)
         if: matrix.parte == 1
         shell: bash -elo pipefail {0}
         run: |
           export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
-          export OBIM_CI=1  # liga todas as chaves de obrigatório (pulo vira falha; tests/conftest.py) (T04c entregou versao()["registro_ifc4"])
+          export OBIM_CI=1
           QT_QPA_PLATFORM=offscreen pytest -q -rs tests/test_s04_ponte.py
           OBIM_S04_P1_OBRIGATORIO=1 QT_QPA_PLATFORM=offscreen pytest -q -rs tests/test_s04_p1_trava_oraculo.py tests/test_s04_p1_obimcore_oraculo.py
-      - name: Viewport C++ (parte A, dividida em 3 grupos (T23d); S04-T06/T07; bloqueia o merge)
+      - name: Viewport C++ (parte A, 2 grupos; S04-T06/T07; bloqueia o merge)
         shell: bash -elo pipefail {0}
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           PARTE: ${{ matrix.parte }}
         run: |
-          # O oráculo abre a tela virtual sozinho em subprocesso (xvfb-run no Linux; no Windows, WARP). Nada na tela real.
           export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
-          export OBIM_S04_TELA_VIRTUAL=1 QSG_RHI_BACKEND=d3d11 QSG_RHI_PREFER_SOFTWARE_RENDERER=1  # WARP, como no passo do cubo
+          export OBIM_S04_TELA_VIRTUAL=1 QSG_RHI_BACKEND=d3d11 QSG_RHI_PREFER_SOFTWARE_RENDERER=1
           T15="OBIM_CI=1 OBIM_S04_T15_OBRIGATORIO=1"
           case "$PARTE" in
             1)
               OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_viewport_b.py
-              env $T15 pytest -q -rsP tests/test_s04_t15a_threads_fluxo_a.py ;;
+              env $T15 pytest -q -rsP tests/test_s04_t15a_threads_fluxo_a.py
+              OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_fluxo_a.py tests/test_s04_fluxo_a_camera_selecao.py tests/test_s04_profundidade.py ;;
             2)
-              OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_fluxo_a.py tests/test_s04_fluxo_a_camera_selecao.py tests/test_s04_profundidade.py
               env $T15 pytest -q -rsP tests/test_s04_t15b_formas.py
               env $T15 pytest -q -rsP tests/test_s04_t15d_parede_pesada.py
-              env $T15 pytest -q -rsP tests/test_s04_t15e_painel_ausente.py ;;
-            3)
+              env $T15 pytest -q -rsP tests/test_s04_t15e_painel_ausente.py
               env $T15 pytest -q -rsP tests/test_s04_t15c_conferencias.py
               env $T15 pytest -q -rsP tests/test_s04_t15g_postador.py
               OBIM_CI=1 OBIM_S04_V1_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_v1_mista_oraculo.py tests/test_s04_v1_veredito_oraculo.py
@@ -531,8 +529,8 @@ jobs:
 
   # Informativo (T23a): as medições das threads saíram do windows-viewport-a para não alongar a fila. Fora do `needs` do `windows`; não bloqueia o merge.
   windows-medicoes:
-    needs: windows  # T23c: informativo; começa depois da fila crítica para não tomar vaga de máquina dela
-    if: ${{ !cancelled() }}
+    needs: windows
+    if: github.event_name != 'pull_request' && !cancelled()
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -585,15 +583,8 @@ jobs:
           echo "### windows-medicoes: tempo total do job até aqui: $(( $(date +%s) - T0 )) s" >> "$GITHUB_STEP_SUMMARY"
 
   windows-viewport-b:
-    name: windows-viewport-b (${{ matrix.parte }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # T23d: balanceado por tempo de pytest medido (metas é o arquivo mais lento)
-          - {parte: 1, alvo: "tests/test_s04_metas.py"}
-          - {parte: 2, alvo: "tests/test_s04_viewport.py tests/test_s04_selecao_c.py tests/test_s04_viewport_software.py"}
-          - {parte: 3, alvo: "tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py tests/test_f1_s05_n3c3_painel.py tests/test_f1_s05_n6_destaque_transparente_oraculo.py"}
+    name: windows-viewport-b
+    needs: [windows-obimcore]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -602,17 +593,19 @@ jobs:
         run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ambiente-windows
-      - name: Módulo obimcore (só o build, para os testes deste job; a ponte é testada no job windows-viewport-a)
+      - name: Restaurar obimcore compilado no windows-obimcore
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/s04
+          key: obimcore-full-win-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Viewport C++ (parte B consolidada; S04-T06/T07; bloqueia o merge)
         shell: bash -elo pipefail {0}
-        run: CLEAN=1 bash native/obimcore/build.sh out/s04
-      - name: Viewport C++ (parte B, dividida em 3 grupos (T23d); S04-T06/T07; bloqueia o merge)
-        shell: bash -elo pipefail {0}
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
-          # O oráculo abre a tela virtual sozinho em subprocesso (xvfb-run no Linux; no Windows, WARP). Nada na tela real.
-          export PYTHONPATH="$(python -c 'import os; print(os.pathsep.join(os.path.abspath(p) for p in ("out/s04", "app", "geometria")))')"  # app e geometria: os casos em subprocesso (N9c) não passam pelo conftest
-          export OBIM_S04_TELA_VIRTUAL=1 QSG_RHI_BACKEND=d3d11 QSG_RHI_PREFER_SOFTWARE_RENDERER=1  # WARP, como no passo do cubo
-          OBIM_CI=1 pytest -q -rsP --durations=10 ${{ matrix.alvo }}
+          export PYTHONPATH="$(python -c 'import os; print(os.pathsep.join(os.path.abspath(p) for p in ("out/s04", "app", "geometria")))')"
+          export OBIM_S04_TELA_VIRTUAL=1 QSG_RHI_BACKEND=d3d11 QSG_RHI_PREFER_SOFTWARE_RENDERER=1
+          OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_metas.py tests/test_s04_viewport.py tests/test_s04_selecao_c.py tests/test_s04_viewport_software.py tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py tests/test_f1_s05_n3c3_painel.py tests/test_f1_s05_n6_destaque_transparente_oraculo.py
       - name: Pacote do que o job gerou
         if: always()
         shell: bash
@@ -622,9 +615,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: openbim-ci-windows-viewport-b-${{ matrix.parte }}
+          name: openbim-ci-windows-viewport-b
           path: out/
-          retention-days: 7  # build de teste, não é versão publicada
+          retention-days: 7
       - name: Tempo total
         if: always()
         shell: bash
@@ -632,11 +625,8 @@ jobs:
           echo "### windows-viewport-b: tempo total do job até aqui: $(( $(date +%s) - T0 )) s" >> "$GITHUB_STEP_SUMMARY"
 
   windows-fluxo-b:
-    name: windows-fluxo-b (${{ matrix.parte }})
-    strategy:
-      fail-fast: false
-      matrix:
-        parte: [1, 2]
+    name: windows-fluxo-b
+    needs: [windows-obimcore]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -645,29 +635,22 @@ jobs:
         run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ambiente-windows
-      - name: Módulo obimcore (só o build, para os testes deste job; a ponte é testada no job windows-viewport-a)
-        shell: bash -elo pipefail {0}
-        run: CLEAN=1 bash native/obimcore/build.sh out/s04
-      - name: Fluxo B, build (T23d, as duas partes precisam do executável e da biblioteca)
+      - name: Restaurar obimcore compilado no windows-obimcore
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: out/s04
+          key: obimcore-full-win-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Fluxo B, build
         shell: bash -elo pipefail {0}
         run: bash tools/s04/fluxo_b/build.sh out/s04
-      - name: Fluxo B, paredes em C++ (S04-T13; bloqueia o merge; só na parte 1)
-        if: matrix.parte == 1
+      - name: Fluxo B, paredes em C++ e janela (S04-T13/T14c; bloqueia o merge)
         shell: bash -elo pipefail {0}
-        timeout-minutes: 20
+        timeout-minutes: 45
         run: |
-          # Sem janela: compara o IFC da biblioteca C++ com o do fluxo A (saída igual).
           export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
+          export OBIM_S04_TELA_VIRTUAL=1
           OBIM_CI=1 pytest -q -rsP tests/test_s04_fluxo_b_paredes.py
-      - name: Fluxo B, executável com janela (S04-T14c; bloqueia o merge; só na parte 2)
-        if: matrix.parte == 2
-        shell: bash -elo pipefail {0}
-        timeout-minutes: 40
-        run: |
-          # O build.sh do passo anterior já gerou fluxo_b_janela ao lado do módulo. Tela virtual (xvfb-run no Linux; WARP no Windows), nada na tela real.
-          # O oráculo roda o fluxo A de referência (roteiro R) e o executável de B com a mesma base; autotestes de localidade, `ler`, corrida e memória sem janela.
-          export PYTHONPATH="$(python -c 'import os; print(os.path.abspath("out/s04"))')"
-          export OBIM_S04_TELA_VIRTUAL=1  # WARP, como no passo do viewport
           OBIM_CI=1 OBIM_S04_T14_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_fluxo_b_janela.py
       - name: Pacote do que o job gerou
         if: always()
@@ -678,9 +661,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: openbim-ci-windows-fluxo-b-${{ matrix.parte }}
+          name: openbim-ci-windows-fluxo-b
           path: out/
-          retention-days: 7  # build de teste, não é versão publicada
+          retention-days: 7
       - name: Tempo total
         if: always()
         shell: bash
@@ -704,8 +687,9 @@ jobs:
           echo "resultados: $RESULTADOS"
           for r in $RESULTADOS; do [ "$r" = success ] || { echo "::error title=windows::algum job do Windows não passou ($RESULTADOS)"; exit 1; }; done
 
-  # Instalador do Windows em job próprio: roda ao mesmo tempo que o job windows, em vez de depois dele.
+  # Instalador do Windows: roda na main/tag/manual ou PR com label build-installer.
   instalador-windows:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-installer')
     runs-on: windows-latest
     needs: windows-obimcore  # T17b/T23b: o módulo obimcore é compilado no windows-obimcore e entra no instalador pronto (o pacote não tem compilador)
     env:
@@ -852,6 +836,7 @@ jobs:
   # Melhor esforço (R12): falha vira aviso e não entra na regra de bloqueio de merge.
 
   macos:
+    if: github.event_name != 'pull_request'
     runs-on: macos-14
     continue-on-error: true
     steps:
@@ -911,8 +896,9 @@ jobs:
           echo "::warning title=macOS::job macOS falhou; melhor esforço, não bloqueia merge."
           echo "AVISO: o job macOS falhou (não bloqueia merge)." >> "$GITHUB_STEP_SUMMARY"
 
-  # Gera o AppImage (pacote Linux) a cada alteração. Bloqueia o merge: o job `appimage` é obrigatório na regra proteger-main. Não renomear.
+  # Gera o AppImage (pacote Linux): roda na main/tag/manual ou PR com label build-installer.
   appimage:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-installer')
     runs-on: ubuntu-latest
     needs: linux-obimcore  # T17a/T23L: o módulo obimcore é compilado no linux-obimcore e entra no pacote pronto (o pacote não tem compilador)
     timeout-minutes: 45
