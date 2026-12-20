@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tipos de piso (IfcSlabType) com camadas de material."""
+"""Pisos e tipos de piso (IfcSlab / IfcSlabType) com camadas de material."""
 
 import math
 import numbers
@@ -148,12 +148,19 @@ def _checar(ok, msg):
         raise PisoInvalido(msg)
 
 
-def _ent(f, guid, cls, o):
+def _ent(f, guid, cls, o, exato=False):
     try:
         e = f.by_guid(guid) if isinstance(guid, str) else None
     except (RuntimeError, TypeError):
         e = None
-    _checar(e is not None and (e.is_a(cls) if isinstance(cls, str) else any(e.is_a(c) for c in cls)), f"{o} inexistente")
+    if e is not None:
+        if exato:
+            ok = e.is_a() == cls if isinstance(cls, str) else e.is_a() in cls
+        else:
+            ok = e.is_a(cls) if isinstance(cls, str) else any(e.is_a(c) for c in cls)
+    else:
+        ok = False
+    _checar(ok, f"{o} inexistente")
     return e
 
 
@@ -168,14 +175,14 @@ def _dist_seg(p, a, c):
     return math.hypot(px - t * dx, py - t * dy)
 
 
-def _norm_anel(pts_raw, horario):
+def _norm_anel(pts_raw, horario, lim=1e6):
     pts = _iter(pts_raw, "contorno")
     _checar(3 <= len(pts) <= 1000, "pequeno" if len(pts) < 3 else "muitos vértices")
     limpos = []
     for p in pts:
         _checar(isinstance(p, (tuple, list)) and len(p) == 2, "ponto inválido")
         x, y = _num(p[0], "x"), _num(p[1], "y")
-        _checar(abs(x) <= 1e6 and abs(y) <= 1e6, "coordenada fora do limite")
+        _checar(abs(x) <= lim and abs(y) <= lim, "coordenada fora do limite")
         if not limpos or math.hypot(x - limpos[-1][0], y - limpos[-1][1]) >= 1e-3:
             limpos.append((x, y))
     while len(limpos) > 1 and math.hypot(limpos[-1][0] - limpos[0][0], limpos[-1][1] - limpos[0][1]) < 1e-3:
@@ -235,7 +242,7 @@ def _validar_geo(geo):
         _checar(not any(p_reg.relate_pattern(o, "T********") for o in polys_reg), "regioes_juntas")
         regs_norm.append(Regiao(ext, tuple(furos_norm)))
         polys_reg.append(p_reg)
-    regs_norm.sort(key=lambda rg: (rg.contorno[0][1], rg.contorno[0][0]))
+    regs_norm.sort(key=lambda rg: (rg.contorno[0][1], rg.contorno[0][0], rg.contorno))
     return geo._replace(regioes=tuple(regs_norm), deslocamento=disl)
 
 
@@ -302,7 +309,9 @@ def criar(sessao, historico, geo, *, vinculo=None, fabrica=None):
                 _checar(tp.PredefinedType in (None, "NOTDEFINED") and len(cs) == len(fab[1]) and all(
                     a.material == b.material and a.funcao == b.funcao and abs(a.espessura - b.espessura) <= 1e-6 for a, b in zip(cs, fab[1])
                 ), "nome da fábrica já usado por outro tipo")
-            camadas = fab[1]
+                camadas = cs
+            else:
+                camadas = fab[1]
         _checar(round(math.fsum(c.espessura for c in camadas) * k, 6) > 0, "espessura some na unidade do arquivo")
         with historico.transacao(esc, rotulo="Criar piso"):
             tp = tp or _novo_tipo(f, fab[0], fab[1])
@@ -326,7 +335,7 @@ def ler(arquivo, guid):
 
 
 def _ler(arquivo, guid):
-    s = _ent(arquivo, guid, ("IfcSlab", "IfcSlabStandardCase"), "piso")
+    s = _ent(arquivo, guid, ("IfcSlab", "IfcSlabStandardCase"), "piso", exato=True)
     rels = [r for r in (s.ContainedInStructure or ()) if r.is_a("IfcRelContainedInSpatialStructure")]
     _checar(len(rels) == 1 and rels[0].RelatingStructure is not None and rels[0].RelatingStructure.is_a("IfcBuildingStorey")
             and N.nivel_ok(rels[0].RelatingStructure), "sem_nivel")
@@ -334,25 +343,34 @@ def _ler(arquivo, guid):
     _checar(s.ObjectPlacement is not None, "sem posição")
     ms, zn = U.get_local_placement(s.ObjectPlacement), U.get_local_placement(n.ObjectPlacement)[2, 3] / k
     bodies = [r for r in (s.Representation.Representations if s.Representation else ())
-              if r.RepresentationIdentifier == "Body" and r.RepresentationType == "SweptSolid"]
-    _checar(len(bodies) == 1 and bodies[0].Items, "corpo")
-    regioes, topos = [], []
+              if r.RepresentationIdentifier == "Body"]
+    _checar(len(bodies) == 1 and bodies[0].RepresentationType == "SweptSolid" and bodies[0].Items, "corpo")
+    regioes, topos, depths = [], [], []
     for sol in bodies[0].Items:
-        _checar(sol.is_a("IfcExtrudedAreaSolid") and sol.SweptArea and sol.Depth and sol.SweptArea.OuterCurve, "corpo")
-        _checar(numpy.allclose(sol.ExtrudedDirection.DirectionRatios, (0, 0, sol.ExtrudedDirection.DirectionRatios[2]), atol=1e-9)
-                and sol.ExtrudedDirection.DirectionRatios[2] > 0, "extrusão inclinada")
+        _checar(sol.is_a("IfcExtrudedAreaSolid") and sol.SweptArea and sol.SweptArea.OuterCurve, "corpo")
+        prof = _num(sol.Depth, "profundidade")
+        _checar(prof > 0, "profundidade")
+        _checar(sol.ExtrudedDirection is not None, "extrusão inclinada")
+        d = numpy.asarray(sol.ExtrudedDirection.DirectionRatios, dtype=float)
+        _checar(d.shape == (3,) and numpy.all(numpy.isfinite(d)), "extrusão inclinada")
+        nd = float(numpy.linalg.norm(d))
+        _checar(nd > 0, "extrusão inclinada")
         m_sol = ms @ (U.get_axis2placement(sol.Position) if sol.Position else numpy.eye(4))
-        topos.append((float(m_sol[2, 3]) + float(sol.Depth)) / k)
+        _checar(abs(float(numpy.linalg.det(m_sol[:3, :3])) - 1.0) <= 1e-6, "extrusão inclinada")
+        _checar(numpy.allclose(m_sol[:3, :3] @ (d / nd), (0.0, 0.0, 1.0), atol=1e-9), "extrusão inclinada")
+        depths.append(prof / k)
+        topos.append((float(m_sol[2, 3]) + prof) / k)
         pr = sol.SweptArea
         m_pr = m_sol @ (U.get_axis2placement(pr.Position) if getattr(pr, "Position", None) else numpy.eye(4))
 
         def pts(c, h):
             ps = c.Points[:-1] if len(c.Points) > 1 and c.Points[-1].Coordinates == c.Points[0].Coordinates else c.Points
             mp = [m_pr @ (p.Coordinates[0], p.Coordinates[1], 0.0, 1.0) for p in ps]
-            return _norm_anel([(float(q[0]) / k, float(q[1]) / k) for q in mp], h)
+            return _norm_anel([(float(q[0]) / k, float(q[1]) / k) for q in mp], h, lim=1e6 + 1e-6)
         regioes.append(Regiao(pts(pr.OuterCurve, False), tuple(sorted(
             (pts(c, True) for c in (getattr(pr, "InnerCurves", None) or ())), key=lambda c: (c[0][1], c[0][0])))))
     _checar(all(abs(t - topos[0]) <= 1e-6 for t in topos), "sólidos com topo diferente")
-    regioes.sort(key=lambda rg: (rg.contorno[0][1], rg.contorno[0][0]))
+    _checar(all(abs(dp - depths[0]) <= 1e-6 for dp in depths), "sólidos com espessura diferente")
+    regioes.sort(key=lambda rg: (rg.contorno[0][1], rg.contorno[0][0], rg.contorno))
     tp = ifcopenshell.util.element.get_type(s)
     return GeoPiso(n.GlobalId, tuple(regioes), topos[0] - zn, tp.GlobalId if tp else None, s.PredefinedType == "BASESLAB")
