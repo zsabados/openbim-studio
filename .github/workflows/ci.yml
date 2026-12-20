@@ -364,18 +364,6 @@ jobs:
           mkdir -p out/video
           if QT_QPA_PLATFORM=offscreen python tests/video/gravar_roteiro.py out/video tests/amostras/casa-simples.ifc; then r=gravou; else r="FALHOU (experimento, não bloqueia)"; fi
           echo "Gravação do roteiro (${RUNNER_OS}): ${r}" >> "$GITHUB_STEP_SUMMARY"
-      - name: Pacote do que o job gerou
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p out
-          tar czf out/app.tar.gz app/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: openbim-ci-windows-testes-${{ matrix.grupo }}
-          path: out/
-          retention-days: 7  # build de teste, não é versão publicada
       - name: Tempo total
         if: always()
         shell: bash
@@ -509,18 +497,6 @@ jobs:
               OBIM_CI=1 OBIM_S04_V1C_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_v1c_sublotes_oraculo.py
               OBIM_CI=1 OBIM_S04_T07E_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_t07e_parar_oraculo.py ;;
           esac
-      - name: Pacote do que o job gerou
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p out
-          tar czf out/app.tar.gz app/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: openbim-ci-windows-viewport-a-${{ matrix.parte }}
-          path: out/
-          retention-days: 7  # build de teste, não é versão publicada
       - name: Tempo total
         if: always()
         shell: bash
@@ -605,19 +581,8 @@ jobs:
         run: |
           export PYTHONPATH="$(python -c 'import os; print(os.pathsep.join(os.path.abspath(p) for p in ("out/s04", "app", "geometria")))')"
           export OBIM_S04_TELA_VIRTUAL=1 QSG_RHI_BACKEND=d3d11 QSG_RHI_PREFER_SOFTWARE_RENDERER=1
-          OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_metas.py tests/test_s04_viewport.py tests/test_s04_selecao_c.py tests/test_s04_viewport_software.py tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py tests/test_f1_s05_n3c3_painel.py tests/test_f1_s05_n6_destaque_transparente_oraculo.py
-      - name: Pacote do que o job gerou
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p out
-          tar czf out/app.tar.gz app/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: openbim-ci-windows-viewport-b
-          path: out/
-          retention-days: 7
+          OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_viewport.py tests/test_s04_selecao_c.py tests/test_s04_viewport_software.py tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py tests/test_f1_s05_n3c3_painel.py tests/test_f1_s05_n6_destaque_transparente_oraculo.py
+          OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_metas.py
       - name: Tempo total
         if: always()
         shell: bash
@@ -652,18 +617,6 @@ jobs:
           export OBIM_S04_TELA_VIRTUAL=1
           OBIM_CI=1 pytest -q -rsP tests/test_s04_fluxo_b_paredes.py
           OBIM_CI=1 OBIM_S04_T14_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_fluxo_b_janela.py
-      - name: Pacote do que o job gerou
-        if: always()
-        shell: bash
-        run: |
-          mkdir -p out
-          tar czf out/app.tar.gz app/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: openbim-ci-windows-fluxo-b
-          path: out/
-          retention-days: 7
       - name: Tempo total
         if: always()
         shell: bash
