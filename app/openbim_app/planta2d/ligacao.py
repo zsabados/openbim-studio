@@ -202,7 +202,8 @@ class LigacaoPlanta(QObject):
         """Mostra o grupo do completo so se a peca nao mudou na camada leve depois da revisao dele."""
         c, r = self._completo, self._rev_leve
         self.widget.definir_completo({} if c is None else {g: x for g, x in c[1].items()
-                                                           if r.get(g, -1) <= c[0] and not self.camada.eh_referencia(g)})
+                                                           if r.get(g, -1) <= c[0] and not self.camada.eh_referencia(g)},
+                                     materiais=self.materiais)
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)
