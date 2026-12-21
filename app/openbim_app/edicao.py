@@ -43,17 +43,24 @@ def apagaveis(arquivo, guids):
 
 def _cascata(e, feitas):  # filhas e preenchimentos antes da mãe; `feitas` = {GlobalId: classe}, na ordem de apagar
     vistos = set()
+    objs = {}
 
     def descer(x):
         if x.GlobalId in vistos:
             return
         vistos.add(x.GlobalId)
+        objs[x.GlobalId] = x
         for rel in x.IsDecomposedBy:
             for parte in rel.RelatedObjects:
                 descer(parte)
         for rel in getattr(x, "HasOpenings", ()):
-            for cheio in rel.RelatedOpeningElement.HasFillings:
+            op = rel.RelatedOpeningElement
+            fills = []
+            for cheio in op.HasFillings:
                 descer(cheio.RelatedBuildingElement)
+                fills.append(cheio.RelatedBuildingElement.GlobalId)
+            if fills and all(fg in feitas for fg in fills):
+                feitas.setdefault(op.GlobalId, op.is_a())
         feitas.setdefault(x.GlobalId, x.is_a())
 
     for x in e:
@@ -61,7 +68,7 @@ def _cascata(e, feitas):  # filhas e preenchimentos antes da mãe; `feitas` = {G
     # Fecha vão exclusivo de porta/janela apagada (F2-S07)
     for g in list(feitas):
         if feitas[g] in ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase"):
-            el = next((x for x in e if x.GlobalId == g), None)
+            el = objs.get(g)
             if el is None:
                 continue
             for rel in getattr(el, "FillsVoids", ()) or ():
@@ -236,6 +243,8 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
                         novos_int.append((pos1 - larg1 / 2.0, pos1 + larg1 / 2.0))
                         esqs_soltas.append((d[2].GlobalId, ux * ds * k, uy * ds * k))
             livres = muros + pecas + lajes
+            if not livres and not esqs_soltas:
+                return None
             with historico.transacao(esc, rotulo="Mover") as t:
                 if livres:
                     niveis._mover(f, livres, tuple(c * k for c in v))
