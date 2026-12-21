@@ -525,12 +525,49 @@ def _segmento_proximo(peca, x: float, y: float):
     return ((float(segs[i, 0]), float(segs[i, 1])), (float(segs[i, 2]), float(segs[i, 3])))
 
 
+def _face_clicada(peca, x: float, y: float, mpp: float, ref=None):
+    """Face/eixo sob o cursor; entre as empatadas (3 px), a paralela a `ref`, com desempate fixo."""
+    partes = [np.asarray(s, float).reshape(-1, 4) for s in (peca.segmentos, peca.arestas) if len(s)]
+    if peca.eixo is not None:
+        partes.append(np.asarray(peca.eixo, float).reshape(1, 4))
+    cands = []
+    for x0, y0, x1, y1 in (np.vstack(partes).tolist() if partes else ()):
+        dx, dy = x1 - x0, y1 - y0
+        if (l2 := dx * dx + dy * dy) <= 1e-8:
+            continue
+        t = min(1.0, max(0.0, ((x - x0) * dx + (y - y0) * dy) / l2))
+        torta = False
+        if ref is not None:
+            rx, ry = ref[1][0] - ref[0][0], ref[1][1] - ref[0][1]
+            torta = abs(dx * ry - dy * rx) > PA.TOL_ANG * math.sqrt(l2) * math.hypot(rx, ry)
+        d = math.hypot(x0 + t * dx - x, y0 + t * dy - y)
+        cands.append((d, torta, (y0 + y1) / 2, (x0 + x1) / 2, ((x0, y0), (x1, y1))))
+    if not cands:
+        return None
+    perto = min(c[0] for c in cands) + 3 * mpp
+    return min((c for c in cands if c[0] <= perto), key=lambda c: (c[1], round(c[0], 6), c[2], c[3]))[4]
+
+
 class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
     """Alinhar (AL): 1o clique referencia (aresta/eixo ou ponto) + 2o clique peca alvo -> edicao.alinhar."""
 
     def __init__(self, ligacao, sessao, historico, on_aplicado=None, parent=None):
         super().__init__(ligacao, sessao, historico, on_aplicado, parent)
         self._ref = None  # ((x0, y0), (x1, y1)) | (x, y) em coords locais
+        self._sob = None  # face sob o cursor, coords locais
+
+    def _sob_cursor(self, x, y):
+        """(guid, face) da peca sob o cursor, ou (None, None)."""
+        mpp = self._lig.widget.metros_por_px()
+        cands = selecao2d.candidatos(self._lig.camada, float(x), float(y), mpp, self._lig.widget.escondidos())
+        peca = self._lig.camada.peca(cands[0].guid) if cands else None
+        if peca is None:
+            return None, None
+        ref = self._ref if self._ref is not None and isinstance(self._ref[0], tuple) else None
+        return cands[0].guid, _face_clicada(peca, float(x), float(y), mpp, ref)
+
+    def previa(self):
+        return [] if self._sob is None else [("previa_fica", [(*self._sob[0], *self._sob[1])])]
 
     def comandos(self):
         if self._ref is None:
@@ -546,6 +583,7 @@ class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
         r = self._resolver(x, y, shift)
         self._snap = r.snap
         self._cursor = self._ponto_livre_ou_snap(r)
+        self._sob = self._sob_cursor(x, y)[1]
         self._notificar_snap()
         self._lig.widget.update()
 
@@ -560,38 +598,33 @@ class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
             self._lig.widget.update()
             return
         pt = self._ponto_livre_ou_snap(r)
-        cands = selecao2d.candidatos(
-            self._lig.camada, float(x), float(y),
-            self._lig.widget.metros_por_px(), self._lig.widget.escondidos(),
-        )
+        guid, face = self._sob_cursor(x, y)
         if self._ref is None:
-            ref = None
-            if cands and not (self.snaps.letra in ("E", "M", "I", "C") and r.snap is not None):
-                peca = self._lig.camada.peca(cands[0].guid)
-                if peca is not None:
-                    ref = _segmento_proximo(peca, float(x), float(y))
-            self._ref = ref if ref is not None else pt
+            por_letra = self.snaps.letra in ("E", "M", "I", "C") and r.snap is not None
+            self._ref = face if face is not None and not por_letra else pt
+            self._sob = None
             self._snap = r.snap
             self.snaps.clique(r)
             self._notificar_snap()
             self.dica()
             self._lig.widget.update()
             return
-        if not cands:
+        if guid is None:
             self._aviso(self.tr("Clique a peça alvo para alinhar."), 3000)
             return
-        alvo_guid = cands[0].guid
         dx, dy = self._desl()
+        em_m = lambda s: None if s is None else tuple((p[0] + dx, p[1] + dy) for p in s)  # noqa: E731
+        face_m = em_m(face)
         if isinstance(self._ref[0], tuple):
-            ref_m = ((self._ref[0][0] + dx, self._ref[0][1] + dy), (self._ref[1][0] + dx, self._ref[1][1] + dy))
+            ref_m = em_m(self._ref)
         else:
             ref_m = (self._ref[0] + dx, self._ref[1] + dy)
-        self._ref = None
+        self._ref = self._sob = None
         self._snap = None
         self._notificar_snap()
         ok = _executar_edicao(
             self._lig, self._on_aplicado,
-            lambda: ED.alinhar(self._sessao, self._historico, alvo_guid, ref_m), self.tr,
+            lambda: ED.alinhar(self._sessao, self._historico, guid, ref_m, face_alvo=face_m), self.tr,
         )
         if ok:
             self.dica()
@@ -604,7 +637,7 @@ class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
             if self.snaps.letra:
                 self.snaps.limpar_letra()
             elif self._ref is not None:
-                self._ref = None
+                self._ref = self._sob = None
             else:
                 self.parar()
                 return True
@@ -620,12 +653,12 @@ class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
         return False
 
     def encerrar_cadeia(self) -> None:
-        self._ref = None
+        self._ref = self._sob = None
         super().encerrar_cadeia()
 
     def dica(self) -> None:
-        msg = (self.tr("Clique a peça alvo para alinhar")
-               if self._ref is not None else self.tr("Clique a referência de alinhamento (aresta, eixo ou ponto)"))
+        msg = (self.tr("Clique a face da peça que vai se mover")
+               if self._ref is not None else self.tr("Clique a referência: face, eixo ou ponto"))
         self._aviso(msg)
 
 
