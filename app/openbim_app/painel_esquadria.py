@@ -32,6 +32,7 @@ class PainelEsquadria(QWidget):
         self._ab_esq, self._dob_ini = True, True
         self._comp, self._larg = 0.0, 0.0
         self._lado_ini = True
+        self._fabrica = {}  # indice no combo -> tipo de fabrica ainda fora do projeto
 
         self.cmb_tipo = QComboBox(self)
         self.btn_editar_tipo = QPushButton(self.tr("Editar tipo…"), self)
@@ -114,7 +115,7 @@ class PainelEsquadria(QWidget):
             g.addWidget(w, r, c, 1, n)
         g.setColumnStretch(1, 1)
 
-        self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
+        self.cmb_tipo.activated.connect(self._escolher_tipo)
         self.edt_peitoril.returnPressed.connect(self._peitoril_enter)
         self.edt_boneca.returnPressed.connect(self._boneca_enter)
         self.edt_posicao.returnPressed.connect(self._posicao_enter)
@@ -170,6 +171,12 @@ class PainelEsquadria(QWidget):
             self.cmb_tipo.clear()
             for t in tipos:
                 self.cmb_tipo.addItem(t.nome, t.guid)
+            nomes = {(t.nome or "").strip() for t in ES.listar_tipos(f, cat)}
+            self._fabrica = {}
+            for fab in (ES.FABRICA_PORTAS if eh_porta else ES.FABRICA_JANELAS):
+                if fab[0] not in nomes:
+                    self._fabrica[self.cmb_tipo.count()] = fab
+                    self.cmb_tipo.addItem(fab[0])
             if rec.estado != "editavel":
                 for w in self._controles():
                     w.setEnabled(False)
@@ -230,6 +237,12 @@ class PainelEsquadria(QWidget):
             self._aplicar(pos_m=self._ler_comp(self.edt_posicao))
         except ValueError:
             self._aviso(self.tr("Posição inválida."))
+
+    def _escolher_tipo(self, i):
+        if i in self._fabrica:
+            self._aplicar(fabrica=self._fabrica[i])
+        else:
+            self._aplicar(tipo=self.cmb_tipo.itemData(i))
 
     def _aplicar(self, **kw):
         if not self._ctx or not self._edit:

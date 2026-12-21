@@ -129,6 +129,8 @@ def _resumo_ifc(a, ops, avanco):  # ADR-002 §4.1: criados, alterados e apagados
         visto.add(e.id())
         if e.is_a("IfcObjectDefinition"):
             donos.add(e.GlobalId)
+            if e.is_a("IfcOpeningElement"):  # mexer no vao muda a malha da parede hospedeira
+                donos.update(r.RelatingBuildingElement.GlobalId for r in e.VoidsElements)
             return
         for i in a.get_inverse(e):
             if i.is_a("IfcRelationship"):  # a relação nunca é dona; só os objetos das listas dela

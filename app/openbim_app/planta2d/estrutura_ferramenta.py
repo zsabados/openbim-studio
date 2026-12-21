@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Qt
 from openbim_app import estrutura as E
 from openbim_app.planta2d import snaps2d
 from openbim_app.planta2d.estrutura_opcoes import deslocamento_insercao
-from openbim_app.planta2d.ferramentas import _TEXTO, PecasDaCamada, formatar_cartao
+from openbim_app.planta2d.ferramentas import _TEXTO, PecasDaCamada, desl_xy, formatar_cartao
 from openbim_app.viewport.parede_desenho import DesenhoParede
 
 _LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
@@ -155,8 +155,9 @@ class FerramentaPilar2D(_BaseFerramentaEstrutura):
         forma, l, p, d = self._barra.secao()
         rot = self._barra.rotacao() if forma == "retangular" else 0.0
         dx, dy = deslocamento_insercao(l, p, rot, self._barra.ancora()) if forma == "retangular" else (0.0, 0.0)
+        ox, oy = desl_xy(self._lig)
         geo = E.GeoPilar(
-            nivel, (float(x) + dx, float(y) + dy), 0.0, self._barra.altura(),
+            nivel, (float(x) + dx + ox, float(y) + dy + oy), 0.0, self._barra.altura(),
             forma, l, p, d, math.radians(rot), self._barra.estrutural(), self._barra.tipo(),
         )
         fab = self._barra.fabrica() if geo.tipo is None else None
@@ -242,7 +243,8 @@ class FerramentaViga2D(_BaseFerramentaEstrutura):
             self._aviso(self.tr("Deslocamento de topo inválido."), 3000)
             return
         larg, alt = self._barra.secao()
-        geo = E.GeoViga(nivel, p1, p2, desl, larg, alt, self._barra.tipo())
+        ox, oy = desl_xy(self._lig)
+        geo = E.GeoViga(nivel, (p1[0] + ox, p1[1] + oy), (p2[0] + ox, p2[1] + oy), desl, larg, alt, self._barra.tipo())
         fab = self._barra.fabrica() if geo.tipo is None else None
         try:
             guid = E.criar_viga(self._sessao, self._historico, geo, vincular_nivel=self._barra.acompanhar(), fabrica=fab)

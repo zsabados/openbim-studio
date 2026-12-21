@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
 
 from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI
 from openbim_app.planta2d import selecao2d, snaps2d
-from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada
+from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada, desl_xy
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.viewport.parede_controle import DesenhoMover
 
@@ -171,8 +171,7 @@ class _BaseFerramentaEdicao2D(QObject):
         self._bloqueado = False
 
     def _desl(self) -> tuple[float, float]:
-        params = getattr(self._lig, "_params", None)
-        return (float(params[3][0]), float(params[3][1])) if params is not None else (0.0, 0.0)
+        return desl_xy(self._lig)
 
     def _notificar_snap(self) -> None:
         fn = getattr(self._lig.widget, "notificar_snap", None)
