@@ -1171,6 +1171,72 @@ def redimensionar_parede(sessao, historico, guid, novo_comprimento):
         return t.resumo
 
 
+TOL_CANTO = 1e-3  # m: pontas mais perto que isto formam um canto
+
+
+def ler_alca(f, guid):
+    """(geo, [(guid, geo)] das paredes do mesmo nível com ponta num canto desta); só leitura."""
+    from openbim_app import esquadrias
+    geo = _ler_parede(f, guid, esquadrias)[0]
+    viz = []
+    for rel in f.by_guid(geo.nivel).ContainsElements or ():
+        for w in rel.RelatedElements:
+            if not w.is_a("IfcWall") or w.GlobalId == guid:
+                continue
+            mot, g = paredes._analisar(f, w.GlobalId, permitir_abertura=True)
+            # shortcut: vizinha travada (camadas, corpo complexo) não acompanha o canto; avisar quando o PO topar com uma
+            if mot is None and any(math.dist(a, b) <= TOL_CANTO for a in (geo.p1, geo.p2) for b in (g.p1, g.p2)):
+                viz.append((w.GlobalId, g))
+    return geo, viz
+
+
+def eixos_alca(guid, geo, vizinhas, p1, p2):
+    """{guid: (geo, geo_nova)} do que muda se `guid` passar a ir de p1 a p2 (a própria primeiro); puro."""
+    troca = [(a, b) for a, b in ((geo.p1, p1), (geo.p2, p2)) if math.dist(a, b) > 1e-6]
+    if not troca:
+        return {}
+    mud = {guid: (geo, geo._replace(p1=p1, p2=p2))}
+    for g, v in vizinhas:
+        novo = {c: b for c in ("p1", "p2") for a, b in troca if math.dist(getattr(v, c), a) <= TOL_CANTO}
+        if novo:
+            mud[g] = (v, v._replace(**novo))
+    return mud
+
+
+def mover_pontas(sessao, historico, guid, p1, p2):
+    """Alças da planta: a parede passa a ir de p1 a p2 (mundo); quem toca no canto acompanha. Um passo só.
+    Aberturas ficam à mesma distância da ponta que não mexeu; se não couberem, recusa tudo."""
+    if not isinstance(guid, str):
+        raise EdicaoInvalida("guid inválido")
+    p1, p2 = (_pt2(p, "ponta", exc=paredes.ParedeInvalida) for p in (p1, p2))
+    from openbim_app import esquadrias, pisos
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = paredes._k(f)
+        mud = eixos_alca(guid, *ler_alca(f, guid), p1, p2)
+        if not mud:
+            return None
+        plano = []
+        for g, (antes, nova) in mud.items():
+            _geo, tp_w, abs_w = _ler_parede(f, g, esquadrias)
+            L0, L = math.dist(antes.p1, antes.p2), math.dist(nova.p1, nova.p2)
+            if L < 0.01 or round(L * k, 6) <= 0 or L <= nova.espessura + 1e-6:
+                raise paredes.ParedeInvalida("comprimento menor ou igual à espessura")
+            ds = L - L0 if math.dist(antes.p2, nova.p2) <= 1e-6 else 0.0  # p2 parada: distância até ela fica
+            abs_ed = []
+            for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
+                s0, s1 = s0 + ds, s1 + ds
+                if abs(L - L0) > 1e-6 and (s0 < esquadrias.MARGEM_MIN - 1e-6 or s1 > L - esquadrias.MARGEM_MIN + 1e-6):
+                    raise esquadrias.EsquadriaInvalida("porta ou janela não cabe na parede nesse tamanho")
+                abs_ed.append((cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini))
+            plano.append((g, nova, tp_w, abs_ed))
+        with historico.transacao(esc, rotulo="Editar parede") as t:
+            for g, nova, tp_w, abs_ed in plano:
+                _regravar_parede(f, f.by_guid(g), nova, tp_w, abs_ed, esquadrias)
+            pisos.seguir_paredes(f, t.lado, list(mud))
+        return t.resumo
+
+
 def _metros(vetor, exc=MoverInvalido):  # (dx, dy, dz) em m; dz != 0, fora de 1e6 m ou não número não move
     try:
         ok = isinstance(vetor, (list, tuple)) and len(vetor) == 3 and all(
