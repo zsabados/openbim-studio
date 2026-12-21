@@ -955,8 +955,11 @@ class MainWindow(QMainWindow):
             return
         pr = self.projeto
         try:
-            muros, _ = self._separar_muros_lajes(guids)
-            if not desconectar and len(muros) == len(guids):
+            so_paredes = False
+            if not desconectar:
+                with pr.sessao.ler(espera=0.5) as a:
+                    so_paredes = all(a.by_guid(g).is_a("IfcWall") for g in guids)
+            if so_paredes:
                 r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
             else:
                 r = edicao.mover(pr.sessao, pr.historico, guids, vetor, desconectar=bool(desconectar))

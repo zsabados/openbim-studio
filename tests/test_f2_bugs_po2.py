@@ -67,6 +67,7 @@ def test_carga_pede_o_nivel_da_vista_e_viga_erguida_sem_alargar_a_faixa(monkeypa
     pecas = {
         "laje_rebaixada": (2.65, 2.80, "n", "IfcSlab"),  # meio nivel: abaixo da faixa (3,6) e da vizinha (2.9,3)
         "outro_baixo": (2.2, 2.6, "s", "IfcWall"),
+        "viga_de_baixo": (-3.4, -3.0, "s", "IfcBeam"),
         "viga_erguida": (6.2, 6.6, "c", "IfcBeam"),
         "parede_de_cima": (6.0, 8.8, "c", "IfcWall"),
         "meu_acima": (6.3, 6.8, "n", "IfcWall"),
@@ -80,8 +81,9 @@ def test_mm_usa_paredes_mover_so_com_parede_e_sem_desconectar(monkeypatch, desco
     chamou = []
     monkeypatch.setattr(PA, "mover", lambda *a, **k: chamou.append("paredes"))
     monkeypatch.setattr(edicao, "mover", lambda *a, **k: chamou.append("edicao"))
+    arq = N(by_guid=lambda g: N(is_a=lambda c, g=g: (g == "P") == (c == "IfcWall")))
+    sessao = N(ler=lambda espera=None: contextlib.nullcontext(arq))
     for guids in (("P",), ("P", "PORTA")):
-        s = N(projeto=N(sessao=None, historico=None), _confirmar_destravar_pisos=lambda g: True,
-              _separar_muros_lajes=lambda g: ([x for x in g if x == "P"], []))
+        s = N(projeto=N(sessao=sessao, historico=None), _confirmar_destravar_pisos=lambda g: True)
         MainWindow._mover_paredes(s, guids, (1.0, 0.0, 0.0), desconectar=desconectar)
     assert chamou == (["edicao", "edicao"] if desconectar else ["paredes", "edicao"])
