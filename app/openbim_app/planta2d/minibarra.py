@@ -32,15 +32,22 @@ def posicionar(tam: QSize, peca: QRect, evitar, area: QRect) -> QPoint | None:
     x = preso(peca.center().x() - w // 2, util.left(), util.right() + 1 - w)
     y = preso(peca.center().y() - h // 2, util.top(), util.bottom() + 1 - h)
     # duas voltas: a primeira tambem desvia das cotas, a segunda so da peca
-    for obstaculos in ([peca, *evitar], [peca]):
-        baixo = max(r.bottom() for r in obstaculos) + FOLGA
-        cima = min(r.top() for r in obstaculos) - FOLGA - h
-        direita = max(r.right() for r in obstaculos) + FOLGA
-        esquerda = min(r.left() for r in obstaculos) - FOLGA - w
-        for px, py in ((x, baixo), (x, cima), (direita, y), (esquerda, y)):
-            p = QPoint(preso(px, util.left(), util.right() + 1 - w), preso(py, util.top(), util.bottom() + 1 - h))
-            r = QRect(p, tam)
-            if not any(r.intersects(o) for o in obstaculos):
+    for cotas in (list(evitar), []):
+        for lado in range(4):  # abaixo, acima, direita, esquerda
+            r = QRect(QPoint(x, y), tam)
+            obstaculos, batidos = [peca, *cotas], [peca]
+            while batidos:  # empurra so para alem do que de fato bate
+                if lado == 0:
+                    r.moveTop(max(o.bottom() for o in batidos) + FOLGA)
+                elif lado == 1:
+                    r.moveBottom(min(o.top() for o in batidos) - FOLGA)
+                elif lado == 2:
+                    r.moveLeft(max(o.right() for o in batidos) + FOLGA)
+                else:
+                    r.moveRight(min(o.left() for o in batidos) - FOLGA)
+                batidos = [o for o in obstaculos if r.intersects(o)]
+            p = QPoint(preso(r.x(), util.left(), util.right() + 1 - w), preso(r.y(), util.top(), util.bottom() + 1 - h))
+            if not any(QRect(p, tam).intersects(o) for o in obstaculos):
                 return p
     return None
 
@@ -50,7 +57,7 @@ class MiniBarra(QFrame):
 
     def __init__(self, janela):
         super().__init__(janela)
-        self._janela, self._canvas = janela, None
+        self._janela, self._canvas, self._arrastando = janela, None, False
         self.setObjectName("BarraContextualSelecao")
         self.setStyleSheet(_ESTILO)
         self.setAccessibleName(self.tr("Comandos da seleção"))
@@ -80,6 +87,10 @@ class MiniBarra(QFrame):
         self.adjustSize()
 
     def atualizar(self, lig, guids, permitida: bool) -> None:
+        if self._arrastando and lig is not None and lig.widget is self._canvas:
+            self.hide()  # pan emite vista_mudou a cada passo: so volta ao soltar
+            return
+        self._arrastando = False
         caixas = [] if lig is None or not permitida else [
             lig.camada.peca(g).caixa for g in guids if g in lig.camada.guids() and g not in lig.widget.escondidos()]
         canvas = lig.widget if caixas else None  # sem o que mostrar a planta fica sem filhos
@@ -110,7 +121,11 @@ class MiniBarra(QFrame):
         if obj is self._canvas:
             tipo = ev.type()
             if tipo == QEvent.Type.MouseMove and ev.buttons() != Qt.MouseButton.NoButton:
-                self.hide()  # arrasto (mover, caixa, pan): nao atrapalha o desenho
-            elif tipo in (QEvent.Type.Resize, QEvent.Type.MouseButtonRelease):
+                self._arrastando = True  # arrasto (mover, caixa, pan): nao atrapalha o desenho
+                self.hide()
+            elif tipo == QEvent.Type.MouseButtonRelease or (tipo == QEvent.Type.MouseMove and self._arrastando):
+                self._arrastando = False  # o move sem botao cobre um release perdido
+                self.agendar()
+            elif tipo == QEvent.Type.Resize:
                 self.agendar()
         return False
