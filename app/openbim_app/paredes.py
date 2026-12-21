@@ -511,7 +511,7 @@ def pegada(arquivo, guid):
         return None
 
 
-def _analisar(f, guid):  # (motivo, dados)
+def _analisar(f, guid, permitir_abertura=False):  # (motivo, dados)
     try:
         w = f.by_guid(guid)
     except (RuntimeError, TypeError, ValueError):
@@ -522,7 +522,7 @@ def _analisar(f, guid):  # (motivo, dados)
     if mot is not None:
         return mot, None
     k, tol, cont, reps, ex, Mw, Ms, x0, y0, x1, y1, t = base
-    if w.HasOpenings:
+    if w.HasOpenings and not permitir_abertura:
         return "abertura", None
     tp = ifcopenshell.util.element.get_type(w)
     if tp is not None:
