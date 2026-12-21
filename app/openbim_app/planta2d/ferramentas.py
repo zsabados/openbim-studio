@@ -359,9 +359,13 @@ class DesenhoMedir:
             a, b = self._inicio, self._cursor
         else:
             return None
-        texto = (self.texto_rodape() if self.med.modo == "soma"  # total e trecho, como o cartao do 3D
-                 else medicao.formatar_comprimento(math.dist(a[:2], b[:2]), self.simbolo, self.mpu, self.casas))
-        return (texto, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+        dist = math.dist(a[:2], b[:2])
+        if self.med.modo == "soma":  # so o total: o trecho ja sai no cartao do cursor e no rodape
+            previa = self._cursor if self.med.estado == medicao.CAMINHO else None
+            res = medicao.resultado(self.med.pontos, previa, "soma")
+            dist = 0.0 if res is None else res.total
+        return (medicao.formatar_comprimento(dist, self.simbolo, self.mpu, self.casas),
+                ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
 
     def texto_rodape(self) -> str:
         previa = self._cursor if self.med.estado in _EM_CURSO else None
@@ -415,7 +419,11 @@ class FerramentaMedir2D(FerramentaPontos2D):
     def rotulos(self):
         """Numero da distancia ao lado do meio do trecho medido (C11b)."""
         r = self.desenho.rotulo()
-        return () if r is None else (r,)
+        if r is None:
+            return ()
+        if self.desenho.med.modo == "soma":
+            r = (self.tr("Total {t}").format(t=r[0]), r[1])
+        return (r,)
 
     def mouse_mover(self, x, y, shift=False) -> None:
         super().mouse_mover(x, y, shift)
