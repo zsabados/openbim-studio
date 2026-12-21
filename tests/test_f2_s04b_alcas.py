@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""F2-S04b: alças da parede na planta (esticar/girar a ponta, mover pelo meio, canto acompanha)."""
+import math
+
+import pytest
+from openbim_app import edicao as ED, esquadrias as ES, paredes as PA
+from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401
+from test_f2_s07_m1_oraculo import _n0, _orfaos, _parede, _sem_orfaos, _validar
+
+ESQUEMAS = [("IFC4", "MILLIMETRE", 1000.0), ("IFC2X3", "METRE", 1.0)]
+
+
+def _eixo(f, g):
+    geo = PA._analisar(f, g, permitir_abertura=True)[1]
+    return (*geo.p1, *geo.p2)
+
+
+def _porta(x, parede, pos):
+    tp = ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[1])
+    return ES.criar(x.s, x.h, ES.GeoEsquadria("porta", parede, pos, 0.80, 2.10, None, True, False, tp))
+
+
+def _pos(f, porta):
+    d = ES._analisar(f, porta)[1]
+    return (d[5] + d[6]) / 2
+
+
+@pytest.mark.parametrize("esq,un,k", ESQUEMAS)
+def test_esticar_pontas_e_meio_mantem_cantos_e_porta(novo, esq, un, k):
+    x = novo(casa(esq, un), k)
+    a, tp = _parede(x, (0.0, 0.0), (4.0, 0.0))
+    b, _ = _parede(x, (4.0, 0.0), (4.0, 3.0), tp=tp)
+    c, _ = _parede(x, (0.0, 3.0), (0.0, 0.0), tp=tp)  # canto com `a` pela ponta final
+    porta = _porta(x, a, 1.5)
+    orfaos = _orfaos(x.f)
+
+    # ponta final: estica; a vizinha do canto acompanha; a porta fica onde estava
+    assert ED.mover_pontas(x.s, x.h, a, (0.0, 0.0), (5.0, 0.0)) is not None
+    assert _eixo(x.f, a) == pytest.approx((0, 0, 5, 0), abs=1e-6)
+    assert _eixo(x.f, b) == pytest.approx((5, 0, 4, 3), abs=1e-6)
+    assert _eixo(x.f, c) == pytest.approx((0, 3, 0, 0), abs=1e-6)
+    assert _pos(x.f, porta) == pytest.approx(1.5, abs=1e-6)
+    # ponta inicial: a porta mantém a distância até a ponta que ficou parada (3,5 m do fim)
+    ED.mover_pontas(x.s, x.h, a, (-1.0, 0.0), (5.0, 0.0))
+    assert _pos(x.f, porta) == pytest.approx(2.5, abs=1e-6)
+    assert _eixo(x.f, c) == pytest.approx((0, 3, -1, 0), abs=1e-6)
+    # meio: a parede anda inteira e os dois cantos vão junto
+    ED.mover_pontas(x.s, x.h, a, (-1.0, -1.0), (5.0, -1.0))
+    assert _eixo(x.f, b)[:2] == pytest.approx((5, -1), abs=1e-6)
+    assert _eixo(x.f, c)[2:] == pytest.approx((-1, -1), abs=1e-6)
+    assert _pos(x.f, porta) == pytest.approx(2.5, abs=1e-6)
+    # girar
+    ED.mover_pontas(x.s, x.h, a, (-1.0, -1.0), (5.0, 1.0))
+    assert _eixo(x.f, a) == pytest.approx((-1, -1, 5, 1), abs=1e-6)
+    for g in (a, b, c, porta):
+        assert x.f.by_guid(g)
+    _sem_orfaos(x.f, orfaos)
+    _validar(x.f)
+
+
+def test_um_passo_de_desfazer_recusa_sem_mudar_e_nivel(novo):
+    x = novo(casa("IFC4", "MILLIMETRE"), 1000.0)
+    a, tp = _parede(x, (0.0, 0.0), (4.0, 0.0))
+    b, _ = _parede(x, (4.0, 0.0), (4.0, 3.0), tp=tp)
+    outro = next(s.GlobalId for s in x.f.by_type("IfcBuildingStorey") if s.GlobalId != _n0(x.f))
+    cima = PA.criar(x.s, x.h, PA.Geo(outro, (4.0, 0.0), (4.0, 3.0), 0.0, 2.8, 0.15, "eixo", tp))
+    _porta(x, a, 3.0)
+    antes = x.foto()
+    with pytest.raises(ES.EsquadriaInvalida):
+        ED.mover_pontas(x.s, x.h, a, (0.0, 0.0), (3.0, 0.0))  # a porta não cabe
+    with pytest.raises(PA.ParedeInvalida):
+        ED.mover_pontas(x.s, x.h, a, (0.0, 0.0), (0.1, 0.0))
+    assert x.foto() == antes
+    assert ED.mover_pontas(x.s, x.h, a, (0.0, 0.0), (4.0, 0.0)) is None
+    ED.mover_pontas(x.s, x.h, a, (0.0, 0.0), (6.0, 0.0))
+    assert _eixo(x.f, cima) == pytest.approx((4, 0, 4, 3), abs=1e-6)  # outro nível não segue
+    with x.s.escrever() as esc:
+        x.h.desfazer(esc)
+    assert _eixo(x.f, a) == pytest.approx((0, 0, 4, 0), abs=1e-6)
+    assert _eixo(x.f, b) == pytest.approx((4, 0, 4, 3), abs=1e-6)
