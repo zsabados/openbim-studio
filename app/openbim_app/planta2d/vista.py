@@ -56,6 +56,38 @@ def _xy(p):
     return (float(p.x()), float(p.y())) if hasattr(p, "x") else (float(p[0]), float(p[1]))
 
 
+def _hachura_do_grupo(grupo, mat, esc):
+    """Linhas (n, 4) da hachura de um grupo do completo que nao a traz pronta, ou None."""
+    if grupo.hachura:
+        return None
+    aneis = [a for a in grupo.corte if len(a) >= 3]
+    if not aneis:
+        return None
+    nome, cat_ifc = (mat[0], mat[1]) if mat is not None else (None, None)
+    padrao = hachura.PADROES[hachura.categoria_de(nome, cat_ifc)]
+    if leve._estimar_hachura(aneis, padrao, esc) > leve.MAX_SEGMENTOS_HACHURA:
+        padrao = hachura.PADROES["generica"]
+    if leve._estimar_hachura(aneis, padrao, esc) > leve.MAX_SEGMENTOS_HACHURA:
+        return None
+    segs = hachura.linhas_hachura(aneis, padrao, esc)
+    return segs if len(segs) else None
+
+
+def calcular_hachuras(grupos, materiais, esc, *caches) -> dict:
+    """guid -> (grupo, material, escala, linhas). Reaproveita a entrada de um cache com os mesmos tres. Pura: roda no fundo."""
+    saida = {}
+    for g, grupo in grupos.items() if materiais else ():
+        mat = materiais.get(g)
+        for cache in caches:
+            e = cache.get(g)
+            if e is not None and e[0] is grupo and e[1] == mat and e[2] == esc:
+                break
+        else:
+            e = (grupo, mat, esc, _hachura_do_grupo(grupo, mat, esc))
+        saida[g] = e
+    return saida
+
+
 class VistaPlanta(QWidget):
     selecao_pedida = Signal(tuple)
     mover_pedido = Signal(tuple, tuple)
@@ -72,8 +104,7 @@ class VistaPlanta(QWidget):
         self._pre = None
         self._esc: tuple = ()
         self._completo: dict = {}  # guid -> completo.Grupo ja filtrado pela ligacao (C8c)
-        self._hach_comp: dict = {}  # guid -> np.ndarray (n, 4) calculada em definir_completo (C7d)
-        self._materiais_comp: dict | None = None
+        self._hach_comp: dict = {}  # guid -> (grupo, material, escala, linhas ou None): cache do C7d
         self._ciclo = selecao2d.Ciclo()
         self._caixa = None  # (x0, y0, x1, y1) em px
         self._press = None  # (pos QPointF, ctrl, candidato) do botao esquerdo
@@ -132,31 +163,11 @@ class VistaPlanta(QWidget):
         self._esc = tuple(guids)
         self.update()
 
-    def _calc_hach_comp(self, g, grupo):
-        if grupo.hachura or not self._materiais_comp or not grupo.corte:
-            return None
-        mat = self._materiais_comp.get(g)
-        nome, cat_ifc = (mat[0], mat[1]) if mat is not None else (None, None)
-        padrao = hachura.PADROES[hachura.categoria_de(nome, cat_ifc)]
-        esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
-        aneis = [a for a in grupo.corte if len(a) >= 3]
-        if not aneis:
-            return None
-        if leve._estimar_hachura(aneis, padrao, esc) > leve.MAX_SEGMENTOS_HACHURA:
-            padrao = hachura.PADROES["generica"]
-        if leve._estimar_hachura(aneis, padrao, esc) > leve.MAX_SEGMENTOS_HACHURA:
-            return None
-        segs = hachura.linhas_hachura(aneis, padrao, esc)
-        return segs if len(segs) else None
-
-    def definir_completo(self, grupos, materiais=None):
+    def definir_completo(self, grupos, materiais=None, pronto=None):
+        """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui."""
         self._completo = dict(grupos)
-        self._materiais_comp = None if materiais is None else dict(materiais)
-        self._hach_comp = {}
-        if self._materiais_comp:
-            for g, grupo in self._completo.items():
-                if (segs := self._calc_hach_comp(g, grupo)) is not None:
-                    self._hach_comp[g] = segs
+        esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
+        self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {})
         self.update()
 
     # --- vista ---
@@ -200,18 +211,19 @@ class VistaPlanta(QWidget):
                 for a in p.aneis for i in range(len(a))]
 
     def _cmds(self, tipo, guid, linhas, cor, largura, tracejado=False, opacidade=1.0, camada="leve"):
-        saida = []
-        for x0, y0, x1, y1 in linhas:
-            pts = (self.mundo_para_tela(x0, y0), self.mundo_para_tela(x1, y1))
-            saida.append(Comando(tipo, guid, pts, cor, largura, tracejado, opacidade, camada))
-        return saida
+        a = np.asarray(linhas, float).reshape(-1, 4)  # mundo_para_tela em bloco: ponto a ponto pesava no quadro
+        meio, centro = (self.width() / 2, self.height() / 2), self._centro
+        xs = (meio[0] + (a[:, 0::2] - centro[0]) / self._mpp).tolist()
+        ys = (meio[1] - (a[:, 1::2] - centro[1]) / self._mpp).tolist()
+        return [Comando(tipo, guid, ((x0, y0), (x1, y1)), cor, largura, tracejado, opacidade, camada)
+                for (x0, x1), (y0, y1) in zip(xs, ys)]
 
     def _cmds_completo(self, g, grupo):
         saida = []
         if grupo.hachura:
             for a in grupo.hachura:
                 saida += self._cmds("hachura", g, np.hstack([a[:-1], a[1:]]), COR_HACHURA, LARGURA_HACHURA, camada="completo")
-        elif (hc := self._hach_comp.get(g)) is not None and len(hc):
+        elif (hc := self._hach_de_completo(g)) is not None:
             saida += self._cmds("hachura", g, hc, COR_HACHURA, LARGURA_HACHURA, camada="completo")
         for tipo, polis, cor, larg in (("corte", grupo.corte, COR_CORTE, LARGURA_CORTE),
                                        ("vista", grupo.vista, COR_VISTA, LARGURA_VISTA)):
@@ -219,13 +231,17 @@ class VistaPlanta(QWidget):
                 saida += self._cmds(tipo, g, np.hstack([a[:-1], a[1:]]), cor, larg, camada="completo")
         return saida
 
+    def _hach_de_completo(self, g):
+        e = self._hach_comp.get(g)
+        return None if e is None else e[3]
+
     def _hachura_de(self, g):
         """(linhas (n, 4), camada) da hachura da peca g (completo ou leve), ou (None, camada)."""
         if g in self._completo:
             grupo = self._completo[g]
             if grupo.hachura:
                 return np.concatenate([np.hstack([a[:-1], a[1:]]) for a in grupo.hachura]), "completo"
-            return self._hach_comp.get(g), "completo"
+            return self._hach_de_completo(g), "completo"
         p = self.camada.peca(g)
         return (None if p is None else p.hachura), "leve"
 
@@ -275,18 +291,21 @@ class VistaPlanta(QWidget):
         pt = QPainter(self)
         pt.setRenderHint(QPainter.Antialiasing)
         pt.fillRect(self.rect(), Qt.white)
+        estilo = None  # criar QPen a cada linha era o maior custo do quadro
         for c in self.comandos_desenho():
             pt.setOpacity(c.opacidade)
             (ax, ay), (bx, by) = c.pontos
+            ponto = c.tipo == "hachura" and ax == bx and ay == by
+            novo = (c.cor, max(c.largura, 1.5) if ponto else c.largura, c.tracejado, ponto)
+            if novo != estilo:
+                estilo = novo
+                pt.setPen(QPen(QColor(c.cor), novo[1], Qt.DashLine if c.tracejado else Qt.SolidLine,
+                               Qt.RoundCap if ponto else Qt.SquareCap))
             if c.tipo == "caixa":
-                pt.setPen(QPen(QColor(c.cor), c.largura, Qt.DashLine if c.tracejado else Qt.SolidLine))
                 pt.drawRect(QRectF(QPointF(ax, ay), QPointF(bx, by)).normalized())
-            elif c.tipo == "hachura" and ax == bx and ay == by:
-                pen = QPen(QColor(c.cor), max(c.largura, 1.5), Qt.SolidLine, Qt.RoundCap)
-                pt.setPen(pen)
+            elif ponto:
                 pt.drawPoint(QPointF(ax, ay))
             else:
-                pt.setPen(QPen(QColor(c.cor), c.largura, Qt.DashLine if c.tracejado else Qt.SolidLine))
                 pt.drawLine(QPointF(ax, ay), QPointF(bx, by))
         pt.setOpacity(1.0)
         self._pintar_ferramenta(pt)
