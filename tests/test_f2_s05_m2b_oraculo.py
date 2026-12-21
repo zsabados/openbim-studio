@@ -102,3 +102,73 @@ def test_c6b_juntar_e_dividir(novo):
     assert _caixa(P.ler(x.f, partes[0]).regioes[0].contorno) == pytest.approx((22, 0, 25, 4), abs=1e-6)
     assert _caixa(P.ler(x.f, partes[1]).regioes[0].contorno) == pytest.approx((20, 0, 22, 4), abs=1e-6)
     valido(x.f)
+
+
+@pytest.mark.parametrize("div_x", [3.0, 4.0])
+def test_reg_juntar_eixo_mantem_sementes_e_dois_comodos(novo, div_x):
+    P, PA = _pi(), _pa()
+    f = casa("IFC4", "MILLIMETRE")
+    x = novo(f, 1000.0)
+    n0 = _niveis(f)[0].GlobalId
+    tp_w = PA.criar_tipo(x.s, x.h, "Alv 15", 0.15, "Alvenaria")
+    segs = [
+        ((0.0, 0.0), (6.0, 0.0)),
+        ((6.0, 0.0), (6.0, 3.0)),
+        ((6.0, 3.0), (0.0, 3.0)),
+        ((0.0, 3.0), (0.0, 0.0)),
+        ((div_x, 0.0), (div_x, 3.0)),
+    ]
+    ws = [PA.criar(x.s, x.h, PA.Geo(n0, a, b, 0.0, 2.8, 0.15, "eixo", tp_w)) for a, b in segs]
+    t1 = P.criar_tipo(x.s, x.h, "Laje 10", [LAJE])
+    r1, l1 = P.regiao_por_paredes(x.f, n0, (div_x / 2.0, 1.5), "eixo")
+    r2, l2 = P.regiao_por_paredes(x.f, n0, ((div_x + 6.0) / 2.0, 1.5), "eixo")
+    g1 = P.criar(x.s, x.h, P.GeoPiso(n0, (r1,), 0.0, t1, False), vinculo=P.Vinculo("eixo", l1, ()))
+    g2 = P.criar(x.s, x.h, P.GeoPiso(n0, (r2,), 0.0, t1, False), vinculo=P.Vinculo("eixo", l2, ()))
+    surv = P.juntar(x.s, x.h, [g1, g2])
+    assert len(P.ler_vinculo(x.h, surv).sementes) == 2
+    PA.mover(x.s, x.h, [ws[4]], (-0.2, 0.0, 0.0))
+    PA.mover(x.s, x.h, [ws[4]], (-0.2, 0.0, 0.0))
+    assert not P.solto(x.h, surv)
+    assert _caixa(P.ler(x.f, surv).regioes[0].contorno) == pytest.approx((0.0, 0.0, 6.0, 3.0), abs=1e-6)
+    valido(x.f)
+
+
+def test_reg_dividir_multi_regiao_linha_fora_recusa(novo):
+    P = _pi()
+    f = casa("IFC4", "MILLIMETRE")
+    x = novo(f, 1000.0)
+    n0 = _niveis(f)[0].GlobalId
+    t1 = P.criar_tipo(x.s, x.h, "Laje 10", [LAJE])
+    ra = P.Regiao(((0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)), ())
+    rb = P.Regiao(((5.0, 0.0), (7.0, 0.0), (7.0, 2.0), (5.0, 2.0)), ())
+    g = P.criar(x.s, x.h, P.GeoPiso(n0, (ra, rb), 0.0, t1, False))
+    with pytest.raises(P.PisoInvalido, match="nao_divide"):
+        P.dividir(x.s, x.h, g, (100.0, -1.0), (100.0, 5.0))
+    assert len(P.ler(x.f, g).regioes) == 2
+
+
+def test_reg_seguir_paredes_preserva_patio_interiors(novo):
+    P, PA = _pi(), _pa()
+    f = casa("IFC4", "MILLIMETRE")
+    x = novo(f, 1000.0)
+    n0 = _niveis(f)[0].GlobalId
+    tp_w = PA.criar_tipo(x.s, x.h, "Alv 15", 0.15, "Alvenaria")
+    segs = [
+        # anel 3x3 em grade (pátio no centro [3,6]x[3,6])
+        ((0, 0), (9, 0)), ((9, 0), (9, 9)), ((9, 9), (0, 9)), ((0, 9), (0, 0)),
+        ((0, 3), (9, 3)), ((0, 6), (9, 6)),
+        ((3, 0), (3, 9)), ((6, 0), (6, 9)),
+    ]
+    ws = [PA.criar(x.s, x.h, PA.Geo(n0, a, b, 0.0, 2.8, 0.15, "eixo", tp_w)) for a, b in segs]
+    t1 = P.criar_tipo(x.s, x.h, "Laje 10", [LAJE])
+    pts = [(1.5, 1.5), (4.5, 1.5), (7.5, 1.5), (1.5, 4.5), (7.5, 4.5), (1.5, 7.5), (4.5, 7.5), (7.5, 7.5)]
+    gs = []
+    for pt in pts:
+        rg, lig = P.regiao_por_paredes(x.f, n0, pt, "eixo")
+        gs.append(P.criar(x.s, x.h, P.GeoPiso(n0, (rg,), 0.0, t1, False), vinculo=P.Vinculo("eixo", lig, ())))
+    surv = P.juntar(x.s, x.h, gs)
+    assert len(P.ler(x.f, surv).regioes) == 1 and len(P.ler(x.f, surv).regioes[0].furos) == 1
+    PA.mover(x.s, x.h, [ws[6]], (0.5, 0.0, 0.0))
+    assert not P.solto(x.h, surv)
+    assert len(P.ler(x.f, surv).regioes) == 1 and len(P.ler(x.f, surv).regioes[0].furos) == 1
+    valido(x.f)

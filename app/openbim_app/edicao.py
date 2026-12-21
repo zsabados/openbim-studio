@@ -193,7 +193,7 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
             if pecas:
                 estrutura._checar_mover(f, pecas, "peça")
             if lajes:
-                pisos._checar_mover(f, lajes, v)
+                pisos._checar_mover(f, lajes, v, historico)
             with historico.transacao(esc, rotulo="Mover") as t:
                 niveis._mover(f, gs, tuple(c * k for c in v))
                 if lajes:

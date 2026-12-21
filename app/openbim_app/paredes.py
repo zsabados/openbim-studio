@@ -502,8 +502,7 @@ def pegada(arquivo, guid):
         if mot is not None:
             return None
         k, _, _, _, _, Mw, Ms, x0, y0, x1, y1, t = base
-        M = Mw @ Ms
-        cantos = tuple((M @ (cx, cy, 0.0, 1.0))[:2] / k for cx, cy in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+        cantos = tuple((Mw @ (cx, cy, 0.0, 1.0))[:2] / k for cx, cy in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
         cantos = tuple((float(p[0]), float(p[1])) for p in cantos)
         if not all(math.isfinite(c) for p in cantos for c in p) or not math.isfinite(t / k):
             return None
