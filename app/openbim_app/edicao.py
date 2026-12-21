@@ -58,6 +58,19 @@ def _cascata(e, feitas):  # filhas e preenchimentos antes da mãe; `feitas` = {G
 
     for x in e:
         descer(x)
+    # Fecha vão exclusivo de porta/janela apagada (F2-S07)
+    for g in list(feitas):
+        if feitas[g] in ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase"):
+            el = next((x for x in e if x.GlobalId == g), None)
+            if el is None:
+                continue
+            for rel in getattr(el, "FillsVoids", ()) or ():
+                op = rel.RelatingOpeningElement
+                if op is None:
+                    continue
+                fills = [r.RelatedBuildingElement.GlobalId for r in getattr(op, "HasFillings", ()) or () if r.RelatedBuildingElement]
+                if fills and all(fg in feitas for fg in fills):
+                    feitas.setdefault(op.GlobalId, op.is_a())
 
 
 def _anexos(p):  # a peça e o que o remove_product leva junto: vão, saliência e porta
@@ -169,11 +182,11 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
     gs = list(dict.fromkeys(guids))
     if not gs or not any(v):
         return None
-    from openbim_app import estrutura, niveis, pisos
+    from openbim_app import esquadrias, estrutura, niveis, pisos
     from openbim_app.transacao import HistoricoQuebrado
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        muros, pecas, lajes = [], [], []
+        muros, pecas, lajes, esqs = [], [], [], []
         for g in gs:
             e = _por_guid(f, g)
             if e is None:
@@ -184,8 +197,10 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
                 pecas.append(g)
             elif e.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
                 lajes.append(g)
+            elif e.is_a() in ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase"):
+                esqs.append(g)
             else:
-                raise MoverInvalido("esta peça não se move: só parede, pilar, viga e piso")
+                raise MoverInvalido("esta peça não se move: só parede, pilar, viga, piso, porta e janela")
         try:
             k = paredes._k(f)
             if muros:
@@ -194,13 +209,43 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
                 estrutura._checar_mover(f, pecas, "peça")
             if lajes:
                 pisos._checar_mover(f, lajes, v, historico)
+            esqs_soltas = []  # [(op_guid, ux*ds*k, uy*ds*k)]
+            if esqs:
+                m_set = set(muros)
+                por_parede = {}
+                for g in esqs:
+                    mot, d = esquadrias._analisar(f, g)
+                    if d is not None and d[3].GlobalId in m_set:
+                        continue  # acompanha a parede hospedeira
+                    if mot is not None:
+                        raise esquadrias.EsquadriaInvalida(f"esquadria travada: {mot}")
+                    por_parede.setdefault(d[3].GlobalId, []).append(d)
+                for itens_w in por_parede.values():
+                    w, base = itens_w[0][3], itens_w[0][4]
+                    ux, uy = esquadrias._eixo_mundo_parede(base)
+                    ds = v[0] * ux + v[1] * uy
+                    if abs(ds) <= 1e-9:
+                        continue
+                    ign = tuple(d[2].GlobalId for d in itens_w)
+                    novos_int = []
+                    for d in itens_w:
+                        pos1 = (d[5] + d[6]) / 2.0 + ds
+                        larg1, alt1, peit1 = d[6] - d[5], d[8], d[7]
+                        esquadrias._checar_limites_e_vaos(f, w, base, pos1, larg1, alt1, peit1,
+                                                          ignorar_ops=ign, outros_novos=novos_int)
+                        novos_int.append((pos1 - larg1 / 2.0, pos1 + larg1 / 2.0))
+                        esqs_soltas.append((d[2].GlobalId, ux * ds * k, uy * ds * k))
+            livres = muros + pecas + lajes
             with historico.transacao(esc, rotulo="Mover") as t:
-                niveis._mover(f, gs, tuple(c * k for c in v))
+                if livres:
+                    niveis._mover(f, livres, tuple(c * k for c in v))
+                for op_g, dx_u, dy_u in esqs_soltas:
+                    niveis._mover(f, [op_g], (dx_u, dy_u, 0.0))
                 if lajes:
                     pisos._pos_mover(t.lado, lajes, muros, v)
                 if muros:
                     pisos.seguir_paredes(f, t.lado, muros, ignorar=lajes)
-        except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, HistoricoQuebrado):
+        except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, esquadrias.EsquadriaInvalida, HistoricoQuebrado):
             raise
         except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
             raise MoverInvalido("não foi possível mover") from e
