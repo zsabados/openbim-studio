@@ -375,6 +375,11 @@ class VistaPlanta(QWidget):
         h = 20.0
         return QRectF(mx - w / 2.0, my - h / 2.0, w, h), texto
 
+    def rects_cotas(self) -> list:
+        """Caixas das cotas temporarias em px (para a mini-barra desviar)."""
+        fm = self.fontMetrics()
+        return [self._rect_cota(c, fm)[0].toAlignedRect() for c in self._cotas_atuais()]
+
     def _pintar_cotas_temporarias(self, pt):
         self._rects_cotas = []
         cotas = self._cotas_atuais()

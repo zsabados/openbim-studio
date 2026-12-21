@@ -154,6 +154,7 @@ def na_faixa(zmin, zmax, faixa) -> bool:
 class LigacaoPlanta(QObject):
     planta_atualizada = Signal()
     simplificada_mudou = Signal(bool)
+    ferramenta_trocada = Signal()
     _volta = Signal(object)  # fundo -> tela (enfileirado)
 
     def __init__(self, janela, vista: dict, parent=None):
@@ -278,6 +279,7 @@ class LigacaoPlanta(QObject):
 
     def definir_ferramenta(self, f) -> None:
         self.ferramenta = f
+        self.ferramenta_trocada.emit()
 
     def tecla_para_ferramenta(self, tecla, mods) -> bool:
         """True (consumida) so se a ferramenta espera ponto e a tecla e E/M/I/P sem Ctrl/Alt/Meta."""
