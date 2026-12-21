@@ -1,0 +1,186 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Oraculo T3 F2-S07 M1: esquadrias.py (IfcDoor/IfcWindow + IfcOpeningElement, IFC4/IFC2X3) e edicao mover/apagar."""
+import ifcopenshell.guid
+import ifcopenshell.util.placement as U
+import ifcopenshell.validate
+import pytest
+import s05_conteudo_aux as R
+from openbim_app import edicao as ED, esquadrias as ES, paredes as PA, vistas_ifc as V
+from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401
+
+
+def _validar(f):
+    res = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(f, res, express_rules=True)
+    reais = [s for s in res.statements if "exists(familyname) or exists(givenname)" not in s.get("message", "")]
+    assert reais == [], reais
+
+
+def _n0(f):
+    return sorted(f.by_type("IfcBuildingStorey"), key=lambda s: U.get_local_placement(s.ObjectPlacement)[2, 3])[0].GlobalId
+
+
+def _parede(x, p1=(0.0, 0.0), p2=(5.0, 0.0), alt=2.8, esp=0.15, linha="eixo", tp=None):
+    if tp is None:
+        tp = PA.criar_tipo(x.s, x.h, "Alv 15", esp, "Alvenaria")
+    return PA.criar(x.s, x.h, PA.Geo(_n0(x.f), p1, p2, 0.0, alt, esp, linha, tp)), tp
+
+
+@pytest.mark.parametrize("esq,un,k", [
+    ("IFC4", "MILLIMETRE", 1000.0),
+    ("IFC4", "METRE", 1.0),
+    ("IFC2X3", "MILLIMETRE", 1000.0),
+    ("IFC2X3", "METRE", 1.0),
+])
+@pytest.mark.parametrize("linha", ["eixo", "direita", "esquerda"])
+def test_01_02_criar_porta_janela_tipos_fabrica_e_validate(novo, esq, un, k, linha):
+    x = novo(casa(esq, un), k)
+    w, _ = _parede(x, linha=linha)
+    tp_p = ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[1])
+    tp_j = ES.criar_tipo(x.s, x.h, "janela", *ES.FABRICA_JANELAS[1])
+    with pytest.raises(ES.EsquadriaInvalida, match="nome repetido"):
+        ES.criar_tipo(x.s, x.h, "porta", "Porta 80x210", 0.80, 2.10, "Madeira")
+    assert len(ES.listar_tipos(x.f, "porta")) == 1 and len(ES.listar_tipos(x.f, "janela")) == 1
+
+    gp = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w, 1.2, 0.80, 2.10, None, True, False, tp_p))
+    gj = ES.criar(x.s, x.h, ES.GeoEsquadria("janela", w, 3.5, 1.20, 1.20, None, False, True, tp_j))
+    _validar(x.f)
+
+    # Opening fora da estrutura espacial; porta/janela dentro do nivel da parede
+    ops = x.f.by_type("IfcOpeningElement")
+    assert len(ops) == 2
+    assert all(not list(getattr(o, "ContainedInStructure", ()) or ()) for o in ops)
+    assert x.f.by_guid(gp).ContainedInStructure and x.f.by_guid(gj).ContainedInStructure
+
+    lp = ES.ler(x.f, gp)
+    lj = ES.ler(x.f, gj)
+    assert lp.pos_m == pytest.approx(1.2, abs=1e-5) and lp.largura == pytest.approx(0.80, abs=1e-5)
+    assert lp.altura == pytest.approx(2.10, abs=1e-5) and lp.peitoril == pytest.approx(0.0, abs=1e-5)
+    assert lp.abrir_esquerda is True and lp.dobradica_inicio is False
+    assert lj.peitoril == pytest.approx(1.0, abs=1e-5) and lj.abrir_esquerda is False and lj.dobradica_inicio is True
+
+
+@pytest.mark.parametrize("esq", ["IFC4", "IFC2X3"])
+@pytest.mark.parametrize("ab,dob,op_esp", [
+    (True, True, "SINGLE_SWING_RIGHT"),
+    (True, False, "SINGLE_SWING_LEFT"),
+    (False, True, "SINGLE_SWING_LEFT"),
+    (False, False, "SINGLE_SWING_RIGHT"),
+])
+def test_03_quatro_combinacoes_d1_e_operation_type(novo, esq, ab, dob, op_esp):
+    x = novo(casa(esq, "MILLIMETRE"), 1000.0)
+    w, _ = _parede(x)
+    g = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w, 2.5, 0.80, 2.10, 0.0, ab, dob, None),
+                 fabrica=("Porta 80x210", "Madeira"))
+    info = ES.ler(x.f, g)
+    assert info.abrir_esquerda is ab and info.dobradica_inicio is dob
+    if esq == "IFC4":
+        assert x.f.by_guid(g).OperationType == op_esp
+    _validar(x.f)
+
+
+def test_04_05_boneca_bordas_e_sobreposicao(novo):
+    x = novo(casa("IFC4", "MILLIMETRE"), 1000.0)
+    w, _ = _parede(x, (0, 0), (5, 0), alt=2.8)
+    g1 = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w, 0.60, 0.80, 2.10, 0.0, True, True, None),
+                  fabrica=("Porta 80x210", "Madeira"))
+    assert ES.boneca(x.f, g1) == pytest.approx(0.20, abs=1e-6)
+    ES.deslizar(x.s, x.h, g1, 4.40)
+    assert ES.boneca(x.f, g1) == pytest.approx(0.20, abs=1e-6)
+    ES.deslizar(x.s, x.h, g1, 2.50)
+    assert ES.boneca(x.f, g1) == pytest.approx(2.10, abs=1e-6)
+
+    foto = x.foto()
+    # NaN, inf, bool, margem, peitoril negativo, topo > parede, sobreposicao
+    for ruim in (
+        ES.GeoEsquadria("porta", w, float("nan"), 0.80, 2.10, 0.0, True, True, None),
+        ES.GeoEsquadria("porta", w, 0.30, 0.80, 2.10, 0.0, True, True, None),  # sai da parede
+        ES.GeoEsquadria("porta", w, 1.00, 0.80, 2.10, -0.1, True, True, None),  # peitoril < 0
+        ES.GeoEsquadria("janela", w, 1.00, 1.20, 1.20, 2.0, True, True, None),  # 2.0+1.2 > 2.8
+        ES.GeoEsquadria("porta", w, 2.50, 0.80, 2.10, 0.0, True, True, None),  # sobrepoe g1
+    ):
+        with pytest.raises(ES.EsquadriaInvalida):
+            ES.criar(x.s, x.h, ruim, fabrica=("Porta 80x210", "Madeira"))
+    assert R.diferencas(x.foto(), foto) == []
+
+
+def test_06_mudar_preserva_guid_sem_orfaos_e_undo(novo):
+    x = novo(casa("IFC4", "MILLIMETRE"), 1000.0)
+    w, _ = _parede(x)
+    t70 = ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[0])
+    t90 = ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[2])
+    tj = ES.criar_tipo(x.s, x.h, "janela", *ES.FABRICA_JANELAS[0])
+    g = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w, 2.0, 0.70, 2.10, 0.0, True, True, t70))
+    op_g = x.f.by_guid(g).FillsVoids[0].RelatingOpeningElement.GlobalId
+    foto0 = x.foto()
+    with pytest.raises(ES.EsquadriaInvalida):
+        ES.mudar(x.s, x.h, g, tipo=tj)  # categoria errada
+    ES.mudar(x.s, x.h, g, tipo=t90, pos_m=2.5, peitoril=0.05, abrir_esquerda=False, dobradica_inicio=False)
+    assert x.f.by_guid(g).FillsVoids[0].RelatingOpeningElement.GlobalId == op_g
+    info = ES.ler(x.f, g)
+    assert info.largura == pytest.approx(0.90) and info.pos_m == pytest.approx(2.5)
+    assert info.peitoril == pytest.approx(0.05) and info.abrir_esquerda is False and info.dobradica_inicio is False
+    for cls in ("IfcLocalPlacement", "IfcProductDefinitionShape", "IfcShapeRepresentation"):
+        assert all(x.f.get_inverse(e) for e in x.f.by_type(cls))
+    _validar(x.f)
+    with x.s.escrever() as esc:
+        assert x.h.desfazer(esc)
+    assert R.diferencas(x.foto(), foto0) == []
+
+
+def test_07_deslizar_e_edicao_mover_lote_e_parede(novo):
+    x = novo(casa("IFC4", "MILLIMETRE"), 1000.0)
+    w, _ = _parede(x, (0, 0), (6, 0))
+    g1 = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w, 1.0, 0.80, 2.10, 0.0, True, True, None),
+                  fabrica=("Porta 80x210", "Madeira"))
+    g2 = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w, 2.0, 0.80, 2.10, 0.0, True, True, None),
+                  fabrica=("Porta 80x210", "Madeira"))
+    # Mover sozinha com componente normal (ignora dy)
+    ED.mover(x.s, x.h, [g2], (1.0, 5.0, 0.0))
+    assert ES.ler(x.f, g2).pos_m == pytest.approx(3.0, abs=1e-6)
+    # Mover 2 portas vizinhas juntas no mesmo lote (+1.0 m)
+    ED.mover(x.s, x.h, [g1, g2], (1.0, 0.0, 0.0))
+    assert ES.ler(x.f, g1).pos_m == pytest.approx(2.0, abs=1e-6)
+    assert ES.ler(x.f, g2).pos_m == pytest.approx(4.0, abs=1e-6)
+    # Mover parede + propria porta juntas -> sem duplo deslocamento
+    ED.mover(x.s, x.h, [w, g1], (0.0, 2.0, 0.0))
+    assert ES.ler(x.f, g1).pos_m == pytest.approx(2.0, abs=1e-6)
+    # Colisao ao deslizar g1 para cima de g2 recusa
+    with pytest.raises(ES.EsquadriaInvalida):
+        ED.mover(x.s, x.h, [g1], (2.0, 0.0, 0.0))
+    _validar(x.f)
+
+
+def test_08_09_10_importado_editar_tipo_travadas_e_apagar_fecha_vao(novo):
+    x = novo(casa("IFC4", "MILLIMETRE"), 1000.0)
+    w, tp_w = _parede(x, (0, 0), (5, 0))
+    w2, _ = _parede(x, (0, 4), (5, 4), tp=tp_w)
+    tp = ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[1])
+    g_ok = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w, 1.0, 0.80, 2.10, 0.0, True, True, tp))
+    g_tr = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w2, 3.0, 0.80, 2.10, 0.0, True, True, tp))
+    # Tornar g_tr travada (vao com perfil circular em w2)
+    with x.s.escrever() as esc, x.h.transacao(esc, rotulo="travar"):
+        op_tr = esc.arquivo.by_guid(g_tr).FillsVoids[0].RelatingOpeningElement
+        sol = op_tr.Representation.Representations[0].Items[0]
+        sol.SweptArea = esc.arquivo.createIfcCircleProfileDef("AREA", None, None, 400.0)
+    assert ES.reconhecer_editavel(x.f, g_ok).estado == "editavel"
+    assert ES.reconhecer_editavel(x.f, g_tr).estado == "travada"
+    with pytest.raises(ES.EsquadriaInvalida):
+        ES.deslizar(x.s, x.h, g_tr, 3.5)
+
+    # editar_tipo com travada: sem continuar -> TipoComTravadas; com continuar -> clona tipo antigo
+    with pytest.raises(ES.TipoComTravadas):
+        ES.editar_tipo(x.s, x.h, tp, largura=0.90)
+    ES.editar_tipo(x.s, x.h, tp, largura=0.90, continuar_travadas=True)
+    assert ES.ler(x.f, g_ok).largura == pytest.approx(0.90, abs=1e-5)
+    assert len(x.f.by_type("IfcDoorType")) == 2
+
+    # apagar g_ok fecha o vao exclusivo (so sobra o vao de g_tr em w2)
+    foto_ap = x.foto()
+    res = ED.apagar(x.s, x.h, [g_ok])
+    assert ED.rotulo_apagar(res.contagem_por_classe) == "Apagar 1 porta"
+    assert len(x.f.by_type("IfcOpeningElement")) == 1
+    _validar(x.f)
+    with x.s.escrever() as esc:
+        assert x.h.desfazer(esc)
+    assert R.diferencas(x.foto(), foto_ap) == []
