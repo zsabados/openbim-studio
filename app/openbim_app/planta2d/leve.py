@@ -23,7 +23,7 @@ _GRADE_SOLDA = 1e-5  # mesma grade do analisar; o corte exige malha soldada
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
 _log = logging.getLogger(__name__)
 
-Malha = namedtuple("Malha", "verts tris nivel caixa", defaults=(None,))
+Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso", defaults=(None, False))
 
 
 def escala_denominador(texto) -> float:
@@ -74,6 +74,8 @@ class Peca:
     provisoria: bool
     eixo: np.ndarray | None
     hachura: np.ndarray | None = None
+    z_topo: float = 0.0
+    aneis_vista: tuple = ()
 
 
 def _limpar_colineares(anel: np.ndarray, tol: float = 1e-6) -> np.ndarray:
@@ -95,6 +97,13 @@ def _aneis(segs: np.ndarray) -> tuple:
     if not len(segs):
         return ()
     return tuple(_limpar_colineares(np.asarray(r, float)) for r in aneis_de_segmentos(segs)[0])
+
+
+def _aneis_vista(segs: np.ndarray) -> tuple:
+    try:
+        return tuple(a for a in _aneis(segs) if len(a) >= 3 and _area_anel(a) > 1e-9)
+    except Exception:
+        return ()
 
 
 def _retangulo(x0, y0, x1, y1) -> np.ndarray:
@@ -191,7 +200,8 @@ class CamadaLeve:
         cx = m.caixa if v is None or not len(v) else (*v.min(axis=0), *v.max(axis=0))
         r = _retangulo(cx[0], cx[1], cx[3], cx[4])
         return {"nivel": m.nivel, "outro": m.nivel != self.nivel, "eixo": None, "segs": np.zeros((0, 4)),
-                "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True, "hachura": None}
+                "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True, "hachura": None,
+                "z_topo": float(cx[5]), "aneis_vista": ()}
 
     def _montar(self, m, mat=None):
         outro = m.nivel != self.nivel
@@ -204,13 +214,13 @@ class CamadaLeve:
         cruza = z0 < zp < z1
         if outro and not cruza and m.nivel not in self.niveis_referencia:
             return None
-        base = {"nivel": m.nivel, "outro": outro, "eixo": None}
+        base = {"nivel": m.nivel, "outro": outro, "eixo": None, "z_topo": float(z1)}
         t = None if m.tris is None else np.asarray(m.tris).reshape(-1, 3)
         if v is None or t is None or len(t) > self.max_triangulos:
             cx = m.caixa if v is None else (*v.min(axis=0), *v.max(axis=0))
             r = _retangulo(cx[0], cx[1], cx[3], cx[4])
             return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True,
-                    "hachura": None}
+                    "hachura": None, "aneis_vista": ()}
         if cruza:
             chaves = np.round(v / _GRADE_SOLDA).astype(np.int64)
             _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
@@ -228,12 +238,12 @@ class CamadaLeve:
             hach = (None if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA
                     else H.linhas_hachura(aneis, padrao, esc))
             return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
-                    "caixa": _caixa_de(segs), "prov": False, "hachura": hach}
+                    "caixa": _caixa_de(segs), "prov": False, "hachura": hach, "aneis_vista": ()}
         ar = _arestas_de_vista(v, t)
         if not len(ar):
             raise ValueError("peca sem aresta de vista")
         return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
-                "hachura": None}
+                "hachura": None, "aneis_vista": _aneis_vista(ar) if getattr(m, "eh_piso", False) else ()}
 
     def remover(self, guids) -> None:
         for g in guids:
@@ -244,10 +254,10 @@ class CamadaLeve:
         if not len(segs):
             raise ValueError("segmentos vazios; use remover")
         antigo = self._p.get(guid)
-        d = {"nivel": self.nivel, "outro": False, "eixo": None} if antigo is None else \
-            {k: antigo[k] for k in ("nivel", "outro", "eixo")}
+        d = {"nivel": self.nivel, "outro": False, "eixo": None, "z_topo": 0.0} if antigo is None else \
+            {k: antigo.get(k, 0.0 if k == "z_topo" else None) for k in ("nivel", "outro", "eixo", "z_topo")}
         self._por(guid, {**d, "segs": segs, "aneis": _aneis(segs), "ar": np.zeros((0, 4)),
-                         "caixa": _caixa_de(segs), "prov": True, "hachura": None})
+                         "caixa": _caixa_de(segs), "prov": True, "hachura": None, "aneis_vista": ()})
 
     def transladar(self, guids, vetor) -> None:
         dx, dy = float(vetor[0]), float(vetor[1])
@@ -258,6 +268,7 @@ class CamadaLeve:
             d["segs"] = d["segs"] + (dx, dy, dx, dy)
             d["ar"] = d["ar"] + (dx, dy, dx, dy)
             d["aneis"] = tuple(a + (dx, dy) for a in d["aneis"])
+            d["aneis_vista"] = tuple(a + (dx, dy) for a in d.get("aneis_vista", ()))
             d["caixa"] = (d["caixa"][0] + dx, d["caixa"][1] + dy, d["caixa"][2] + dx, d["caixa"][3] + dy)
             d["eixo"] = None if d["eixo"] is None else d["eixo"] + (dx, dy)
             if d.get("hachura") is not None:
@@ -284,7 +295,8 @@ class CamadaLeve:
         hach = d.get("hachura")
         return Peca(d["nivel"], d["segs"].copy(), tuple(a.copy() for a in d["aneis"]), d["ar"].copy(), tuple(d["caixa"]),
                     d["outro"], d["prov"], None if d["eixo"] is None else d["eixo"].copy(),
-                    None if hach is None else hach.copy())
+                    None if hach is None else hach.copy(),
+                    float(d.get("z_topo", 0.0)), tuple(a.copy() for a in d.get("aneis_vista", ())))
 
     def guids(self):
         return list(self._p)

@@ -31,7 +31,7 @@ def _dentro(x, y, anel):
 def candidatos(camada, x, y, metros_por_px, escondidos=()):
     esc = set(escondidos)
     r = RAIO_PX * metros_por_px
-    saida = []
+    itens = []
     for g in camada.consultar_caixa(x - r, y - r, x + r, y + r):
         p = None if g in esc else camada.peca(g)
         if p is None:
@@ -41,12 +41,27 @@ def candidatos(camada, x, y, metros_por_px, escondidos=()):
         if len(contorno) == 0:
             continue
         d = _dist_segmentos(x, y, contorno) / metros_por_px
-        if d > RAIO_PX and not any(_dentro(x, y, a) for a in p.aneis):
-            continue
+        fallback = False
+        if d > RAIO_PX:
+            if corte and any(_dentro(x, y, a) for a in p.aneis):
+                pass
+            elif not corte and any(_dentro(x, y, a) for a in getattr(p, "aneis_vista", ())):
+                fallback = True
+            else:
+                continue
         c = p.caixa
-        saida.append(Candidato(g, d, corte, p.outro_nivel, (c[2] - c[0]) * (c[3] - c[1])))
-    saida.sort(key=lambda k: (round(k.distancia_px, 6), not k.corte, k.outro_nivel, k.area, k.guid))
-    return saida
+        z_topo = float(getattr(p, "z_topo", 0.0))
+        itens.append((fallback, z_topo, Candidato(g, d, corte, p.outro_nivel, (c[2] - c[0]) * (c[3] - c[1]))))
+    itens.sort(key=lambda it: (
+        it[0],
+        0.0 if it[0] else round(it[2].distancia_px, 6),
+        not it[2].corte,
+        -round(it[1], 6) if it[0] else 0.0,
+        it[2].outro_nivel,
+        it[2].area,
+        it[2].guid,
+    ))
+    return [it[2] for it in itens]
 
 
 class Ciclo:

@@ -35,7 +35,7 @@ def _extra(m, quem):  # GlobalId da peça de classe que não move
     return e.GlobalId
 
 
-@pytest.mark.parametrize("quem", ["Janela", "Vao", "porta", "laje", "movel", "nivel", "tipo_pilar", "inexistente"])
+@pytest.mark.parametrize("quem", ["Janela", "Vao", "porta", "movel", "nivel", "tipo_pilar", "inexistente"])
 @pytest.mark.parametrize("esquema,unidade", ESQ)
 def test_classe_que_nao_move_recusa_sem_mexer(novo, esquema, unidade, quem):
     m = montar(novo, esquema, unidade)

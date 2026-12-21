@@ -15,6 +15,7 @@ MOTIVO_SEM_MEDIR = "A medição precisa do desenho acelerado."
 DICA_SELECIONAR = "Selecionar · Esc"
 DICA_MEDIR = "Medir · ME · Mede distância rápida entre pontos."
 DICA_PAREDE = "Parede · WA · Desenha paredes no 3D."
+DICA_PISO = "Piso · PI · Desenha pisos na planta."
 MODOS_MEDIR = (("dois_pontos", "Dois pontos"), ("somar", "Somar trechos"))
 
 def formato_para_largura(px: float) -> int:
@@ -107,12 +108,14 @@ class ColunaFerramentas(QToolBar):
         grupos = {"selecionar": self.tr("Seleção"), "medir": self.tr("Modificar"), "parede": self.tr("Modelar")}
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
                                             ("medir", "Medir", DICA_MEDIR, "me"),
-                                            ("parede", "Parede", DICA_PAREDE, "wa")):
-            if nome != "selecionar":
-                self._divisorias.append(self.addSeparator())
-            titulo = QLabel(grupos[nome])
-            titulo.setObjectName("TituloGrupo")
-            self._titulos.append(self.addWidget(titulo))
+                                            ("parede", "Parede", DICA_PAREDE, "wa"),
+                                            ("piso", "Piso", DICA_PISO, "pi")):
+            if nome in grupos:
+                if nome != "selecionar":
+                    self._divisorias.append(self.addSeparator())
+                titulo = QLabel(grupos[nome])
+                titulo.setObjectName("TituloGrupo")
+                self._titulos.append(self.addWidget(titulo))
             a = QAction(icone(codigo), self.tr(rotulo), self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
@@ -180,10 +183,12 @@ class ColunaFerramentas(QToolBar):
         self._alca.setGeometry(self.width() - LARGURA_ALCA, 0, LARGURA_ALCA, self.height())
         self._alca.raise_()
         if self._largura == 76:
-            a, b, c = (self.widgetForAction(x) for x in self._acoes.values())
-            a.move(4, a.y())
-            b.move(4 + a.width() + 2, a.y())
-            c.move(4, a.y() + a.height() + 2)
+            btns = [self.widgetForAction(x) for x in self._acoes.values()]
+            if btns:
+                y0 = btns[0].y()
+                for idx, btn in enumerate(btns):
+                    col, lin = idx % 2, idx // 2
+                    btn.move(4 + col * (btn.width() + 2), y0 + lin * (btn.height() + 2))
 
     def sizeHint(self):  # a janela dimensiona a coluna pela dica; sem isso o 76 abre com 41 px
         return QSize(self._largura, super().sizeHint().height())
