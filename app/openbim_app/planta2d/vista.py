@@ -382,7 +382,9 @@ class VistaPlanta(QWidget):
         if guid in self._esc:
             return []
         if self._alcas_cache is None or self._alcas_cache[0] != guid:
-            self._alcas_cache = (guid, tuple(self._prover_alcas(guid)))
+            if (achou := self._prover_alcas(guid)) is None:  # ocupado: não guarda
+                return []
+            self._alcas_cache = (guid, tuple(achou))
         pts = self._alcas_cache[1]
         return list(pts) if pts and math.dist(pts[0], pts[1]) >= 4 * LADO_ALCA * self._mpp else []
 
@@ -635,6 +637,8 @@ class VistaPlanta(QWidget):
     def focusOutEvent(self, ev):
         # release perdido (alt-tab, popup): sem isto o arrasto do meio fica preso
         self._pan = self._press = self._caixa = self._mv = None
+        if hasattr(f := self._ferramenta_mouse(), "mouse_soltar"):  # alça armada: sem foco, não grava no próximo clique
+            f.parar()
         self.update()
         super().focusOutEvent(ev)
 

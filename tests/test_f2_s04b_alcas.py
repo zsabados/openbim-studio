@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S04b: alças da parede na planta (esticar/girar a ponta, mover pelo meio, canto acompanha)."""
 import math
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QFocusEvent
 from PySide6.QtWidgets import QApplication
 
 from openbim_app import edicao as ED, esquadrias as ES, paredes as PA
@@ -21,7 +23,9 @@ def _eixo(f, g):
 
 
 def _porta(x, parede, pos):
-    tp = ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[1])
+    with x.s.ler() as a:
+        tipos = ES.listar_tipos(a, "porta")
+    tp = tipos[0].guid if tipos else ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[1])
     return ES.criar(x.s, x.h, ES.GeoEsquadria("porta", parede, pos, 0.80, 2.10, None, True, False, tp))
 
 
@@ -37,6 +41,7 @@ def test_esticar_pontas_e_meio_mantem_cantos_e_porta(novo, esq, un, k):
     b, _ = _parede(x, (4.0, 0.0), (4.0, 3.0), tp=tp)
     c, _ = _parede(x, (0.0, 3.0), (0.0, 0.0), tp=tp)  # canto com `a` pela ponta final
     porta = _porta(x, a, 1.5)
+    vizinha = _porta(x, b, 2.0)  # o canto está em b.p1: a porta mede a partir de b.p2 (1,0 m)
     orfaos = _orfaos(x.f)
 
     # ponta final: estica; a vizinha do canto acompanha; a porta fica onde estava
@@ -45,6 +50,7 @@ def test_esticar_pontas_e_meio_mantem_cantos_e_porta(novo, esq, un, k):
     assert _eixo(x.f, b) == pytest.approx((5, 0, 4, 3), abs=1e-6)
     assert _eixo(x.f, c) == pytest.approx((0, 3, 0, 0), abs=1e-6)
     assert _pos(x.f, porta) == pytest.approx(1.5, abs=1e-6)
+    assert math.dist((5, 0), (4, 3)) - _pos(x.f, vizinha) == pytest.approx(1.0, abs=1e-6)
     # ponta inicial: a porta mantém a distância até a ponta que ficou parada (3,5 m do fim)
     ED.mover_pontas(x.s, x.h, a, (-1.0, 0.0), (5.0, 0.0))
     assert _pos(x.f, porta) == pytest.approx(2.5, abs=1e-6)
@@ -150,3 +156,29 @@ def test_tela_digitar_comprimento_esc_e_recusa(cena, erros):
     _teclar(lig, "0,1")  # menor que a espessura
     assert passos(t) == n0 + 1 and lig.ferramenta is None
     assert t.avisos and "espessura" in t.avisos[-1]
+
+
+def test_tela_sem_alca_em_parede_travada_porta_que_nao_cabe_e_foco(cena, erros):
+    t, lig = cena, cena.lig
+    _selecionar(t, t.D)  # a janela da cena tem abertura que o editor não reconhece
+    assert lig.widget.alcas() == []
+    n0 = passos(t)
+    apertar(lig, *local((2.0, 5.0)))
+    arrastar(lig, *local((2.0, 6.5)))
+    soltar(lig, *local((2.0, 6.5)))
+    with t.w.projeto.sessao.ler() as a:
+        assert passos(t) == n0 + 1 and _eixo(a, t.D)[1] > 6.0  # o mover antigo segue valendo
+    _refeito(t)
+    _porta(SimpleNamespace(s=t.w.projeto.sessao, h=t.w.projeto.historico), t.A, 2.5)
+    _selecionar(t, t.A)
+    lig.widget.invalidar_cotas()
+    n0 = passos(t)
+    apertar(lig, *local((4.0, 0.0)))
+    soltar(lig, *local((4.0, 0.0)))
+    t.avisos.clear()
+    _teclar(lig, "2")
+    assert passos(t) == n0 and t.avisos and "cabe" in t.avisos[-1]
+    apertar(lig, *local((4.0, 0.0)))
+    assert lig.ferramenta is not None
+    QApplication.sendEvent(lig.widget, QFocusEvent(QEvent.Type.FocusOut))
+    assert lig.ferramenta is None and passos(t) == n0
