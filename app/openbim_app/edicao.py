@@ -886,7 +886,7 @@ def _alinhar_seg(a, b, tipo_ref, val_ref):
     if abs(u[0] * ur[1] - u[1] * ur[0]) <= paredes.TOL_ANG:  # ja paralela: so move
         nr = (-ur[1], ur[0])
         dp = (r1[0] - a[0]) * nr[0] + (r1[1] - a[1]) * nr[1]
-        if abs(dp) <= 1e-6 and d_ang <= 1e-6:
+        if abs(dp) <= 1e-6:
             return a, b, False
         dx, dy = dp * nr[0], dp * nr[1]
         return (a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy), True

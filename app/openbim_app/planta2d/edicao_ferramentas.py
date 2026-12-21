@@ -369,7 +369,7 @@ class FerramentaGirar2D(_BaseFerramentaEdicao2D):
         return math.atan2(math.sin(a1 - a0), math.cos(a1 - a0))
 
     def previa(self):
-        if not (ang := self._angulo_previa()):
+        if not (ang := self._angulo_previa()) or any(self._alvos.values()):  # porta sozinha: o motor recusa
             return []
         ca, sa = math.cos(ang), math.sin(ang)
         return _previa_transformada(self._lig.camada, self._alvos, lambda x, y, _e: ED._rot2d((x, y), self._centro, ca, sa))
@@ -510,7 +510,7 @@ class FerramentaEspelhar2D(_BaseFerramentaEdicao2D):
         return [("fantasma", [(*self._p1, *self._cursor)])]
 
     def previa(self):
-        if not self.comandos():
+        if not self.comandos() or any(self._alvos.values()):  # porta sozinha: o motor recusa
             return []
         (ax, ay), (bx, by) = self._p1, self._cursor
         n = math.hypot(bx - ax, by - ay)
@@ -627,13 +627,39 @@ class FerramentaSelecionar2D(_BaseFerramentaEdicao2D):
         self._aviso(self.tr("Selecione os elementos (Ctrl soma) e tecle Enter (Esc cancela)"))
 
 
+def _fundir(lados) -> list:
+    """Junta trechos colineares que se tocam: a malha parte a face no meio, e o giro depende da face inteira."""
+    out = []
+    for x0, y0, x1, y1 in lados:
+        a, b = (x0, y0), (x1, y1)
+        if math.dist(a, b) <= 1e-4:
+            continue
+        i = 0
+        while i < len(out):
+            c, d = out[i]
+            L = math.dist(a, b)
+            u = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+            fora = [abs((p[0] - a[0]) * u[1] - (p[1] - a[1]) * u[0]) for p in (c, d)]
+            tc, td = sorted((p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1] for p in (c, d))
+            if max(fora) > 1e-4 or tc > L + 1e-4 or td < -1e-4:
+                i += 1
+                continue
+            pontas = sorted((a, b, c, d), key=lambda p: (p[0] - a[0]) * u[0] + (p[1] - a[1]) * u[1])
+            a, b = pontas[0], pontas[-1]
+            out.pop(i)
+            i = 0
+        out.append(tuple(sorted((a, b))))
+    return out
+
+
 def _face_clicada(peca, x: float, y: float, mpp: float, ref=None):
     """Face/eixo sob o cursor; entre as empatadas (3 px), a paralela a `ref`, com desempate fixo."""
-    partes = [np.asarray(s, float).reshape(-1, 4) for s in (peca.segmentos, peca.arestas) if len(s)]
+    faces = _fundir(lados_peca(peca))
     if peca.eixo is not None:
-        partes.append(np.asarray(peca.eixo, float).reshape(1, 4))
+        x0, y0, x1, y1 = (float(v) for v in peca.eixo)
+        faces.append(((x0, y0), (x1, y1)))
     cands = []
-    for x0, y0, x1, y1 in (np.vstack(partes).tolist() if partes else ()):
+    for (x0, y0), (x1, y1) in faces:
         dx, dy = x1 - x0, y1 - y0
         if (l2 := dx * dx + dy * dy) <= 1e-8:
             continue
@@ -776,6 +802,9 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
     def previa(self):
         return self._previa
 
+    def guias(self):
+        return ()  # TR nao usa snap; a guia tracejada se confunde com o "vai estender"
+
     def _calcular_previa(self, x, y):
         """(linhas da previa, dica) para a 2a peca sob o cursor."""
         cands = selecao2d.candidatos(
@@ -812,7 +841,7 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
         return linhas, self.tr("Clique para aparar/estender (Esc volta)")
 
     def comandos(self):
-        if self._primeiro is None:
+        if self._primeiro is None or self._previa:  # com previa, so o trecho que fica
             return []
         peca = self._lig.camada.peca(self._primeiro[0])
         if peca is None:
