@@ -4,17 +4,9 @@ description: Cache de pacotes, conda-forge, ambiente openbim pela trava, registr
 runs:
   using: composite
   steps:
-    - name: Cache de pacotes do conda
-      id: cache_conda
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}/conda_pkgs
-        key: conda-${{ runner.os }}-${{ hashFiles('environment.yml', 'environment.*.lock', 'packaging/runtime-environment.yml', 'packaging/runtime-environment.*.lock') }}
     - name: Pasta de pacotes do conda
       shell: bash
-      run: |
-        echo "CONDA_PKGS_DIRS=$RUNNER_TEMP/conda_pkgs" >> "$GITHUB_ENV"
-        echo "::notice title=cache de pacotes::cache-hit=${{ steps.cache_conda.outputs.cache-hit }}"
+      run: echo "CONDA_PKGS_DIRS=$RUNNER_TEMP/conda_pkgs" >> "$GITHUB_ENV"
     - uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4.1.0
       with:
         activate-environment: openbim
@@ -22,7 +14,24 @@ runs:
         conda-remove-defaults: "true"
         channel-priority: strict
         miniforge-version: latest
-    - name: Criar o ambiente (pela trava environment.linux-64.lock, se existir)
+    - name: Cache do ambiente openbim já criado
+      id: cache_env
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ env.CONDA }}/envs/openbim
+        key: ambiente-${{ runner.os }}-${{ hashFiles('environment.linux-64.lock', 'environment.yml') }}-v1
+    - name: Cache de pacotes do conda (só se o ambiente não veio do cache)
+      id: cache_conda
+      if: steps.cache_env.outputs.cache-hit != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/conda_pkgs
+        key: conda-${{ runner.os }}-${{ hashFiles('environment.yml', 'environment.*.lock', 'packaging/runtime-environment.yml', 'packaging/runtime-environment.*.lock') }}
+    - name: Cache de pacotes
+      shell: bash
+      run: echo "::notice title=cache de pacotes::cache-hit=${{ steps.cache_conda.outputs.cache-hit || 'não usado' }}"
+    - name: Criar o ambiente (pela trava environment.linux-64.lock, se não veio do cache)
+      if: steps.cache_env.outputs.cache-hit != 'true'
       shell: bash -elo pipefail {0}
       run: |
         PLAT=linux-64
@@ -34,6 +43,9 @@ runs:
           conda env update -n openbim -f environment.yml -q
           echo "::notice title=ambiente::sem trava para ${PLAT}; criado pelo environment.yml"
         fi
+    - name: Ambiente
+      shell: bash -elo pipefail {0}
+      run: echo "::notice title=ambiente do cache::cache-hit=${{ steps.cache_env.outputs.cache-hit }}"
     - name: Trava do ambiente (informativo; o líder traz o arquivo ao repositório)
       shell: bash -elo pipefail {0}
       continue-on-error: true
