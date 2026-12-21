@@ -165,6 +165,8 @@ class VistaPlanta(QWidget):
 
     # --- desenho ---
     def _contorno(self, p):
+        if len(p.segmentos) and len(p.arestas):
+            return np.vstack([p.segmentos, p.arestas])
         return p.segmentos if len(p.segmentos) else p.arestas
 
     def _lados(self, p):

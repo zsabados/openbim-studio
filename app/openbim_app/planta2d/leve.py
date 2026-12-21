@@ -361,6 +361,46 @@ def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:
     return np.array([(*c[i], *c[(i + 1) % 4]) for i in range(4)], float)
 
 
+def simbolo_esquadria_segs(cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini) -> tuple[np.ndarray, np.ndarray]:
+    """(segs_corte, segs_vista) 2D para porta (folha 90 + arco; ou fechada se None) e janela (2 linhas finas)."""
+    nx, ny = -uy, ux
+    if cat == "porta":
+        if ab_esq is not None and dob_ini is not None:
+            s_h = -larg / 2.0 if dob_ini else larg / 2.0
+            hx, hy = cx + s_h * ux, cy + s_h * uy
+            lado = 1.0 if ab_esq else -1.0
+            ax, ay = hx + lado * larg * nx, hy + lado * larg * ny
+            segs = np.array([[hx, hy, ax, ay]], float)
+            ang0 = math.atan2(-s_h * uy, -s_h * ux)
+            ang1 = math.atan2(lado * ny, lado * nx)
+            da = (ang1 - ang0 + math.pi) % (2.0 * math.pi) - math.pi
+            n_seg = 16
+            pts = [(hx + larg * math.cos(ang0 + da * i / n_seg), hy + larg * math.sin(ang0 + da * i / n_seg))
+                   for i in range(n_seg + 1)]
+            ar = np.array([[pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]] for i in range(n_seg)], float)
+            return segs, ar
+        p0x, p0y = cx - (larg / 2.0) * ux, cy - (larg / 2.0) * uy
+        p1x, p1y = cx + (larg / 2.0) * ux, cy + (larg / 2.0) * uy
+        return np.array([[p0x, p0y, p1x, p1y]], float), np.zeros((0, 4), float)
+    off = min(0.03, max(0.01, float(esp) * 0.25))
+    p0x, p0y = cx - (larg / 2.0) * ux, cy - (larg / 2.0) * uy
+    p1x, p1y = cx + (larg / 2.0) * ux, cy + (larg / 2.0) * uy
+    ar = np.array([[p0x + d * nx, p0y + d * ny, p1x + d * nx, p1y + d * ny] for d in (-off, off)], float)
+    return np.zeros((0, 4), float), ar
+
+
+def preparar_esquadria(nivel_ativo, cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini, peitoril_abs, z_c):
+    """Entrada pronta para CamadaLeve.aplicar, ou None quando janela alta fica oculta acima de z_c."""
+    if cat == "janela" and peitoril_abs > z_c + 1e-6:
+        return None
+    segs, ar = simbolo_esquadria_segs(cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini)
+    return {
+        "nivel": nivel_ativo, "outro": False, "eixo": None,
+        "segs": segs, "aneis": (), "ar": ar, "caixa": _caixa_de(segs, ar),
+        "prov": False, "z_topo": float(peitoril_abs), "aneis_vista": (), "eh_viga": False,
+    }
+
+
 def z_corte(ifc, gid_vista, desl_z) -> float:
     """z_c local = Planta.altura_corte do gerar_planta menos o deslocamento z da cena."""
     import ifcopenshell.util.unit

@@ -5,6 +5,7 @@ Contrato: docs/state/reports/F2-V2D/C7-api-oraculo.md. Nao importa a janela (a j
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import threading
 from collections import namedtuple
@@ -13,6 +14,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
+from openbim_app import esquadrias as ES, paredes as P
 from openbim_app.planta2d import leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
@@ -22,8 +24,57 @@ LETRAS_SNAP = frozenset("EMIP")
 ESPERA_LER = 5.0
 ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
 _EPS = 1e-6
+_CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
 Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais", defaults=(False, ({}, ()), None))
+
+
+def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
+    """(cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini, peitoril_abs) em coords locais, ou None."""
+    mot, d = ES._analisar(a, ent.GlobalId)
+    if mot is None:
+        cat, _e, _op, _w, base, s0, s1, peit, _alt, ab_esq, dob_ini, _tp = d
+        k, _, _, _, _, Mw, Ms_w, x0, y0, _, y1, t = base
+        ux, uy = ES._eixo_mundo_parede(base)
+        orig = (Mw @ (x0, (y0 + y1) / 2.0, 0.0, 1.0))[:2] / k
+        pos_m, larg, esp = (s0 + s1) / 2.0, s1 - s0, t / k
+        cx = float(orig[0]) + ux * pos_m - float(desl[0])
+        cy = float(orig[1]) + uy * pos_m - float(desl[1])
+        peitoril_abs = float((Mw @ Ms_w)[2, 3]) / k + peit - float(desl[2])
+        return (cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini, peitoril_abs)
+    cat = ES._cat_de_ent(ent)
+    if cat is None or ent.ObjectPlacement is None:
+        return None
+    try:
+        import ifcopenshell.util.placement as U
+        k = P._k(a)
+        M = U.get_local_placement(ent.ObjectPlacement)
+        vx, vy = float(M[0, 0]), float(M[1, 0])
+        vn = math.hypot(vx, vy)
+        ux, uy = (vx / vn, vy / vn) if vn > 1e-9 else (1.0, 0.0)
+        larg = float(getattr(ent, "OverallWidth", 0.0) or 0.0) / k
+        if verts is not None and len(verts):
+            cx, cy = float(verts[:, 0].mean()), float(verts[:, 1].mean())
+            peit_abs = float(verts[:, 2].min())
+            if larg <= 1e-6:
+                larg = float(max(verts[:, 0].max() - verts[:, 0].min(), verts[:, 1].max() - verts[:, 1].min()))
+        elif caixa is not None:
+            cx, cy = (float(caixa[0]) + float(caixa[3])) / 2.0, (float(caixa[1]) + float(caixa[4])) / 2.0
+            peit_abs = float(caixa[2])
+            if larg <= 1e-6:
+                larg = float(max(float(caixa[3]) - float(caixa[0]), float(caixa[4]) - float(caixa[1])))
+        else:
+            cx = float(M[0, 3]) / k - float(desl[0])
+            cy = float(M[1, 3]) / k - float(desl[1])
+            peit_abs = float(M[2, 3]) / k - float(desl[2])
+        if larg <= 1e-6:
+            return None
+    except Exception:
+        return None
+    pr = ES._ler_props(ES._pset_de(ent))
+    ab_esq = pr.get("AbrirEsquerda") if isinstance(pr.get("AbrirEsquerda"), bool) else None
+    dob_ini = pr.get("DobradicaInicio") if isinstance(pr.get("DobradicaInicio"), bool) else None
+    return (cat, cx, cy, ux, uy, larg, 0.15, ab_esq, dob_ini, peit_abs)
 
 
 def _ligados(e):
@@ -200,9 +251,11 @@ class LigacaoPlanta(QObject):
 
     def _trocar(self) -> None:
         """Mostra o grupo do completo so se a peca nao mudou na camada leve depois da revisao dele."""
-        c, r = self._completo, self._rev_leve
-        self.widget.definir_completo({} if c is None else {g: x for g, x in c[1].items()
-                                                           if r.get(g, -1) <= c[0] and not self.camada.eh_referencia(g)})
+        c, r, cam = self._completo, self._rev_leve, getattr(self, "camada", None)
+        self.widget.definir_completo({} if c is None else {
+            g: x for g, x in c[1].items()
+            if r.get(g, -1) <= c[0] and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA
+        })
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)
@@ -359,7 +412,11 @@ class LigacaoPlanta(QObject):
                     mats = materiais.materiais_das_pecas(a, guids_mat)
                 except Exception:
                     log.warning("erro ao ler materiais", exc_info=True)
-            pisos_g, vigas_g = set(), set()
+            pisos_g, vigas_g, esq_g = set(), set(), set()
+            params = self._params
+            if params is None or not np.allclose(desl, params[3]):
+                params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
+            esq_info = {}
             for g in itens:
                 try:
                     ent = a.by_guid(g)
@@ -371,18 +428,27 @@ class LigacaoPlanta(QObject):
                         pisos_g.add(g)
                     elif cls in ("IfcBeam", "IfcBeamStandardCase"):
                         vigas_g.add(g)
-            params = self._params
-            if params is None or not np.allclose(desl, params[3]):
-                params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
+                    elif cls in _CLASSES_ESQUADRIA:
+                        esq_g.add(g)
+                        if niveis.get(g) == params[0]:
+                            it = itens[g]
+                            v_it = it[0] if it[0] is not None and len(it[0]) else None
+                            cx_it = it[2] if len(it) > 2 else None
+                            esq_info[g] = esquadria_da_entidade(a, ent, desl, v_it, cx_it)
+                        else:
+                            esq_info[g] = None
         malhas = {}
         for g, it in itens.items():
+            if g in esq_g:
+                continue
             v, t, cx = it[0], it[1], (it[2] if len(it) > 2 else None)
             if v is None or not len(v):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
                 malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g, g in vigas_g)
         mats_malhas = {g: mats.get(g) for g in malhas}
-        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp, mats_malhas)._replace(
+        rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
+        calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
             materiais=mats_malhas)  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
@@ -394,7 +460,7 @@ class LigacaoPlanta(QObject):
                     self._mats_guarda[g] = mats_malhas.get(g)
         return calc
 
-    def _calcular(self, malhas, remover, params, gl, gp, materiais=None) -> Calculo:
+    def _calcular(self, malhas, remover, params, gl, gp, materiais=None, esq_info=None) -> Calculo:
         nivel, z_c, faixa, _ = params[:4]
         ref = params[4] if len(params) > 4 else None
         ligado = bool(getattr(self, "_ligado", False))
@@ -417,6 +483,12 @@ class LigacaoPlanta(QObject):
         prep = leve.CamadaLeve(
             nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=escala
         ).preparar(dentro, materiais)  # rascunho: o corte nao toca a real
+        for g, info in (esq_info or {}).items():
+            d_esq = None if info is None else leve.preparar_esquadria(nivel, *info, z_c)
+            if d_esq is None:
+                fora.append(g)
+            else:
+                prep[g] = d_esq
         return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
 
     def calcular(self, malhas, remover=(), materiais=None) -> Calculo:
