@@ -72,6 +72,18 @@ from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
 
+def precisa_confirmar_destravar_piso(historico, lajes, muros) -> list[str]:
+    """D3: pisos com vinculo ativo movidos sem todas as paredes ligadas exigem confirmacao."""
+    from openbim_app import pisos
+    m_set = set(muros or ())
+    afetados = []
+    for g in lajes or ():
+        v = pisos.ler_vinculo(historico, g)
+        if v is not None and not v.solto and not (set(v.paredes) <= m_set):
+            afetados.append(g)
+    return afetados
+
+
 def _ifc_paths(mime):
     """Caminhos locais de arquivos .ifc ou .obim presentes nos dados arrastados."""
     if not mime.hasUrls():
@@ -244,6 +256,10 @@ class MainWindow(QMainWindow):
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
+        ppi = self.painel_propriedades.painel_piso
+        ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
+        ppi.furo_pedido.connect(self._iniciar_furo_piso)
+        ppi.dividir_pedido.connect(self._iniciar_dividir_piso)
         v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
         v.camadas_pedido.connect(self._abrir_camadas)
         self.abas.camadas_pedido.connect(self._abrir_camadas)
@@ -568,13 +584,105 @@ class MainWindow(QMainWindow):
                 out = []
                 for g in guids:
                     try:
-                        if a.by_guid(g).is_a("IfcWall"):
+                        if a.by_guid(g).is_a() in ("IfcWall", "IfcWallStandardCase", "IfcSlab", "IfcSlabStandardCase"):
                             out.append(g)
                     except RuntimeError:
                         pass
                 return out
         except ModeloOcupado:
             return None
+
+    def _separar_muros_lajes(self, guids):
+        with self.projeto.sessao.ler(espera=0.5) as a:
+            muros, lajes = [], []
+            for g in guids:
+                try:
+                    el = a.by_guid(g)
+                except RuntimeError:
+                    continue
+                if el.is_a("IfcWall"):
+                    muros.append(g)
+                elif el.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
+                    lajes.append(g)
+            return muros, lajes
+
+    def _confirmar_destravar_pisos(self, guids) -> bool:
+        from openbim_app import pisos
+        try:
+            muros, lajes = self._separar_muros_lajes(guids)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        afetados = precisa_confirmar_destravar_piso(self.projeto.historico, lajes, muros)
+        if not afetados:
+            return True
+        from PySide6.QtWidgets import QMessageBox
+        cx = QMessageBox(
+            QMessageBox.Icon.Question,
+            self.tr("Mover piso"),
+            self.tr("Este piso está vinculado às paredes. Movê-lo sozinho vai destravar o vínculo."),
+            parent=self,
+        )
+        btn_ok = cx.addButton(self.tr("Destravar vínculo e mover"), QMessageBox.ButtonRole.AcceptRole)
+        cx.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+        cx.exec()
+        return cx.clickedButton() is btn_ok
+
+    def _mover_paredes(self, guids, vetor):
+        from openbim_app import edicao, pisos
+        if not self._confirmar_destravar_pisos(guids):
+            return
+        pr = self.projeto
+        try:
+            r = edicao.mover(pr.sessao, pr.historico, guids, vetor)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido) as e:
+            return self._avisar_edicao(str(e))
+        if r is not None:
+            self._aplicar_resumo(r)
+
+    def _iniciar_furo_piso(self, guid: str) -> None:
+        if not self._iniciar_piso():
+            return
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "iniciar_furo"):
+            lig.ferramenta.iniciar_furo(guid)
+
+    def _iniciar_dividir_piso(self, guid: str) -> None:
+        if not self._iniciar_piso():
+            return
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "iniciar_dividir"):
+            lig.ferramenta.iniciar_dividir(guid)
+
+    def _juntar_pisos(self, guids) -> None:
+        from openbim_app import pisos
+        pr = self.projeto
+        try:
+            pisos.juntar(pr.sessao, pr.historico, list(guids))
+        except (ModeloOcupado, pisos.PisoInvalido) as e:
+            return self._avisar_edicao(str(e))
+        self._aplicar_resumo()
+
+    def _menu_contexto_planta(self, pos_global, guids) -> None:
+        if not self._edicao_ligada() or not guids:
+            return
+        try:
+            muros, lajes = self._separar_muros_lajes(guids)
+        except ModeloOcupado:
+            return
+        if not muros and not lajes:
+            return
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        if len(lajes) >= 2:
+            menu.addAction(self.tr("Juntar pisos"), lambda: self._juntar_pisos(lajes))
+        if len(lajes) == 1:
+            g = lajes[0]
+            menu.addAction(self.tr("Dividir piso"), lambda: self._iniciar_dividir_piso(g))
+        menu.addAction(self.tr("Mover"), lambda: self._iniciar_mover(tuple(guids)))
+        menu.exec(pos_global)
 
     def acao_mover_arvore(self, guids):
         if not self._edicao_ligada() or not self._paredes_de(guids):
@@ -640,17 +748,6 @@ class MainWindow(QMainWindow):
         if not ws:
             return self._avisar_edicao(self.tr("Mover esta peça vem depois."))
         self._mover_paredes(ws, (float(vetor[0]), float(vetor[1]), 0.0))
-
-    def _mover_paredes(self, guids, vetor):
-        pr = self.projeto
-        try:
-            r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
-        except ModeloOcupado:
-            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-        except paredes.ParedeInvalida as e:
-            return self._avisar_edicao(str(e))
-        if r is not None:
-            self._aplicar_resumo(r)
 
     def _acionar_comando(self, comando):
         if comando == "mover":
@@ -1049,6 +1146,7 @@ class MainWindow(QMainWindow):
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
             lig.widget.cursor_movido.connect(self.barra_estado.definir_xy)  # X/Y da barra seguem o mouse na planta
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
+            lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
             self.abas.trocar_pagina(i, lig.widget)
             self._ao_mudar_aba_vistas()  # a ligacao so nasce aqui: a troca de aba ja passou sem ela para armar a parede
             self._atualizar_aviso_planta()

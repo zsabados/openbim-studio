@@ -36,6 +36,7 @@ class FerramentaPiso2D(QObject):
         self._cache_chave = None  # (nivel_gid, revisao)
         self._cache_pegadas = None
         self._furo_guid = None
+        self._dividir_guid = None
 
     def ativa(self) -> bool:
         return self._ativa
@@ -57,10 +58,21 @@ class FerramentaPiso2D(QObject):
         return ("bloqueado", self._mundo) if self._bloqueado and self._mundo is not None else None
 
     def _modo(self):
+        if self._dividir_guid is not None:
+            return "dividir"
         return "furo" if self._furo_guid is not None else self._barra.forma()
 
     def iniciar_furo(self, guid):
+        self._dividir_guid = None
         self._furo_guid = guid
+        self._pontos = []
+        self._previa = None
+        self.dica()
+        self._lig.widget.update()
+
+    def iniciar_dividir(self, guid):
+        self._furo_guid = None
+        self._dividir_guid = guid
         self._pontos = []
         self._previa = None
         self.dica()
@@ -89,9 +101,9 @@ class FerramentaPiso2D(QObject):
         segs = [(*self._pontos[i], *self._pontos[i + 1]) for i in range(len(self._pontos) - 1)]
         if self._cursor is not None:
             segs.append((*self._pontos[-1], *self._cursor))
-            if len(self._pontos) >= 2:
+            if modo != "dividir" and len(self._pontos) >= 2:
                 segs.append((*self._cursor, *self._pontos[0]))
-        elif len(self._pontos) >= 3:
+        elif modo != "dividir" and len(self._pontos) >= 3:
             segs.append((*self._pontos[-1], *self._pontos[0]))
         return [("fantasma", segs)]
 
@@ -149,6 +161,20 @@ class FerramentaPiso2D(QObject):
             return
         self._snap = r.snap
         pt = (float(r.ponto[0]), float(r.ponto[1]))
+        if self._modo() == "dividir":
+            if not self._pontos:
+                self._pontos.append(pt)
+                self._cursor = pt
+                self.dica()
+                self._lig.widget.update()
+                return
+            p1, p2 = self._pontos[0], pt
+            gid = self._dividir_guid
+            self._pontos, self._dividir_guid, self._snap = [], None, None
+            self._executar_dividir(gid, p1, p2)
+            self.dica()
+            self._lig.widget.update()
+            return
         tol = max(1e-4, _FECHAR_PX * self._lig.widget.metros_por_px())
         if len(self._pontos) >= 3 and math.hypot(pt[0] - self._pontos[0][0], pt[1] - self._pontos[0][1]) <= tol:
             self._finalizar_poligono()
@@ -185,6 +211,8 @@ class FerramentaPiso2D(QObject):
             self.snaps.limpar_letra()
         elif self._pontos:
             self._pontos.pop()
+        elif self._dividir_guid is not None:
+            self._dividir_guid = None
         elif self._furo_guid is not None:
             self._furo_guid = None
         else:
@@ -193,6 +221,16 @@ class FerramentaPiso2D(QObject):
         self._snap, self._bloqueado = None, False
         self.dica()
         self._lig.widget.update()
+
+    def _executar_dividir(self, guid, p1, p2):
+        try:
+            partes = pisos.dividir(self._sessao, self._historico, guid, p1, p2)
+        except pisos.PisoInvalido as exc:
+            self._aviso(str(exc), 3500)
+            return None
+        if self._on_criado is not None:
+            self._on_criado(partes[0])
+        return partes
 
     def _finalizar_poligono(self):
         pts = tuple(self._pontos)
@@ -271,6 +309,8 @@ class FerramentaPiso2D(QObject):
         modo = self._modo()
         if modo == "comodo":
             self._aviso(self.tr("Clique dentro de um cômodo fechado para criar piso."))
+        elif modo == "dividir":
+            self._aviso(self.tr("Clique o 2º ponto da linha de corte.") if self._pontos else self.tr("Clique o 1º ponto da linha de corte."))
         elif modo == "furo":
             self._aviso(self.tr("Clique os pontos do furo (Enter ou clique no 1º ponto para fechar)."))
         elif self._pontos:

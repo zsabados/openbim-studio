@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 
 from openbim_app.tema import TOKENS, qss_painel, titulo_painel
 from openbim_app.painel_parede import PainelParede
+from openbim_app.painel_piso import PainelPiso
 from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
 _PAPEL_NOME_GRUPO = Qt.ItemDataRole.UserRole + 1
@@ -70,6 +71,8 @@ class PainelPropriedades(QDockWidget):
 
         self.painel_parede = PainelParede(conteudo)
         layout.addWidget(self.painel_parede)
+        self.painel_piso = PainelPiso(conteudo)
+        layout.addWidget(self.painel_piso)
 
         self.campo_busca = QLineEdit(conteudo)
         self.campo_busca.setPlaceholderText(self.tr("Buscar propriedade..."))
@@ -181,6 +184,7 @@ class PainelPropriedades(QDockWidget):
     def limpar(self) -> None:
         """Limpa a ficha atual e exibe o estado vazio."""
         self.painel_parede.limpar()
+        self.painel_piso.limpar()
         self._ficha = None
         self.lbl_titulo.setText("")
         self.lbl_subtitulo.setText("")

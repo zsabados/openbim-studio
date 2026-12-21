@@ -130,14 +130,21 @@ def aplicar_estilo(svg: str, escala: str | int | float = "1:100", *, margem_m: f
 
     cut_width = _format_coord(CUT_LINE_WIDTH_MM * scale_denom / 1000)
     proj_width = _format_coord(PROJECTION_LINE_WIDTH_MM * scale_denom / 1000)
+    pat_step = _format_coord(2.5 * scale_denom / 1000)
+    pat_sw = _format_coord(0.13 * scale_denom / 1000)
     css = (
-        '\n<style type="text/css">\n'
+        '\n<defs><pattern id="hachura-piso" width="' + pat_step + '" height="' + pat_step + '" '
+        'patternUnits="userSpaceOnUse" patternTransform="rotate(45)">'
+        '<line x1="0" y1="0" x2="0" y2="' + pat_step + '" stroke="#555555" stroke-width="' + pat_sw + '"/>'
+        '</pattern></defs>\n<style type="text/css">\n'
         f'.cut path {{ stroke: #000000; stroke-width: {cut_width}; fill: #333333; fill-rule: evenodd; }}\n'
+        f'.IfcSlab.cut path, .IfcSlabStandardCase.cut path {{ fill: url(#hachura-piso); }}\n'
         f'.projection path {{ stroke: #222222; stroke-width: {proj_width}; fill: none; }}\n'
         '</style>'
     )
 
     body = svg[root_match.end():]
+    body = re.sub(r'\s*<defs><pattern id="hachura-piso"[\s\S]*?</pattern></defs>', "", body)
     body = re.sub(r"\s*<style\b[^>]*/>|\s*<style\b[^>]*?(?<!/)>.*?</style>", "", body, flags=re.S)
     body = _LEAF_GROUP_PATTERN.sub(_add_cut_class, body)
 
