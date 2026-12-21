@@ -252,7 +252,8 @@ class FerramentaEsquadria2D(QObject):
             return False
         if mods & _MODS_TEXTO or self._ativo() is None:
             return False
-        if tecla == Qt.Key_Backspace or (texto and all(c in _TEXTO for c in texto)):
+        permitido = _TEXTO | {"+", "-"}
+        if tecla == Qt.Key_Backspace or (texto and all(c in permitido for c in texto)):
             self._texto = self._texto[:-1] if tecla == Qt.Key_Backspace else (self._texto + texto)
             self._validar_texto()
             self._lig.widget.update()

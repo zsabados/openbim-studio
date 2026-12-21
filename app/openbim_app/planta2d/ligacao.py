@@ -20,7 +20,7 @@ from openbim_app.planta2d.vista import VistaPlanta
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
 
 log = logging.getLogger(__name__)
-LETRAS_SNAP = frozenset("EMIP")
+LETRAS_SNAP = frozenset("EMIPCL")
 ESPERA_LER = 5.0
 ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
 _EPS = 1e-6
@@ -182,6 +182,7 @@ class LigacaoPlanta(QObject):
         self.widget.destroyed.connect(lambda *_: self.fechar())
         self.widget.definir_selecao(self._v.guids_selecionados())
         self.widget.definir_escondidos(self._v.escondidos())
+        self.widget._prover_cotas = self.cotas_temporarias
         self.ferramenta = None
         self._simpl, self._chave, self._completo, self._rev_leve = True, None, None, {}  # completo: (revisao, grupos)
         self._ger.pronto.connect(self._ao_pronto)
@@ -498,6 +499,17 @@ class LigacaoPlanta(QObject):
         return c._replace(materiais={g: (materiais or {}).get(g) for g in malhas})
 
     # --- tela ---
+    def cotas_temporarias(self, guid: str) -> list:
+        """Cotas temporarias da peca selecionada (D3); devolve [] se o modelo estiver ocupado."""
+        from openbim_app.planta2d import cotas_temp
+        from openbim_app.sessao_modelo import ModeloOcupado
+        desl = self._params[3] if self._params is not None else self._desl_3d()
+        try:
+            with self._pr.sessao.ler(espera=0.1) as a:
+                return cotas_temp.calcular_cotas(a, guid, desl, self.widget.escondidos())
+        except (ModeloOcupado, RuntimeError):
+            return []
+
     def material_de(self, guid):
         return self.materiais.get(guid)
 
@@ -515,6 +527,7 @@ class LigacaoPlanta(QObject):
             self._pend = []
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
+        self.widget.invalidar_cotas()
         for g in calculo.remover:
             if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
                 self.materiais.pop(g, None)

@@ -13,11 +13,25 @@ from PySide6.QtCore import QObject, Qt
 from openbim_app import unidades
 from openbim_app.planta2d import leve, snaps2d
 from openbim_app.viewport import medicao
+from openbim_app.viewport.parede_desenho import DesenhoParede
 
 _TEXTO = frozenset("0123456789,.")
-_LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P"}
+_LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
 _MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
 _EPS = 1e-9
+
+
+def formatar_cartao(desenho, p0, p1, tr) -> tuple[str, bool]:
+    """Texto e estado de erro do cartao distancia · angulo° para ferramentas com entrada polar."""
+    if getattr(desenho, "texto_invalido", False):
+        return (desenho.texto_digitado or desenho.texto_angulo, True)
+    dist = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+    ang = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0])) % 360.0
+    simb = getattr(desenho, "simbolo", "m")
+    d_txt = (f"{desenho.texto_digitado} {simb}".strip()
+             if getattr(desenho, "texto_digitado", "") else unidades.formatar(dist, simb))
+    a_txt = getattr(desenho, "texto_angulo", "") or format(round(ang, 1), "g")
+    return (tr("{d} · {a}°").format(d=d_txt, a=a_txt), False)
 
 
 class PecasDaCamada(Mapping):
@@ -49,11 +63,22 @@ class FerramentaPontos2D(QObject):
         self.desenho = desenho
         self._despachar = despachar
         self._molde = molde  # callable -> Geo do molde (contorno do fantasma), ou None
-        self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada))
+        ativos = getattr(ligacao.widget, "snaps_ativos", lambda: None)()
+        self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada), ativos=ativos)
         self._ativa = True
         self._mundo = None
         self._snap = None
         self._bloqueado = False
+
+    def _notificar_snap(self) -> None:
+        fn = getattr(self._lig.widget, "notificar_snap", None)
+        if fn is not None:
+            if self._snap is not None:
+                fn(self._snap.tipo, bool(self.snaps.letra))
+            elif self.snaps.letra:
+                fn(snaps2d.LETRAS[self.snaps.letra], True)
+            else:
+                fn(None, False)
 
     def ativa(self) -> bool:
         return self._ativa
@@ -64,7 +89,9 @@ class FerramentaPontos2D(QObject):
     def tecla_snap(self, letra) -> bool:
         if not self._ativa:
             return False
-        return self.snaps.definir_letra(letra)
+        ok = self.snaps.definir_letra(letra)
+        self._notificar_snap()
+        return ok
 
     def ponto_cursor(self):
         return self._mundo
@@ -72,15 +99,22 @@ class FerramentaPontos2D(QObject):
     def cartao_info(self):
         if (f := self.desenho.fantasma()) is None:
             return ("", False)
-        if self.desenho.texto_invalido:
-            return (self.desenho.texto_digitado or self.desenho.texto_angulo, True)
-        ang = math.degrees(math.atan2(f[1][1] - f[0][1], f[1][0] - f[0][0])) % 360.0
-        return (self.tr("{d} · {a}°").format(d=unidades.formatar(f[2], self.desenho.simbolo), a=format(round(ang, 1), "g")), False)
+        return formatar_cartao(self.desenho, f[0], f[1], self.tr)
 
     def indicador(self):
         if self._snap is not None:
             return (self._snap.tipo, tuple(float(v) for v in self._snap.ponto[:2]))
         return ("bloqueado", self._mundo) if self._bloqueado and self._mundo is not None else None
+
+    def guias(self):
+        if not self._ativa or self._mundo is None:
+            return ()
+        ini = self.desenho._inicio
+        return snaps2d.guias_alinhamento(
+            self.snaps.pecas, self._mundo, self._lig.widget.metros_por_px(),
+            inicio=None if ini is None else (float(ini[0]), float(ini[1])),
+            ocultos=self.snaps.ocultos, snap=self._snap,
+        )
 
     def rotulos(self):
         """Numero escrito no desenho em metros locais: [(texto, (x, y))] (C11b); nenhum por padrao."""
@@ -119,6 +153,7 @@ class FerramentaPontos2D(QObject):
         self._snap = r.snap
         self.desenho.ortogonal(bool(shift))
         self.desenho.mover(self._plano(r.ponto if r.ponto is not None else self._mundo))
+        self._notificar_snap()
         self._lig.widget.update()
 
     def mouse_clicar(self, x, y, shift=False) -> None:
@@ -128,6 +163,7 @@ class FerramentaPontos2D(QObject):
         if r.bloqueado:
             self._snap = None
             self._avisar()
+            self._notificar_snap()
             self._lig.widget.update()
             return
         self._snap = r.snap
@@ -136,6 +172,7 @@ class FerramentaPontos2D(QObject):
         self.desenho.clicar(self._plano(r.ponto))
         self.snaps.clique(r)
         self._despachar()
+        self._notificar_snap()
         self._lig.widget.update()
 
     def mouse_duplo(self, x, y, shift=False) -> None:
@@ -170,7 +207,7 @@ class FerramentaPontos2D(QObject):
             return True
         if self.desenho._inicio is None or mods & _MODS_TEXTO:
             return False
-        permitido = _TEXTO | {"-"} if self.desenho.campo == "angulo" else _TEXTO
+        permitido = _TEXTO | {"-"} if self.desenho.campo == "angulo" else _TEXTO | {"+", "-"}
         if tecla == Qt.Key_Backspace or (texto and all(c in permitido for c in texto)):
             self.desenho.digitar("\b" if tecla == Qt.Key_Backspace else texto)
             self._lig.widget.update()
@@ -184,6 +221,7 @@ class FerramentaPontos2D(QObject):
             self.parar()
             return
         self._snap, self._bloqueado = None, False
+        self._notificar_snap()
         self._lig.widget.update()
 
     def parar(self) -> None:
@@ -191,6 +229,7 @@ class FerramentaPontos2D(QObject):
             return
         self._ativa, self._snap, self._bloqueado = False, None, False
         self.snaps.limpar_letra()
+        self._notificar_snap()
         self._lig.definir_ferramenta(None)
         self._aviso()
         if (v := getattr(self._lig, "_v", None)) is not None:
@@ -229,15 +268,30 @@ class DesenhoMedir:
         self.med = medicao.Medicao()
         self.simbolo, self.mpu, self.casas = simbolo, float(metros_por_unidade), casas
         self.cota = 0.0  # distancia em planta: os dois pontos ficam em z = 0
-        self.campo = "distancia"  # a medicao nao digita distancia: so dados para a ferramenta de pontos
-        self.texto_digitado = self.texto_angulo = ""
-        self.texto_invalido = False
+        self._ent = DesenhoParede(0.0, simbolo, encadear=False)
         self._inicio = None
         self._cursor = None
+
+    @property
+    def campo(self):
+        return self._ent.campo
+
+    @property
+    def texto_digitado(self):
+        return self._ent.texto_digitado
+
+    @property
+    def texto_angulo(self):
+        return self._ent.texto_angulo
+
+    @property
+    def texto_invalido(self):
+        return self._ent.texto_invalido
 
     def mover(self, p) -> None:
         if all(map(math.isfinite, p[:2])):
             self._cursor = (float(p[0]), float(p[1]), 0.0)
+            self._ent.mover(self._cursor)
 
     def clicar(self, p) -> None:
         if not all(map(math.isfinite, p[:2])):
@@ -245,33 +299,45 @@ class DesenhoMedir:
         self.mover(p)
         if self.med.clicar(self._cursor):
             self._inicio = self.med.pontos[-1] if self.med.estado == medicao.UM_PONTO else None
+            self._ent._inicio = self._inicio
+            self._ent.limpar_textos()
 
     def ortogonal(self, ligado: bool) -> None:
-        pass  # quem trava o eixo no Shift e o SnapsMedir2D.resolver (o desenho nao mexe no ponto)
+        self._ent.ortogonal(ligado)
 
     def tab(self) -> None:
-        pass
+        self._ent.tab()
 
     def enter(self) -> None:
-        pass
+        if self._inicio is None or not (self._ent.texto_digitado or self._ent.texto_angulo):
+            return
+        self._ent._inicio = self._inicio
+        self._ent.enter()
+        if self._ent.paredes_pedidas:
+            _, fim = self._ent.paredes_pedidas.pop()
+            self.clicar(fim)
 
     def digitar(self, texto: str) -> None:
-        pass
+        self._ent.digitar(texto)
 
     def limpar_textos(self) -> None:
-        pass
+        self._ent.limpar_textos()
 
     def esc(self) -> str:
+        if self._ent.texto_digitado or self._ent.texto_angulo:
+            self._ent.limpar_textos()
+            return "texto"
         if self.med.esc():  # ja estava ocioso: o Esc sai da ferramenta
             return "sair"
-        self._inicio = None
+        self._inicio = self._ent._inicio = None
         return "ponto"
 
     def fantasma(self):
         """Trecho em curso (inicio, cursor, distancia) para o cartao do cursor."""
         if self._inicio is None or self._cursor is None:
             return None
-        return (self._inicio, self._cursor, math.dist(self._inicio[:2], self._cursor[:2]))
+        fim = self._ent._fim() or self._cursor
+        return (self._inicio, fim, math.dist(self._inicio[:2], fim[:2]))
 
     def rotulo(self):
         """Numero da distancia ao lado do meio do trecho (C11b): acompanha o cursor ate o 2o ponto, depois fica."""
@@ -296,11 +362,10 @@ class SnapsMedir2D(snaps2d.SnapsPlanta):
     def resolver(self, cursor, metros_por_px, *, inicio=None, shift=False):
         if inicio is None:
             return super().resolver(cursor, metros_por_px, inicio=inicio, shift=shift)
-        cands = snaps2d.candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos)
-        if self.letra:
-            cands = [s for s in cands if s.tipo == snaps2d.LETRAS[self.letra]]
-            if not cands:
-                return snaps2d.Resultado(None, None, True)
+        ativos = (snaps2d.LETRAS[self.letra],) if self.letra else self.ativos
+        cands = snaps2d.candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos, ativos=ativos)
+        if self.letra and not cands:
+            return snaps2d.Resultado(None, None, True)
         snap = cands[0] if cands else None
         if snap is not None and snap.tipo == "perpendicular":  # o pe mais perto do ponto inicial, nao do cursor
             snap = min(cands, key=lambda s: math.hypot(s.ponto[0] - inicio[0], s.ponto[1] - inicio[1]))
@@ -318,7 +383,8 @@ class FerramentaMedir2D(FerramentaPontos2D):
 
     def __init__(self, ligacao, simbolo="m", metros_por_unidade=1.0, casas=None, parent=None):
         super().__init__(ligacao, DesenhoMedir(simbolo, metros_por_unidade, casas), self._publicar, None, parent)
-        self.snaps = SnapsMedir2D(PecasDaCamada(ligacao.camada))
+        ativos = getattr(ligacao.widget, "snaps_ativos", lambda: None)()
+        self.snaps = SnapsMedir2D(PecasDaCamada(ligacao.camada), ativos=ativos)
         self._ultimo = ""
         self._fase = 0
 
