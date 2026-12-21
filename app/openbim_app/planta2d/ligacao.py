@@ -109,12 +109,13 @@ class LigacaoPlanta(QObject):
         super().__init__(parent)
         self._j, self._v, self._pr = janela, janela.viewport_3d, janela.projeto
         self.gid = vista["gid"]
-        self.camada = leve.CamadaLeve(None, 0.0, (-float("inf"), float("inf")))
+        self._escala = leve.escala_denominador(vista.get("escala"))
+        self.camada = leve.CamadaLeve(None, 0.0, (-float("inf"), float("inf")), escala_denominador=self._escala)
         self.widget = VistaPlanta(self.camada)
         self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
         self._params = None  # (nivel, z_c, faixa, desl, ref); ref = (gid, faixa) do nivel de baixo ou None; so a tela grava
         self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
-        self._ligado, self._guarda = True, {}  # nivel de baixo ligado; malhas do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
+        self._ligado, self._guarda, self._mats_guarda = True, {}, {}  # nivel de baixo ligado; malhas/materiais do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
         self.materiais = {}
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
@@ -333,8 +334,9 @@ class LigacaoPlanta(QObject):
         def fn():
             with self._tr:
                 malhas = dict(self._guarda)
+                mats = dict(self._mats_guarda)
             p = self._params
-            return None if p is None else self._calcular(malhas, (), p, gl, None)
+            return None if p is None else self._calcular(malhas, (), p, gl, None, mats)
         self._submeter(fn)
 
     def _ler_params(self, a, desl) -> tuple:
@@ -367,16 +369,20 @@ class LigacaoPlanta(QObject):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
                 malhas[g] = leve.Malha(v, t, niveis[g], cx)
-        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp)._replace(
-            materiais={g: mats.get(g) for g in malhas})  # sem malha a peca sai: sem material orfao
+        mats_malhas = {g: mats.get(g) for g in malhas}
+        calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp, mats_malhas)._replace(
+            materiais=mats_malhas)  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
                     self._guarda.pop(g, None)
+                    self._mats_guarda.pop(g, None)
                 self._guarda.update(calc.guarda[0])
+                for g in calc.guarda[0]:
+                    self._mats_guarda[g] = mats_malhas.get(g)
         return calc
 
-    def _calcular(self, malhas, remover, params, gl, gp) -> Calculo:
+    def _calcular(self, malhas, remover, params, gl, gp, materiais=None) -> Calculo:
         nivel, z_c, faixa, _, ref = params
         ligado = self._ligado
         dentro, fora, guarda = {}, [], {}
@@ -390,13 +396,16 @@ class LigacaoPlanta(QObject):
             else:
                 fora.append(g)
         refs = (ref[0],) if ligado and ref is not None else ()
-        prep = leve.CamadaLeve(nivel, z_c, faixa, niveis_referencia=refs).preparar(dentro)  # rascunho: o corte nao toca a real
+        prep = leve.CamadaLeve(
+            nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=self._escala
+        ).preparar(dentro, materiais)  # rascunho: o corte nao toca a real
         return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
 
-    def calcular(self, malhas, remover=()) -> Calculo:
+    def calcular(self, malhas, remover=(), materiais=None) -> Calculo:
         if self._params is None:
             raise RuntimeError("ligacao nao pronta")
-        return self._calcular(malhas, tuple(remover), self._params, self._gl, None)
+        c = self._calcular(malhas, tuple(remover), self._params, self._gl, None, materiais)
+        return c._replace(materiais={g: (materiais or {}).get(g) for g in malhas})
 
     # --- tela ---
     def material_de(self, guid):
@@ -476,6 +485,7 @@ class LigacaoPlanta(QObject):
         self.materiais.clear()
         with self._tr:
             self._guarda.clear()
+            self._mats_guarda.clear()
         self._definir_simplificada(True)
         self.camada.remover(self.camada.guids())
         self._trocar()
