@@ -149,8 +149,10 @@ def test_botao_parede_na_coluna(qapp):
     c = ColunaFerramentas()
     acoes = [a.objectName() for a in c.actions() if a.objectName().startswith("Ferramenta")]
     assert acoes == [
-        "FerramentaSelecionar", "FerramentaMedir", "FerramentaParede",
-        "FerramentaPorta", "FerramentaJanela", "FerramentaPiso", "FerramentaEstrutura",
+        "FerramentaSelecionar", "FerramentaMedir",
+        "FerramentaMover", "FerramentaCopiar", "FerramentaGirar",
+        "FerramentaEspelhar", "FerramentaAlinhar", "FerramentaAparar/Estender",
+        "FerramentaParede", "FerramentaPorta", "FerramentaJanela", "FerramentaPiso", "FerramentaEstrutura",
     ]
     a = next(x for x in c.actions() if x.objectName() == "FerramentaParede")
     assert a.isCheckable() and a.text() == "Parede" and "WA" in a.toolTip()
