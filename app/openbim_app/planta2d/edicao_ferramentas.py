@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
 
 from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI
-from openbim_app.planta2d import selecao2d, snaps2d
+from openbim_app.planta2d import leve, selecao2d, snaps2d
 from openbim_app.planta2d.vista import lados_peca
 from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada, desl_xy
 from openbim_app.sessao_modelo import ModeloOcupado
@@ -624,7 +624,7 @@ class FerramentaSelecionar2D(_BaseFerramentaEdicao2D):
         return False
 
     def dica(self) -> None:
-        self._aviso(self.tr("Selecione um ou mais elementos e tecle Enter (Esc cancela)"))
+        self._aviso(self.tr("Selecione os elementos (Ctrl soma) e tecle Enter (Esc cancela)"))
 
 
 def _face_clicada(peca, x: float, y: float, mpp: float, ref=None):
@@ -770,6 +770,46 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
     def __init__(self, ligacao, sessao, historico, on_aplicado=None, parent=None):
         super().__init__(ligacao, sessao, historico, on_aplicado, parent)
         self._primeiro = None  # (guid, (x, y)) em coords locais
+        self._previa = []
+        self._msg = ""  # ultima dica da previa: so reemite quando muda
+
+    def previa(self):
+        return self._previa
+
+    def _calcular_previa(self, x, y):
+        """(linhas da previa, dica) para a 2a peca sob o cursor."""
+        cands = selecao2d.candidatos(
+            self._lig.camada, x, y, self._lig.widget.metros_por_px(), self._lig.widget.escondidos(),
+        )
+        g1, p1 = self._primeiro
+        if not cands or cands[0].guid == g1:
+            return [], self.tr("Passe o mouse na segunda peça e clique o lado que fica (Esc volta)")
+        dx, dy = self._desl()
+        try:
+            pecas, inter = ED.previa_aparar(
+                self._sessao, g1, (p1[0] + dx, p1[1] + dy), cands[0].guid, (x + dx, y + dy))
+        except ModeloOcupado:
+            return [], self._msg
+        except _ERROS_EDICAO as exc:
+            return [], str(exc)
+        local = lambda p: (p[0] - dx, p[1] - dy)  # noqa: E731
+        fica, estende = [], []
+        for _g, antes, depois in pecas:
+            a, b, a0, b0 = local(depois.p1), local(depois.p2), local(antes.p1), local(antes.p2)
+            if hasattr(depois, "linha"):  # parede: o corpo que fica; viga: o eixo
+                fica += [tuple(float(v) for v in lado) for lado in leve.retangulo_parede(a, b, depois.espessura, depois.linha)]
+            else:
+                fica.append((*a, *b))
+            ux, uy = b0[0] - a0[0], b0[1] - a0[1]
+            comp = math.hypot(ux, uy)
+            for novo, velho in ((a, a0), (b, b0)):
+                s = ((novo[0] - a0[0]) * ux + (novo[1] - a0[1]) * uy) / comp
+                if s < -1e-6 or s > comp + 1e-6:
+                    estende.append((*velho, *novo))
+        (ix, iy), m = local(inter), 6 * self._lig.widget.metros_por_px()
+        fica += [(ix - m, iy - m, ix + m, iy + m), (ix - m, iy + m, ix + m, iy - m)]
+        linhas = [("previa_fica", fica)] + ([("previa", estende)] if estende else [])
+        return linhas, self.tr("Clique para aparar/estender (Esc volta)")
 
     def comandos(self):
         if self._primeiro is None:
@@ -787,6 +827,11 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
             return
         self._mundo = (float(x), float(y))
         self._cursor = self._mundo
+        if self._primeiro is not None:
+            self._previa, msg = self._calcular_previa(float(x), float(y))
+            if msg != self._msg:
+                self._msg = msg
+                self._aviso(msg)
         self._lig.widget.update()
 
     def mouse_clicar(self, x, y, shift=False) -> None:
@@ -807,6 +852,7 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
             return
         g1, p1 = self._primeiro
         g2, p2 = cands[0].guid, pt
+        self._limpar_previa()
         self._primeiro = None
         dx, dy = self._desl()
         ok = _executar_edicao(
@@ -825,6 +871,7 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
             return False
         if tecla == Qt.Key_Escape:
             if self._primeiro is not None:
+                self._limpar_previa()
                 self._primeiro = None
                 self.dica()
                 self._lig.widget.update()
@@ -833,11 +880,15 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
             return True
         return False
 
+    def _limpar_previa(self) -> None:
+        self._previa, self._msg = [], ""
+
     def encerrar_cadeia(self) -> None:
+        self._limpar_previa()
         self._primeiro = None
         super().encerrar_cadeia()
 
     def dica(self) -> None:
-        msg = (self.tr("Clique a segunda parede ou viga (lado a manter)")
-               if self._primeiro is not None else self.tr("Clique a primeira parede ou viga (lado a manter)"))
+        msg = (self.tr("Passe o mouse na segunda peça e clique o lado que fica (Esc volta)")
+               if self._primeiro is not None else self.tr("Clique a primeira parede ou viga no lado que fica"))
         self._aviso(msg)

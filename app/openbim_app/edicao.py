@@ -1038,73 +1038,93 @@ def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto, *, face_alvo=None):
         return t.resumo
 
 
-def aparar_estender(sessao, historico, g1, p1_click, g2, p2_click):
+def _planejar_aparar(f, g1, c1, g2, c2):
+    """Valida e calcula sem mexer: (intersecao, [(tipo, entidade, geo, geo_nova | None, tipo_parede, aberturas)])."""
+    from openbim_app import esquadrias, estrutura
+    k = paredes._k(f)
+    muros, _p, vigas, lajes, esqs = _classificar(f, [g1, g2], EdicaoInvalida, "só parede e viga podem ser aparadas ou estendidas")
+    if _p or lajes or esqs:
+        raise EdicaoInvalida("só parede e viga podem ser aparadas ou estendidas")
+
+    def ler_peca(g):
+        if g in muros:
+            geo, tp_w, abs_w = _ler_parede(f, g, esquadrias)
+            return "wall", f.by_guid(g), geo, tp_w, abs_w
+        geo = estrutura.ler_viga(f, g)
+        return "beam", f.by_guid(g), geo, None, ()
+
+    info1, info2 = ler_peca(g1), ler_peca(g2)
+    if info1[2].nivel != info2[2].nivel:
+        raise EdicaoInvalida("peças em níveis diferentes")
+
+    def eixo(geo):
+        a, b = geo.p1, geo.p2
+        L = math.hypot(b[0] - a[0], b[1] - a[1])
+        return a, b, L, ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+
+    a1, b1, L1, u1 = eixo(info1[2])
+    a2, b2, L2, u2 = eixo(info2[2])
+    det = u1[0] * u2[1] - u1[1] * u2[0]
+    if abs(det) <= math.sin(paredes.TOL_ANG):
+        raise EdicaoInvalida("eixos paralelos ou colineares")
+    da = (a2[0] - a1[0], a2[1] - a1[1])
+    s1_int = (da[0] * u2[1] - da[1] * u2[0]) / det
+    s2_int = (da[0] * u1[1] - da[1] * u1[0]) / det
+    inter = (a1[0] + s1_int * u1[0], a1[1] + s1_int * u1[1])
+    _checar_coords_lim((inter,), 1e6, EdicaoInvalida, "interseção fora de 1e6 m")
+
+    pecas = []
+    for (kind, ent, geo, tp_w, abs_w), (a, b, L, u), p_ck, s_int in (
+        (info1, (a1, b1, L1, u1), c1, s1_int),
+        (info2, (a2, b2, L2, u2), c2, s2_int),
+    ):
+        s_click = max(0.0, min(L, (p_ck[0] - a[0]) * u[0] + (p_ck[1] - a[1]) * u[1]))
+        if abs(s_click - s_int) <= 1e-6:
+            raise EdicaoInvalida("clique coincide com a interseção")
+        if s_click < s_int:
+            na, nb, ds0, L_new, ja_la = a, inter, 0.0, s_int, abs(L - s_int) <= 1e-6
+        else:
+            na, nb, ds0, L_new, ja_la = inter, b, s_int, L - s_int, abs(s_int) <= 1e-6
+        exc_dom = paredes.ParedeInvalida if kind == "wall" else estrutura.EstruturaInvalida
+        if L_new < 0.01 or round(L_new * k, 6) <= 0:
+            raise exc_dom("comprimento resultante inválido")
+        if kind == "wall" and L_new <= geo.espessura + 1e-6:
+            raise paredes.ParedeInvalida("comprimento resultante menor ou igual à espessura")
+        abs_ed = []
+        for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
+            s0n, s1n = s0 - ds0, s1 - ds0
+            if s0n < esquadrias.MARGEM_MIN - 1e-6 or s1n > L_new - esquadrias.MARGEM_MIN + 1e-6:
+                raise esquadrias.EsquadriaInvalida("esquadria fora da parede após aparar")
+            abs_ed.append((cat, el, op, (s0n + s1n) / 2.0, s1n - s0n, alt, peit, ab_esq, dob_ini))
+        pecas.append((kind, ent, geo, None if ja_la else geo._replace(p1=na, p2=nb), tp_w, abs_ed))
+    return inter, pecas
+
+
+def _checar_pedido_aparar(g1, p1_click, g2, p2_click):
     if not isinstance(g1, str) or not isinstance(g2, str):
         raise EdicaoInvalida("guid inválido")
     c1 = _pt2(p1_click, "p1_click")
     c2 = _pt2(p2_click, "p2_click")
     if g1 == g2:
         raise EdicaoInvalida("selecione duas peças diferentes")
+    return c1, c2
+
+
+def previa_aparar(sessao, g1, p1_click, g2, p2_click):
+    """O que aparar_estender faria, sem gravar: ([(guid, geo, geo_depois)], intersecao); mesmas recusas."""
+    c1, c2 = _checar_pedido_aparar(g1, p1_click, g2, p2_click)
+    with sessao.ler(espera=0) as f:
+        inter, pecas = _planejar_aparar(f, g1, c1, g2, c2)
+        return [(ent.GlobalId, geo, nova or geo) for _k, ent, geo, nova, _t, _a in pecas], inter
+
+
+def aparar_estender(sessao, historico, g1, p1_click, g2, p2_click):
+    c1, c2 = _checar_pedido_aparar(g1, p1_click, g2, p2_click)
     from openbim_app import esquadrias, estrutura, pisos
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        k = paredes._k(f)
-        muros, _p, vigas, lajes, esqs = _classificar(f, [g1, g2], EdicaoInvalida, "só parede e viga podem ser aparadas ou estendidas")
-        if _p or lajes or esqs:
-            raise EdicaoInvalida("só parede e viga podem ser aparadas ou estendidas")
-
-        def ler_peca(g):
-            if g in muros:
-                geo, tp_w, abs_w = _ler_parede(f, g, esquadrias)
-                return "wall", f.by_guid(g), geo, tp_w, abs_w
-            geo = estrutura.ler_viga(f, g)
-            return "beam", f.by_guid(g), geo, None, ()
-
-        info1, info2 = ler_peca(g1), ler_peca(g2)
-        if info1[2].nivel != info2[2].nivel:
-            raise EdicaoInvalida("peças em níveis diferentes")
-
-        def eixo(geo):
-            a, b = geo.p1, geo.p2
-            L = math.hypot(b[0] - a[0], b[1] - a[1])
-            return a, b, L, ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
-
-        a1, b1, L1, u1 = eixo(info1[2])
-        a2, b2, L2, u2 = eixo(info2[2])
-        det = u1[0] * u2[1] - u1[1] * u2[0]
-        if abs(det) <= math.sin(paredes.TOL_ANG):
-            raise EdicaoInvalida("eixos paralelos ou colineares")
-        da = (a2[0] - a1[0], a2[1] - a1[1])
-        s1_int = (da[0] * u2[1] - da[1] * u2[0]) / det
-        s2_int = (da[0] * u1[1] - da[1] * u1[0]) / det
-        inter = (a1[0] + s1_int * u1[0], a1[1] + s1_int * u1[1])
-        _checar_coords_lim((inter,), 1e6, EdicaoInvalida, "interseção fora de 1e6 m")
-
-        alteracoes = []
-        for (kind, ent, geo, tp_w, abs_w), (a, b, L, u), p_ck, s_int in (
-            (info1, (a1, b1, L1, u1), c1, s1_int),
-            (info2, (a2, b2, L2, u2), c2, s2_int),
-        ):
-            s_click = max(0.0, min(L, (p_ck[0] - a[0]) * u[0] + (p_ck[1] - a[1]) * u[1]))
-            if abs(s_click - s_int) <= 1e-6:
-                raise EdicaoInvalida("clique coincide com a interseção")
-            if s_click < s_int:
-                na, nb, ds0, L_new, ja_la = a, inter, 0.0, s_int, abs(L - s_int) <= 1e-6
-            else:
-                na, nb, ds0, L_new, ja_la = inter, b, s_int, L - s_int, abs(s_int) <= 1e-6
-            exc_dom = paredes.ParedeInvalida if kind == "wall" else estrutura.EstruturaInvalida
-            if L_new < 0.01 or round(L_new * k, 6) <= 0:
-                raise exc_dom("comprimento resultante inválido")
-            if kind == "wall" and L_new <= geo.espessura + 1e-6:
-                raise paredes.ParedeInvalida("comprimento resultante menor ou igual à espessura")
-            abs_ed = []
-            for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
-                s0n, s1n = s0 - ds0, s1 - ds0
-                if s0n < esquadrias.MARGEM_MIN - 1e-6 or s1n > L_new - esquadrias.MARGEM_MIN + 1e-6:
-                    raise esquadrias.EsquadriaInvalida("esquadria fora da parede após aparar")
-                abs_ed.append((cat, el, op, (s0n + s1n) / 2.0, s1n - s0n, alt, peit, ab_esq, dob_ini))
-            if not ja_la:
-                alteracoes.append((kind, ent, geo._replace(p1=na, p2=nb), tp_w, abs_ed))
+        _inter, pecas = _planejar_aparar(f, g1, c1, g2, c2)
+        alteracoes = [(kind, ent, nova, tp_w, abs_ed) for kind, ent, _geo, nova, tp_w, abs_ed in pecas if nova is not None]
         if not alteracoes:
             return None
         muros_alt = []
