@@ -8,12 +8,13 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
 
-from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI
+from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI, unidades
 from openbim_app.planta2d import leve, selecao2d, snaps2d
 from openbim_app.planta2d.vista import lados_peca
 from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada, desl_xy
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.viewport.parede_controle import DesenhoMover
+from openbim_app.viewport.parede_desenho import DesenhoParede
 
 _LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
 _MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
@@ -921,3 +922,140 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
         msg = (self.tr("Passe o mouse na segunda peça e clique o lado que fica (Esc volta)")
                if self._primeiro is not None else self.tr("Clique a primeira parede ou viga no lado que fica"))
         self._aviso(msg)
+
+
+class FerramentaAlca2D(FerramentaPontos2D):
+    """Alça da parede selecionada: ponta 0 ou 1 estica/gira; 2 (meio) move na perpendicular.
+    Arrastar e soltar, ou clicar na alça e clicar o destino; número + Enter vale como medida; Esc cancela."""
+
+    def __init__(self, ligacao, sessao, historico, guid, ponta, geo, vizinhas, cursor, simbolo="m",
+                 on_aplicado=None, parent=None):
+        super().__init__(ligacao, DesenhoParede(0.0, simbolo, encadear=False), None, None, parent)
+        self._sessao, self._historico, self._on_aplicado = sessao, historico, on_aplicado
+        self._guid, self._ponta, self._geo, self._viz = guid, ponta, geo, vizinhas
+        dx, dy = desl_xy(ligacao)
+        self._a, self._b = (geo.p1[0] - dx, geo.p1[1] - dy), (geo.p2[0] - dx, geo.p2[1] - dy)
+        L = math.dist(self._a, self._b)
+        self._n = ((self._a[1] - self._b[1]) / L, (self._b[0] - self._a[0]) / L)
+        meio = ((self._a[0] + self._b[0]) / 2, (self._a[1] + self._b[1]) / 2)
+        self._base = (self._a, self._b, meio)[ponta]
+        self.desenho._inicio = (*(self._b if ponta == 0 else self._a if ponta == 1 else meio), 0.0)
+        self.desenho.mover((*self._base, 0.0))  # parte da ponta exata, não do pixel clicado
+        self._press = self._mundo = cursor
+        # o que se mexe não pode servir de snap para si mesmo
+        movem = (geo.p1, geo.p2) if ponta == 2 else ((geo.p1, geo.p2)[ponta],)
+        self._moveis = {guid} | {g for g, v in vizinhas
+                                 if any(math.dist(p, q) <= ED.TOL_CANTO for p in movem for q in (v.p1, v.p2))}
+
+    def _resolver(self, x, y, shift):
+        self._mundo = (float(x), float(y))
+        self.snaps.ocultos = set(self._lig.widget.escondidos()) | self._moveis
+        ini = None if self._ponta == 2 else self.desenho._inicio[:2]
+        r = self.snaps.resolver(self._mundo, self._lig.widget.metros_por_px(), inicio=ini, shift=bool(shift))
+        self._bloqueado = bool(r.bloqueado)
+        return r
+
+    def _mirar(self, x, y, shift):
+        r = self._resolver(x, y, shift)
+        self._snap = r.snap
+        p = (float(r.ponto[0]), float(r.ponto[1])) if r.ponto is not None else self._mundo
+        if self._ponta == 2:
+            d = (p[0] - self._base[0]) * self._n[0] + (p[1] - self._base[1]) * self._n[1]
+            p = (self._base[0] + d * self._n[0], self._base[1] + d * self._n[1])
+        else:
+            self.desenho.ortogonal(bool(shift))
+            if r.snap is None and not shift:  # perto do eixo atual: só estica
+                d = (p[0] - self._a[0]) * self._n[0] + (p[1] - self._a[1]) * self._n[1]
+                if abs(d) <= 8 * self._lig.widget.metros_por_px():
+                    p = (p[0] - d * self._n[0], p[1] - d * self._n[1])
+        self.desenho.mover((*p, 0.0))
+        return r
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        if self._ativa:
+            self._mirar(x, y, shift)
+            self._notificar_snap()
+            self._lig.widget.update()
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        if self._ativa and not self._mirar(x, y, shift).bloqueado:
+            self._aplicar()
+
+    def mouse_soltar(self, x, y, shift=False) -> None:
+        """Soltou longe de onde apertou = arrasto, grava; senão fica armada para o segundo clique ou o número."""
+        if math.dist((x, y), self._press) > 3 * self._lig.widget.metros_por_px():
+            self.mouse_clicar(x, y, shift)
+
+    def mouse_duplo(self, x, y, shift=False) -> None:
+        pass
+
+    def _eixo(self):
+        """(a, b) locais que o clique ou o Enter gravaria agora; None com número inválido."""
+        d = self.desenho
+        fim = d._fim()
+        if d.texto_digitado or d.texto_angulo:
+            fim = d._ponto_enter(fim)
+        if fim is None:
+            return None
+        fim = (fim[0], fim[1])
+        if self._ponta == 2:
+            v = (fim[0] - self._base[0], fim[1] - self._base[1])
+            return (self._a[0] + v[0], self._a[1] + v[1]), (self._b[0] + v[0], self._b[1] + v[1])
+        return (fim, self._b) if self._ponta == 0 else (self._a, fim)
+
+    def _mundo_de(self, e):
+        """Eixo local -> mundo; ponta parada volta o valor exato do modelo."""
+        dx, dy = desl_xy(self._lig)
+        return [w if math.dist(p, q) <= 1e-9 else (p[0] + dx, p[1] + dy)
+                for p, q, w in zip(e, (self._a, self._b), (self._geo.p1, self._geo.p2))]
+
+    def previa(self):
+        if (e := self._eixo()) is None:
+            return []
+        dx, dy = desl_xy(self._lig)
+        linhas = [tuple(float(c) for c in lado)
+                  for _g, n in ED.eixos_alca(self._guid, self._geo, self._viz, *self._mundo_de(e)).values()
+                  if math.dist(n.p1, n.p2) > 1e-6
+                  for lado in leve.retangulo_parede((n.p1[0] - dx, n.p1[1] - dy), (n.p2[0] - dx, n.p2[1] - dy),
+                                                    n.espessura, n.linha)]
+        return [("previa", linhas)] if linhas else []
+
+    def comandos(self):
+        return []
+
+    def cartao_info(self):
+        d = self.desenho
+        if d.texto_digitado or d.texto_angulo:
+            a = f" · {d.texto_angulo}°" if d.texto_angulo else ""
+            return (d.texto_digitado + a, d.texto_invalido)
+        if (e := self._eixo()) is None:
+            return ("", False)
+        v = math.dist(d._inicio[:2], d._fim()[:2]) if self._ponta == 2 else math.dist(*e)
+        return (unidades.formatar(v, d.simbolo), False)
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if not self._ativa:
+            return False
+        if tecla in (Qt.Key_Return, Qt.Key_Enter):
+            self._aplicar()
+            return True
+        if tecla in (Qt.Key_Tab, Qt.Key_Backtab) and self._ponta == 2:
+            return True  # o meio não tem ângulo
+        return super().tecla(tecla, texto, mods)
+
+    def _esc(self) -> None:
+        self.parar()
+
+    def encerrar_cadeia(self) -> None:  # Ctrl+Z com a alça armada
+        self.parar()
+
+    def dica(self) -> None:
+        self._aviso(self.tr("Arraste ou clique o destino (digite a medida, Enter; Esc cancela)"))
+
+    def _aplicar(self) -> None:
+        if (e := self._eixo()) is None:
+            return
+        p1, p2 = self._mundo_de(e)
+        self.parar()  # antes: parar() limpa o rodapé e apagaria o aviso de recusa
+        _executar_edicao(self._lig, self._on_aplicado,
+                         lambda: ED.mover_pontas(self._sessao, self._historico, self._guid, p1, p2), self.tr)

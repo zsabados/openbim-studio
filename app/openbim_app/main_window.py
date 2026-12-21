@@ -1178,6 +1178,30 @@ class MainWindow(QMainWindow):
         except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido, estrutura.EstruturaInvalida, esquadrias.EsquadriaInvalida) as e:
             self._avisar_edicao(str(e))
 
+    def _iniciar_alca(self, guid: str, ponta: int, x: float, y: float) -> None:
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return
+        if not self._edicao_ligada():
+            return self._avisar_edicao(self.tr("Ligue a edição para editar."))
+        from openbim_app import edicao, esquadrias
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaAlca2D
+        pr = self.projeto
+        try:
+            with pr.sessao.ler(espera=0.2) as a:
+                geo, viz = edicao.ler_alca(a, guid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (paredes.ParedeInvalida, esquadrias.EsquadriaInvalida) as e:
+            return self._avisar_edicao(str(e))
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        f = FerramentaAlca2D(lig, pr.sessao, pr.historico, guid, ponta, geo, viz, (x, y), simbolo=simbolo,
+                             on_aplicado=self._aplicar_resumo)
+        lig.definir_ferramenta(f)
+        f.dica()
+
     def _mover_arrastado(self, guids, vetor) -> None:
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
         if not self._edicao_ligada():
@@ -1595,6 +1619,7 @@ class MainWindow(QMainWindow):
                 lig.widget.definir_snap_habilitado(tipo, tipo in hab)
             lig.widget.snap_capturado.connect(self.barra_estado.definir_snap_ativo)
             lig.widget.cota_editada.connect(self._editar_cota_planta)
+            lig.widget.alca_pedida.connect(self._iniciar_alca)
             if self._modelo_ifc is not None:
                 simb = unidades.escolhas(self._prefs_unidades(), self._modelo_ifc)["comprimento"][0]
                 lig.widget.definir_simbolo_cota(simb)
