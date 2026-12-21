@@ -236,8 +236,6 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_espelhar)
         self._tb_espelhar.setVisible(False)
         self._tb_selecao = self._criar_barra_contextual_selecao()
-        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_selecao)
-        self._tb_selecao.setVisible(False)
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
         self.painel_propriedades.setMinimumWidth(240)
@@ -298,7 +296,8 @@ class MainWindow(QMainWindow):
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
         v.selecao_mudou.connect(lambda _g: setattr(self, "_pavimento_ativo", None))
-        v.selecao_mudou.connect(lambda _g: self._atualizar_barra_selecao())
+        v.selecao_mudou.connect(lambda _g: (self._atualizar_barra_selecao(), self._tb_selecao.agendar()))
+        v.escondidos_mudaram.connect(lambda: self._tb_selecao.agendar())
         self.painel_modelo.pavimento_pedido.connect(self._ao_pedir_pavimento)
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
@@ -403,18 +402,11 @@ class MainWindow(QMainWindow):
             menu.removeAction(self._tb_esquadria.toggleViewAction())
             menu.removeAction(self._tb_mover.toggleViewAction())
             menu.removeAction(self._tb_espelhar.toggleViewAction())
-            menu.removeAction(self._tb_selecao.toggleViewAction())
         return menu
 
-    def _criar_barra_contextual_selecao(self) -> QToolBar:
-        tb = QToolBar(self)
-        tb.setObjectName("BarraContextualSelecao")
-        tb.setMovable(False)
-        tb.setIconSize(QSize(16, 16))
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        tb.setStyleSheet(
-            "QToolBar#BarraContextualSelecao { background: #FFFFFF; border-bottom: 1px solid #EFEFEF; spacing: 4px; padding: 2px 8px; }"
-        )
+    def _criar_barra_contextual_selecao(self):
+        from openbim_app.planta2d.minibarra import MiniBarra
+        barra = MiniBarra(self)
         for cmd, rot, dica, cod in (
             ("mover", "Mover", DICA_MOVER, "mm"),
             ("copiar", "Copiar", DICA_COPIAR, "cc"),
@@ -423,12 +415,14 @@ class MainWindow(QMainWindow):
             ("alinhar", "Alinhar", DICA_ALINHAR, "al"),
             ("aparar_estender", "Aparar/Estender", DICA_APARAR, "tr"),
         ):
-            a = QAction(icone(cod), self.tr(rot), tb)
+            a = QAction(icone(cod), self.tr(rot), barra)
             a.setObjectName(f"MiniBarra_{cmd}")
             a.setToolTip(dica)
             a.triggered.connect(lambda _=False, c=cmd: self._acionar_comando(c))
-            tb.addAction(a)
-        return tb
+            if cmd == "aparar_estender":
+                a.setIconText(self.tr("Aparar"))  # rotulo curto do design; a dica tem o nome inteiro
+            barra.adicionar(a)
+        return barra
 
     def _ferramenta_ativa(self) -> bool:
         return (
@@ -439,7 +433,7 @@ class MainWindow(QMainWindow):
 
     def _atualizar_barra_selecao(self) -> None:
         if hasattr(self, "_tb_selecao"):
-            self._tb_selecao.setVisible(bool(self.viewport_3d.guids_selecionados()) and not self._ferramenta_ativa())
+            self._tb_selecao.atualizar(self.ligacao_ativa(), self.viewport_3d.guids_selecionados(), not self._ferramenta_ativa())
 
     def barra_selecao_visivel(self) -> bool:
         return hasattr(self, "_tb_selecao") and self._tb_selecao.isVisible()
@@ -645,6 +639,7 @@ class MainWindow(QMainWindow):
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
         self._sincronizar_nivel_baixo(lig)
+        self._atualizar_barra_selecao()  # sai do canvas antigo antes de ele ser destruido
         if lig is None:
             self.barra_estado.definir_snap_ativo(None)
         if lig is None and not self.abas.aba_3d_ativa():
@@ -1587,6 +1582,8 @@ class MainWindow(QMainWindow):
             from openbim_app.planta2d.ligacao import LigacaoPlanta  # tardio: puxa obim_geometria (regra 9)
             lig = LigacaoPlanta(self, vista, parent=self)
             lig.simplificada_mudou.connect(self._atualizar_aviso_planta)
+            for sinal in (lig.ferramenta_trocada, lig.planta_atualizada, lig.widget.vista_mudou):
+                sinal.connect(self._tb_selecao.agendar)
             self._ligacoes[vista["gid"]] = lig
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
