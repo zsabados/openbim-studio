@@ -278,6 +278,8 @@ class MainWindow(QMainWindow):
         ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
         ppi.furo_pedido.connect(self._iniciar_furo_piso)
         ppi.dividir_pedido.connect(self._iniciar_dividir_piso)
+        pe = self.painel_propriedades.painel_estrutura
+        pe.alterado.connect(lambda r: self._aplicar_resumo(r))
         v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
         v.camadas_pedido.connect(self._abrir_camadas)
         self.abas.camadas_pedido.connect(self._abrir_camadas)

@@ -72,10 +72,12 @@ class ControladorPropriedades(QObject):
         if fonte is None:
             self._painel.painel_parede.limpar()
             self._painel.painel_piso.limpar()
+            self._painel.painel_estrutura.limpar()
         else:
             un = self._unidade["comprimento"] if self._unidade else None
             self._painel.painel_parede.mostrar(guids[0], *fonte, un)
             self._painel.painel_piso.mostrar(guids[0], *fonte, un)
+            self._painel.painel_estrutura.mostrar(guids[0], *fonte, un)
 
     def _exibir(self, modelo, guids) -> None:
         if len(guids) > LIMITE_COMBINAR:
