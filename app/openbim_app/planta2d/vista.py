@@ -275,6 +275,11 @@ class VistaPlanta(QWidget):
         if desenhar is not None:
             for tipo, linhas in desenhar():
                 cmds += self._cmds(tipo, None, linhas, COR_FANTASMA, LARGURA_FANTASMA)
+        previa = None if f is None else getattr(f, "previa", None)
+        if previa is not None:  # estado final: tracejado = como vai ficar; cheio = realce do que fica
+            for tipo, linhas in previa():
+                cheio = tipo == "previa_fica"
+                cmds += self._cmds(tipo, None, linhas, COR_REALCE, LARGURA_REALCE if cheio else LARGURA_FANTASMA, not cheio)
         if self._caixa:
             x0, y0, x1, y1 = self._caixa
             cmds.append(Comando("caixa", None, ((x0, y0), (x1, y1)), COR_REALCE, 1.0, tracejado=x1 < x0))

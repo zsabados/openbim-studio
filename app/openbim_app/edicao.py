@@ -860,6 +860,14 @@ def _parse_ref_alinhar(ref):
     return "ponto", _pt2(ref, "ref")
 
 
+def _alinhar_eixo(geo, face, tipo_ref, val_ref):
+    if face is None:
+        return _alinhar_seg(geo.p1, geo.p2, tipo_ref, val_ref)
+    if (tr := _transf_face(face, tipo_ref, val_ref)) is None:
+        return geo.p1, geo.p2, False
+    return tr[0](geo.p1), tr[0](geo.p2), True
+
+
 def _alinhar_seg(a, b, tipo_ref, val_ref):
     L = math.hypot(b[0] - a[0], b[1] - a[1])
     u = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
@@ -875,7 +883,7 @@ def _alinhar_seg(a, b, tipo_ref, val_ref):
     ur = ((r2[0] - r1[0]) / lr, (r2[1] - r1[1]) / lr)
     dot = u[0] * ur[0] + u[1] * ur[1]
     d_ang = math.acos(min(1.0, abs(dot)))
-    if abs(u[0] * ur[1] - u[1] * ur[0]) <= 1e-12:
+    if abs(u[0] * ur[1] - u[1] * ur[0]) <= paredes.TOL_ANG:  # ja paralela: so move
         nr = (-ur[1], ur[0])
         dp = (r1[0] - a[0]) * nr[0] + (r1[1] - a[1]) * nr[1]
         if abs(dp) <= 1e-6 and d_ang <= 1e-6:
@@ -892,10 +900,43 @@ def _alinhar_seg(a, b, tipo_ref, val_ref):
     return (mn[0] - 0.5 * L * un[0], mn[1] - 0.5 * L * un[1]), (mn[0] + 0.5 * L * un[0], mn[1] + 0.5 * L * un[1]), True
 
 
-def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto):
+def _transf_face(face, tipo_ref, val_ref):
+    """Movimento rigido que leva a face (2 pontos) a referencia: (f(ponto), angulo); None se ja esta la."""
+    a, b = face
+    L = math.hypot(b[0] - a[0], b[1] - a[1])
+    u = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+    m = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+    ang, alvo, ur = 0.0, val_ref, u
+    if tipo_ref == "reta":
+        r1, r2 = val_ref
+        lr = math.hypot(r2[0] - r1[0], r2[1] - r1[1])
+        alvo, ur = r1, ((r2[0] - r1[0]) / lr, (r2[1] - r1[1]) / lr)
+        cruz = u[0] * ur[1] - u[1] * ur[0]
+        if abs(cruz) > paredes.TOL_ANG:  # so gira se nao forem paralelas, pelo menor angulo
+            ang = math.atan2(cruz, u[0] * ur[0] + u[1] * ur[1])
+            ang -= math.pi * round(ang / math.pi)
+    nx, ny = -ur[1], ur[0]
+    dp = (alvo[0] - m[0]) * nx + (alvo[1] - m[1]) * ny
+    if ang == 0.0 and abs(dp) <= 1e-6:
+        return None
+    ca, sa = math.cos(ang), math.sin(ang)
+
+    def mover_ponto(p):
+        q = _rot2d(p, m, ca, sa)
+        return (q[0] + dp * nx, q[1] + dp * ny)
+
+    return mover_ponto, ang
+
+
+def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto, *, face_alvo=None):
+    """face_alvo (2 pontos, m): parede, viga e pilar encostam ESSA face na referencia; sem ela, o eixo."""
     if not isinstance(alvo_guid, str):
         raise EdicaoInvalida("alvo_guid inválido")
     tipo_ref, val_ref = _parse_ref_alinhar(ref_reta_ou_ponto)
+    if face_alvo is not None:
+        tipo_face, face_alvo = _parse_ref_alinhar(face_alvo)
+        if tipo_face != "reta":
+            raise EdicaoInvalida("face inválida")
     from openbim_app import esquadrias, estrutura, niveis, pisos
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
@@ -903,7 +944,12 @@ def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto):
         muros, pilares, vigas, lajes, esqs = _classificar(f, [alvo_guid])
         if pilares:
             geo = estrutura.ler_pilar(f, alvo_guid)
-            if tipo_ref == "ponto":
+            rot = geo.rotacao
+            if face_alvo is not None and geo.forma != "circular":
+                if (tr := _transf_face(face_alvo, tipo_ref, val_ref)) is None:
+                    return None
+                np, rot = tr[0](geo.ponto), estrutura._norm_rot(geo.rotacao + tr[1]) if tr[1] else geo.rotacao
+            elif tipo_ref == "ponto":
                 np = val_ref
             else:
                 r1, r2 = val_ref
@@ -911,15 +957,15 @@ def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto):
                 ur = ((r2[0] - r1[0]) / lr, (r2[1] - r1[1]) / lr)
                 tp_proj = (geo.ponto[0] - r1[0]) * ur[0] + (geo.ponto[1] - r1[1]) * ur[1]
                 np = (r1[0] + tp_proj * ur[0], r1[1] + tp_proj * ur[1])
-            if math.hypot(np[0] - geo.ponto[0], np[1] - geo.ponto[1]) <= 1e-6:
+            if math.hypot(np[0] - geo.ponto[0], np[1] - geo.ponto[1]) <= 1e-6 and rot == geo.rotacao:
                 return None
             _checar_coords_lim((np,), 1e6, estrutura.EstruturaInvalida)
             with historico.transacao(esc, rotulo="Alinhar") as t:
-                estrutura._regravar(f, f.by_guid(alvo_guid), geo._replace(ponto=np), False, f.by_guid(geo.nivel))
+                estrutura._regravar(f, f.by_guid(alvo_guid), geo._replace(ponto=np, rotacao=rot), False, f.by_guid(geo.nivel))
             return t.resumo
         if muros:
             geo, tp_w, abs_w = _ler_parede(f, alvo_guid, esquadrias)
-            np1, np2, mudou = _alinhar_seg(geo.p1, geo.p2, tipo_ref, val_ref)
+            np1, np2, mudou = _alinhar_eixo(geo, face_alvo, tipo_ref, val_ref)
             if not mudou:
                 return None
             _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
@@ -933,7 +979,7 @@ def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto):
             return t.resumo
         if vigas:
             geo = estrutura.ler_viga(f, alvo_guid)
-            np1, np2, mudou = _alinhar_seg(geo.p1, geo.p2, tipo_ref, val_ref)
+            np1, np2, mudou = _alinhar_eixo(geo, face_alvo, tipo_ref, val_ref)
             if not mudou:
                 return None
             _checar_coords_lim((np1, np2), 1e6, estrutura.EstruturaInvalida)
