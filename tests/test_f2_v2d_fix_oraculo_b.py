@@ -108,6 +108,10 @@ def _tuplas(snaps):
     return [(s.tipo, (float(s.ponto[0]), float(s.ponto[1])), float(s.dist_px)) for s in snaps]
 
 
+# F2-S08 D1 somou centro e paralelo; a referencia compara os 4 tipos que ela calcula
+_TIPOS_REF = ("final", "intersecao", "meio", "perpendicular")
+
+
 def test_01_resultado_identico_ao_atual_em_camada_sintetica():
     c = _camada_pequena()
     pecas = {g: c.peca(g) for g in c.guids()}
@@ -117,14 +121,14 @@ def test_01_resultado_identico_ao_atual_em_camada_sintetica():
     tipos = set()
     for cursor, inicio, ocultos in casos:
         esperado = _candidatos_ref(pecas, cursor, MPP, inicio, ocultos)
-        obtido = _tuplas(snaps2d.candidatos(PecasDaCamada(c), cursor, MPP, inicio, ocultos))
+        obtido = _tuplas(snaps2d.candidatos(PecasDaCamada(c), cursor, MPP, inicio, ocultos, ativos=_TIPOS_REF))
         assert len(obtido) == len(esperado), (cursor, obtido, esperado)
         for a, b in zip(obtido, esperado):
             assert a[0] == b[0], (cursor, obtido, esperado)
             assert np.allclose(a[1], b[1], atol=1e-9, rtol=0), (cursor, obtido, esperado)
             assert a[2] == pytest.approx(b[2], abs=1e-9), (cursor, obtido, esperado)
         tipos.update(x[0] for x in esperado)
-        r = snaps2d.SnapsPlanta(PecasDaCamada(c), ocultos).resolver(cursor, MPP, inicio=inicio)
+        r = snaps2d.SnapsPlanta(PecasDaCamada(c), ocultos, ativos=_TIPOS_REF).resolver(cursor, MPP, inicio=inicio)
         if esperado:
             assert r.snap is not None and r.snap.tipo == esperado[0][0], (cursor, r, esperado[0])
             assert np.allclose(r.snap.ponto, esperado[0][1], atol=1e-9, rtol=0)

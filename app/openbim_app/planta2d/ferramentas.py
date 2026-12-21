@@ -51,6 +51,9 @@ class PecasDaCamada(Mapping):
     def segmentos(self, ocultos=()):
         return self._camada.segmentos(ocultos)
 
+    def centros(self, ocultos=()):
+        return self._camada.centros(ocultos)
+
     def __getitem__(self, guid):
         p = self._camada.peca(guid)
         if p is None:
