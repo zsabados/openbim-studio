@@ -99,7 +99,7 @@ def _cat_de_ent(e):
 
 
 def _cls_tipo(f, cat):
-    if f.schema == "IFC4":
+    if f.schema != "IFC2X3":
         return "IfcDoorType" if cat == "porta" else "IfcWindowType"
     return "IfcDoorStyle" if cat == "porta" else "IfcWindowStyle"
 
@@ -120,9 +120,9 @@ def _ent(f, guid, classes, o):
 
 def _pset_de(ent):
     for rel in getattr(ent, "IsDefinedBy", ()) or ():
-        if rel.is_a("IfcRelDefinesByProperties") and rel.RelatingPropertyDefinition.is_a("IfcPropertySet"):
-            if rel.RelatingPropertyDefinition.Name == _PSET:
-                return rel.RelatingPropertyDefinition
+        pd = rel.RelatingPropertyDefinition if rel.is_a("IfcRelDefinesByProperties") else None
+        if pd is not None and pd.is_a("IfcPropertySet") and pd.Name == _PSET:
+            return pd
     for ps in getattr(ent, "HasPropertySets", ()) or ():
         if ps.is_a("IfcPropertySet") and ps.Name == _PSET:
             return ps
@@ -195,7 +195,7 @@ def _novo_tipo(f, cat, nome, largura, altura, material=None):
     k = P._k(f)
     cls = _cls_tipo(f, cat)
     kw = dict(V._kw(f))
-    if f.schema == "IFC4":
+    if f.schema != "IFC2X3":
         if cat == "porta":
             kw.update(PredefinedType="DOOR", OperationType="NOTDEFINED")
         else:
@@ -273,8 +273,8 @@ def _intervalo_vao_na_parede(f, w, base, op):
         return None
     if op.Representation is None:
         return None
-    bodies = [r for r in op.Representation.Representations if r.RepresentationIdentifier == "Body"]
-    if len(bodies) != 1 or len(bodies[0].Items) != 1:
+    bodies = [r for r in (op.Representation.Representations or ()) if r.RepresentationIdentifier == "Body"]
+    if len(bodies) != 1 or len(bodies[0].Items or ()) != 1:
         return None
     sol = bodies[0].Items[0]
     if not sol.is_a("IfcExtrudedAreaSolid") or not sol.SweptArea.is_a("IfcRectangleProfileDef"):
@@ -287,22 +287,40 @@ def _intervalo_vao_na_parede(f, w, base, op):
         if not _mat_ok(Mop) or not _mat_ok(Msol):
             return None
         M_rel = numpy.linalg.inv(Mw) @ Mop @ Msol
+        if not _mat_ok(M_rel):
+            return None
+        if sol.ExtrudedDirection is None:
+            return None
+        dr = sol.ExtrudedDirection.DirectionRatios
+        if dr is None or len(dr) != 3 or not all(_num_ok_raw(c) for c in dr):
+            return None
+        d = M_rel[:3, :3] @ numpy.array(dr, float)
+        dn = float(numpy.linalg.norm(d))
+        if not numpy.all(numpy.isfinite(d)) or dn <= 0.0 or d[2] <= 0.0:
+            return None
+        if math.acos(max(-1.0, min(1.0, float(d[2] / dn)))) > TOL_ANG:
+            return None
+        nz = M_rel[:3, 2]
+        nzn = float(numpy.linalg.norm(nz))
+        if not numpy.all(numpy.isfinite(nz)) or nzn <= 0.0 or nz[2] <= 0.0:
+            return None
+        if math.acos(max(-1.0, min(1.0, float(nz[2] / nzn)))) > TOL_ANG:
+            return None
+        pr = sol.SweptArea
+        if not (_num_ok_raw(pr.XDim) and pr.XDim > 0 and _num_ok_raw(pr.YDim) and pr.YDim > 0):
+            return None
+        Mp = U.get_axis2placement(pr.Position) if pr.Position else numpy.eye(4)
+        hx, hy = float(pr.XDim) / 2.0, float(pr.YDim) / 2.0
+        cantos_local = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
+        pts_w = []
+        for cx, cy in cantos_local:
+            pl = Mp @ numpy.array([cx, cy, 0.0, 1.0])
+            pw = M_rel @ numpy.array([pl[0], pl[1], 0.0, 1.0])
+            if not numpy.all(numpy.isfinite(pw)):
+                return None
+            pts_w.append(pw)
     except Exception:
         return None
-    if not _mat_ok(M_rel):
-        return None
-    d = M_rel[:3, :3] @ numpy.array(sol.ExtrudedDirection.DirectionRatios, float)
-    if d[2] <= 0 or math.acos(max(-1.0, min(1.0, float(d[2] / numpy.linalg.norm(d))))) > TOL_ANG:
-        return None
-    pr = sol.SweptArea
-    Mp = U.get_axis2placement(pr.Position) if pr.Position else numpy.eye(4)
-    hx, hy = float(pr.XDim) / 2.0, float(pr.YDim) / 2.0
-    cantos_local = [(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)]
-    pts_w = []
-    for cx, cy in cantos_local:
-        pl = Mp @ numpy.array([cx, cy, 0.0, 1.0])
-        pw = M_rel @ numpy.array([pl[0], pl[1], 0.0, 1.0])
-        pts_w.append(pw)
     xs = [float(p[0]) for p in pts_w]
     ys = [float(p[1]) for p in pts_w]
     # Verificar alinhamento ao eixo X da parede (sem rotacao obliqua)
@@ -349,9 +367,11 @@ def _analisar(f, guid):
     mot_w, base = P._base_parede(f, w)
     if mot_w is not None:
         return mot_w if mot_w in ("grade", "inclinada", "orientacao", "sem_nivel") else "parede_complexa", None
+    if e.ObjectPlacement is not None and e.ObjectPlacement.is_a("IfcGridPlacement"):
+        return "grade", None
     if e.ObjectPlacement is None or not _placement_cadeia_ok(e.ObjectPlacement):
         return "sem_nivel", None
-    if op.ObjectPlacement is not None and op.ObjectPlacement.RelativePlacement and op.ObjectPlacement.is_a("IfcGridPlacement"):
+    if op.ObjectPlacement is not None and op.ObjectPlacement.is_a("IfcGridPlacement"):
         return "grade", None
     iv = _intervalo_vao_na_parede(f, w, base, op)
     if iv is None:
@@ -424,7 +444,7 @@ def _gravar_vao(f, op, w, base, pos_m, larg, alt, peit):
     k, _, _, _, _, _, Ms_w, x0, y0, _, _, t = base
     lu, au, fu, tu = round(larg * k, 6), round(alt * k, 6), FOLGA_VAO * k, t
     pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
-    if f.schema == "IFC4":
+    if f.schema != "IFC2X3":
         op.PredefinedType = "OPENING"
     op.ObjectPlacement = f.createIfcLocalPlacement(
         w.ObjectPlacement,
@@ -452,10 +472,11 @@ def _gravar_esquadria(f, elem, op, cat, base, larg, alt, ab_esq, dob_ini):
     pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
     elem.OverallWidth = lu
     elem.OverallHeight = au
-    if f.schema == "IFC4":
+    if f.schema != "IFC2X3":
         if cat == "porta":
             elem.PredefinedType = "DOOR"
-            elem.OperationType = "SINGLE_SWING_RIGHT" if (ab_esq == dob_ini) else "SINGLE_SWING_LEFT"
+            if ab_esq is not None and dob_ini is not None:
+                elem.OperationType = "SINGLE_SWING_RIGHT" if (ab_esq == dob_ini) else "SINGLE_SWING_LEFT"
         else:
             elem.PredefinedType = "WINDOW"
             elem.PartitioningType = "SINGLE_PANEL"
@@ -480,20 +501,20 @@ def _gravar_esquadria(f, elem, op, cat, base, larg, alt, ab_esq, dob_ini):
 
 def _set_pset_inst(f, elem, ab_esq, dob_ini):
     for rel in list(getattr(elem, "IsDefinedBy", ()) or ()):
-        if rel.is_a("IfcRelDefinesByProperties") and rel.RelatingPropertyDefinition.is_a("IfcPropertySet"):
-            if rel.RelatingPropertyDefinition.Name == _PSET:
-                if len(rel.RelatedObjects) > 1:
-                    rel.RelatedObjects = [x for x in rel.RelatedObjects if x != elem]
-                else:
-                    UE.remove_deep2(f, rel)
-    ps = P._rel(
-        f, "IfcPropertySet", Name=_PSET,
-        HasProperties=[
-            f.createIfcPropertySingleValue("AbrirEsquerda", None, f.createIfcBoolean(bool(ab_esq)), None),
-            f.createIfcPropertySingleValue("DobradicaInicio", None, f.createIfcBoolean(bool(dob_ini)), None),
-        ],
-    )
-    P._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[elem], RelatingPropertyDefinition=ps)
+        pd = rel.RelatingPropertyDefinition if rel.is_a("IfcRelDefinesByProperties") else None
+        if pd is not None and pd.is_a("IfcPropertySet") and pd.Name == _PSET:
+            if len(rel.RelatedObjects) > 1:
+                rel.RelatedObjects = [x for x in rel.RelatedObjects if x != elem]
+            else:
+                UE.remove_deep2(f, rel)
+    props = []
+    if ab_esq is not None:
+        props.append(f.createIfcPropertySingleValue("AbrirEsquerda", None, f.createIfcBoolean(bool(ab_esq)), None))
+    if dob_ini is not None:
+        props.append(f.createIfcPropertySingleValue("DobradicaInicio", None, f.createIfcBoolean(bool(dob_ini)), None))
+    if props:
+        ps = P._rel(f, "IfcPropertySet", Name=_PSET, HasProperties=props)
+        P._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[elem], RelatingPropertyDefinition=ps)
 
 
 def _limpar_velhos(f, velhos):
@@ -506,7 +527,8 @@ def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob
     velhos = [op.ObjectPlacement, op.Representation, elem.ObjectPlacement, elem.Representation]
     _gravar_vao(f, op, w, base, pos_m, larg, alt, peit)
     _gravar_esquadria(f, elem, op, cat, base, larg, alt, ab_esq, dob_ini)
-    _set_pset_inst(f, elem, ab_esq, dob_ini)
+    if ab_esq is not None or dob_ini is not None:
+        _set_pset_inst(f, elem, ab_esq, dob_ini)
     _limpar_velhos(f, velhos)
 
 
@@ -590,8 +612,8 @@ def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abri
             larg1, alt1 = info.largura, info.altura
         pos1 = pos0 if p_in is None else p_in
         peit1 = peit0 if peit_in is None else peit_in
-        ab1 = (True if ab0 is None else ab0) if abrir_esquerda is None else abrir_esquerda
-        dob1 = (True if dob0 is None else dob0) if dobradica_inicio is None else dobradica_inicio
+        ab1 = ab0 if abrir_esquerda is None else abrir_esquerda
+        dob1 = dob0 if dobradica_inicio is None else dobradica_inicio
         sem_mud = (
             (tipo is None or tipo == tp_g0)
             and abs(pos1 - pos0) <= 1e-6 and abs(larg1 - larg0) <= 1e-6
@@ -679,7 +701,7 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, largura=None, altura=None
         if mud_dim:
             _checar(round(l1 * k, 6) > 0 and round(a1 * k, 6) > 0, "dimensão some na unidade do arquivo")
         rels = [r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp]
-        donos = [o for r in rels for o in (r.RelatedObjects or ())]
+        donos = list(dict.fromkeys(o for r in rels for o in (r.RelatedObjects or ())))
         eds, trav = [], []
         if mud_dim:
             por_parede = {}
@@ -710,17 +732,36 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, largura=None, altura=None
             if mud_dim:
                 ps = _pset_de(tp)
                 if ps is not None:
-                    for pr in ps.HasProperties:
-                        if pr.Name == "Largura":
-                            pr.NominalValue = f.createIfcPositiveLengthMeasure(round(l1 * k, 6))
-                        elif pr.Name == "Altura":
-                            pr.NominalValue = f.createIfcPositiveLengthMeasure(round(a1 * k, 6))
+                    vals = {"Largura": round(l1 * k, 6), "Altura": round(a1 * k, 6)}
+                    if len(f.get_inverse(ps)) > 1:
+                        novas_props = []
+                        for pr in ps.HasProperties or ():
+                            if pr.Name in vals:
+                                novas_props.append(f.createIfcPropertySingleValue(
+                                    pr.Name, None, f.createIfcPositiveLengthMeasure(vals[pr.Name]), None))
+                            else:
+                                novas_props.append(pr)
+                        ps_novo = P._rel(f, "IfcPropertySet", Name=_PSET, HasProperties=novas_props)
+                        tp.HasPropertySets = [ps_novo if x == ps else x for x in (tp.HasPropertySets or ())]
+                    else:
+                        novas_props = []
+                        trocou = False
+                        for pr in ps.HasProperties or ():
+                            if pr.Name in vals:
+                                if len(f.get_inverse(pr)) > 1:
+                                    novas_props.append(f.createIfcPropertySingleValue(
+                                        pr.Name, None, f.createIfcPositiveLengthMeasure(vals[pr.Name]), None))
+                                    trocou = True
+                                else:
+                                    pr.NominalValue = f.createIfcPositiveLengthMeasure(vals[pr.Name])
+                                    novas_props.append(pr)
+                            else:
+                                novas_props.append(pr)
+                        if trocou:
+                            ps.HasProperties = novas_props
             if mud_mat:
                 _set_material_tipo(f, tp, mat1)
             for d in eds:
                 c_i, e_i, op_i, w_i, base_i, s0, s1, peit_i, _alt_i, ab_i, dob_i, _ = d
-                _regravar_par(f, e_i, op_i, w_i, base_i, c_i, (s0 + s1) / 2.0, l1, a1, peit_i,
-                              True if ab_i is None else ab_i, True if dob_i is None else dob_i)
-                e_i.Name = nome1
-                op_i.Name = f"Vão {nome1}"
+                _regravar_par(f, e_i, op_i, w_i, base_i, c_i, (s0 + s1) / 2.0, l1, a1, peit_i, ab_i, dob_i)
         return t.resumo
