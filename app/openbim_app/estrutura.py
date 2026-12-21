@@ -1089,7 +1089,7 @@ def _mudar(sessao, historico, guid, viga, ped):
             with historico.transacao(esc, rotulo=f"Editar {nome}") as t:
                 if g1.tipo != g0.tipo:
                     _trocar_tipo(f, col, tp, 8 if viga else 5)
-                if viga or _dif(g0, g1._replace(estrutural=g0.estrutural)):
+                if _dif(g0, g1 if viga else g1._replace(estrutural=g0.estrutural)):
                     _regravar(f, col, g1, viga, n_novo or f.by_guid(g1.nivel))
                 if viga and g1.nivel != g0.nivel:
                     for r in list(col.ContainedInStructure):
@@ -1238,6 +1238,11 @@ def recalcular_vinculos(arquivo, lado, eventos):  # dentro da transação "Edita
         viga = isinstance(r, dict) and r.get("classe") == "viga"
         mot, geo = _seguro(f, g, viga)
         if mot or not _reg_ok(r, "viga" if viga else "pilar") or (not viga and r["topo_nivel"] not in cotas):
+            try:
+                if f.by_guid(g).is_a("IfcBeam"):
+                    vigas_vinculadas.add(g)
+            except (RuntimeError, TypeError, ValueError):
+                pass
             lado.apagar("estrutura", i)  # peça sumiu, travou, topo apagado ou registro ruim: vira fixa
         elif viga:
             vigas_vinculadas.add(g)
@@ -1252,21 +1257,32 @@ def recalcular_vinculos(arquivo, lado, eventos):  # dentro da transação "Edita
                 _regravar(f, f.by_guid(g), geo._replace(altura=alt / k), False, f.by_guid(geo.nivel))
             if ruim != r["invertida"]:
                 lado.alterar("estrutura", i, {**r, "invertida": ruim})
+    tem_dz_viga = False
+    dz_viga = {}
     dz_nivel = {}
     for ev in eventos or ():
-        if len(ev) >= 3 and ev[0] == "mover":
+        if len(ev) >= 2 and ev[0] == "vigas_dz" and isinstance(ev[1], dict):
+            tem_dz_viga = True
+            for gm, dy in ev[1].items():
+                dz_viga[gm] = dz_viga.get(gm, 0.0) + float(dy)
+        elif len(ev) >= 3 and ev[0] == "mover":
             dy = float(ev[2]) / k
             for gn in ev[1]:
-                dz_nivel[gn] = dz_nivel.get(gn, 0.0) + dy
-    if dz_nivel:
+                if isinstance(gn, str):
+                    dz_nivel[gn] = dz_nivel.get(gn, 0.0) + dy
+    if (tem_dz_viga and dz_viga) or (not tem_dz_viga and dz_nivel):
         for b in f.by_type("IfcBeam"):
             if b.GlobalId in vigas_vinculadas:
                 continue
             mot, geo = _seguro(f, b.GlobalId, True)
-            if mot or geo.nivel not in dz_nivel or abs(dz_nivel[geo.nivel]) <= 1e-9:
+            if mot:
                 continue
-            novo_desl = geo.deslocamento - dz_nivel[geo.nivel]
-            if abs(novo_desl) <= 1000.0:
+            dz = (dz_viga.get(b.GlobalId, 0.0) / k) if tem_dz_viga else dz_nivel.get(geo.nivel, 0.0)
+            if abs(dz) <= 1e-9:
+                continue
+            novo_desl = geo.deslocamento - dz
+            if abs(novo_desl) <= 1000.0 + 1e-9:
+                novo_desl = max(-1000.0, min(1000.0, novo_desl))
                 _regravar(f, b, geo._replace(deslocamento=novo_desl), True, f.by_guid(geo.nivel))
     return sorted(inv)
 
