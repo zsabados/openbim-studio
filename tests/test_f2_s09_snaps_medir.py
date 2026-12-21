@@ -67,7 +67,7 @@ def test_medir_soma_trechos(app):
         f.mouse_clicar(*p)
     assert d.texto_rodape() == "Total 7,00 m  Trecho 4,00 m  (3 pontos)"
     f.mouse_mover(5.0, 4.0)
-    assert "Total 9,00 m" in d.texto_rodape() and "Total 9,00 m" in f.rotulos()[0][0]
+    assert "Total 9,00 m" in d.texto_rodape() and f.rotulos()[0][0] == "Total 9,00 m"
     for ch in "1+1":  # trecho digitado continua a cadeia
         assert f.tecla(Qt.Key_0, ch)
     assert f.tecla(Qt.Key_Return) and d.med.estado == "CAMINHO" and "Total 9,00 m" in d.texto_rodape()
