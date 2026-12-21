@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication
 
 from openbim_app import esquadrias as ES, paredes as P
 from openbim_app.planta2d import leve, materiais
-from openbim_app.planta2d.vista import VistaPlanta
+from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
 
 log = logging.getLogger(__name__)
@@ -187,6 +187,7 @@ class LigacaoPlanta(QObject):
         self.widget._prover_alcas = self.alcas_parede
         self.ferramenta = None
         self._simpl, self._chave, self._completo, self._rev_leve = True, None, None, {}  # completo: (revisao, grupos)
+        self._hach = {}  # hachura do completo, calculada no fundo
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -224,6 +225,7 @@ class LigacaoPlanta(QObject):
             return
         self._chave, gl = None, self._gl
         desl = (self._params[3] if self._params is not None else self._desl_3d())[:2]
+        mats, esc = dict(self.materiais), self.camada.escala_denominador  # copias: o fundo nao le o que a tela muda
 
         def ler():
             from openbim_app.planta2d import completo  # pelo modulo: o teste troca
@@ -232,10 +234,11 @@ class LigacaoPlanta(QObject):
                 if rev is None:
                     raise ValueError("completo sem revisao")
                 p = completo.ler(dados["svg"], desl)
+                hach = calcular_hachuras(p.grupos, mats, esc)
             except Exception:
                 log.warning("planta %s: SVG do completo invalido", self.gid, exc_info=True)
                 return gl, None
-            return gl, (rev, p.grupos, bool(dados.get("incompleta") or p.incompleta))
+            return gl, (rev, p.grupos, bool(dados.get("incompleta") or p.incompleta), hach)
         self._submeter(ler, self._completo_lido)
 
     @Slot(str, str)
@@ -248,7 +251,7 @@ class LigacaoPlanta(QObject):
         gl, c = r
         if not self._aberta or gl != self._gl:
             return
-        self._completo = c and c[:2]
+        self._completo, self._hach = c and c[:2], c[3] if c else {}
         self._definir_simplificada(c is None or c[2])
         self._trocar()
 
@@ -258,7 +261,7 @@ class LigacaoPlanta(QObject):
         self.widget.definir_completo({} if c is None else {
             g: x for g, x in c[1].items()
             if r.get(g, -1) <= c[0] and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA
-        })
+        }, materiais=self.materiais, pronto=self._hach)
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)
@@ -630,7 +633,7 @@ class LigacaoPlanta(QObject):
         self._gl, self._pend = self._gl + 1, []
         self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
-        self._completo, self._rev_leve = None, {}
+        self._completo, self._rev_leve, self._hach = None, {}, {}
         self.materiais.clear()
         with self._tr:
             self._guarda.clear()
