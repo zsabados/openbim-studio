@@ -9,7 +9,6 @@ from typing import NamedTuple
 
 import numpy as np
 
-from openbim_app.planta2d.leve import centros_de
 from openbim_app.viewport import captura as _cap
 from openbim_app.viewport.captura import RAIO_CAPTURA_PX
 from openbim_app.viewport.captura_geometria import GeometriaCaptura
@@ -62,6 +61,7 @@ def _centros(pecas: Mapping, ocultos) -> list:
     """Como `_segmentos`: usa o cache da camada quando houver."""
     if hasattr(pecas, "centros"):
         return pecas.centros(ocultos)
+    from openbim_app.planta2d.leve import centros_de  # tardio: leve puxa a geometria
     esc = set(ocultos)
     return [c for g, p in pecas.items() if g not in esc for c in centros_de((*p.aneis, *getattr(p, "aneis_vista", ())))]
 

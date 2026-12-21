@@ -568,7 +568,7 @@ class LigacaoPlanta(QObject):
             with self._pr.sessao.ler(espera=0.5) as a:
                 niveis = niveis_das_pecas(a, list(bases))
                 return {g for g, z0 in bases.items()
-                        if (niveis.get(g) == nivel and z0 < topo) or (g in niveis and a.by_guid(g).is_a("IfcBeam"))}
+                        if (niveis.get(g) == nivel and z0 < topo) or (z0 >= topo and g in niveis and a.by_guid(g).is_a("IfcBeam"))}
         except ModeloOcupado:
             return set(bases)
 

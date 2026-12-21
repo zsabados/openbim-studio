@@ -54,7 +54,7 @@ def test_04_mm_3_tab_90_enter_move_o_vetor_em_um_passo(cena, erros):
     assert erros == []
 
 
-def test_05_mover_porta_sozinha_avisa_e_nao_muda_nada(cena, erros):
+def test_05_mover_porta_sozinha_liga_a_ferramenta_sem_mudar_nada(cena, erros):
     t, lig = cena, cena.lig
     jan0, n0 = pos_peca(t, t.J), passos(t)
     rot0, n_av = t.w.projeto.historico.rotulo_desfazer, len(t.avisos)
