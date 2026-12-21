@@ -9,6 +9,7 @@ import ifcopenshell.api.root
 import ifcopenshell.guid
 import ifcopenshell.ifcopenshell_wrapper as W
 import ifcopenshell.util.element as UE
+import ifcopenshell.util.placement
 
 from openbim_app import paredes, vistas_ifc as V
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id as _cod
@@ -1184,10 +1185,31 @@ def ler_alca(f, guid):
             if not w.is_a("IfcWall") or w.GlobalId == guid:
                 continue
             mot, g = paredes._analisar(f, w.GlobalId, permitir_abertura=True)
-            # shortcut: vizinha travada (camadas, corpo complexo) não acompanha o canto; avisar quando o PO topar com uma
             if mot is None and any(math.dist(a, b) <= TOL_CANTO for a in (geo.p1, geo.p2) for b in (g.p1, g.p2)):
                 viz.append((w.GlobalId, g))
     return geo, viz
+
+
+def canto_travado(f, guid, p1, p2) -> bool:
+    """True se levar `guid` a p1-p2 abre um canto com parede travada, que não acompanha."""
+    from openbim_app import esquadrias
+    geo = _ler_parede(f, guid, esquadrias)[0]
+    saem = [a for a, b in ((geo.p1, p1), (geo.p2, p2)) if math.dist(a, b) > 1e-6]
+    k = paredes._k(f)
+    for rel in f.by_guid(geo.nivel).ContainsElements or ():
+        for w in rel.RelatedElements:
+            if not w.is_a("IfcWall") or w.GlobalId == guid or paredes._analisar(f, w.GlobalId, permitir_abertura=True)[0] is None:
+                continue
+            # shortcut: travada sem representação Axis de polilinha não é vista; usar o corpo se aparecer
+            eixo = next((r.Items[0] for r in (w.Representation.Representations if w.Representation else ())
+                         if r.RepresentationIdentifier == "Axis" and r.Items[0].is_a("IfcPolyline")), None)
+            if eixo is None:
+                continue
+            m = ifcopenshell.util.placement.get_local_placement(w.ObjectPlacement)
+            pontas = [(m @ (*q.Coordinates[:2], 0.0, 1.0))[:2] / k for q in (eixo.Points[0], eixo.Points[-1])]
+            if any(math.dist(a, b) <= TOL_CANTO for a in saem for b in pontas):
+                return True
+    return False
 
 
 def eixos_alca(guid, geo, vizinhas, p1, p2):

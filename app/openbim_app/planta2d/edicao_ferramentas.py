@@ -1057,5 +1057,12 @@ class FerramentaAlca2D(FerramentaPontos2D):
             return
         p1, p2 = self._mundo_de(e)
         self.parar()  # antes: parar() limpa o rodapé e apagaria o aviso de recusa
-        _executar_edicao(self._lig, self._on_aplicado,
-                         lambda: ED.mover_pontas(self._sessao, self._historico, self._guid, p1, p2), self.tr)
+        aberto = []
+
+        def gravar():
+            with self._sessao.ler(espera=0.2) as f:
+                aberto.append(ED.canto_travado(f, self._guid, p1, p2))
+            return ED.mover_pontas(self._sessao, self._historico, self._guid, p1, p2)
+
+        if _executar_edicao(self._lig, self._on_aplicado, gravar, self.tr) and aberto[0]:
+            _emitir_aviso(self._lig, self.tr("A parede vizinha está travada e não acompanhou: o canto ficou aberto"), 6000)
