@@ -89,7 +89,12 @@ def coletar(args):
 def conferir(so):
     todas = partes(so)
     job = "\n".join(trabalhos((RAIZ / ".github/workflows/ci.yml").read_text(encoding="utf-8"))[f"{so}-testes"])
-    if so == "linux":  # as partes 3 a 7 são os passos com o módulo, fora desta divisão
+    grupos = re.findall(r'partes:\s*"([\d ]+)"', job)
+    if grupos:
+        matriz = {int(n) for g in grupos for n in g.split()}
+        if so == "linux":
+            matriz -= {3, 4, 5, 6, 7}
+    elif so == "linux":  # as partes 3 a 7 são os passos com o módulo, fora desta divisão
         matriz = {int(n) for n in re.search(r"parte: \[([\d, ]+)\]", job).group(1).split(",")} - {3, 4, 5, 6, 7}
     else:
         matriz = {int(n) for n in re.findall(r"- \{parte: (\d+)", job)}
