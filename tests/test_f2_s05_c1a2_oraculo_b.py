@@ -117,7 +117,7 @@ def test_regravar_sem_orfaos_e_recusas_c1a2(novo):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(m.h, "transacao", lambda *a, **kw: pytest.fail("não deve abrir transação"))
         for t, fab, vinc in ((t1, None, {"borda": "eixo"}), (None, None, None), (None, ("Laje 10 cm", PISO), None)):
-            with pytest.raises(P.PisoInvalido, match="C5a" if vinc else None):
+            with pytest.raises(P.PisoInvalido, match="vínculo" if vinc else None):
                 P.criar(m.s, m.h, P.GeoPiso(n.GlobalId, (P.Regiao(RET, ()),), 0.0, t, False), vinculo=vinc, fabrica=fab)
     for ruim in (n.GlobalId, "0" * 22):
         with pytest.raises(P.PisoInvalido):
