@@ -359,14 +359,18 @@ class LigacaoPlanta(QObject):
                     mats = materiais.materiais_das_pecas(a, guids_mat)
                 except Exception:
                     log.warning("erro ao ler materiais", exc_info=True)
-            pisos_g = set()
+            pisos_g, vigas_g = set(), set()
             for g in itens:
                 try:
                     ent = a.by_guid(g)
                 except (RuntimeError, TypeError):
                     ent = None
-                if ent is not None and ent.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
-                    pisos_g.add(g)
+                if ent is not None:
+                    cls = ent.is_a()
+                    if cls in ("IfcSlab", "IfcSlabStandardCase"):
+                        pisos_g.add(g)
+                    elif cls in ("IfcBeam", "IfcBeamStandardCase"):
+                        vigas_g.add(g)
             params = self._params
             if params is None or not np.allclose(desl, params[3]):
                 params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
@@ -376,7 +380,7 @@ class LigacaoPlanta(QObject):
             if v is None or not len(v):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
-                malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g)
+                malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g, g in vigas_g)
         mats_malhas = {g: mats.get(g) for g in malhas}
         calc = self._calcular(malhas, (*remover, *(g for g in itens if g not in malhas)), params, gl, gp, mats_malhas)._replace(
             materiais=mats_malhas)  # sem malha a peca sai: sem material orfao
@@ -398,7 +402,10 @@ class LigacaoPlanta(QObject):
         dentro, fora, guarda = {}, [], {}
         for g, m in malhas.items():
             z0, z1 = (m.verts[:, 2].min(), m.verts[:, 2].max()) if m.verts is not None else (m.caixa[2], m.caixa[5])
-            meu = na_faixa(z0, z1, faixa) or (m.nivel == nivel and z0 < faixa[1])
+            eh_viga = bool(getattr(m, "eh_viga", False))
+            meu = (na_faixa(z0, z1, faixa)
+                   or (m.nivel == nivel and z0 < faixa[1])
+                   or (eh_viga and z1 > z_c and z0 <= faixa[1] + 0.5))
             baixo = ref is not None and na_faixa(z0, z1, ref[1])
             if ref is not None and m.nivel == ref[0] and (meu or baixo):
                 guarda[g] = m  # o religar refaz daqui, sem pedir ao 3D
@@ -470,7 +477,7 @@ class LigacaoPlanta(QObject):
         v, itens, ref = self._v, {}, self._params[4]
         for g, (mn, mx) in list(v._caixas.items()):
             if (na_faixa(mn[2], mx[2], self._params[2])
-                    or (mn[2] < self._params[2][1] and mx[2] >= self._params[2][0] - 5.0)
+                    or (mn[2] < self._params[2][1] + 0.5 and mx[2] >= self._params[2][0] - 5.0)
                     or (ref is not None and na_faixa(mn[2], mx[2], ref[1]))):
                 geo = v.geometria_peca(g, MAX_TRIANGULOS_CAPTURA)
                 itens[g] = (*(geo if geo is not None else (None, None)), (*mn, *mx))

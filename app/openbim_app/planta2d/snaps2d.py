@@ -13,9 +13,9 @@ from openbim_app.viewport import captura as _cap
 from openbim_app.viewport.captura import RAIO_CAPTURA_PX
 from openbim_app.viewport.captura_geometria import GeometriaCaptura
 
-LETRAS = {"E": "final", "M": "meio", "I": "intersecao", "P": "perpendicular"}
+LETRAS = {"E": "final", "M": "meio", "I": "intersecao", "P": "perpendicular", "C": "centro"}
 _TIPO_CAPTURA = {"vertice": "final", "meio": "meio", "intersecao": "intersecao"}
-_ORDEM = {"final": 0, "intersecao": 1, "meio": 2, "perpendicular": 3}
+_ORDEM = {"final": 0, "intersecao": 1, "meio": 2, "perpendicular": 3, "centro": 4}
 _TOL_COINCIDE = 1e-4
 
 
@@ -104,6 +104,21 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=()) -> list[Sn
         for p in _perpendiculares(seg, cur, inicio, RAIO_CAPTURA_PX * mpp):
             if all(np.hypot(p[0] - s.ponto[0], p[1] - s.ponto[1]) >= _TOL_COINCIDE for s in out):
                 out.append(Snap("perpendicular", p, float(np.hypot(*(cur - p))) / mpp))
+    raio_m = RAIO_CAPTURA_PX * mpp
+    esc = set(ocultos)
+    for guid, peca in pecas.items():
+        if guid in esc:
+            continue
+        for anel in (*peca.aneis, *getattr(peca, "aneis_vista", ())):
+            a = np.asarray(anel, float).reshape(-1, 2)
+            if len(a) > 1 and np.allclose(a[0], a[-1]):
+                a = a[:-1]
+            if len(a) < 3:
+                continue
+            cx, cy = float(a[:, 0].mean()), float(a[:, 1].mean())
+            dist_m = float(np.hypot(cur[0] - cx, cur[1] - cy))
+            if dist_m <= raio_m and all(np.hypot(cx - s.ponto[0], cy - s.ponto[1]) >= _TOL_COINCIDE for s in out):
+                out.append(Snap("centro", (cx, cy), dist_m / mpp))
     out.sort(key=lambda s: (_ORDEM[s.tipo], s.dist_px))
     return out
 

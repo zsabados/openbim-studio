@@ -208,7 +208,7 @@ class VistaPlanta(QWidget):
                 if len(hl):
                     cmds += self._cmds("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
             cmds += self._cmds("corte", g, p.segmentos, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
-            cmds += self._cmds("vista", g, p.arestas, COR_VISTA, LARGURA_VISTA, p.provisoria, op)
+            cmds += self._cmds("vista", g, p.arestas, COR_VISTA, LARGURA_VISTA, p.provisoria or bool(getattr(p, "eh_viga", False)), op)
         for tipo, guids in (("preselecao", (self._pre,) if self._pre else ()), ("selecao", self._sel)):
             for g in guids:
                 if g in esc or g not in self.camada.guids():

@@ -174,6 +174,8 @@ class MainWindow(QMainWindow):
             self.viewport_3d.ferramenta_mudou.connect(self.coluna_ferramentas.definir_ferramenta)
             self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "parede" and self._barra_parede_visivel(False))
             self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "piso" and self._barra_piso_visivel(False))
+            self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "pilar" and self._barra_pilar_visivel(False))
+            self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "viga" and self._barra_viga_visivel(False))
         from openbim_app.viewport.parede_opcoes import BarraOpcoesParede
         self.barra_parede = BarraOpcoesParede()
         self._tb_parede = QToolBar(self)
@@ -192,6 +194,22 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_piso)
         self._tb_piso.setVisible(False)
         self.barra_piso.mudou.connect(self._barra_piso_mudou)
+        from openbim_app.planta2d.estrutura_opcoes import BarraOpcoesPilar, BarraOpcoesViga
+        self.barra_pilar = BarraOpcoesPilar()
+        self._tb_pilar = QToolBar(self)
+        self._acao_barra_pilar = self._tb_pilar.addWidget(self.barra_pilar)
+        self._acao_barra_pilar.setVisible(False)
+        self._tb_pilar.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_pilar)
+        self._tb_pilar.setVisible(False)
+        self.barra_pilar.inserir_xy_pedido.connect(self._inserir_pilar_xy)
+        self.barra_viga = BarraOpcoesViga()
+        self._tb_viga = QToolBar(self)
+        self._acao_barra_viga = self._tb_viga.addWidget(self.barra_viga)
+        self._acao_barra_viga.setVisible(False)
+        self._tb_viga.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_viga)
+        self._tb_viga.setVisible(False)
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
         self.painel_propriedades.setMinimumWidth(240)
@@ -346,6 +364,8 @@ class MainWindow(QMainWindow):
             menu.removeAction(self.coluna_ferramentas.toggleViewAction())
             menu.removeAction(self._tb_parede.toggleViewAction())
             menu.removeAction(self._tb_piso.toggleViewAction())
+            menu.removeAction(self._tb_pilar.toggleViewAction())
+            menu.removeAction(self._tb_viga.toggleViewAction())
         return menu
 
     def barra_parede_visivel(self) -> bool:
@@ -362,6 +382,14 @@ class MainWindow(QMainWindow):
         self._acao_barra_piso.setVisible(ligado)
         self._tb_piso.setVisible(ligado)
 
+    def _barra_pilar_visivel(self, ligado):
+        self._acao_barra_pilar.setVisible(ligado)
+        self._tb_pilar.setVisible(ligado)
+
+    def _barra_viga_visivel(self, ligado):
+        self._acao_barra_viga.setVisible(ligado)
+        self._tb_viga.setVisible(ligado)
+
     def _desligar_parede(self):
         if self.coluna_ferramentas.ferramenta() != "parede" and not self.viewport_3d.parede_ativa() and not any(lig.ferramenta for lig in self._ligacoes.values()):
             return  # Parede inativa: nao mexer na ferramenta atual (ex.: Medir)
@@ -369,18 +397,30 @@ class MainWindow(QMainWindow):
         self.viewport_3d.parar_parede()
         self._barra_parede_visivel(False)
         self._barra_piso_visivel(False)
+        self._barra_pilar_visivel(False)
+        self._barra_viga_visivel(False)
         self.coluna_ferramentas.definir_ferramenta("selecionar")
 
     def _ferramenta_escolhida(self, nome):
         if nome == "parede":
             self._barra_piso_visivel(False)
+            self._barra_pilar_visivel(False)
+            self._barra_viga_visivel(False)
             return self._iniciar_parede()
         if nome == "piso":
+            self._barra_pilar_visivel(False)
+            self._barra_viga_visivel(False)
             return self._iniciar_piso()
+        if nome == "pilar":
+            return self._iniciar_pilar()
+        if nome == "viga":
+            return self._iniciar_viga()
         lig = self.ligacao_ativa()  # aba da planta na frente: medir na planta, o medidor do 3D nao entra (C11)
         self._parar_ferramentas_planta()  # Selecionar/Medir desarmam a ferramenta da planta (C9): barra some, clique nao cria
         self._barra_parede_visivel(False)
         self._barra_piso_visivel(False)
+        self._barra_pilar_visivel(False)
+        self._barra_viga_visivel(False)
         if lig is not None:
             self.viewport_3d.definir_ferramenta("selecionar")
             if nome == "medir":  # Medir na coluna SEMPRE arma a medicao da planta, com ou sem ferramenta em curso (REV-C11 §1)
@@ -578,13 +618,64 @@ class MainWindow(QMainWindow):
             lig.ferramenta.dica()
             lig.widget.update()
 
+    def _iniciar_estrutura(self, modo: str) -> bool:
+        from openbim_app.planta2d import estrutura_opcoes as EO
+        from openbim_app.planta2d.estrutura_ferramenta import FerramentaPilar2D, FerramentaViga2D
+        sair = lambda msg: (self._avisar_edicao(msg), self._barra_pilar_visivel(False), self._barra_viga_visivel(False),
+                              self._barra_piso_visivel(False), self._barra_parede_visivel(False),
+                              self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para desenhar pilar.") if modo == "pilar" else self.tr("Abra uma planta para desenhar viga."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para desenhar estrutura."))
+        pr = self.projeto
+        try:
+            niveis = EO.ler_niveis_validos(pr.sessao)
+            tipos = EO.ler_tipos_pilar(pr.sessao) if modo == "pilar" else EO.ler_tipos_viga(pr.sessao)
+        except ModeloOcupado:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not niveis:
+            return sair(self.tr("O modelo não tem nível válido."))
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._barra_parede_visivel(False)
+        self._barra_piso_visivel(False)
+        self._barra_pilar_visivel(modo == "pilar")
+        self._barra_viga_visivel(modo == "viga")
+        barra = self.barra_pilar if modo == "pilar" else self.barra_viga
+        barra.recarregar(niveis, tipos, simbolo)
+        barra.travar_nivel(lig.camada.nivel)
+        cls = FerramentaPilar2D if modo == "pilar" else FerramentaViga2D
+        f = cls(lig, pr.sessao, pr.historico, barra, on_criado=self._ao_criar_piso)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(modo)
+        f.dica()
+        return True
+
+    def _iniciar_pilar(self) -> bool:
+        return self._iniciar_estrutura("pilar")
+
+    def _iniciar_viga(self) -> bool:
+        return self._iniciar_estrutura("viga")
+
+    def _inserir_pilar_xy(self, x: float, y: float) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "inserir_em"):
+            lig.ferramenta.inserir_em(x, y)
+
     def _paredes_de(self, guids):
         try:
             with self.projeto.sessao.ler(espera=0) as a:
                 out = []
                 for g in guids:
                     try:
-                        if a.by_guid(g).is_a() in ("IfcWall", "IfcWallStandardCase", "IfcSlab", "IfcSlabStandardCase"):
+                        if a.by_guid(g).is_a() in (
+                            "IfcWall", "IfcWallStandardCase", "IfcSlab", "IfcSlabStandardCase",
+                            "IfcColumn", "IfcColumnStandardCase", "IfcBeam", "IfcBeamStandardCase",
+                        ):
                             out.append(g)
                     except RuntimeError:
                         pass
@@ -758,6 +849,9 @@ class MainWindow(QMainWindow):
             return
         if comando == "piso":
             self.coluna_ferramentas.escolher_ferramenta("piso")
+            return
+        if comando in ("pilar", "viga"):
+            self.coluna_ferramentas.escolher_ferramenta(comando)
             return
         if comando == "medir":
             self.coluna_ferramentas.escolher_ferramenta("medir")
