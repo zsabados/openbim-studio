@@ -108,7 +108,7 @@ def test_previa_aparar_igual_ao_resultado(app, novo):
     foto = x.foto()
     ferr.mouse_mover(6.0, 2.0)
     assert x.foto() == foto
-    assert _ghost(ferr, "previa_fica") and _ghost(ferr, "previa_estende")
+    assert _ghost(ferr, "previa_fica") and _ghost(ferr)
     pecas, inter = ED.previa_aparar(x.s, wa, (1.0, 0.0), wb, (6.0, 2.0))
     ferr.mouse_clicar(6.0, 2.0)
     assert inter == pytest.approx((6.0, 0.0))
@@ -122,7 +122,7 @@ def test_previa_aparar_igual_ao_resultado(app, novo):
     avisos.clear()
     ferr.mouse_mover(1.0, 5.0)
     ferr.mouse_mover(1.1, 5.0)
-    assert ferr.previa() == [] or not _ghost(ferr, "previa_estende")
+    assert ferr.previa() == []
     assert len(avisos) == 1 and "paralel" in avisos[0][0]
 
 
