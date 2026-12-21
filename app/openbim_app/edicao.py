@@ -6,11 +6,14 @@ from collections import Counter, namedtuple
 
 import ifcopenshell.api.feature
 import ifcopenshell.api.root
+import ifcopenshell.guid
 import ifcopenshell.ifcopenshell_wrapper as W
-import ifcopenshell.util.element
+import ifcopenshell.util.element as UE
 
-from openbim_app import paredes
+from openbim_app import paredes, vistas_ifc as V
+from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id as _cod
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
+from openbim_app.transacao import HistoricoQuebrado
 
 
 class NomeInvalido(ValueError):
@@ -21,13 +24,19 @@ class MoverInvalido(ValueError):
     """Classe que não move, alvo inexistente, posição em grade ou vetor/lista inválidos."""
 
 
+class EdicaoInvalida(ValueError):
+    """Operação de edição ou alvo recusado pelo motor."""
+
+
 ResultadoApagar = namedtuple("ResultadoApagar", "resumo contagem_por_classe recusados soltos", defaults=((),))
+ResultadoCopiar = namedtuple("ResultadoCopiar", "resumo mapa")
+_PSETS_INTERNOS = frozenset({"OBIM_Esquadria", "Pset_ColumnCommon", "Pset_BeamCommon"})
 
 
 def _por_guid(arquivo, guid):
     try:
         return arquivo.by_guid(guid)
-    except RuntimeError:
+    except (RuntimeError, TypeError, ValueError):
         return None
 
 
@@ -103,7 +112,7 @@ def _limpar_relacoes(arquivo, ids):  # remove_product deixa classificação, rev
             dono = rel.OwnerHistory
             arquivo.remove(rel)
             if dono:
-                ifcopenshell.util.element.remove_deep2(arquivo, dono)
+                UE.remove_deep2(arquivo, dono)
 
 
 def _apagar_grupos_vazios(arquivo, grupos):  # só IFC2X3 (IsGroupedBy é [1:1]); sobe em grupo dentro de grupo
@@ -182,32 +191,18 @@ def apagar(sessao, historico, guids):
     return ResultadoApagar(t.resumo, dict(contagem), recusados, tuple(soltos))
 
 
-def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no mesmo passo "Mover"; outra classe recusa
+def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: parede, pilar e viga no mesmo passo "Mover"; outra classe recusa
+    if not isinstance(desconectar, bool):
+        raise MoverInvalido("desconectar inválido")
     v = _metros(vetor)
-    if not isinstance(guids, (list, tuple)) or any(not isinstance(g, str) for g in guids):
-        raise MoverInvalido("guids inválido")
-    gs = list(dict.fromkeys(guids))
+    gs = _guids_lista(guids, MoverInvalido)
     if not gs or not any(v):
         return None
     from openbim_app import esquadrias, estrutura, niveis, pisos
-    from openbim_app.transacao import HistoricoQuebrado
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        muros, pecas, lajes, esqs = [], [], [], []
-        for g in gs:
-            e = _por_guid(f, g)
-            if e is None:
-                raise MoverInvalido("item não encontrado no modelo")
-            if e.is_a("IfcWall"):
-                muros.append(g)
-            elif e.is_a("IfcColumn") or e.is_a("IfcBeam"):
-                pecas.append(g)
-            elif e.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
-                lajes.append(g)
-            elif e.is_a() in ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase"):
-                esqs.append(g)
-            else:
-                raise MoverInvalido("esta peça não se move: só parede, pilar, viga, piso, porta e janela")
+        muros, pilares, vigas, lajes, esqs = _classificar(f, gs, MoverInvalido, "esta peça não se move: só parede, pilar, viga, piso, porta e janela")
+        pecas = pilares + vigas
         try:
             k = paredes._k(f)
             if muros:
@@ -215,7 +210,7 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
             if pecas:
                 estrutura._checar_mover(f, pecas, "peça")
             if lajes:
-                pisos._checar_mover(f, lajes, v, historico)
+                pisos._checar_mover(f, lajes, v, None if desconectar else historico)
             esqs_soltas = []  # [(op_guid, ux*ds*k, uy*ds*k)]
             if esqs:
                 m_set = set(muros)
@@ -250,10 +245,19 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
                     niveis._mover(f, livres, tuple(c * k for c in v))
                 for op_g, dx_u, dy_u in esqs_soltas:
                     niveis._mover(f, [op_g], (dx_u, dy_u, 0.0))
-                if lajes:
-                    pisos._pos_mover(t.lado, lajes, muros, v)
-                if muros:
-                    pisos.seguir_paredes(f, t.lado, muros, ignorar=lajes)
+                if desconectar:
+                    if lajes:
+                        pisos.limpar_vinculos(t.lado, lajes)
+                    if muros:
+                        m_set, l_set = set(muros), set(lajes)
+                        for i, g, r in pisos.registros(t.lado):
+                            if g not in l_set and pisos._reg_ok(r) and not r["solto"] and (set(r["paredes"]) & m_set):
+                                t.lado.alterar("pisos", i, {**r, "solto": True})
+                else:
+                    if lajes:
+                        pisos._pos_mover(t.lado, lajes, muros, v)
+                    if muros:
+                        pisos.seguir_paredes(f, t.lado, muros, ignorar=lajes)
         except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, esquadrias.EsquadriaInvalida, HistoricoQuebrado):
             raise
         except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
@@ -261,17 +265,778 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
     return t.resumo
 
 
-def _metros(vetor):  # (dx, dy, dz) em m; dz != 0, fora de 1e6 m ou não número não move
+def _num(v, o, exc=EdicaoInvalida):
+    try:
+        ok = isinstance(v, numbers.Real) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:
+        ok = False
+    if not ok:
+        raise exc(f"{o} inválido")
+    return float(v)
+
+
+def _pt2(p, o, lim=1e6, exc=EdicaoInvalida):
+    if not isinstance(p, (list, tuple)) or len(p) != 2:
+        raise exc(f"{o} inválido")
+    x, y = _num(p[0], o, exc), _num(p[1], o, exc)
+    if abs(x) > lim or abs(y) > lim:
+        raise exc(f"{o} fora de {lim:g} m")
+    return (x, y)
+
+
+def _guids_lista(guids, exc=EdicaoInvalida):
+    if not isinstance(guids, (list, tuple)) or any(not isinstance(g, str) for g in guids):
+        raise exc("guids inválido")
+    return list(dict.fromkeys(guids))
+
+
+def _classificar(f, gs, exc=EdicaoInvalida, msg="peça não suportada"):
+    muros, pilares, vigas, lajes, esqs = [], [], [], [], []
+    for g in gs:
+        e = _por_guid(f, g)
+        if e is None:
+            raise exc("item não encontrado no modelo")
+        if e.is_a("IfcWall"):
+            muros.append(g)
+        elif e.is_a("IfcColumn"):
+            pilares.append(g)
+        elif e.is_a("IfcBeam"):
+            vigas.append(g)
+        elif e.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
+            lajes.append(g)
+        elif e.is_a() in ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase"):
+            esqs.append(g)
+        else:
+            raise exc(msg)
+    return muros, pilares, vigas, lajes, esqs
+
+
+def _ler_aberturas_parede(f, w, esquadrias):
+    aberturas = []
+    for rel in getattr(w, "HasOpenings", ()) or ():
+        op = rel.RelatedOpeningElement
+        if op is None:
+            raise paredes.ParedeInvalida("parede com abertura inválida")
+        fills = list(getattr(op, "HasFillings", ()) or ())
+        if not fills:
+            raise paredes.ParedeInvalida("parede com abertura vazia")
+        if len(fills) > 1:
+            raise paredes.ParedeInvalida("parede com abertura compartilhada")
+        el = fills[0].RelatedBuildingElement
+        if el is None:
+            raise paredes.ParedeInvalida("parede com abertura vazia")
+        mot_e, d_e = esquadrias._analisar(f, el.GlobalId)
+        if mot_e is not None:
+            raise paredes.ParedeInvalida(f"abertura travada: {mot_e}")
+        aberturas.append(d_e)
+    return aberturas
+
+
+def _ler_parede(f, wg, esquadrias):
+    mot, geo = paredes._analisar(f, wg, permitir_abertura=True)
+    if mot is not None:
+        raise paredes.ParedeInvalida(f"parede travada: {mot}")
+    if geo.tipo is None:
+        raise paredes.ParedeInvalida("parede sem tipo")
+    tp = paredes._ent(f, geo.tipo, "IfcWallType", "tipo")
+    paredes._camada(tp)
+    return geo, tp, _ler_aberturas_parede(f, f.by_guid(wg), esquadrias)
+
+
+def _ler_piso(f, g, k, pisos):
+    mot, geo = pisos._analisar(f, g)
+    if mot is not None:
+        raise pisos.PisoInvalido(f"piso travado: {mot}")
+    if geo.tipo is None:
+        raise pisos.PisoInvalido("piso sem tipo")
+    tp = pisos._ent(f, geo.tipo, "IfcSlabType", "tipo")
+    pisos._camadas_tp(f, tp, k)
+    return geo, tp
+
+
+def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
+    if not aberturas:
+        paredes._regravar(f, w, geo_nova, tp)
+        return
+    velhos_w = [x.id() for x in (w.ObjectPlacement, w.Representation) if x is not None]
+    mats_w = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    paredes._gravar(f, w, geo_nova, tp)
+    _, base_nova = paredes._base_parede(f, w)
+    for cat, el, op, pos_m, larg, alt, peit, ab_esq, dob_ini in aberturas:
+        esquadrias._regravar_par(f, el, op, w, base_nova, cat, pos_m, larg, alt, peit, ab_esq, dob_ini)
+    for r in mats_w:
+        if len(r.RelatedObjects) > 1:
+            r.RelatedObjects = [x for x in r.RelatedObjects if x != w]
+        else:
+            UE.remove_deep2(f, r)
+    for eid in velhos_w:
+        try:
+            e = f.by_id(eid)
+        except RuntimeError:
+            continue
+        if len(f.get_inverse(e)) == 0:
+            UE.remove_deep2(f, e)
+
+
+def _vincular_nivel(f, elem, n):
+    if n.ContainsElements:
+        r = n.ContainsElements[0]
+        r.RelatedElements = (*r.RelatedElements, elem)
+    else:
+        paredes._rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[elem], RelatingStructure=n)
+
+
+def _clonar_psets_extras(f, orig, novo):
+    for rel in getattr(orig, "IsDefinedBy", ()) or ():
+        if not rel.is_a("IfcRelDefinesByProperties"):
+            continue
+        pd = rel.RelatingPropertyDefinition
+        if pd is None or not pd.is_a("IfcPropertySet") or pd.Name in _PSETS_INTERNOS:
+            continue
+        ps = paredes._rel(
+            f, "IfcPropertySet",
+            Name=pd.Name,
+            Description=pd.Description,
+            HasProperties=[UE.copy(f, q) for q in (pd.HasProperties or ())],
+        )
+        paredes._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[novo], RelatingPropertyDefinition=ps)
+
+
+def _copiar_predefined(orig, novo):
+    if hasattr(orig, "PredefinedType") and orig.PredefinedType is not None:
+        novo.PredefinedType = orig.PredefinedType
+
+
+def _cod_seguro(guid):
+    try:
+        return _cod(guid)
+    except EstadoProjetoInvalido:
+        return None
+
+
+def _clonar_abertura(f, w_alvo, base_alvo, n_w, cat, el_orig, op_orig, pos_m, larg, alt, peit, ab_esq, dob_ini, tp_g, esquadrias):
+    op_novo = f.create_entity("IfcOpeningElement", GlobalId=ifcopenshell.guid.new(), Name=op_orig.Name, **V._kw(f))
+    esquadrias._gravar_vao(f, op_novo, w_alvo, base_alvo, pos_m, larg, alt, peit)
+    paredes._rel(f, "IfcRelVoidsElement", RelatingBuildingElement=w_alvo, RelatedOpeningElement=op_novo)
+    el_novo = f.create_entity(el_orig.is_a(), GlobalId=ifcopenshell.guid.new(), Name=el_orig.Name, **V._kw(f))
+    esquadrias._gravar_esquadria(f, el_novo, op_novo, cat, base_alvo, larg, alt, ab_esq, dob_ini)
+    if f.schema != "IFC2X3" and cat == "porta" and (ab_esq is None or dob_ini is None) and el_orig.OperationType is not None:
+        el_novo.OperationType = el_orig.OperationType
+    esquadrias._set_pset_inst(f, el_novo, ab_esq, dob_ini)
+    paredes._rel(f, "IfcRelFillsElement", RelatingOpeningElement=op_novo, RelatedBuildingElement=el_novo)
+    if tp_g is not None:
+        paredes._vincular(f, el_novo, f.by_guid(tp_g))
+    _vincular_nivel(f, el_novo, n_w)
+    _clonar_psets_extras(f, op_orig, op_novo)
+    _clonar_psets_extras(f, el_orig, el_novo)
+    return el_novo
+
+
+def _perfil_clone(f, orig, geo, viga, estrutura):
+    tp = f.by_guid(geo.tipo) if geo.tipo else None
+    mps = None
+    if tp is not None:
+        try:
+            estrutura._ler_secao_tipo(f, tp)
+            if viga:
+                mps = next((r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")), None) if f.schema == "IFC4" else None
+                return tp, mps, estrutura._perfil_viga(f, tp, geo.largura, geo.altura)
+            mps, pr = estrutura._perfil_para_instancia(f, tp)
+            return tp, mps, pr
+        except (estrutura.EstruturaInvalida, KeyError, TypeError, AttributeError, RuntimeError, StopIteration):
+            pass
+    pr = estrutura._criar_perfil(
+        f, orig.Name, "retangular" if viga else geo.forma,
+        geo.largura, geo.altura if viga else geo.profundidade, None if viga else geo.diametro,
+    )
+    return tp, None, pr
+
+
+def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, esqs_plan, esquadrias, estrutura, pisos):
+    mapa = {}
+    for w_orig, geo_novo, tp_w, abs_novas in muros_plan:
+        n_w = f.by_guid(geo_novo.nivel)
+        w_novo = f.create_entity(w_orig.is_a(), GlobalId=ifcopenshell.guid.new(), Name=w_orig.Name, **V._kw(f))
+        _copiar_predefined(w_orig, w_novo)
+        paredes._vincular(f, w_novo, tp_w)
+        _vincular_nivel(f, w_novo, n_w)
+        paredes._gravar(f, w_novo, geo_novo, tp_w)
+        _clonar_psets_extras(f, w_orig, w_novo)
+        mapa[w_orig.GlobalId] = w_novo.GlobalId
+        if (iw := _cod_seguro(w_orig.GlobalId)) is not None and (inw := _cod_seguro(w_novo.GlobalId)) is not None:
+            rw = t_lado.obter("paredes", iw)
+            if paredes.registro_ok(rw):
+                t_lado.criar("paredes", inw, paredes._registro(rw["topo_nivel"], rw["invertida"]))
+        if abs_novas:
+            _, base_nova = paredes._base_parede(f, w_novo)
+            for cat, el_orig, op_orig, pos_m, larg, alt, peit, ab_esq, dob_ini, tp_g in abs_novas:
+                el_novo = _clonar_abertura(
+                    f, w_novo, base_nova, n_w, cat, el_orig, op_orig, pos_m, larg, alt, peit, ab_esq, dob_ini, tp_g, esquadrias
+                )
+                mapa[el_orig.GlobalId] = el_novo.GlobalId
+    for cat, el_orig, op_orig, w_host, base_host, pos_novo, larg, alt, peit, ab_esq, dob_ini, tp_g in esqs_plan:
+        n_w = esquadrias._nivel_da_parede(w_host)
+        el_novo = _clonar_abertura(
+            f, w_host, base_host, n_w, cat, el_orig, op_orig, pos_novo, larg, alt, peit, ab_esq, dob_ini, tp_g, esquadrias
+        )
+        mapa[el_orig.GlobalId] = el_novo.GlobalId
+    for col_orig, geo_novo in pilares_plan:
+        n = f.by_guid(geo_novo.nivel)
+        tp, mps, pr = _perfil_clone(f, col_orig, geo_novo, False, estrutura)
+        col_novo = f.create_entity(col_orig.is_a(), GlobalId=ifcopenshell.guid.new(), Name=col_orig.Name, **V._kw(f))
+        _copiar_predefined(col_orig, col_novo)
+        estrutura._vincular_tipo_e_nivel(f, col_novo, tp, n) if tp is not None else estrutura._vincular_nivel(f, col_novo, n)
+        estrutura._gravar_pilar(f, col_novo, n, pr, *geo_novo.ponto, geo_novo.base, geo_novo.altura, geo_novo.rotacao)
+        if f.schema == "IFC4" and mps is not None:
+            paredes._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[col_novo], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 5, None))
+        estrutura._gravar_pset_loadbearing(f, col_novo, "Pset_ColumnCommon", geo_novo.estrutural)
+        _clonar_psets_extras(f, col_orig, col_novo)
+        mapa[col_orig.GlobalId] = col_novo.GlobalId
+        if (ic := _cod_seguro(col_orig.GlobalId)) is not None and (inc := _cod_seguro(col_novo.GlobalId)) is not None:
+            rc = t_lado.obter("estrutura", ic)
+            if estrutura._reg_ok(rc, "pilar"):
+                t_lado.criar("estrutura", inc, dict(rc))
+    for beam_orig, geo_novo in vigas_plan:
+        n = f.by_guid(geo_novo.nivel)
+        tp, mps, pr = _perfil_clone(f, beam_orig, geo_novo, True, estrutura)
+        beam_novo = f.create_entity(beam_orig.is_a(), GlobalId=ifcopenshell.guid.new(), Name=beam_orig.Name, **V._kw(f))
+        _copiar_predefined(beam_orig, beam_novo)
+        estrutura._vincular_tipo_e_nivel(f, beam_novo, tp, n) if tp is not None else estrutura._vincular_nivel(f, beam_novo, n)
+        estrutura._gravar_viga(f, beam_novo, n, pr, geo_novo.p1, geo_novo.p2, geo_novo.deslocamento, geo_novo.altura)
+        if f.schema == "IFC4" and mps is not None:
+            paredes._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[beam_novo], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 8, None))
+        lb = (UE.get_psets(beam_orig, psets_only=True).get("Pset_BeamCommon") or {}).get("LoadBearing", True)
+        estrutura._gravar_pset_loadbearing(f, beam_novo, "Pset_BeamCommon", bool(lb))
+        _clonar_psets_extras(f, beam_orig, beam_novo)
+        mapa[beam_orig.GlobalId] = beam_novo.GlobalId
+        if (ib := _cod_seguro(beam_orig.GlobalId)) is not None and (inb := _cod_seguro(beam_novo.GlobalId)) is not None:
+            rb = t_lado.obter("estrutura", ib)
+            if estrutura._reg_ok(rb, "viga"):
+                t_lado.criar("estrutura", inb, dict(rb))
+    for s_orig, geo_novo, tp_s, obim_info in lajes_plan:
+        n = f.by_guid(geo_novo.nivel)
+        s_novo = f.create_entity(s_orig.is_a(), GlobalId=ifcopenshell.guid.new(), Name=s_orig.Name, **V._kw(f))
+        paredes._vincular(f, s_novo, tp_s)
+        _vincular_nivel(f, s_novo, n)
+        pisos._gravar(f, s_novo, geo_novo, tp_s)
+        s_novo.Name = s_orig.Name
+        _clonar_psets_extras(f, s_orig, s_novo)
+        mapa[s_orig.GlobalId] = s_novo.GlobalId
+        if obim_info is not None and (ins := _cod_seguro(s_novo.GlobalId)) is not None:
+            r_orig, novas_sems = obim_info
+            t_lado.criar("pisos", ins, {**r_orig, "paredes": [mapa[wg] for wg in r_orig["paredes"]], "sementes": novas_sems})
+    return mapa
+
+
+def _transformar_regioes(regioes, fn, lim, pisos):
+    novas = []
+    for rg in regioes:
+        c = tuple(fn(p) for p in rg.contorno)
+        fs = tuple(tuple(fn(p) for p in fr) for fr in rg.furos)
+        novas.append(pisos.Regiao(c, fs))
+    return pisos._validar_regioes(novas, lim=lim)
+
+
+def _checar_coords_lim(pts, lim, exc, msg="destino fora de 1e6 m"):
+    for x, y in pts:
+        if abs(x) > lim or abs(y) > lim:
+            raise exc(msg)
+
+
+def _obim_piso_para_clone(historico, g, muros_set, fn, lim, pisos):
+    i = _cod_seguro(g)
+    r = None if i is None else historico._lat.obter("pisos", i)
+    if r is None or not pisos._reg_ok(r) or r["solto"] or not (set(r["paredes"]) <= muros_set):
+        return None
+    sems = [[float(q[0]), float(q[1])] for s in r["sementes"] for q in (fn(s),)]
+    _checar_coords_lim(sems, lim, pisos.PisoInvalido)
+    return r, sems
+
+
+def _obim_pisos_edicao(historico, lajes, muros_set, fn, lim, pisos):
+    sems_por_laje = {}
+    for g in lajes:
+        info = _obim_piso_para_clone(historico, g, muros_set, fn, lim, pisos)
+        if info is not None:
+            sems_por_laje[g] = info[1]
+    return sems_por_laje
+
+
+def copiar(sessao, historico, guids, vetor):
+    v = _metros(vetor, EdicaoInvalida)
+    gs = _guids_lista(guids, EdicaoInvalida)
+    if not gs:
+        return None
+    from openbim_app import esquadrias, estrutura, pisos
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = paredes._k(f)
+        muros, pilares, vigas, lajes, esqs = _classificar(f, gs)
+        m_set = set(muros)
+        desloc = lambda p: (p[0] + v[0], p[1] + v[1])  # noqa: E731
+        muros_plan = []
+        for wg in muros:
+            geo, tp_w, abs_w = _ler_parede(f, wg, esquadrias)
+            np1, np2 = desloc(geo.p1), desloc(geo.p2)
+            _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
+            abs_novas = [
+                (cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini, tp_g)
+                for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, tp_g in abs_w
+            ]
+            muros_plan.append((f.by_guid(wg), geo._replace(p1=np1, p2=np2), tp_w, abs_novas))
+        pilares_plan = []
+        for g in pilares:
+            geo = estrutura.ler_pilar(f, g)
+            np = desloc(geo.ponto)
+            _checar_coords_lim((np,), 1e6, estrutura.EstruturaInvalida)
+            pilares_plan.append((f.by_guid(g), geo._replace(ponto=np)))
+        vigas_plan = []
+        for g in vigas:
+            geo = estrutura.ler_viga(f, g)
+            np1, np2 = desloc(geo.p1), desloc(geo.p2)
+            _checar_coords_lim((np1, np2), 1e6, estrutura.EstruturaInvalida)
+            vigas_plan.append((f.by_guid(g), geo._replace(p1=np1, p2=np2)))
+        lajes_plan = []
+        for g in lajes:
+            geo, tp_s = _ler_piso(f, g, k, pisos)
+            novas_regs = _transformar_regioes(geo.regioes, desloc, 1e6, pisos)
+            obim_info = _obim_piso_para_clone(historico, g, m_set, desloc, 1e6, pisos)
+            lajes_plan.append((f.by_guid(g), geo._replace(regioes=novas_regs), tp_s, obim_info))
+        por_parede = {}
+        tem_esq_solta = False
+        for g in esqs:
+            mot, d = esquadrias._analisar(f, g)
+            if d is not None and d[3].GlobalId in m_set:
+                continue
+            tem_esq_solta = True
+            if mot is not None:
+                raise esquadrias.EsquadriaInvalida(f"esquadria travada: {mot}")
+            por_parede.setdefault(d[3].GlobalId, []).append(d)
+        if not any(v):
+            if tem_esq_solta:
+                raise esquadrias.EsquadriaInvalida("deslocamento nulo para esquadria")
+            return ResultadoCopiar(None, {})
+        esqs_plan = []
+        for itens_w in por_parede.values():
+            w, base = itens_w[0][3], itens_w[0][4]
+            ux, uy = esquadrias._eixo_mundo_parede(base)
+            ds = v[0] * ux + v[1] * uy
+            if abs(ds) <= 1e-9:
+                raise esquadrias.EsquadriaInvalida("deslocamento nulo ao longo da parede")
+            novos_int = []
+            for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, tp_g in itens_w:
+                pos1, larg1 = (s0 + s1) / 2.0 + ds, s1 - s0
+                esquadrias._checar_limites_e_vaos(f, w, base, pos1, larg1, alt, peit, ignorar_ops=(), outros_novos=novos_int)
+                novos_int.append((pos1 - larg1 / 2.0, pos1 + larg1 / 2.0))
+                esqs_plan.append((cat, el, op, w, base, pos1, larg1, alt, peit, ab_esq, dob_ini, tp_g))
+        with historico.transacao(esc, rotulo="Copiar") as t:
+            mapa = _clonar_lote(f, t.lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, esqs_plan, esquadrias, estrutura, pisos)
+        return ResultadoCopiar(t.resumo, mapa)
+
+
+def _rot2d(p, centro, ca, sa):
+    dx, dy = p[0] - centro[0], p[1] - centro[1]
+    return (centro[0] + dx * ca - dy * sa, centro[1] + dx * sa + dy * ca)
+
+
+def _gravar_edicao_in_place(f, t_lado, muros_ed, pilares_ed, vigas_ed, lajes_ed, lajes, muros, sems_por_laje, esquadrias, estrutura, pisos):
+    for w, geo_nova, tp_w, abs_ed in muros_ed:
+        _regravar_parede(f, w, geo_nova, tp_w, abs_ed, esquadrias)
+    for col, geo_novo in pilares_ed:
+        estrutura._regravar(f, col, geo_novo, False, f.by_guid(geo_novo.nivel))
+    for beam, geo_novo in vigas_ed:
+        estrutura._regravar(f, beam, geo_novo, True, f.by_guid(geo_novo.nivel))
+    for s, geo_novo, tp_s in lajes_ed:
+        nome_s = s.Name
+        pisos._regravar(f, s, geo_novo, tp_s)
+        s.Name = nome_s
+    for g in lajes:
+        if (i := _cod_seguro(g)) is None:
+            continue
+        r = t_lado.obter("pisos", i)
+        if r is None:
+            continue
+        if g in sems_por_laje:
+            t_lado.alterar("pisos", i, {**r, "sementes": sems_por_laje[g]})
+        else:
+            t_lado.apagar("pisos", i)
+    if muros:
+        pisos.seguir_paredes(f, t_lado, muros, ignorar=lajes)
+
+
+def girar(sessao, historico, guids, centro_m, angulo_rad):
+    gs = _guids_lista(guids, EdicaoInvalida)
+    centro = _pt2(centro_m, "centro_m")
+    ang = _num(angulo_rad, "angulo_rad")
+    if abs(ang) > 1e6:
+        raise EdicaoInvalida("angulo_rad fora de 1e6")
+    ang_mod = ang % (2.0 * math.pi)
+    if not gs or min(ang_mod, 2.0 * math.pi - ang_mod) <= 1e-9:
+        return None
+    ca, sa = math.cos(ang), math.sin(ang)
+    rot = lambda p: _rot2d(p, centro, ca, sa)  # noqa: E731
+    from openbim_app import esquadrias, estrutura, pisos
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = paredes._k(f)
+        muros, pilares, vigas, lajes, esqs = _classificar(f, gs)
+        m_set = set(muros)
+        for g in esqs:
+            mot, d = esquadrias._analisar(f, g)
+            if d is None or d[3].GlobalId not in m_set:
+                raise esquadrias.EsquadriaInvalida("esquadria só gira junto com a parede hospedeira")
+        muros_ed = []
+        for wg in muros:
+            geo, tp_w, abs_w = _ler_parede(f, wg, esquadrias)
+            np1, np2 = rot(geo.p1), rot(geo.p2)
+            _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
+            abs_ed = [
+                (cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini)
+                for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w
+            ]
+            muros_ed.append((f.by_guid(wg), geo._replace(p1=np1, p2=np2), tp_w, abs_ed))
+        pilares_ed = []
+        for g in pilares:
+            geo = estrutura.ler_pilar(f, g)
+            np = rot(geo.ponto)
+            _checar_coords_lim((np,), 1e6, estrutura.EstruturaInvalida)
+            nrot = 0.0 if geo.forma == "circular" else estrutura._norm_rot(geo.rotacao + ang)
+            pilares_ed.append((f.by_guid(g), geo._replace(ponto=np, rotacao=nrot)))
+        vigas_ed = []
+        for g in vigas:
+            geo = estrutura.ler_viga(f, g)
+            np1, np2 = rot(geo.p1), rot(geo.p2)
+            _checar_coords_lim((np1, np2), 1e6, estrutura.EstruturaInvalida)
+            vigas_ed.append((f.by_guid(g), geo._replace(p1=np1, p2=np2)))
+        lajes_ed = []
+        for g in lajes:
+            geo, tp_s = _ler_piso(f, g, k, pisos)
+            novas_regs = _transformar_regioes(geo.regioes, rot, 1e6 + 1e-6, pisos)
+            lajes_ed.append((f.by_guid(g), geo._replace(regioes=novas_regs), tp_s))
+        sems_por_laje = _obim_pisos_edicao(historico, lajes, m_set, rot, 1e6, pisos)
+        with historico.transacao(esc, rotulo="Girar") as t:
+            _gravar_edicao_in_place(f, t.lado, muros_ed, pilares_ed, vigas_ed, lajes_ed, lajes, muros, sems_por_laje, esquadrias, estrutura, pisos)
+        return t.resumo
+
+
+def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
+    if not isinstance(copiar, bool):
+        raise EdicaoInvalida("copiar inválido")
+    gs = _guids_lista(guids, EdicaoInvalida)
+    p1 = _pt2(p1_m, "p1_m")
+    p2 = _pt2(p2_m, "p2_m")
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    L_eixo = math.hypot(dx, dy)
+    if L_eixo < 1e-6:
+        raise EdicaoInvalida("eixo de espelhamento nulo")
+    if not gs:
+        return None
+    tx, ty = dx / L_eixo, dy / L_eixo
+    theta = math.atan2(dy, dx)
+
+    def refl(p):
+        proj = (p[0] - p1[0]) * tx + (p[1] - p1[1]) * ty
+        return (2.0 * (p1[0] + proj * tx) - p[0], 2.0 * (p1[1] + proj * ty) - p[1])
+
+    def inv_linha(ln):
+        return "esquerda" if ln == "direita" else ("direita" if ln == "esquerda" else "eixo")
+
+    from openbim_app import esquadrias, estrutura, pisos
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = paredes._k(f)
+        muros, pilares, vigas, lajes, esqs = _classificar(f, gs)
+        m_set = set(muros)
+        for g in esqs:
+            mot, d = esquadrias._analisar(f, g)
+            if d is None or d[3].GlobalId not in m_set:
+                raise esquadrias.EsquadriaInvalida("esquadria só espelha junto com a parede hospedeira")
+        muros_prep, pilares_prep, vigas_prep, lajes_prep = [], [], [], []
+        lim_coord = 1e6 if copiar else 1e6 + 1e-6
+        for wg in muros:
+            geo, tp_w, abs_w = _ler_parede(f, wg, esquadrias)
+            np1, np2 = refl(geo.p1), refl(geo.p2)
+            _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
+            geo_nova = geo._replace(p1=np1, p2=np2, linha=inv_linha(geo.linha))
+            muros_prep.append((f.by_guid(wg), geo_nova, tp_w, abs_w))
+        for g in pilares:
+            geo = estrutura.ler_pilar(f, g)
+            np = refl(geo.ponto)
+            _checar_coords_lim((np,), 1e6, estrutura.EstruturaInvalida)
+            nrot = 0.0 if geo.forma == "circular" else estrutura._norm_rot(2.0 * theta - geo.rotacao)
+            pilares_prep.append((f.by_guid(g), geo._replace(ponto=np, rotacao=nrot)))
+        for g in vigas:
+            geo = estrutura.ler_viga(f, g)
+            np1, np2 = refl(geo.p1), refl(geo.p2)
+            _checar_coords_lim((np1, np2), 1e6, estrutura.EstruturaInvalida)
+            vigas_prep.append((f.by_guid(g), geo._replace(p1=np1, p2=np2)))
+        for g in lajes:
+            geo, tp_s = _ler_piso(f, g, k, pisos)
+            novas_regs = _transformar_regioes(geo.regioes, refl, lim_coord, pisos)
+            lajes_prep.append((g, f.by_guid(g), geo._replace(regioes=novas_regs), tp_s))
+        if copiar:
+            muros_plan = [
+                (w, geo_nova, tp_w, [
+                    (cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, (not ab_esq if ab_esq is not None else None), dob_ini, tp_g)
+                    for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, tp_g in abs_w
+                ])
+                for w, geo_nova, tp_w, abs_w in muros_prep
+            ]
+            lajes_plan = [
+                (s, geo_novo, tp_s, _obim_piso_para_clone(historico, g, m_set, refl, 1e6, pisos))
+                for g, s, geo_novo, tp_s in lajes_prep
+            ]
+            with historico.transacao(esc, rotulo="Espelhar") as t:
+                mapa = _clonar_lote(f, t.lado, muros_plan, pilares_prep, vigas_prep, lajes_plan, (), esquadrias, estrutura, pisos)
+            return ResultadoCopiar(t.resumo, mapa)
+        muros_ed = [
+            (w, geo_nova, tp_w, [
+                (cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, (not ab_esq if ab_esq is not None else None), dob_ini)
+                for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w
+            ])
+            for w, geo_nova, tp_w, abs_w in muros_prep
+        ]
+        lajes_ed = [(s, geo_novo, tp_s) for _g, s, geo_novo, tp_s in lajes_prep]
+        sems_por_laje = _obim_pisos_edicao(historico, lajes, m_set, refl, 1e6, pisos)
+        with historico.transacao(esc, rotulo="Espelhar") as t:
+            _gravar_edicao_in_place(f, t.lado, muros_ed, pilares_prep, vigas_prep, lajes_ed, lajes, muros, sems_por_laje, esquadrias, estrutura, pisos)
+        return t.resumo
+
+
+def _parse_ref_alinhar(ref):
+    if not isinstance(ref, (list, tuple)) or len(ref) != 2:
+        raise EdicaoInvalida("referência inválida")
+    if isinstance(ref[0], (list, tuple)):
+        a, b = _pt2(ref[0], "ref"), _pt2(ref[1], "ref")
+        if math.hypot(b[0] - a[0], b[1] - a[1]) < 1e-6:
+            raise EdicaoInvalida("reta de referência nula")
+        return "reta", (a, b)
+    return "ponto", _pt2(ref, "ref")
+
+
+def _alinhar_seg(a, b, tipo_ref, val_ref):
+    L = math.hypot(b[0] - a[0], b[1] - a[1])
+    u = ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+    if tipo_ref == "ponto":
+        nx, ny = -u[1], u[0]
+        dp = (val_ref[0] - a[0]) * nx + (val_ref[1] - a[1]) * ny
+        if abs(dp) <= 1e-6:
+            return a, b, False
+        dx, dy = dp * nx, dp * ny
+        return (a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy), True
+    r1, r2 = val_ref
+    lr = math.hypot(r2[0] - r1[0], r2[1] - r1[1])
+    ur = ((r2[0] - r1[0]) / lr, (r2[1] - r1[1]) / lr)
+    dot = u[0] * ur[0] + u[1] * ur[1]
+    d_ang = math.acos(min(1.0, abs(dot)))
+    if abs(u[0] * ur[1] - u[1] * ur[0]) <= 1e-12:
+        nr = (-ur[1], ur[0])
+        dp = (r1[0] - a[0]) * nr[0] + (r1[1] - a[1]) * nr[1]
+        if abs(dp) <= 1e-6 and d_ang <= 1e-6:
+            return a, b, False
+        dx, dy = dp * nr[0], dp * nr[1]
+        return (a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy), True
+    s = 1.0 if dot >= 0.0 else -1.0
+    un = (s * ur[0], s * ur[1])
+    m = ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+    tm = (m[0] - r1[0]) * ur[0] + (m[1] - r1[1]) * ur[1]
+    mn = (r1[0] + tm * ur[0], r1[1] + tm * ur[1])
+    if math.hypot(mn[0] - m[0], mn[1] - m[1]) <= 1e-6 and d_ang <= 1e-6:
+        return a, b, False
+    return (mn[0] - 0.5 * L * un[0], mn[1] - 0.5 * L * un[1]), (mn[0] + 0.5 * L * un[0], mn[1] + 0.5 * L * un[1]), True
+
+
+def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto):
+    if not isinstance(alvo_guid, str):
+        raise EdicaoInvalida("alvo_guid inválido")
+    tipo_ref, val_ref = _parse_ref_alinhar(ref_reta_ou_ponto)
+    from openbim_app import esquadrias, estrutura, niveis, pisos
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = paredes._k(f)
+        muros, pilares, vigas, lajes, esqs = _classificar(f, [alvo_guid])
+        if pilares:
+            geo = estrutura.ler_pilar(f, alvo_guid)
+            if tipo_ref == "ponto":
+                np = val_ref
+            else:
+                r1, r2 = val_ref
+                lr = math.hypot(r2[0] - r1[0], r2[1] - r1[1])
+                ur = ((r2[0] - r1[0]) / lr, (r2[1] - r1[1]) / lr)
+                tp_proj = (geo.ponto[0] - r1[0]) * ur[0] + (geo.ponto[1] - r1[1]) * ur[1]
+                np = (r1[0] + tp_proj * ur[0], r1[1] + tp_proj * ur[1])
+            if math.hypot(np[0] - geo.ponto[0], np[1] - geo.ponto[1]) <= 1e-6:
+                return None
+            _checar_coords_lim((np,), 1e6, estrutura.EstruturaInvalida)
+            with historico.transacao(esc, rotulo="Alinhar") as t:
+                estrutura._regravar(f, f.by_guid(alvo_guid), geo._replace(ponto=np), False, f.by_guid(geo.nivel))
+            return t.resumo
+        if muros:
+            geo, tp_w, abs_w = _ler_parede(f, alvo_guid, esquadrias)
+            np1, np2, mudou = _alinhar_seg(geo.p1, geo.p2, tipo_ref, val_ref)
+            if not mudou:
+                return None
+            _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
+            abs_ed = [
+                (cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini)
+                for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w
+            ]
+            with historico.transacao(esc, rotulo="Alinhar") as t:
+                _regravar_parede(f, f.by_guid(alvo_guid), geo._replace(p1=np1, p2=np2), tp_w, abs_ed, esquadrias)
+                pisos.seguir_paredes(f, t.lado, [alvo_guid])
+            return t.resumo
+        if vigas:
+            geo = estrutura.ler_viga(f, alvo_guid)
+            np1, np2, mudou = _alinhar_seg(geo.p1, geo.p2, tipo_ref, val_ref)
+            if not mudou:
+                return None
+            _checar_coords_lim((np1, np2), 1e6, estrutura.EstruturaInvalida)
+            with historico.transacao(esc, rotulo="Alinhar") as t:
+                estrutura._regravar(f, f.by_guid(alvo_guid), geo._replace(p1=np1, p2=np2), True, f.by_guid(geo.nivel))
+            return t.resumo
+        if esqs:
+            mot, d = esquadrias._analisar(f, alvo_guid)
+            if mot is not None:
+                raise esquadrias.EsquadriaInvalida(f"esquadria travada: {mot}")
+            _cat, _el, op, w, base, s0, s1, peit, alt, *_ = d
+            pos0, larg = (s0 + s1) / 2.0, s1 - s0
+            mot_w, geo_w = paredes._analisar(f, w.GlobalId, permitir_abertura=True)
+            if mot_w is None:
+                p0_w = geo_w.p1
+                Lw = math.hypot(geo_w.p2[0] - geo_w.p1[0], geo_w.p2[1] - geo_w.p1[1])
+                uw = ((geo_w.p2[0] - geo_w.p1[0]) / Lw, (geo_w.p2[1] - geo_w.p1[1]) / Lw)
+            else:
+                Mw = base[5]
+                p0_w = tuple(float(c) / k for c in (Mw @ (base[7], (base[8] + base[10]) / 2.0, 0.0, 1.0))[:2])
+                uw = esquadrias._eixo_mundo_parede(base)
+            if tipo_ref == "ponto":
+                pos1 = (val_ref[0] - p0_w[0]) * uw[0] + (val_ref[1] - p0_w[1]) * uw[1]
+            else:
+                r1, r2 = val_ref
+                vr = (r2[0] - r1[0], r2[1] - r1[1])
+                lr = math.hypot(*vr)
+                det = uw[0] * vr[1] - uw[1] * vr[0]
+                if abs(det) <= math.sin(paredes.TOL_ANG) * lr:
+                    raise esquadrias.EsquadriaInvalida("reta paralela à parede")
+                pos1 = ((r1[0] - p0_w[0]) * vr[1] - (r1[1] - p0_w[1]) * vr[0]) / det
+            ds = pos1 - pos0
+            if abs(ds) <= 1e-6:
+                return None
+            esquadrias._checar_limites_e_vaos(f, w, base, pos1, larg, alt, peit, ignorar_ops=(op.GlobalId,))
+            with historico.transacao(esc, rotulo="Alinhar") as t:
+                niveis._mover(f, [op.GlobalId], (uw[0] * ds * k, uw[1] * ds * k, 0.0))
+            return t.resumo
+        # lajes
+        if tipo_ref == "ponto":
+            raise EdicaoInvalida("piso só alinha com reta")
+        geo, _tp_s = _ler_piso(f, alvo_guid, k, pisos)
+        r1, r2 = val_ref
+        lr = math.hypot(r2[0] - r1[0], r2[1] - r1[1])
+        ur = ((r2[0] - r1[0]) / lr, (r2[1] - r1[1]) / lr)
+        nr = (-ur[1], ur[0])
+        dists = [(q[0] - r1[0]) * nr[0] + (q[1] - r1[1]) * nr[1] for rg in geo.regioes for q in rg.contorno]
+        d_min = min(dists, key=abs)
+        if abs(d_min) <= 1e-6:
+            return None
+        v = (-d_min * nr[0], -d_min * nr[1], 0.0)
+        pisos._checar_mover(f, [alvo_guid], v, None)
+        with historico.transacao(esc, rotulo="Alinhar") as t:
+            niveis._mover(f, [alvo_guid], (v[0] * k, v[1] * k, 0.0))
+            pisos.limpar_vinculos(t.lado, [alvo_guid])
+        return t.resumo
+
+
+def aparar_estender(sessao, historico, g1, p1_click, g2, p2_click):
+    if not isinstance(g1, str) or not isinstance(g2, str):
+        raise EdicaoInvalida("guid inválido")
+    c1 = _pt2(p1_click, "p1_click")
+    c2 = _pt2(p2_click, "p2_click")
+    if g1 == g2:
+        raise EdicaoInvalida("selecione duas peças diferentes")
+    from openbim_app import esquadrias, estrutura, pisos
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = paredes._k(f)
+        muros, _p, vigas, lajes, esqs = _classificar(f, [g1, g2], EdicaoInvalida, "só parede e viga podem ser aparadas ou estendidas")
+        if _p or lajes or esqs:
+            raise EdicaoInvalida("só parede e viga podem ser aparadas ou estendidas")
+
+        def ler_peca(g):
+            if g in muros:
+                geo, tp_w, abs_w = _ler_parede(f, g, esquadrias)
+                return "wall", f.by_guid(g), geo, tp_w, abs_w
+            geo = estrutura.ler_viga(f, g)
+            return "beam", f.by_guid(g), geo, None, ()
+
+        info1, info2 = ler_peca(g1), ler_peca(g2)
+        if info1[2].nivel != info2[2].nivel:
+            raise EdicaoInvalida("peças em níveis diferentes")
+
+        def eixo(geo):
+            a, b = geo.p1, geo.p2
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            return a, b, L, ((b[0] - a[0]) / L, (b[1] - a[1]) / L)
+
+        a1, b1, L1, u1 = eixo(info1[2])
+        a2, b2, L2, u2 = eixo(info2[2])
+        det = u1[0] * u2[1] - u1[1] * u2[0]
+        if abs(det) <= math.sin(paredes.TOL_ANG):
+            raise EdicaoInvalida("eixos paralelos ou colineares")
+        da = (a2[0] - a1[0], a2[1] - a1[1])
+        s1_int = (da[0] * u2[1] - da[1] * u2[0]) / det
+        s2_int = (da[0] * u1[1] - da[1] * u1[0]) / det
+        inter = (a1[0] + s1_int * u1[0], a1[1] + s1_int * u1[1])
+        _checar_coords_lim((inter,), 1e6, EdicaoInvalida, "interseção fora de 1e6 m")
+
+        alteracoes = []
+        for (kind, ent, geo, tp_w, abs_w), (a, b, L, u), p_ck, s_int in (
+            (info1, (a1, b1, L1, u1), c1, s1_int),
+            (info2, (a2, b2, L2, u2), c2, s2_int),
+        ):
+            s_click = max(0.0, min(L, (p_ck[0] - a[0]) * u[0] + (p_ck[1] - a[1]) * u[1]))
+            if abs(s_click - s_int) <= 1e-6:
+                raise EdicaoInvalida("clique coincide com a interseção")
+            if s_click < s_int:
+                na, nb, ds0, L_new, ja_la = a, inter, 0.0, s_int, abs(L - s_int) <= 1e-6
+            else:
+                na, nb, ds0, L_new, ja_la = inter, b, s_int, L - s_int, abs(s_int) <= 1e-6
+            exc_dom = paredes.ParedeInvalida if kind == "wall" else estrutura.EstruturaInvalida
+            if L_new < 0.01 or round(L_new * k, 6) <= 0:
+                raise exc_dom("comprimento resultante inválido")
+            abs_ed = []
+            for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
+                s0n, s1n = s0 - ds0, s1 - ds0
+                if s0n < esquadrias.MARGEM_MIN - 1e-6 or s1n > L_new - esquadrias.MARGEM_MIN + 1e-6:
+                    raise esquadrias.EsquadriaInvalida("esquadria fora da parede após aparar")
+                abs_ed.append((cat, el, op, (s0n + s1n) / 2.0, s1n - s0n, alt, peit, ab_esq, dob_ini))
+            if not ja_la:
+                alteracoes.append((kind, ent, geo._replace(p1=na, p2=nb), tp_w, abs_ed))
+        if not alteracoes:
+            return None
+        muros_alt = []
+        with historico.transacao(esc, rotulo="Aparar/Estender") as t:
+            for kind, ent, geo_nova, tp_w, abs_ed in alteracoes:
+                if kind == "wall":
+                    _regravar_parede(f, ent, geo_nova, tp_w, abs_ed, esquadrias)
+                    muros_alt.append(ent.GlobalId)
+                else:
+                    estrutura._regravar(f, ent, geo_nova, True, f.by_guid(geo_nova.nivel))
+            if muros_alt:
+                pisos.seguir_paredes(f, t.lado, muros_alt)
+        return t.resumo
+
+
+def _metros(vetor, exc=MoverInvalido):  # (dx, dy, dz) em m; dz != 0, fora de 1e6 m ou não número não move
     try:
         ok = isinstance(vetor, (list, tuple)) and len(vetor) == 3 and all(
             isinstance(c, numbers.Real) and not isinstance(c, bool) and math.isfinite(c) for c in vetor)
     except OverflowError:
         ok = False
     if not ok:
-        raise MoverInvalido("vetor inválido")
+        raise exc("vetor inválido")
     v = [float(c) for c in vetor]
     if v[2] != 0 or any(abs(c) > 1e6 for c in v):
-        raise MoverInvalido("vetor fora de 1e6 m ou com dz")
+        raise exc("vetor fora de 1e6 m ou com dz")
     return v
 
 
