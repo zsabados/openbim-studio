@@ -634,7 +634,8 @@ class MainWindow(QMainWindow):
             return
         pr = self.projeto
         try:
-            r = edicao.mover(pr.sessao, pr.historico, guids, vetor)
+            lajes = self._separar_muros_lajes(guids)[1]
+            r = (edicao.mover if lajes else paredes.mover)(pr.sessao, pr.historico, guids, vetor)
         except ModeloOcupado:
             return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
         except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido) as e:
