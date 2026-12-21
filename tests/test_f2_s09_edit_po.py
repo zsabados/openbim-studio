@@ -178,3 +178,73 @@ def test_ferramenta_alinhar_usa_a_face_clicada_e_realca(app, novo):
     assert _ghost(ferr, "previa_fica")
     ferr.mouse_clicar(2.0, 2.0 - esp / 2)  # face de baixo de w2
     assert PA.ler(x.f, w2).p1[1] == pytest.approx(esp, abs=1e-5)
+
+
+def test_face_partida_na_malha_vale_inteira(app):
+    from types import SimpleNamespace
+
+    import numpy as np
+    peca = SimpleNamespace(aneis=(), arestas=np.empty((0, 4)), eixo=None,
+                           segmentos=np.array([(0.0, 0.0, 2.0, 0.0), (4.0, 0.0, 2.0, 0.0), (0.0, 1.0, 4.0, 1.0)]))
+    for x in (0.2, 3.8):
+        assert EF._face_clicada(peca, x, 0.0, 0.01) == ((0.0, 0.0), (4.0, 0.0))
+
+
+def test_previa_aparar_corta_parede_cruzada_e_viga(app, novo):
+    x, wa, tp = _cena(novo)
+    wb, _ = _parede(x, (3.0, -2.0), (3.0, 4.0), tp=tp)
+    lig = _lig_fake(_cam_paredes(x, _n0(x.f)))
+    ferr = EF.FerramentaAparar2D(lig, x.s, x.h)
+    ferr.mouse_clicar(1.0, 0.0)
+    ferr.mouse_mover(3.0, 2.0)
+    fica = _ghost(ferr, "previa_fica")
+    assert max(s[0] for s in fica[:4]) == pytest.approx(3.0) and not _ghost(ferr)
+    assert ferr.comandos() == [] and ferr.guias() == ()
+    vig = ET.criar_viga(x.s, x.h, ET.GeoViga(_n0(x.f), (5.0, -1.0), (5.0, 1.0), 0.0, 0.2, 0.4, None), fabrica=("V", "Concreto"))
+    pecas, inter = ED.previa_aparar(x.s, wa, (1.0, 0.0), vig, (5.0, 0.8))
+    assert inter == pytest.approx((5.0, 0.0))
+    ED.aparar_estender(x.s, x.h, wa, (1.0, 0.0), vig, (5.0, 0.8))
+    g = ET.ler_viga(x.f, vig)
+    assert (*g.p1, *g.p2) == pytest.approx((*pecas[1][2].p1, *pecas[1][2].p2), abs=1e-5)
+
+
+@pytest.mark.parametrize("esq,un,k", ESQUEMAS)
+def test_alinhar_face_com_giro_parede_direita_com_porta(app, novo, esq, un, k):
+    x = novo(casa(esq, un), k)
+    n0 = _n0(x.f)
+    w, tp = _parede(x, (1.0, 2.0), (4.0, 2.0))
+    geo = PA.ler(x.f, w)
+    d = PA.criar(x.s, x.h, PA.Geo(n0, (0.0, 5.0), (4.0, 5.0), 0.0, 2.8, geo.espessura, "direita", tp))
+    tpp = ES.criar_tipo(x.s, x.h, "porta", *ES.FABRICA_PORTAS[1])
+    porta = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", d, 2.0, 0.80, 2.10, None, True, False, tpp))
+    pos, n, foto = ES.ler(x.f, porta).pos_m, len(x.h._lh), x.foto()
+    # "direita" (corpo a direita de p1->p2): a face de baixo fica em y = 5 - espessura
+    y = 5.0 - geo.espessura
+    ED.alinhar(x.s, x.h, d, ((0.0, 0.0), (5.0, 5.0)), face_alvo=((0.0, y), (4.0, y)))
+    g = PA._analisar(x.f, d, permitir_abertura=True)[1]
+    u = ((g.p2[0] - g.p1[0]) / 4.0, (g.p2[1] - g.p1[1]) / 4.0)
+    assert u == pytest.approx((math.sqrt(0.5), math.sqrt(0.5)), abs=1e-6)
+    face = (g.p1[0] + geo.espessura * u[1], g.p1[1] - geo.espessura * u[0])  # face na reta y = x
+    assert face[0] == pytest.approx(face[1], abs=1e-6)
+    assert ES.ler(x.f, porta).pos_m == pytest.approx(pos, abs=1e-5) and len(x.h._lh) == n + 1
+    valido(x.f)
+    with x.s.escrever() as esc:
+        x.h.desfazer(esc)
+    assert PA._analisar(x.f, d, permitir_abertura=True)[1].p1 == pytest.approx((0.0, 5.0), abs=1e-6) and ES.ler(x.f, porta).pos_m == pytest.approx(pos)
+
+
+def test_ferramenta_alinhar_face_de_pilar_e_viga(app, novo):
+    x, _w, _tp = _cena(novo)
+    n0 = _n0(x.f)
+    pil = ET.criar_pilar(x.s, x.h, ET.GeoPilar(n0, (1.0, 2.0), 0.0, 2.8, "retangular", 0.2, 0.4, None, 0.0, True, None), fabrica=("P", "Concreto"))
+    vig = ET.criar_viga(x.s, x.h, ET.GeoViga(n0, (2.0, 3.0), (4.0, 3.0), 0.0, 0.2, 0.4, None), fabrica=("V", "Concreto"))
+    cam = _cam_paredes(x, n0)
+    from test_f2_s05_ui1_oraculo import _caixa_malha
+    cam.adicionar({pil: _caixa_malha(0.9, 1.8, 0.0, 1.1, 2.2, 2.8, n0), vig: _caixa_malha(2.0, 2.9, 2.4, 4.0, 3.1, 2.8, n0)})
+    ferr = EF.FerramentaAlinhar2D(_lig_fake(cam), x.s, x.h)
+    esp = PA.ler(x.f, _w).espessura
+    for alvo in ((1.05, 1.8), (3.5, 2.9)):
+        ferr.mouse_clicar(1.0, esp / 2)
+        ferr.mouse_clicar(*alvo)
+    assert ET.ler_pilar(x.f, pil).ponto[1] == pytest.approx(esp / 2 + 0.2, abs=1e-5)
+    assert ET.ler_viga(x.f, vig).p1[1] == pytest.approx(esp / 2 + 0.1, abs=1e-5)
