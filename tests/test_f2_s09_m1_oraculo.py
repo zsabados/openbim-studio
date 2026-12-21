@@ -17,9 +17,12 @@ _CLASSES_DADOS = (
     "IfcLocalPlacement", "IfcAxis2Placement3D", "IfcAxis2Placement2D",
     "IfcCartesianPoint", "IfcDirection", "IfcProductDefinitionShape",
     "IfcShapeRepresentation", "IfcExtrudedAreaSolid", "IfcRectangleProfileDef",
+    "IfcPolyline", "IfcIndexedPolyCurve",
+    "IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids",
     "IfcMaterialLayerSetUsage", "IfcMaterialProfileSetUsage",
     "IfcPropertySet", "IfcPropertySingleValue",
 )
+_SO_IFC4 = frozenset({"IfcMaterialProfileSetUsage", "IfcIndexedPolyCurve"})
 _CLASSES_REL = (
     "IfcRelDefinesByProperties", "IfcRelDefinesByType",
     "IfcRelAssociatesMaterial", "IfcRelVoidsElement", "IfcRelFillsElement",
@@ -40,7 +43,7 @@ def _det_positivo(f):
 
 
 def _orfaos(f):
-    classes = _CLASSES_DADOS if f.schema != "IFC2X3" else tuple(c for c in _CLASSES_DADOS if c != "IfcMaterialProfileSetUsage")
+    classes = _CLASSES_DADOS if f.schema != "IFC2X3" else tuple(c for c in _CLASSES_DADOS if c not in _SO_IFC4)
     return {e.id() for cls in classes for e in f.by_type(cls) if not f.get_inverse(e)}
 
 
@@ -56,6 +59,7 @@ _IGNORAR_COMPARTILHADO = (
     "IfcBuildingStorey", "IfcGeometricRepresentationContext", "IfcMaterialLayerSet",
     "IfcMaterialProfileSet", "IfcMaterial", "IfcProfileDef",
     "IfcOwnerHistory", "IfcPersonAndOrganization", "IfcPerson", "IfcOrganization", "IfcApplication",
+    "IfcUnit", "IfcNamedUnit", "IfcDerivedUnit", "IfcMonetaryUnit",
 )
 
 
@@ -72,7 +76,7 @@ def _sem_compartilhamento(f, g_orig, g_novo):
             if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition and r.RelatingPropertyDefinition.is_a("IfcPropertySet"):
                 ps = r.RelatingPropertyDefinition
                 s.add(ps.id())
-                s.update(q.id() for q in (ps.HasProperties or ()) if q.id())
+                fila.extend(ps.HasProperties or ())
         while fila:
             cur = fila.pop()
             if cur is None or not cur.id() or cur.id() in s:
@@ -532,3 +536,153 @@ def test_06_aparar_estender_parede_viga_e_erros(novo, esq, un, k):
     _sem_orfaos(x.f, orfaos0)
     _validar(x.f)
     _undo_redo_n(x, foto0, n_h0)
+
+
+def _area_assinada(pts):
+    return 0.5 * sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
+
+
+@pytest.mark.parametrize("esq,un,k", [("IFC4", "MILLIMETRE", 1000.0), ("IFC2X3", "METRE", 1.0)])
+def test_07_lacunas_copiar_girar_mover_e_paredes(novo, esq, un, k):
+    x, m = _cena_base(novo, esq, un, k)
+    orfaos0 = _orfaos(x.f)
+
+    # paredes.ler / reconhecer_editavel continuam travando parede com abertura
+    assert PA.reconhecer_editavel(x.f, m["w1"]) == PA.Reconhecimento("travada", "abertura")
+    with pytest.raises(PA.ParedeInvalida, match="abertura"):
+        PA.ler(x.f, m["w1"])
+
+    # mover vetor zero com desconectar=True -> None, piso mantido; mover outra parede -> s1 nao afetado
+    w_fora = PA.criar(x.s, x.h, PA.Geo(m["n0"], (10.0, 0.0), (14.0, 0.0), 0.0, 2.8, 0.15, "eixo", m["tp_w"]))
+    assert ED.mover(x.s, x.h, [m["w2"]], (0.0, 0.0, 0.0), desconectar=True) is None
+    assert not PI.solto(x.h, m["s1"])
+    ED.mover(x.s, x.h, [w_fora], (1.0, 0.0, 0.0), desconectar=True)
+    assert not PI.solto(x.h, m["s1"])
+
+    # copiar com IfcComplexProperty, PredefinedType="ROOF", Pset_*Common extras + LoadBearing=False, guids=[d1, w1], piso parcial e solto=True
+    with x.s.escrever() as esc, x.h.transacao(esc, rotulo="prep_lacunas"):
+        f = esc.arquivo
+        sub = f.createIfcPropertySingleValue("SubProp", None, f.createIfcLabel("S1"), None)
+        cpx = f.createIfcComplexProperty("Grupo", None, "G", [sub])
+        ps_cpx = PA._rel(f, "IfcPropertySet", Name="Pset_Complexo", HasProperties=[cpx])
+        PA._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[f.by_guid(m["w1"])], RelatingPropertyDefinition=ps_cpx)
+        if hasattr(f.by_guid(m["s1"]), "PredefinedType"):
+            f.by_guid(m["s1"]).PredefinedType = "ROOF"
+        for g_el, p_nm in ((m["p1"], "Pset_ColumnCommon"), (m["v1"], "Pset_BeamCommon")):
+            rel_c = next(r for r in f.by_guid(g_el).IsDefinedBy
+                         if r.is_a("IfcRelDefinesByProperties") and r.RelatingPropertyDefinition.Name == p_nm)
+            ps_c = rel_c.RelatingPropertyDefinition
+            ps_c.HasProperties = (*ps_c.HasProperties, f.createIfcPropertySingleValue("Reference", None, f.createIfcLabel("REF"), None))
+            if p_nm == "Pset_BeamCommon":
+                next(q for q in ps_c.HasProperties if q.Name == "LoadBearing").NominalValue = f.createIfcBoolean(False)
+
+    # guids=[d1, w1] (porta antes da parede) + p1 + v1 + s1 (parcial: falta w2..w4) -> s1 nasce solto
+    res = ED.copiar(x.s, x.h, [m["d1"], m["w1"], m["p1"], m["v1"], m["s1"]], (0.0, 20.0, 0.0))
+    assert set(res.mapa) == {m["w1"], m["d1"], m["j1"], m["p1"], m["v1"], m["s1"]}
+    _sem_compartilhamento(x.f, m["w1"], res.mapa[m["w1"]])
+    _sem_compartilhamento(x.f, m["p1"], res.mapa[m["p1"]])
+    _sem_compartilhamento(x.f, m["v1"], res.mapa[m["v1"]])
+    if hasattr(x.f.by_guid(res.mapa[m["s1"]]), "PredefinedType"):
+        assert x.f.by_guid(res.mapa[m["s1"]]).PredefinedType == "ROOF"
+    assert PI.ler_vinculo(x.h, res.mapa[m["s1"]]) is None
+    assert UE.get_psets(x.f.by_guid(res.mapa[m["p1"]]))["Pset_ColumnCommon"]["Reference"] == "REF"
+    bm_ps = UE.get_psets(x.f.by_guid(res.mapa[m["v1"]]))["Pset_BeamCommon"]
+    assert bm_ps["Reference"] == "REF" and bm_ps["LoadBearing"] is False
+
+    # piso solto=True copiado mesmo com todas as paredes -> clone nasce sem vinculo
+    ED.mover(x.s, x.h, [m["w2"]], (0.5, 0.0, 0.0), desconectar=True)
+    assert PI.solto(x.h, m["s1"]) is True
+    res_solto = ED.copiar(x.s, x.h, [*m["ws"], m["s1"]], (0.0, 40.0, 0.0))
+    assert PI.ler_vinculo(x.h, res_solto.mapa[m["s1"]]) is None
+
+    # girar com ang=1e6 e pilar.rotacao > 0
+    ED.girar(x.s, x.h, [m["p1"]], (0.0, 0.0), 1e6)
+    _det_positivo(x.f)
+    _sem_orfaos(x.f, orfaos0)
+    _validar(x.f)
+
+
+@pytest.mark.parametrize("esq,un,k", [("IFC4", "MILLIMETRE", 1000.0), ("IFC2X3", "METRE", 1.0)])
+def test_08_lacunas_aparar_alinhar_e_espelhar(novo, esq, un, k):
+    x, m = _cena_base(novo, esq, un, k)
+    orfaos0 = _orfaos(x.f)
+
+    # espelhar obliquo (y = x): cantos da parede no mundo, winding do furo, porta sem OBIM_Esquadria (IFC4)
+    if esq == "IFC4":
+        with x.s.escrever() as esc, x.h.transacao(esc, rotulo="sem_pset"):
+            f = esc.arquivo
+            d1_e = f.by_guid(m["d1"])
+            d1_e.OperationType = "SINGLE_SWING_LEFT"
+            for rel in list(d1_e.IsDefinedBy or ()):
+                if rel.is_a("IfcRelDefinesByProperties") and rel.RelatingPropertyDefinition.Name == "OBIM_Esquadria":
+                    ps_v = rel.RelatingPropertyDefinition
+                    f.remove(rel)
+                    UE.remove_deep2(f, ps_v)
+    cantos_antes = PA.pegada(x.f, m["w1"])[0]
+    res_esp = ED.espelhar(x.s, x.h, [*m["ws"], m["d1"], m["s1"]], (0.0, 0.0), (1.0, 1.0), copiar=True)
+    cantos_esp = PA.pegada(x.f, res_esp.mapa[m["w1"]])[0]
+    assert set((round(y, 4), round(cx, 4)) for cx, y in cantos_antes) == set((round(cx, 4), round(y, 4)) for cx, y in cantos_esp)
+    reg_esp = PI.ler(x.f, res_esp.mapa[m["s1"]]).regioes[0]
+    assert _area_assinada(reg_esp.contorno) > 0 and _area_assinada(reg_esp.furos[0]) < 0
+    if esq == "IFC4":
+        assert x.f.by_guid(res_esp.mapa[m["d1"]]).OperationType == "SINGLE_SWING_RIGHT"
+        ED.espelhar(x.s, x.h, [m["w1"]], (0.0, 0.0), (1.0, 1.0), copiar=False)
+        assert x.f.by_guid(m["d1"]).OperationType == "SINGLE_SWING_RIGHT"
+
+    # alinhar: parede/viga por ponto, piso no-op, esquadria em parede multicamada
+    ED.alinhar(x.s, x.h, m["w2"], (6.0, 2.0))
+    assert PA.ler(x.f, m["w2"]).p1[0] == pytest.approx(6.0, abs=1e-5)
+    ED.alinhar(x.s, x.h, m["v1"], (7.0, 5.0))
+    assert ET.ler_viga(x.f, m["v1"]).p1[1] == pytest.approx(5.0, abs=1e-5)
+    assert ED.alinhar(x.s, x.h, m["s1"], ((0.0, 0.0), (0.0, 4.0))) is None  # no-op no piso
+
+    w_multi = PA.criar(x.s, x.h, PA.Geo(m["n0"], (20.0, 0.0), (26.0, 0.0), 0.0, 2.8, 0.15, "eixo", m["tp_w"]))
+    d_multi = ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w_multi, 1.5, 0.80, 2.10, 0.0, True, True, None),
+                       fabrica=("Porta 80x210", "Madeira"))
+    with x.s.escrever() as esc, x.h.transacao(esc, rotulo="multicamada"):
+        f = esc.arquivo
+        wm = f.by_guid(w_multi)
+        mat = f.by_type("IfcMaterial")[0]
+        ls2 = f.createIfcMaterialLayerSet([f.createIfcMaterialLayer(mat, 0.075 * k), f.createIfcMaterialLayer(mat, 0.075 * k)], "Multi")
+        for r in wm.HasAssociations:
+            if r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial.is_a("IfcMaterialLayerSetUsage"):
+                r.RelatingMaterial.ForLayerSet = ls2
+    assert PA._analisar(x.f, w_multi, permitir_abertura=True) == ("camadas", None)
+    ED.alinhar(x.s, x.h, d_multi, (23.0, 9.0))
+    assert ES.ler(x.f, d_multi).pos_m == pytest.approx(3.0, abs=1e-5)
+
+    # aparar_estender: L_new <= espessura (sem e com vao), s_int < 0 + linha="direita", piso vinculado e peca travada
+    w_d = PA.criar(x.s, x.h, PA.Geo(m["n0"], (30.0, 0.0), (34.0, 0.0), 0.0, 2.8, 0.20, "direita", None), fabrica=("Alv 20", "Alvenaria"))
+    w_c = PA.criar(x.s, x.h, PA.Geo(m["n0"], (28.0, -2.0), (28.0, 2.0), 0.0, 2.8, 0.20, "eixo", None))
+    w_curta = PA.criar(x.s, x.h, PA.Geo(m["n0"], (30.15, -2.0), (30.15, 2.0), 0.0, 2.8, 0.20, "eixo", None))
+    with pytest.raises(PA.ParedeInvalida, match="espessura"):
+        ED.aparar_estender(x.s, x.h, w_d, (30.05, 0.0), w_curta, (30.15, 1.0))  # L_new = 0.15 <= 0.20
+    w_vao = PA.criar(x.s, x.h, PA.Geo(m["n0"], (40.0, 0.0), (44.0, 0.0), 0.0, 2.8, 0.20, "eixo", None))
+    ES.criar(x.s, x.h, ES.GeoEsquadria("porta", w_vao, 2.0, 0.80, 2.10, 0.0, True, True, None), fabrica=("Porta 80x210", "Madeira"))
+    w_curta2 = PA.criar(x.s, x.h, PA.Geo(m["n0"], (40.15, -2.0), (40.15, 2.0), 0.0, 2.8, 0.20, "eixo", None))
+    with pytest.raises(PA.ParedeInvalida, match="espessura"):
+        ED.aparar_estender(x.s, x.h, w_vao, (40.05, 0.0), w_curta2, (40.15, 1.0))  # com vao: L_new <= espessura
+
+    # s_int < 0 + linha="direita": p1 recua para x=28.0 mantendo linha="direita" (face em y=0..+0.20)
+    ED.aparar_estender(x.s, x.h, w_d, (32.0, 0.0), w_c, (28.0, 1.0))
+    gw_d = PA.ler(x.f, w_d)
+    assert gw_d.p1 == pytest.approx((28.0, 0.0), abs=1e-5) and gw_d.linha == "direita"
+
+    # aparar_estender atualiza piso vinculado (recalcular com s1 antes de solto: criar mini-comodo fechado)
+    r_w1 = PA.criar(x.s, x.h, PA.Geo(m["n0"], (50.0, 0.0), (54.0, 0.0), 0.0, 2.8, 0.15, "eixo", m["tp_w"]))
+    r_w2 = PA.criar(x.s, x.h, PA.Geo(m["n0"], (54.0, -1.0), (54.0, 3.0), 0.0, 2.8, 0.15, "eixo", m["tp_w"]))
+    r_w3 = PA.criar(x.s, x.h, PA.Geo(m["n0"], (54.0, 3.0), (50.0, 3.0), 0.0, 2.8, 0.15, "eixo", m["tp_w"]))
+    r_w4 = PA.criar(x.s, x.h, PA.Geo(m["n0"], (50.0, 3.0), (50.0, 0.0), 0.0, 2.8, 0.15, "eixo", m["tp_w"]))
+    reg_r, lig_r = PI.regiao_por_paredes(x.f, m["n0"], (52.0, 1.5), "eixo")
+    s_r = PI.criar(x.s, x.h, PI.GeoPiso(m["n0"], (reg_r,), 0.0, m["tp_s"], False), vinculo=PI.Vinculo("eixo", lig_r, ()))
+    r_corte = PA.criar(x.s, x.h, PA.Geo(m["n0"], (52.0, -1.0), (52.0, 4.0), 0.0, 2.8, 0.15, "eixo", m["tp_w"]))
+    ED.aparar_estender(x.s, x.h, r_w1, (53.0, 0.0), r_corte, (52.0, 1.5))  # r_w1 encolhe para 52..54 -> abre comodo -> s_r vira solto
+    assert PI.solto(x.h, s_r) is True
+
+    # peca travada em aparar_estender recusa
+    with pytest.raises(PA.ParedeInvalida):
+        ED.aparar_estender(x.s, x.h, w_multi, (23.0, 0.0), r_corte, (52.0, 1.5))
+
+    _det_positivo(x.f)
+    _sem_orfaos(x.f, orfaos0)
+    _validar(x.f)
