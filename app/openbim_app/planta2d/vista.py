@@ -22,6 +22,7 @@ MPP_MAX = 1e3
 FATOR_ZOOM = 1.25
 MARGEM_ENQUADRAMENTO_PX = 24.0
 LIMITE_ARRASTO_PX = 3.0
+LADO_ALCA = 9.0  # px (tela 06 do design v4)
 COR_CORTE = "#000000"
 LARGURA_CORTE = 2.0
 COR_VISTA = "#374C69"
@@ -78,6 +79,7 @@ class VistaPlanta(QWidget):
     menu_contexto_pedido = Signal(object, object)
     snap_capturado = Signal(object, bool)
     cota_editada = Signal(str, str, float, object)
+    alca_pedida = Signal(str, int, float, float)  # guid, 0|1|2, cursor local
 
     def __init__(self, camada, parent=None):
         super().__init__(parent)
@@ -99,6 +101,8 @@ class VistaPlanta(QWidget):
         self._simbolo_cota = "m"
         self._cotas_cache = None  # (guid, esc, lista)
         self._rects_cotas = []
+        self._prover_alcas = None
+        self._alcas_cache = None  # (guid, esc, pontos)
         self._ed_cota = None
         self._cota_em_edicao = None
         self.setMouseTracking(True)
@@ -185,7 +189,7 @@ class VistaPlanta(QWidget):
             self.update()
 
     def invalidar_cotas(self) -> None:
-        self._cotas_cache = None
+        self._cotas_cache = self._alcas_cache = None
         self.update()
 
     def definir_completo(self, grupos):
@@ -305,6 +309,10 @@ class VistaPlanta(QWidget):
         self._pintar_ferramenta(pt)
         self._pintar_rotulos(pt)
         self._pintar_cotas_temporarias(pt)
+        pt.setPen(QPen(QColor(COR_REALCE), 1.5))
+        pt.setBrush(QColor("#FFFFFF"))
+        for r in self.rects_alcas():
+            pt.drawRoundedRect(r, 2.0, 2.0)
         pt.end()
 
     def _pintar_ferramenta(self, pt):
@@ -365,6 +373,31 @@ class VistaPlanta(QWidget):
         cotas = tuple(self._prover_cotas(guid))
         self._cotas_cache = (guid, self._esc, cotas)
         return cotas
+
+    def alcas(self) -> list:
+        """Alças da única parede selecionada, sem ferramenta nem arrasto; some se ela fica pequena demais na tela."""
+        if self._ferramenta() is not None or len(self._sel) != 1 or self._mv is not None or self._prover_alcas is None:
+            return []
+        guid = self._sel[0]
+        if guid in self._esc:
+            return []
+        if self._alcas_cache is None or self._alcas_cache[0] != guid:
+            self._alcas_cache = (guid, tuple(self._prover_alcas(guid)))
+        pts = self._alcas_cache[1]
+        return list(pts) if pts and math.dist(pts[0], pts[1]) >= 4 * LADO_ALCA * self._mpp else []
+
+    def rects_alcas(self) -> list:
+        """Alças em px (para pintar e para a mini-barra desviar)."""
+        meio = LADO_ALCA / 2
+        return [QRectF(x - meio, y - meio, LADO_ALCA, LADO_ALCA).toAlignedRect()
+                for x, y in (self.mundo_para_tela(*p) for p in self.alcas())]
+
+    def _hit_alca(self, pos):
+        for i, p in enumerate(self.alcas()):
+            x, y = self.mundo_para_tela(*p)
+            if max(abs(pos.x() - x), abs(pos.y() - y)) <= LADO_ALCA / 2 + 2:
+                return i
+        return None
 
     def _rect_cota(self, cota, fm):
         sx0, sy0 = self.mundo_para_tela(*cota.p0)
@@ -542,6 +575,11 @@ class VistaPlanta(QWidget):
         if ev.button() == Qt.MiddleButton:
             self._pan = pos
         elif ev.button() == Qt.LeftButton:
+            if (i := self._hit_alca(pos)) is not None and not ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                self._fechar_editor_cota()
+                self.setFocus()
+                self.alca_pedida.emit(self._sel[0], i, *self.tela_para_mundo(pos.x(), pos.y()))
+                return
             if (f := self._ferramenta_mouse()) is not None:
                 self._fechar_editor_cota()
                 self.setFocus()
@@ -606,8 +644,11 @@ class VistaPlanta(QWidget):
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.MiddleButton:
             self._pan = None
-        elif ev.button() == Qt.LeftButton and self._ferramenta_mouse() is not None:
+        elif ev.button() == Qt.LeftButton and (f := self._ferramenta_mouse()) is not None:
             self._press = None
+            if hasattr(f, "mouse_soltar"):
+                p = ev.position()
+                f.mouse_soltar(*self.tela_para_mundo(p.x(), p.y()), bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
         elif ev.button() == Qt.LeftButton and self._press:
             mv, self._mv = self._mv, None
             (p0, ctrl, cand), self._press, self._caixa = self._press, None, None

@@ -3,9 +3,14 @@
 import math
 
 import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
+
 from openbim_app import edicao as ED, esquadrias as ES, paredes as PA
 from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401
 from test_f2_s07_m1_oraculo import _n0, _orfaos, _parede, _sem_orfaos, _validar
+from test_f2_v2d_c10b_oraculo import (apertar, arrastar, cena, clicar_mundo, eixo, enquadrar, erros, esperar,  # noqa: F401
+                                      local, passos, soltar)
 
 ESQUEMAS = [("IFC4", "MILLIMETRE", 1000.0), ("IFC2X3", "METRE", 1.0)]
 
@@ -78,3 +83,70 @@ def test_um_passo_de_desfazer_recusa_sem_mudar_e_nivel(novo):
         x.h.desfazer(esc)
     assert _eixo(x.f, a) == pytest.approx((0, 0, 4, 0), abs=1e-6)
     assert _eixo(x.f, b) == pytest.approx((4, 0, 4, 3), abs=1e-6)
+
+
+# --- tela (cena com deslocamento diferente de zero, eventos reais na janela) ---
+def _selecionar(t, g):
+    enquadrar(t.lig, -5.0, 20.0)
+    t.v.definir_selecao((g,))
+    QApplication.processEvents()
+
+
+def _refeito(t):
+    assert t.w.aguardar_3d(15.0)
+    esperar(t, t.lig)
+
+
+def _teclar(lig, texto):
+    for c in texto:
+        lig.ferramenta.tecla(Qt.Key(ord(c)), c)
+    lig.ferramenta.tecla(Qt.Key_Return)
+
+
+def test_tela_arrastar_ponta_e_meio(cena, erros):
+    t, lig = cena, cena.lig
+    _selecionar(t, t.A)
+    assert [tuple(round(v, 6) for v in p) for p in lig.widget.alcas()] == [
+        tuple(round(v, 6) for v in local(p)) for p in ((0, 0), (4, 0), (2, 0))]
+    n0 = passos(t)
+    apertar(lig, *local((4.0, 0.0)))
+    arrastar(lig, *local((5.0, 0.0)))
+    assert lig.ferramenta.previa() and passos(t) == n0
+    soltar(lig, *local((5.0, 0.0)))
+    assert lig.ferramenta is None and passos(t) == n0 + 1
+    p1, p2 = eixo(t, t.A)
+    assert (*p1, *p2) == pytest.approx((0, 0, 5, 0), abs=0.03)
+    assert p2[1] == pytest.approx(0.0, abs=1e-9)  # só estica, não gira por causa do pixel
+    _refeito(t)
+    _selecionar(t, t.A)
+    meio = lig.widget.alcas()[2]
+    apertar(lig, *meio)
+    arrastar(lig, meio[0] + 0.7, meio[1] - 1.0)
+    soltar(lig, meio[0] + 0.7, meio[1] - 1.0)
+    q1, q2 = eixo(t, t.A)
+    assert q1[0] == pytest.approx(p1[0], abs=1e-9) and q2[0] == pytest.approx(p2[0], abs=1e-9)  # só perpendicular
+    assert q1[1] == pytest.approx(q2[1]) and q1[1] < -0.5
+
+
+def test_tela_digitar_comprimento_esc_e_recusa(cena, erros):
+    t, lig = cena, cena.lig
+    _selecionar(t, t.A)
+    n0 = passos(t)
+    apertar(lig, *local((4.0, 0.0)))
+    soltar(lig, *local((4.0, 0.0)))  # clique sem arrastar: fica armada
+    assert lig.ferramenta is not None
+    lig.ferramenta.tecla(Qt.Key_Escape)
+    assert lig.ferramenta is None and passos(t) == n0
+    apertar(lig, *local((4.0, 0.0)))
+    soltar(lig, *local((4.0, 0.0)))
+    _teclar(lig, "6,5")
+    assert passos(t) == n0 + 1
+    assert (*eixo(t, t.A)[0], *eixo(t, t.A)[1]) == pytest.approx((0, 0, 6.5, 0), abs=1e-6)
+    _refeito(t)
+    _selecionar(t, t.A)
+    apertar(lig, *local((6.5, 0.0)))
+    soltar(lig, *local((6.5, 0.0)))
+    t.avisos.clear()
+    _teclar(lig, "0,1")  # menor que a espessura
+    assert passos(t) == n0 + 1 and lig.ferramenta is None
+    assert t.avisos and "espessura" in t.avisos[-1]

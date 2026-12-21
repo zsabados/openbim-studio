@@ -184,6 +184,7 @@ class LigacaoPlanta(QObject):
         self.widget.definir_selecao(self._v.guids_selecionados())
         self.widget.definir_escondidos(self._v.escondidos())
         self.widget._prover_cotas = self.cotas_temporarias
+        self.widget._prover_alcas = self.alcas_parede
         self.ferramenta = None
         self._simpl, self._chave, self._completo, self._rev_leve = True, None, None, {}  # completo: (revisao, grupos)
         self._ger.pronto.connect(self._ao_pronto)
@@ -511,6 +512,22 @@ class LigacaoPlanta(QObject):
                 return cotas_temp.calcular_cotas(a, guid, desl, self.widget.escondidos())
         except (ModeloOcupado, RuntimeError):
             return []
+
+    def alcas_parede(self, guid: str) -> list:
+        """[p1, p2, meio] em coords locais da parede editável deste nível; [] para o resto."""
+        from openbim_app.sessao_modelo import ModeloOcupado
+        if self._params is None:
+            return []
+        try:
+            with self._pr.sessao.ler(espera=0.1) as a:
+                mot, g = P._analisar(a, guid, permitir_abertura=True)
+        except (ModeloOcupado, RuntimeError, P.ParedeInvalida):
+            return []
+        if mot is not None or g.nivel != self._params[0]:
+            return []
+        dx, dy = self._params[3][:2]
+        a, b = (g.p1[0] - dx, g.p1[1] - dy), (g.p2[0] - dx, g.p2[1] - dy)
+        return [a, b, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)]
 
     def material_de(self, guid):
         return self.materiais.get(guid)

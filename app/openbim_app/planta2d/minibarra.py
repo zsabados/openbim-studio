@@ -109,7 +109,7 @@ class MiniBarra(QFrame):
         self._estilo_botoes(Qt.ToolButtonStyle.ToolButtonTextOnly)
         if self.width() > canvas.width() - 2 * MARGEM:
             self._estilo_botoes(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        ponto = posicionar(self.size(), peca, canvas.rects_cotas(), canvas.rect())
+        ponto = posicionar(self.size(), peca, canvas.rects_cotas() + canvas.rects_alcas(), canvas.rect())
         if ponto is None:
             self.hide()
             return
