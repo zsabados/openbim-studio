@@ -38,7 +38,7 @@ ALTURA_ROTULO = 18.0
 COR_CARTAO_INVALIDO = "#C00000"
 _NOME_SNAP = {"final": QT_TR_NOOP("Ponto final"), "meio": QT_TR_NOOP("Meio"), "intersecao": QT_TR_NOOP("Interseção"),
               "perpendicular": QT_TR_NOOP("Perpendicular"), "centro": QT_TR_NOOP("Centro"),
-              "paralelo": QT_TR_NOOP("Paralelo"), "bloqueado": QT_TR_NOOP("Sem snap")}
+              "paralelo": QT_TR_NOOP("Paralelo"), "alinhamento": QT_TR_NOOP("Alinhado"), "bloqueado": QT_TR_NOOP("Sem snap")}
 
 
 @dataclass(frozen=True)
@@ -83,7 +83,7 @@ class VistaPlanta(QWidget):
         self._mv = None  # {"base": ponto do snap no aperto, "delta": (dx, dy), "ativo": bool} do arrasto de mover
         self._pan = None  # ultima posicao do arrasto com o botao do meio
         self._pecas = None  # PecasDaCamada: vista viva da camada para os snaps do arrasto
-        self._snaps_ativos = set(snaps2d.LETRAS.values())
+        self._snaps_ativos = set(snaps2d.LETRAS.values()) | {"alinhamento"}
         self._prover_cotas = None
         self._simbolo_cota = "m"
         self._cotas_cache = None  # (guid, esc, lista)
@@ -469,6 +469,9 @@ class VistaPlanta(QWidget):
         elif tipo == "perpendicular":
             pt.drawLine(QPointF(px - d, py - d), QPointF(px - d, py + d))
             pt.drawLine(QPointF(px - d, py + d), QPointF(px + d, py + d))
+        elif tipo == "alinhamento":
+            pt.drawLine(QPointF(px - d, py), QPointF(px + d, py))
+            pt.drawLine(QPointF(px, py - d), QPointF(px, py + d))
         elif tipo == "centro":
             pt.drawEllipse(QPointF(px, py), d, d)
         elif tipo == "paralelo":

@@ -571,7 +571,8 @@ class MainWindow(QMainWindow):
         from openbim_app.planta2d.ferramentas import FerramentaMedir2D
         self._parar_ferramentas_planta()  # uma ferramenta da planta por vez, inclusive a medicao anterior da aba
         simbolo, mpu, casas = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"]
-        f = FerramentaMedir2D(lig, simbolo, mpu, casas)
+        modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
+        f = FerramentaMedir2D(lig, simbolo, mpu, casas, modo=modo)
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
         self.viewport_3d.definir_ferramenta("selecionar")
