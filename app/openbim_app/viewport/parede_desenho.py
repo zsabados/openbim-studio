@@ -112,29 +112,30 @@ class DesenhoParede:
             else:
                 self.texto_digitado = self.texto_digitado[:-1] if c == "\b" else self.texto_digitado + c
 
-    def _enter_angulo(self, valor, ang):
-        """Enter com angulo: direcao travada; sem distancia digitada usa |projecao do cursor|."""
-        u = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
-        if valor is None:
-            if self.texto_digitado or (fim := self._fim()) is None:
-                return
-            valor = abs((fim[0] - self._inicio[0]) * u[0] + (fim[1] - self._inicio[1]) * u[1])
-        x0, y0, z = self._inicio
-        self._fechar((x0 + valor * u[0], y0 + valor * u[1], z))
-
-    def enter(self):
-        if self.texto_invalido:
-            return
-        fim, valor = self._fim(), self._valor_m()
+    def _ponto_enter(self, fim):
+        if self.texto_invalido or self._inicio is None:
+            return None
+        valor = self._valor_m()
         if self.texto_angulo:
-            return self._enter_angulo(valor, self._angulo())
+            ang = self._angulo()
+            u = (math.cos(math.radians(ang)), math.sin(math.radians(ang)))
+            if valor is None:
+                if self.texto_digitado or fim is None:
+                    return None
+                valor = abs((fim[0] - self._inicio[0]) * u[0] + (fim[1] - self._inicio[1]) * u[1])
+            x0, y0, z = self._inicio
+            return (x0 + valor * u[0], y0 + valor * u[1], z)
         if fim is None or valor is None:
-            return
+            return None
         d = self._distancia(fim)
         if d < _EPS:
-            return
+            return None
         k = valor / d
-        self._fechar(tuple(a + (b - a) * k for a, b in zip(self._inicio, fim)))
+        return tuple(a + (b - a) * k for a, b in zip(self._inicio, fim))
+
+    def enter(self):
+        if (p := self._ponto_enter(self._fim())) is not None:
+            self._fechar(p)
 
     def esc(self) -> str:
         if self.texto_digitado or self.texto_angulo:

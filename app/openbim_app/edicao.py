@@ -1074,6 +1074,37 @@ def aparar_estender(sessao, historico, g1, p1_click, g2, p2_click):
         return t.resumo
 
 
+def redimensionar_parede(sessao, historico, guid, novo_comprimento):
+    """Altera o comprimento de 1 parede mantendo p1 e preservando esquadrias e pisos vinculados."""
+    if not isinstance(guid, str):
+        raise EdicaoInvalida("guid inválido")
+    comp = _num(novo_comprimento, "comprimento", paredes.ParedeInvalida)
+    from openbim_app import esquadrias, pisos
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        k = paredes._k(f)
+        geo, tp_w, abs_w = _ler_parede(f, guid, esquadrias)
+        if comp < 0.01 or round(comp * k, 6) <= 0:
+            raise paredes.ParedeInvalida("comprimento inválido")
+        if comp <= geo.espessura + 1e-6:
+            raise paredes.ParedeInvalida("comprimento menor ou igual à espessura")
+        L = math.hypot(geo.p2[0] - geo.p1[0], geo.p2[1] - geo.p1[1])
+        if abs(comp - L) <= 1e-6:
+            return None
+        u = ((geo.p2[0] - geo.p1[0]) / L, (geo.p2[1] - geo.p1[1]) / L)
+        np2 = (geo.p1[0] + u[0] * comp, geo.p1[1] + u[1] * comp)
+        _checar_coords_lim((geo.p1, np2), 1e6, paredes.ParedeInvalida)
+        abs_ed = []
+        for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
+            if s0 < esquadrias.MARGEM_MIN - 1e-6 or s1 > comp - esquadrias.MARGEM_MIN + 1e-6:
+                raise esquadrias.EsquadriaInvalida("esquadria fora da parede após editar comprimento")
+            abs_ed.append((cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini))
+        with historico.transacao(esc, rotulo="Editar parede") as t:
+            _regravar_parede(f, f.by_guid(guid), geo._replace(p2=np2), tp_w, abs_ed, esquadrias)
+            pisos.seguir_paredes(f, t.lado, [guid])
+        return t.resumo
+
+
 def _metros(vetor, exc=MoverInvalido):  # (dx, dy, dz) em m; dz != 0, fora de 1e6 m ou não número não move
     try:
         ok = isinstance(vetor, (list, tuple)) and len(vetor) == 3 and all(

@@ -8,9 +8,10 @@ from PySide6.QtCore import QObject, Qt
 
 from openbim_app import pisos, regiao_piso as RP
 from openbim_app.planta2d import snaps2d
-from openbim_app.planta2d.ferramentas import PecasDaCamada
+from openbim_app.planta2d.ferramentas import _TEXTO, PecasDaCamada, formatar_cartao
+from openbim_app.viewport.parede_desenho import DesenhoParede
 
-_LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P"}
+_LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
 _MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
 _FECHAR_PX = 8.0
 
@@ -25,7 +26,9 @@ class FerramentaPiso2D(QObject):
         self._historico = historico
         self._barra = barra
         self._on_criado = on_criado
-        self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada))
+        ativos = getattr(ligacao.widget, "snaps_ativos", lambda: None)()
+        self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada), ativos=ativos)
+        self._entrada = DesenhoParede(0.0, getattr(barra, "_simbolo", "m"), encadear=True)
         self._ativa = True
         self._mundo = None
         self._cursor = None
@@ -38,17 +41,50 @@ class FerramentaPiso2D(QObject):
         self._furo_guid = None
         self._dividir_guid = None
 
+    def _notificar_snap(self) -> None:
+        fn = getattr(self._lig.widget, "notificar_snap", None)
+        if fn is not None:
+            if self._snap is not None and self._modo() != "comodo":
+                fn(self._snap.tipo, bool(self.snaps.letra))
+            elif self.snaps.letra and self._modo() != "comodo":
+                fn(snaps2d.LETRAS[self.snaps.letra], True)
+            else:
+                fn(None, False)
+
+    def _sincronizar_entrada(self) -> None:
+        self._entrada.simbolo = getattr(self._barra, "_simbolo", "m")
+        self._entrada._inicio = (*self._pontos[-1], 0.0) if self._pontos else None
+
     def ativa(self) -> bool:
         return self._ativa
 
     def espera_ponto(self) -> bool:
         return self._ativa
 
+    def tecla_snap(self, letra) -> bool:
+        if not self._ativa or self._modo() == "comodo":
+            return False
+        ok = self.snaps.definir_letra(letra)
+        self._notificar_snap()
+        return ok
+
     def ponto_cursor(self):
         return self._cursor or self._mundo
 
     def cartao_info(self):
-        return ("", False)
+        if self._modo() == "comodo" or not self._pontos or self._cursor is None:
+            return ("", False)
+        self._sincronizar_entrada()
+        return formatar_cartao(self._entrada, self._pontos[-1], self._cursor, self.tr)
+
+    def guias(self):
+        if not self._ativa or self._modo() == "comodo" or self._mundo is None:
+            return ()
+        ini = self._pontos[-1] if self._pontos else None
+        return snaps2d.guias_alinhamento(
+            self.snaps.pecas, self._mundo, self._lig.widget.metros_por_px(),
+            inicio=ini, ocultos=self.snaps.ocultos, snap=self._snap,
+        )
 
     def indicador(self):
         if self._modo() == "comodo":
@@ -138,7 +174,39 @@ class FerramentaPiso2D(QObject):
         r = self._resolver(x, y, shift)
         self._snap = r.snap
         self._cursor = (float(r.ponto[0]), float(r.ponto[1])) if r.ponto is not None else self._mundo
+        self._entrada.ortogonal(bool(shift))
+        self._entrada.mover((*self._cursor, 0.0))
+        self._notificar_snap()
         self._lig.widget.update()
+
+    def _adicionar_ponto(self, pt):
+        if self._modo() == "dividir":
+            if not self._pontos:
+                self._pontos.append(pt)
+                self._cursor = pt
+                self._sincronizar_entrada()
+                self._entrada.limpar_textos()
+                self.dica()
+                self._lig.widget.update()
+                return
+            p1, p2 = self._pontos[0], pt
+            gid = self._dividir_guid
+            self._pontos, self._dividir_guid, self._snap = [], None, None
+            self._sincronizar_entrada()
+            self._entrada.limpar_textos()
+            self._executar_dividir(gid, p1, p2)
+            self.dica()
+            self._lig.widget.update()
+            return
+        tol = max(1e-4, _FECHAR_PX * self._lig.widget.metros_por_px())
+        if len(self._pontos) >= 3 and math.hypot(pt[0] - self._pontos[0][0], pt[1] - self._pontos[0][1]) <= tol:
+            self._finalizar_poligono()
+            return
+        if not self._pontos or math.hypot(pt[0] - self._pontos[-1][0], pt[1] - self._pontos[-1][1]) > 1e-6:
+            self._pontos.append(pt)
+            self._cursor = pt
+            self._sincronizar_entrada()
+            self._entrada.limpar_textos()
 
     def mouse_clicar(self, x, y, shift=False) -> None:
         if not self._ativa:
@@ -157,32 +225,14 @@ class FerramentaPiso2D(QObject):
         if r.bloqueado:
             self._snap = None
             self._aviso(self.tr("Sem {l} por perto.").format(l=self.snaps.letra or ""), 3000)
+            self._notificar_snap()
             self._lig.widget.update()
             return
         self._snap = r.snap
         pt = (float(r.ponto[0]), float(r.ponto[1]))
-        if self._modo() == "dividir":
-            if not self._pontos:
-                self._pontos.append(pt)
-                self._cursor = pt
-                self.dica()
-                self._lig.widget.update()
-                return
-            p1, p2 = self._pontos[0], pt
-            gid = self._dividir_guid
-            self._pontos, self._dividir_guid, self._snap = [], None, None
-            self._executar_dividir(gid, p1, p2)
-            self.dica()
-            self._lig.widget.update()
-            return
-        tol = max(1e-4, _FECHAR_PX * self._lig.widget.metros_por_px())
-        if len(self._pontos) >= 3 and math.hypot(pt[0] - self._pontos[0][0], pt[1] - self._pontos[0][1]) <= tol:
-            self._finalizar_poligono()
-            return
-        if not self._pontos or math.hypot(pt[0] - self._pontos[-1][0], pt[1] - self._pontos[-1][1]) > 1e-6:
-            self._pontos.append(pt)
-            self._cursor = pt
+        self._adicionar_ponto(pt)
         self.snaps.clique(r)
+        self._notificar_snap()
         self.dica()
         self._lig.widget.update()
 
@@ -198,9 +248,35 @@ class FerramentaPiso2D(QObject):
             return True
         if self._modo() != "comodo":
             if tecla in _LETRAS and not mods & _MODS_TEXTO:
-                self.snaps.definir_letra(_LETRAS[tecla])
+                self.tecla_snap(_LETRAS[tecla])
                 self._lig.widget.update()
                 return True
+            if self._pontos and not mods & _MODS_TEXTO:
+                self._sincronizar_entrada()
+                if tecla in (Qt.Key_Tab, Qt.Key_Backtab):
+                    self._entrada.tab()
+                    self._lig.widget.update()
+                    return True
+                if tecla in (Qt.Key_Return, Qt.Key_Enter):
+                    if self._entrada.texto_digitado or self._entrada.texto_angulo:
+                        if not self._entrada.texto_invalido:
+                            if self._cursor is not None:
+                                self._entrada.mover((*self._cursor, 0.0))
+                            self._entrada.enter()
+                            if self._entrada.paredes_pedidas:
+                                _, fim = self._entrada.paredes_pedidas.pop()
+                                self._adicionar_ponto((float(fim[0]), float(fim[1])))
+                                self.dica()
+                        self._lig.widget.update()
+                        return True
+                    if len(self._pontos) >= 3:
+                        self._finalizar_poligono()
+                        return True
+                permitido = _TEXTO | {"-"} if self._entrada.campo == "angulo" else _TEXTO | {"+", "-"}
+                if tecla == Qt.Key_Backspace or (texto and all(c in permitido for c in texto)):
+                    self._entrada.digitar("\b" if tecla == Qt.Key_Backspace else texto)
+                    self._lig.widget.update()
+                    return True
             if tecla in (Qt.Key_Return, Qt.Key_Enter) and len(self._pontos) >= 3:
                 self._finalizar_poligono()
                 return True
@@ -209,8 +285,12 @@ class FerramentaPiso2D(QObject):
     def _esc(self) -> None:
         if self.snaps.letra:
             self.snaps.limpar_letra()
+        elif self._modo() != "comodo" and (self._entrada.texto_digitado or self._entrada.texto_angulo):
+            self._entrada.limpar_textos()
         elif self._pontos:
             self._pontos.pop()
+            self._sincronizar_entrada()
+            self._entrada.limpar_textos()
         elif self._dividir_guid is not None:
             self._dividir_guid = None
         elif self._furo_guid is not None:
@@ -219,6 +299,7 @@ class FerramentaPiso2D(QObject):
             self.parar()
             return
         self._snap, self._bloqueado = None, False
+        self._notificar_snap()
         self.dica()
         self._lig.widget.update()
 
@@ -293,7 +374,10 @@ class FerramentaPiso2D(QObject):
             return
         self._ativa, self._snap, self._bloqueado = False, None, False
         self._pontos, self._previa, self._furo_guid = [], None, None
+        self._entrada._inicio = None
+        self._entrada.limpar_textos()
         self.snaps.limpar_letra()
+        self._notificar_snap()
         self._lig.definir_ferramenta(None)
         self._aviso()
         if (v := getattr(self._lig, "_v", None)) is not None:

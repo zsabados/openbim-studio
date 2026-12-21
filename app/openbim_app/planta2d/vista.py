@@ -11,8 +11,9 @@ from dataclasses import dataclass
 import numpy as np
 from PySide6.QtCore import QT_TR_NOOP, QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLineEdit, QWidget
 
+from openbim_app import unidades
 from openbim_app.planta2d import ferramentas, hachura, selecao2d, snaps2d
 
 MPP_INICIAL = 0.01
@@ -32,10 +33,12 @@ OPACIDADE_OUTRO_NIVEL = 0.4
 COR_FANTASMA = "#33CC66"
 LARGURA_FANTASMA = 1.5
 COR_SNAP = "#0D99FF"
+COR_COTA_TEMP = "#1D3557"
 ALTURA_ROTULO = 18.0
 COR_CARTAO_INVALIDO = "#C00000"
 _NOME_SNAP = {"final": QT_TR_NOOP("Ponto final"), "meio": QT_TR_NOOP("Meio"), "intersecao": QT_TR_NOOP("Interseção"),
-              "perpendicular": QT_TR_NOOP("Perpendicular"), "bloqueado": QT_TR_NOOP("Sem snap")}
+              "perpendicular": QT_TR_NOOP("Perpendicular"), "centro": QT_TR_NOOP("Centro"),
+              "paralelo": QT_TR_NOOP("Paralelo"), "bloqueado": QT_TR_NOOP("Sem snap")}
 
 
 @dataclass(frozen=True)
@@ -62,6 +65,8 @@ class VistaPlanta(QWidget):
     cursor_movido = Signal(float, float)
     vista_mudou = Signal()
     menu_contexto_pedido = Signal(object, object)
+    snap_capturado = Signal(object, bool)
+    cota_editada = Signal(str, str, float, object)
 
     def __init__(self, camada, parent=None):
         super().__init__(parent)
@@ -78,6 +83,13 @@ class VistaPlanta(QWidget):
         self._mv = None  # {"base": ponto do snap no aperto, "delta": (dx, dy), "ativo": bool} do arrasto de mover
         self._pan = None  # ultima posicao do arrasto com o botao do meio
         self._pecas = None  # PecasDaCamada: vista viva da camada para os snaps do arrasto
+        self._snaps_ativos = set(snaps2d.LETRAS.values())
+        self._prover_cotas = None
+        self._simbolo_cota = "m"
+        self._cotas_cache = None  # (guid, esc, lista)
+        self._rects_cotas = []
+        self._ed_cota = None
+        self._cota_em_edicao = None
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
 
@@ -117,7 +129,11 @@ class VistaPlanta(QWidget):
         return (self._centro[0] + (px - self.width() / 2) * self._mpp, self._centro[1] - (py - self.height() / 2) * self._mpp)
 
     def definir_selecao(self, guids):
-        self._sel = tuple(guids)
+        novos = tuple(guids)
+        if novos != self._sel:
+            self._fechar_editor_cota()
+            self._cotas_cache = None
+        self._sel = novos
         self.update()
 
     def definir_preselecao(self, guid):
@@ -128,6 +144,37 @@ class VistaPlanta(QWidget):
 
     def definir_escondidos(self, guids):
         self._esc = tuple(guids)
+        self._cotas_cache = None
+        self.update()
+
+    def snaps_ativos(self) -> set[str]:
+        return set(self._snaps_ativos)
+
+    def definir_snaps_ativos(self, ativos) -> None:
+        self._snaps_ativos = set(ativos)
+        f = self._ferramenta()
+        if f is not None and hasattr(f, "snaps"):
+            f.snaps.ativos = set(self._snaps_ativos)
+
+    def definir_snap_habilitado(self, tipo: str, ligado: bool) -> None:
+        if ligado:
+            self._snaps_ativos.add(tipo)
+        else:
+            self._snaps_ativos.discard(tipo)
+        f = self._ferramenta()
+        if f is not None and hasattr(f, "snaps"):
+            f.snaps.ativos = set(self._snaps_ativos)
+
+    def notificar_snap(self, tipo, forcado: bool = False) -> None:
+        self.snap_capturado.emit(tipo, bool(forcado))
+
+    def definir_simbolo_cota(self, simbolo: str) -> None:
+        if simbolo and simbolo != self._simbolo_cota:
+            self._simbolo_cota = simbolo
+            self.update()
+
+    def invalidar_cotas(self) -> None:
+        self._cotas_cache = None
         self.update()
 
     def definir_completo(self, grupos):
@@ -248,12 +295,20 @@ class VistaPlanta(QWidget):
         pt.setOpacity(1.0)
         self._pintar_ferramenta(pt)
         self._pintar_rotulos(pt)
+        self._pintar_cotas_temporarias(pt)
         pt.end()
 
     def _pintar_ferramenta(self, pt):
         f = self._ferramenta()
         if f is None or not hasattr(f, "indicador"):
             return
+        if hasattr(f, "guias"):
+            for tipo_g, (gx0, gy0, gx1, gy1) in f.guias():
+                sx0, sy0 = self.mundo_para_tela(gx0, gy0)
+                sx1, sy1 = self.mundo_para_tela(gx1, gy1)
+                cor_g = "#2984CA" if tipo_g == "paralelo" else COR_SNAP
+                pt.setPen(QPen(QColor(cor_g), 1.0, Qt.DashLine))
+                pt.drawLine(QPointF(sx0, sy0), QPointF(sx1, sy1))
         if (ind := f.indicador()) is not None:  # o cartao nao depende do snap: segue o mouse livre
             tipo, ponto = ind
             px, py = self.mundo_para_tela(*ponto)
@@ -292,6 +347,115 @@ class VistaPlanta(QWidget):
             pt.drawText(r, Qt.AlignmentFlag.AlignCenter, texto)
         pt.setBrush(Qt.BrushStyle.NoBrush)
 
+    def _cotas_atuais(self):
+        if self._ferramenta() is not None or len(self._sel) != 1 or self._mv is not None or self._prover_cotas is None:
+            return ()
+        guid = self._sel[0]
+        if self._cotas_cache is not None and self._cotas_cache[0] == guid and self._cotas_cache[1] == self._esc:
+            return self._cotas_cache[2]
+        cotas = tuple(self._prover_cotas(guid))
+        self._cotas_cache = (guid, self._esc, cotas)
+        return cotas
+
+    def _rect_cota(self, cota, fm):
+        sx0, sy0 = self.mundo_para_tela(*cota.p0)
+        sx1, sy1 = self.mundo_para_tela(*cota.p1)
+        mx, my = (sx0 + sx1) / 2.0, (sy0 + sy1) / 2.0
+        texto = unidades.formatar(cota.valor_m, self._simbolo_cota)
+        w = max(48.0, fm.horizontalAdvance(texto) + 12.0)
+        h = 20.0
+        return QRectF(mx - w / 2.0, my - h / 2.0, w, h), texto
+
+    def _pintar_cotas_temporarias(self, pt):
+        self._rects_cotas = []
+        cotas = self._cotas_atuais()
+        if not cotas:
+            return
+        fm = pt.fontMetrics()
+        pen_cota = QPen(QColor(COR_COTA_TEMP), 1.0)
+        pen_ext = QPen(QColor(COR_COTA_TEMP), 0.75, Qt.DashLine)
+        for cota in cotas:
+            p0 = QPointF(*self.mundo_para_tela(*cota.p0))
+            p1 = QPointF(*self.mundo_para_tela(*cota.p1))
+            a0 = QPointF(*self.mundo_para_tela(*cota.anc0))
+            a1 = QPointF(*self.mundo_para_tela(*cota.anc1))
+            pt.setPen(pen_ext)
+            if (p0 - a0).manhattanLength() > 1.0:
+                pt.drawLine(a0, p0)
+            if (p1 - a1).manhattanLength() > 1.0:
+                pt.drawLine(a1, p1)
+            pt.setPen(pen_cota)
+            pt.drawLine(p0, p1)
+            for q in (p0, p1):
+                pt.drawLine(QPointF(q.x() - 3.0, q.y() + 3.0), QPointF(q.x() + 3.0, q.y() - 3.0))
+            rect, texto = self._rect_cota(cota, fm)
+            pt.setBrush(QColor("#FFFFFF"))
+            pt.drawRoundedRect(rect, 4.0, 4.0)
+            pt.drawText(rect, Qt.AlignmentFlag.AlignCenter, texto)
+            self._rects_cotas.append((rect, cota))
+        pt.setBrush(Qt.BrushStyle.NoBrush)
+
+    def _hit_cota(self, pos):
+        cotas = self._cotas_atuais()
+        if not cotas:
+            return None
+        fm = self.fontMetrics()
+        for cota in cotas:
+            rect, _texto = self._rect_cota(cota, fm)
+            if rect.contains(pos):
+                return rect, cota
+        return None
+
+    def _fechar_editor_cota(self):
+        self._cota_em_edicao = None
+        if self._ed_cota is not None:
+            self._ed_cota.hide()
+
+    def _abrir_editor_cota(self, rect: QRectF, cota):
+        if self._ed_cota is None:
+            ed = QLineEdit(self)
+            ed.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            ed.installEventFilter(self)
+            ed.returnPressed.connect(self._confirmar_editor_cota)
+            self._ed_cota = ed
+        self._cota_em_edicao = cota
+        ed = self._ed_cota
+        ed.setStyleSheet(f"QLineEdit {{ background: #FFFFFF; color: {COR_COTA_TEMP}; border: 1.5px solid {COR_REALCE};"
+                         " border-radius: 4px; padding: 0 4px; }")
+        val_u = cota.valor_m / unidades.metros_por(self._simbolo_cota)
+        ed.setText(unidades.numero(val_u, self._simbolo_cota))
+        w_ed = max(rect.width() + 24.0, 88.0)
+        cx, cy, h_ed = rect.center().x(), rect.center().y(), rect.height() + 4.0
+        ed.setGeometry(QRectF(cx - w_ed / 2.0, cy - h_ed / 2.0, w_ed, h_ed).toRect())
+        ed.show()
+        ed.selectAll()
+        ed.setFocus()
+
+    def _confirmar_editor_cota(self):
+        cota = self._cota_em_edicao
+        if cota is None or self._ed_cota is None:
+            return
+        try:
+            val_m = unidades.ler_comprimento(self._ed_cota.text(), self._simbolo_cota) * unidades.metros_por(self._simbolo_cota)
+        except ValueError:
+            val_m = float("nan")
+        min_ok = val_m >= 0.0 if cota.chave.startswith("esquadria_") else val_m > 0.0
+        if not math.isfinite(val_m) or not min_ok:
+            self._ed_cota.setStyleSheet(
+                f"QLineEdit {{ background: #FFF5F5; color: #C92A2A; border: 1.5px solid #C92A2A; border-radius: 4px; padding: 0 4px; }}"
+            )
+            return
+        self._fechar_editor_cota()
+        self.setFocus()
+        self.cota_editada.emit(cota.guid, cota.chave, float(val_m), cota.extra)
+
+    def eventFilter(self, obj, ev):
+        if obj is self._ed_cota and ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape:
+            self._fechar_editor_cota()
+            self.setFocus()
+            return True
+        return super().eventFilter(obj, ev)
+
     @staticmethod
     def _pintar_snap(pt, tipo, px, py):
         cor = QColor(COR_CARTAO_INVALIDO if tipo == "bloqueado" else COR_SNAP)
@@ -305,6 +469,11 @@ class VistaPlanta(QWidget):
         elif tipo == "perpendicular":
             pt.drawLine(QPointF(px - d, py - d), QPointF(px - d, py + d))
             pt.drawLine(QPointF(px - d, py + d), QPointF(px + d, py + d))
+        elif tipo == "centro":
+            pt.drawEllipse(QPointF(px, py), d, d)
+        elif tipo == "paralelo":
+            pt.drawLine(QPointF(px - d, py + d - 1.5), QPointF(px + d - 2.5, py - d))
+            pt.drawLine(QPointF(px - d + 2.5, py + d), QPointF(px + d, py - d + 1.5))
         else:
             pt.drawRect(QRectF(px - d, py - d, 2 * d, 2 * d))
 
@@ -319,7 +488,7 @@ class VistaPlanta(QWidget):
         """Ponto do snap sob o cursor (prioridade do C3), senao o proprio ponto."""
         if self._pecas is None:
             self._pecas = ferramentas.PecasDaCamada(self.camada)
-        cands = snaps2d.candidatos(self._pecas, (x, y), self._mpp, None, set(self._esc))
+        cands = snaps2d.candidatos(self._pecas, (x, y), self._mpp, None, set(self._esc), ativos=self._snaps_ativos)
         return tuple(cands[0].ponto) if cands else (float(x), float(y))
 
     def _delta_mover(self, x, y, shift):
@@ -356,11 +525,17 @@ class VistaPlanta(QWidget):
         if ev.button() == Qt.MiddleButton:
             self._pan = pos
         elif ev.button() == Qt.LeftButton:
-            self.setFocus()
             if (f := self._ferramenta_mouse()) is not None:
+                self._fechar_editor_cota()
+                self.setFocus()
                 x, y = self.tela_para_mundo(pos.x(), pos.y())
                 f.mouse_clicar(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
                 return
+            if (hit := self._hit_cota(pos)) is not None:
+                self._abrir_editor_cota(hit[0], hit[1])
+                return
+            self._fechar_editor_cota()
+            self.setFocus()
             self._hover(pos.x(), pos.y())
             cand, ctrl = self._ciclo.atual, bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
             self._press = (pos, ctrl, cand)

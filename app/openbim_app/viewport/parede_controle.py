@@ -295,7 +295,7 @@ class ControladorParede(QObject):
             d.tab()
             self._atualizar()
             return True
-        permitido = _TEXTO | {"-"} if d.campo == "angulo" else _TEXTO
+        permitido = _TEXTO | {"-"} if d.campo == "angulo" else _TEXTO | {"+", "-"}
         if k == Qt.Key_Backspace or (ev.text() and all(c in permitido for c in ev.text())):
             d.digitar("\b" if k == Qt.Key_Backspace else ev.text())
             self._atualizar()

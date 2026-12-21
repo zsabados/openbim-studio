@@ -268,6 +268,7 @@ class MainWindow(QMainWindow):
         self.barra_estado.cancelar_pedido.connect(self.cancelar_abertura)
         self.barra_estado.sem_desenho_pedido.connect(self._abrir_pecas_sem_desenho)
         self.barra_estado.unidade_pedida.connect(lambda: self.abrir_configuracoes("Unidades"))
+        self.barra_estado.snap_alternado.connect(self._ao_alternar_snap_barra)
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.parede_criada.connect(self._parede_criada)
@@ -541,6 +542,8 @@ class MainWindow(QMainWindow):
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
         self._sincronizar_nivel_baixo(lig)
+        if lig is None:
+            self.barra_estado.definir_snap_ativo(None)
         if lig is None and not self.abas.aba_3d_ativa():
             return  # aba de planta recem-aberta, pagina ainda vazia: abrir_planta chama de novo com a ligacao
         armada = self.viewport_3d.parede_ativa() if lig is None else lig.ferramenta is not None
@@ -909,6 +912,36 @@ class MainWindow(QMainWindow):
         f.parar()
         self._mover_paredes(guids, pend[0])
         lig.widget.update()
+
+    def _ao_alternar_snap_barra(self, tipo: str, ligado: bool) -> None:
+        for lig in self._ligacoes.values():
+            lig.widget.definir_snap_habilitado(tipo, ligado)
+
+    def _editar_cota_planta(self, guid: str, chave: str, val_m: float, extra) -> None:
+        if not self._edicao_ligada():
+            return self._avisar_edicao(self.tr("Ligue a edição para editar."))
+        from openbim_app import edicao, esquadrias, estrutura, pisos
+        pr = self.projeto
+        try:
+            if chave == "parede_comprimento":
+                r = edicao.redimensionar_parede(pr.sessao, pr.historico, guid, val_m)
+                if r is not None:
+                    self._aplicar_resumo(r)
+            elif chave in ("parede_paralela", "pilar_dist"):
+                d_atual, dx, dy = extra
+                delta = val_m - d_atual
+                if abs(delta) > 1e-9:
+                    self._mover_paredes([guid], (delta * dx, delta * dy, 0.0))
+            elif chave in ("esquadria_ini", "esquadria_fim"):
+                comp, larg = extra
+                pos_m = (val_m + larg / 2.0) if chave == "esquadria_ini" else (comp - val_m - larg / 2.0)
+                r = esquadrias.deslizar(pr.sessao, pr.historico, guid, pos_m)
+                if r is not None:
+                    self._aplicar_resumo(r)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido, estrutura.EstruturaInvalida, esquadrias.EsquadriaInvalida) as e:
+            self._avisar_edicao(str(e))
 
     def _mover_arrastado(self, guids, vetor) -> None:
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
@@ -1322,6 +1355,14 @@ class MainWindow(QMainWindow):
             lig.widget.cursor_movido.connect(self.barra_estado.definir_xy)  # X/Y da barra seguem o mouse na planta
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
+            hab = self.barra_estado.snaps_habilitados()
+            for tipo in ("final", "meio", "intersecao", "perpendicular"):
+                lig.widget.definir_snap_habilitado(tipo, tipo in hab)
+            lig.widget.snap_capturado.connect(self.barra_estado.definir_snap_ativo)
+            lig.widget.cota_editada.connect(self._editar_cota_planta)
+            if self._modelo_ifc is not None:
+                simb = unidades.escolhas(self._prefs_unidades(), self._modelo_ifc)["comprimento"][0]
+                lig.widget.definir_simbolo_cota(simb)
             self.abas.trocar_pagina(i, lig.widget)
             self._ao_mudar_aba_vistas()  # a ligacao so nasce aqui: a troca de aba ja passou sem ela para armar a parede
             self._atualizar_aviso_planta()
@@ -3318,6 +3359,8 @@ class MainWindow(QMainWindow):
         self.barra_estado.definir_unidade(simbolo)
         self.viewport_3d.definir_unidade_comprimento(simbolo, mpu, casas)
         self._ctrl_propriedades.definir_unidades(esc)
+        for lig in self._ligacoes.values():
+            lig.widget.definir_simbolo_cota(simbolo)
 
     def _reaplicar_unidades(self):
         if self._modelo_ifc is not None:
