@@ -164,6 +164,24 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=Non
     return out
 
 
+def _alinhamentos(seg, pt, raio_m, *, finais=True, meios=True) -> tuple:
+    """Fontes (final/meio) da guia vertical e da horizontal por `pt`, a qualquer distancia no outro eixo; None sem fonte."""
+    partes = ([seg[:, :2], seg[:, 2:]] if finais else []) + ([(seg[:, :2] + seg[:, 2:]) / 2] if meios else [])
+    if not partes or not len(seg):
+        return None, None
+    v = np.vstack(partes)
+    d = np.abs(v - pt)
+    out = []
+    for eixo in (0, 1):
+        ok = np.flatnonzero((d[:, eixo] <= raio_m) & (d[:, 1 - eixo] > _TOL_COINCIDE))
+        if not len(ok):
+            out.append(None)
+            continue
+        i = ok[np.lexsort((d[ok, 1 - eixo], np.round(d[ok, eixo], 6)))[0]]  # mais alinhada; empate: a mais perto
+        out.append((float(v[i, 0]), float(v[i, 1])))
+    return tuple(out)
+
+
 def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), snap=None) -> list[tuple[str, tuple[float, float, float, float]]]:
     """Guias visuais de alinhamento: eixos H/V de vertices proximos e reta paralela do snap paralelo."""
     seg = _segmentos(pecas, ocultos)
@@ -179,17 +197,11 @@ def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), 
             if np.hypot(p_par[0] - snap.ponto[0], p_par[1] - snap.ponto[1]) < _TOL_COINCIDE:
                 guias.append(("paralelo", ref))
                 break
-    verts = np.vstack([seg[:, :2], seg[:, 2:]])
-    dx = np.abs(verts[:, 0] - pt[0])
-    dy = np.abs(verts[:, 1] - pt[1])
-    cand_x = (dx <= raio_m) & (dy > _TOL_COINCIDE)
-    if np.any(cand_x):
-        vx, vy = verts[cand_x][int(np.argmin(dx[cand_x]))]
-        guias.append(("alinhamento", (float(vx), float(vy), float(vx), float(pt[1]))))
-    cand_y = (dy <= raio_m) & (dx > _TOL_COINCIDE)
-    if np.any(cand_y):
-        vx, vy = verts[cand_y][int(np.argmin(dy[cand_y]))]
-        guias.append(("alinhamento", (float(vx), float(vy), float(pt[0]), float(vy))))
+    fonte_v, fonte_h = _alinhamentos(seg, pt, raio_m)
+    if fonte_v is not None:
+        guias.append(("alinhamento", (*fonte_v, fonte_v[0], float(pt[1]))))
+    if fonte_h is not None:
+        guias.append(("alinhamento", (*fonte_h, float(pt[0]), fonte_h[1])))
     return guias
 
 
@@ -210,12 +222,38 @@ class SnapsPlanta:
     def limpar_letra(self) -> None:
         self.letra = None
 
+    def rastrear(self, snap, cursor, metros_por_px, inicio=None):
+        """Rastreamento a distancia: sem snap de objeto, alinha H/V a finais/meios (as duas guias = intersecao)."""
+        ativos = self.ativos or ()
+        if "alinhamento" not in ativos or self.letra or (snap is not None and snap.tipo != "paralelo"):
+            return snap
+        cur = np.asarray(cursor, float)
+        raio_m = RAIO_CAPTURA_PX * float(metros_por_px)
+        v, h = _alinhamentos(_segmentos(self.pecas, self.ocultos), cur, raio_m,
+                             finais="final" in ativos, meios="meio" in ativos)
+        if snap is None:
+            if v is None and h is None:
+                return None
+            p = (float(cur[0]) if v is None else v[0], float(cur[1]) if h is None else h[1])
+        else:  # paralelo: onde a reta inicio->ponto cruza a guia
+            ini = np.asarray(inicio, float)
+            d = np.asarray(snap.ponto, float) - ini
+            cruzes = [ini + d * ((fonte[e] - ini[e]) / d[e])
+                      for e, fonte in enumerate((v, h)) if fonte is not None and abs(d[e]) > _TOL_COINCIDE]
+            cruzes = [c for c in cruzes if np.linalg.norm(c - cur) <= raio_m]
+            if not cruzes:
+                return snap
+            c = min(cruzes, key=lambda c: np.linalg.norm(c - cur))
+            p = (float(c[0]), float(c[1]))
+        dist_px = float(np.hypot(cur[0] - p[0], cur[1] - p[1])) / float(metros_por_px)
+        return Snap("alinhamento" if snap is None else "paralelo", p, dist_px)
+
     def resolver(self, cursor, metros_por_px, *, inicio=None, shift=False) -> Resultado:
         ativos = (LETRAS[self.letra],) if self.letra else self.ativos
         cands = candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos, ativos=ativos)
         if self.letra and not cands:
             return Resultado(None, None, True)
-        snap = cands[0] if cands else None
+        snap = self.rastrear(cands[0] if cands else None, cursor, metros_por_px, inicio)
         x, y = snap.ponto if snap else (float(cursor[0]), float(cursor[1]))
         if shift and inicio is not None:
             if abs(float(cursor[0]) - inicio[0]) >= abs(float(cursor[1]) - inicio[1]):

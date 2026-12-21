@@ -19,6 +19,7 @@ _TEXTO = frozenset("0123456789,.")
 _LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
 _MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
 _EPS = 1e-9
+_EM_CURSO = (medicao.UM_PONTO, medicao.CAMINHO)  # estados da medicao com um trecho aberto no cursor
 
 
 def formatar_cartao(desenho, p0, p1, tr) -> tuple[str, bool]:
@@ -264,8 +265,8 @@ class FerramentaPontos2D(QObject):
 class DesenhoMedir:
     """Estado puro da medicao na planta (C11, spec §7.5): a mesma `viewport.medicao.Medicao` do 3D, z ignorado."""
 
-    def __init__(self, simbolo: str = "m", metros_por_unidade: float = 1.0, casas: int | None = None):
-        self.med = medicao.Medicao()
+    def __init__(self, simbolo: str = "m", metros_por_unidade: float = 1.0, casas: int | None = None, modo="dois_pontos"):
+        self.med = medicao.Medicao(modo)
         self.simbolo, self.mpu, self.casas = simbolo, float(metros_por_unidade), casas
         self.cota = 0.0  # distancia em planta: os dois pontos ficam em z = 0
         self._ent = DesenhoParede(0.0, simbolo, encadear=False)
@@ -298,7 +299,7 @@ class DesenhoMedir:
             return
         self.mover(p)
         if self.med.clicar(self._cursor):
-            self._inicio = self.med.pontos[-1] if self.med.estado == medicao.UM_PONTO else None
+            self._inicio = self.med.pontos[-1] if self.med.estado in _EM_CURSO else None
             self._ent._inicio = self._inicio
             self._ent.limpar_textos()
 
@@ -309,13 +310,24 @@ class DesenhoMedir:
         self._ent.tab()
 
     def enter(self) -> None:
-        if self._inicio is None or not (self._ent.texto_digitado or self._ent.texto_angulo):
+        if self._inicio is None:
+            return
+        if not (self._ent.texto_digitado or self._ent.texto_angulo):
+            self.concluir()  # soma: Enter vazio fecha o caminho
             return
         self._ent._inicio = self._inicio
         self._ent.enter()
         if self._ent.paredes_pedidas:
             _, fim = self._ent.paredes_pedidas.pop()
             self.clicar(fim)
+
+    def concluir(self) -> bool:
+        """Modo soma: fecha o caminho (2+ pontos) sem apagar."""
+        if not self.med.enter():
+            return False
+        self._inicio = self._ent._inicio = None
+        self._ent.limpar_textos()
+        return True
 
     def digitar(self, texto: str) -> None:
         self._ent.digitar(texto)
@@ -341,17 +353,20 @@ class DesenhoMedir:
 
     def rotulo(self):
         """Numero da distancia ao lado do meio do trecho (C11b): acompanha o cursor ate o 2o ponto, depois fica."""
-        if self.med.estado == medicao.CONCLUIDA:
-            a, b = self.med.pontos[0], self.med.pontos[1]
-        elif self.med.estado == medicao.UM_PONTO and self._inicio is not None and self._cursor is not None:
+        if self.med.estado in (medicao.CONCLUIDA, medicao.CAMINHO_CONCLUIDO):
+            a, b = self.med.pontos[-2:]
+        elif self._inicio is not None and self._cursor is not None:
             a, b = self._inicio, self._cursor
         else:
             return None
-        return (medicao.formatar_comprimento(math.dist(a[:2], b[:2]), self.simbolo, self.mpu, self.casas),
-                ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
+        texto = (self.texto_rodape() if self.med.modo == "soma"  # total e trecho, como o cartao do 3D
+                 else medicao.formatar_comprimento(math.dist(a[:2], b[:2]), self.simbolo, self.mpu, self.casas))
+        return (texto, ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2))
 
     def texto_rodape(self) -> str:
-        previa = self._cursor if len(self.med.pontos) == 1 else None
+        previa = self._cursor if self.med.estado in _EM_CURSO else None
+        if self.med.estado == medicao.CAMINHO and previa == self.med.pontos[-1]:
+            previa = None  # cursor parado no ultimo clique: sem trecho zero na soma
         res = medicao.resultado(self.med.pontos, previa, self.med.modo)
         return medicao.texto_barra(res, self.simbolo, self.mpu, self.casas)
 
@@ -369,6 +384,7 @@ class SnapsMedir2D(snaps2d.SnapsPlanta):
         snap = cands[0] if cands else None
         if snap is not None and snap.tipo == "perpendicular":  # o pe mais perto do ponto inicial, nao do cursor
             snap = min(cands, key=lambda s: math.hypot(s.ponto[0] - inicio[0], s.ponto[1] - inicio[1]))
+        snap = self.rastrear(snap, cursor, metros_por_px, inicio)
         x, y = snap.ponto if snap else (float(cursor[0]), float(cursor[1]))
         if shift:
             if abs(float(cursor[0]) - inicio[0]) >= abs(float(cursor[1]) - inicio[1]):
@@ -381,12 +397,12 @@ class SnapsMedir2D(snaps2d.SnapsPlanta):
 class FerramentaMedir2D(FerramentaPontos2D):
     """Medir na planta (C11): snaps 2D e letras do C9; resultado no rodape pela `medida_mudou` do 3D (§7.5)."""
 
-    def __init__(self, ligacao, simbolo="m", metros_por_unidade=1.0, casas=None, parent=None):
-        super().__init__(ligacao, DesenhoMedir(simbolo, metros_por_unidade, casas), self._publicar, None, parent)
+    def __init__(self, ligacao, simbolo="m", metros_por_unidade=1.0, casas=None, parent=None, *, modo="dois_pontos"):
+        super().__init__(ligacao, DesenhoMedir(simbolo, metros_por_unidade, casas, modo), self._publicar, None, parent)
         ativos = getattr(ligacao.widget, "snaps_ativos", lambda: None)()
         self.snaps = SnapsMedir2D(PecasDaCamada(ligacao.camada), ativos=ativos)
         self._ultimo = ""
-        self._fase = 0
+        self._fase = (medicao.OCIOSO, 0)
 
     def comandos(self):
         """Linhas do trecho medido e da previa ate o cursor, sem contorno nem seta de parede."""
@@ -406,6 +422,12 @@ class FerramentaMedir2D(FerramentaPontos2D):
         self._publicar()
 
     def encerrar_cadeia(self) -> None:
+        if self.desenho.med.estado == medicao.CAMINHO:  # soma: duplo clique conclui; com 1 ponto, segue
+            if self.desenho.concluir():
+                self._snap = None
+                self._publicar()
+                self._lig.widget.update()
+            return
         if self.desenho.med.estado != medicao.UM_PONTO:
             return  # medida pronta (ou ociosa): o duplo clique nao apaga, como no 3D (REV-C11 §2)
         self.desenho.med.esc()
@@ -428,9 +450,16 @@ class FerramentaMedir2D(FerramentaPontos2D):
         v = getattr(self._lig, "_v", None)
         if v is None:
             return
-        if (fase := len(self.desenho.med.pontos)) != self._fase:  # a instrucao acompanha os pontos (REV-C11 §5)
+        med = self.desenho.med
+        if (fase := (med.estado, len(med.pontos))) != self._fase:  # a instrucao acompanha os pontos (REV-C11 §5)
             self._fase = fase
-            v.aviso_estado.emit(self.tr("Clique o primeiro ponto") if fase == 0 else self.tr("Clique o segundo ponto"), 0)
+            if not med.pontos or med.estado == medicao.CAMINHO_CONCLUIDO:
+                dica = self.tr("Clique o primeiro ponto")
+            elif med.estado == medicao.CAMINHO:
+                dica = self.tr("Clique o próximo ponto (Enter conclui)")
+            else:
+                dica = self.tr("Clique o segundo ponto")
+            v.aviso_estado.emit(dica, 0)
         if texto != self._ultimo:
             self._ultimo = texto
             v.medida_mudou.emit(texto)
