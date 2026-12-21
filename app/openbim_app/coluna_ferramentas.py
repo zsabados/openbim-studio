@@ -16,7 +16,9 @@ DICA_SELECIONAR = "Selecionar · Esc"
 DICA_MEDIR = "Medir · ME · Mede distância rápida entre pontos."
 DICA_PAREDE = "Parede · WA · Desenha paredes no 3D."
 DICA_PISO = "Piso · PI · Desenha pisos na planta."
+DICA_ESTRUTURA = "Estrutura · PL (Pilar) / VG (Viga)"
 MODOS_MEDIR = (("dois_pontos", "Dois pontos"), ("somar", "Somar trechos"))
+MODOS_ESTRUTURA = (("pilar", "Pilar · PL", "pl"), ("viga", "Viga · VG", "vg"))
 
 def formato_para_largura(px: float) -> int:
     """Encaixa uma largura arrastada no formato: <60 = 44, 60 a 110 = 76, acima = 148."""
@@ -109,7 +111,8 @@ class ColunaFerramentas(QToolBar):
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
                                             ("medir", "Medir", DICA_MEDIR, "me"),
                                             ("parede", "Parede", DICA_PAREDE, "wa"),
-                                            ("piso", "Piso", DICA_PISO, "pi")):
+                                            ("piso", "Piso", DICA_PISO, "pi"),
+                                            ("estrutura", "Estrutura", DICA_ESTRUTURA, "pl")):
             if nome in grupos:
                 if nome != "selecionar":
                     self._divisorias.append(self.addSeparator())
@@ -124,12 +127,36 @@ class ColunaFerramentas(QToolBar):
             self.addAction(a)
             self._acoes[nome] = a
         self._acoes["selecionar"].setChecked(True)
-        grupo.triggered.connect(lambda a: self.ferramenta_escolhida.emit(self._nome(a)))
+        grupo.triggered.connect(self._ao_clicar_acao)
         self._modo = MODOS_MEDIR[0][0]
+        self._modo_estrutura = MODOS_ESTRUTURA[0][0]
         self._montar_menu_medir()
+        self._montar_menu_estrutura()
         self._medir_disponivel = True
         self.definir_medir_disponivel(True)
         self._aplicar()
+
+    def _ao_clicar_acao(self, acao):
+        nome = self._nome(acao)
+        self.ferramenta_escolhida.emit(self._modo_estrutura if nome == "estrutura" else nome)
+
+    def _montar_menu_estrutura(self):
+        menu = QMenu(self)
+        grupo = QActionGroup(menu)
+        self._acoes_estrutura = {}
+        for chave, rotulo, cod in MODOS_ESTRUTURA:
+            a = menu.addAction(icone(cod), self.tr(rotulo))
+            a.setCheckable(True)
+            a.setChecked(chave == self._modo_estrutura)
+            a.setActionGroup(grupo)
+            a.triggered.connect(lambda _=False, k=chave: self.escolher_ferramenta(k))
+            self._acoes_estrutura[chave] = a
+        self._acoes["estrutura"].setMenu(menu)
+        btn = self.widgetForAction(self._acoes["estrutura"])
+        btn.setPopupMode(QToolButton.MenuButtonPopup)
+        self._canto_estrutura = _Canto(btn)
+        btn.setContextMenuPolicy(Qt.CustomContextMenu)
+        btn.customContextMenuRequested.connect(lambda pos, b=btn, m=menu: m.popup(b.mapToGlobal(pos)))
 
     def _nome(self, acao):
         return next(n for n, a in self._acoes.items() if a is acao)
@@ -208,13 +235,34 @@ class ColunaFerramentas(QToolBar):
     def modo_medir(self) -> str:
         return self._modo
 
+    def modo_estrutura(self) -> str:
+        return self._modo_estrutura
+
+    def definir_modo_estrutura(self, modo: str) -> None:
+        for chave, _rot, cod in MODOS_ESTRUTURA:
+            if chave == modo:
+                self._modo_estrutura = modo
+                self._acoes["estrutura"].setIcon(icone(cod))
+                if hasattr(self, "_acoes_estrutura") and modo in self._acoes_estrutura:
+                    self._acoes_estrutura[modo].setChecked(True)
+                return
+
     def definir_ferramenta(self, nome: str) -> None:
         """Acompanha o painel (ou o codigo): troca a ferramenta sem emitir o sinal."""
+        if nome in ("pilar", "viga"):
+            self.definir_modo_estrutura(nome)
+            self._acoes["estrutura"].setChecked(True)
+            return
         if nome in self._acoes and (nome != "medir" or self._medir_disponivel):
             self._acoes[nome].setChecked(True)
 
     def escolher_ferramenta(self, nome: str) -> None:
-        """Como um clique do usuario (usado pelo atalho ME): troca e emite. Medir desativada: nao faz nada."""
+        """Como um clique do usuario (usado pelos atalhos ME/PL/VG): troca e emite."""
+        if nome in ("pilar", "viga"):
+            self.definir_modo_estrutura(nome)
+            self._acoes["estrutura"].setChecked(True)
+            self.ferramenta_escolhida.emit(nome)
+            return
         a = self._acoes.get(nome)
         if a is not None and a.isEnabled() and not a.isChecked():
             a.trigger()

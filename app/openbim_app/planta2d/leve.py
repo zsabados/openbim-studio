@@ -23,7 +23,7 @@ _GRADE_SOLDA = 1e-5  # mesma grade do analisar; o corte exige malha soldada
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
 _log = logging.getLogger(__name__)
 
-Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso", defaults=(None, False))
+Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga", defaults=(None, False, False))
 
 
 def escala_denominador(texto) -> float:
@@ -76,6 +76,7 @@ class Peca:
     hachura: np.ndarray | None = None
     z_topo: float = 0.0
     aneis_vista: tuple = ()
+    eh_viga: bool = False
 
 
 def _limpar_colineares(anel: np.ndarray, tol: float = 1e-6) -> np.ndarray:
@@ -211,10 +212,11 @@ class CamadaLeve:
             z0, z1 = m.caixa[2], m.caixa[5]
         else:
             z0, z1 = float(v[:, 2].min()), float(v[:, 2].max())
+        eh_viga = bool(getattr(m, "eh_viga", False))
         cruza = z0 < zp < z1
-        if outro and not cruza and m.nivel not in self.niveis_referencia:
+        if outro and not cruza and m.nivel not in self.niveis_referencia and not (eh_viga and z1 > zp):
             return None
-        base = {"nivel": m.nivel, "outro": outro, "eixo": None, "z_topo": float(z1)}
+        base = {"nivel": m.nivel, "outro": outro, "eixo": None, "z_topo": float(z1), "eh_viga": eh_viga}
         t = None if m.tris is None else np.asarray(m.tris).reshape(-1, 3)
         if v is None or t is None or len(t) > self.max_triangulos:
             cx = m.caixa if v is None else (*v.min(axis=0), *v.max(axis=0))
@@ -254,8 +256,8 @@ class CamadaLeve:
         if not len(segs):
             raise ValueError("segmentos vazios; use remover")
         antigo = self._p.get(guid)
-        d = {"nivel": self.nivel, "outro": False, "eixo": None, "z_topo": 0.0} if antigo is None else \
-            {k: antigo.get(k, 0.0 if k == "z_topo" else None) for k in ("nivel", "outro", "eixo", "z_topo")}
+        d = {"nivel": self.nivel, "outro": False, "eixo": None, "z_topo": 0.0, "eh_viga": False} if antigo is None else \
+            {k: antigo.get(k, 0.0 if k == "z_topo" else False if k == "eh_viga" else None) for k in ("nivel", "outro", "eixo", "z_topo", "eh_viga")}
         self._por(guid, {**d, "segs": segs, "aneis": _aneis(segs), "ar": np.zeros((0, 4)),
                          "caixa": _caixa_de(segs), "prov": True, "hachura": None, "aneis_vista": ()})
 
@@ -296,7 +298,8 @@ class CamadaLeve:
         return Peca(d["nivel"], d["segs"].copy(), tuple(a.copy() for a in d["aneis"]), d["ar"].copy(), tuple(d["caixa"]),
                     d["outro"], d["prov"], None if d["eixo"] is None else d["eixo"].copy(),
                     None if hach is None else hach.copy(),
-                    float(d.get("z_topo", 0.0)), tuple(a.copy() for a in d.get("aneis_vista", ())))
+                    float(d.get("z_topo", 0.0)), tuple(a.copy() for a in d.get("aneis_vista", ())),
+                    bool(d.get("eh_viga", False)))
 
     def guids(self):
         return list(self._p)
