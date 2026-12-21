@@ -156,7 +156,8 @@ def test_3d_tab_distancia_angulo_enter(pn):
 def test_3d_backtab_troca_campo_e_menos_so_no_angulo(pn):
     rec = _p0(pn)
     ponto(pn, 1.0, 1.0)
-    assert not tecla(pn, Qt.Key_Minus, "-")  # campo distancia nao aceita "-"
+    assert tecla(pn, Qt.Key_Minus, "-")  # F2-S08 D2: a distancia aceita contas com + e -
+    assert tecla(pn, Qt.Key_Backspace)
     digitar(pn, "2")
     assert tecla(pn, Qt.Key_Backtab, "", SH)  # Shift+Tab chega como Key_Backtab
     assert tecla(pn, Qt.Key_Minus, "-")

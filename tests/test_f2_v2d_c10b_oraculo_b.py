@@ -54,15 +54,16 @@ def test_04_mm_3_tab_90_enter_move_o_vetor_em_um_passo(cena, erros):
     assert erros == []
 
 
-def test_05_mover_porta_sozinha_avisa_e_nao_muda_nada(cena, erros):
+def test_05_mover_porta_sozinha_liga_a_ferramenta_sem_mudar_nada(cena, erros):
     t, lig = cena, cena.lig
     jan0, n0 = pos_peca(t, t.J), passos(t)
     rot0, n_av = t.w.projeto.historico.rotulo_desfazer, len(t.avisos)
     lig.widget.setFocus()
-    assert t.w._iniciar_mover((t.J,)) is False, "porta sozinha nao move"
+    # F2-S07 D6 (PO): porta/janela sozinha agora move, deslizando na parede; so ligar a ferramenta nao muda nada
+    assert t.w._iniciar_mover((t.J,)) is True
     novos = [a.strip() for a in t.avisos[n_av:] if a.strip()]
-    assert MSG_CLASSE in novos, novos
-    assert lig.ferramenta is None and not t.v.parede_ativa()
+    assert MSG_CLASSE not in novos, novos
+    assert lig.ferramenta is not None and not t.v.parede_ativa()
     assert np.allclose(pos_peca(t, t.J), jan0, atol=1e-9) and passos(t) == n0
     assert t.w.projeto.historico.rotulo_desfazer == rot0
     assert erros == []

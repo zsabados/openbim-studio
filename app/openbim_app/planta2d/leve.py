@@ -143,6 +143,7 @@ class CamadaLeve:
         self._grade: dict[tuple, set] = {}
         self.versao = 0
         self._segs_cache = None
+        self._centros_cache = None
 
     # --- indice em grade ---
     def _celulas(self, cx):
@@ -345,6 +346,25 @@ class CamadaLeve:
                 i, j = faixas[g]
                 mask[i:j] = False
         return segs[mask]
+
+    def centros(self, ocultos=()) -> list:
+        """Centros dos aneis das pecas visiveis, em cache pela versao da camada."""
+        if self._centros_cache is None or self._centros_cache[0] != self.versao:
+            todos = [(g, c) for g, d in self._p.items() for c in centros_de((*d["aneis"], *d.get("aneis_vista", ())))]
+            self._centros_cache = (self.versao, todos)
+        ocultos = set(ocultos)
+        return [c for g, c in self._centros_cache[1] if g not in ocultos]
+
+
+def centros_de(aneis) -> list:
+    out = []
+    for anel in aneis:
+        a = np.asarray(anel, float).reshape(-1, 2)
+        if len(a) > 1 and np.allclose(a[0], a[-1]):
+            a = a[:-1]
+        if len(a) >= 3:
+            out.append((float(a[:, 0].mean()), float(a[:, 1].mean())))
+    return out
 
 
 def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:

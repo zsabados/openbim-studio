@@ -8,6 +8,11 @@ from dataclasses import dataclass
 from openbim_app import eixos, esquadrias, estrutura, paredes
 
 
+def estilo_editor(cor: str, borda: str, fundo: str = "#FFFFFF") -> str:
+    """Folha de estilo do campo que edita a cota."""
+    return f"QLineEdit {{ background: {fundo}; color: {cor}; border: 1.5px solid {borda}; border-radius: 4px; padding: 0 4px; }}"
+
+
 @dataclass(frozen=True)
 class CotaTemp:
     chave: str

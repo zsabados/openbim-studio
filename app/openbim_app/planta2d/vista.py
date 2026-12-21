@@ -469,8 +469,8 @@ class VistaPlanta(QWidget):
             self._ed_cota = ed
         self._cota_em_edicao = cota
         ed = self._ed_cota
-        ed.setStyleSheet(f"QLineEdit {{ background: #FFFFFF; color: {COR_COTA_TEMP}; border: 1.5px solid {COR_REALCE};"
-                         " border-radius: 4px; padding: 0 4px; }")
+        from openbim_app.planta2d.cotas_temp import estilo_editor  # tardio: cotas_temp puxa a geometria
+        ed.setStyleSheet(estilo_editor(COR_COTA_TEMP, COR_REALCE))
         val_u = cota.valor_m / unidades.metros_por(self._simbolo_cota)
         ed.setText(unidades.numero(val_u, self._simbolo_cota))
         w_ed = max(rect.width() + 24.0, 88.0)
@@ -490,9 +490,8 @@ class VistaPlanta(QWidget):
             val_m = float("nan")
         min_ok = val_m >= 0.0 if cota.chave.startswith("esquadria_") else val_m > 0.0
         if not math.isfinite(val_m) or not min_ok:
-            self._ed_cota.setStyleSheet(
-                f"QLineEdit {{ background: #FFF5F5; color: #C92A2A; border: 1.5px solid #C92A2A; border-radius: 4px; padding: 0 4px; }}"
-            )
+            from openbim_app.planta2d.cotas_temp import estilo_editor
+            self._ed_cota.setStyleSheet(estilo_editor("#C92A2A", "#C92A2A", fundo="#FFF5F5"))
             return
         self._fechar_editor_cota()
         self.setFocus()

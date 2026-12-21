@@ -902,6 +902,12 @@ class MainWindow(QMainWindow):
         except ModeloOcupado:
             return None
 
+    def _xy_da_planta(self, lig, x: float, y: float) -> None:
+        """Rodape em coordenada do modelo (a planta usa local), a mesma dos campos X/Y."""
+        from openbim_app.planta2d.ferramentas import desl_xy
+        dx, dy = desl_xy(lig)
+        self.barra_estado.definir_xy(x + dx, y + dy)
+
     def _separar_muros_lajes(self, guids):
         with self.projeto.sessao.ler(espera=0.5) as a:
             muros, lajes = [], []
@@ -944,7 +950,14 @@ class MainWindow(QMainWindow):
             return
         pr = self.projeto
         try:
-            r = edicao.mover(pr.sessao, pr.historico, guids, vetor, desconectar=bool(desconectar))
+            so_paredes = False
+            if not desconectar:
+                with pr.sessao.ler(espera=0.5) as a:
+                    so_paredes = all(a.by_guid(g).is_a("IfcWall") for g in guids)
+            if so_paredes:
+                r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
+            else:
+                r = edicao.mover(pr.sessao, pr.historico, guids, vetor, desconectar=bool(desconectar))
         except ModeloOcupado:
             return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
         except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido, estrutura.EstruturaInvalida, esquadrias.EsquadriaInvalida) as e:
@@ -1611,7 +1624,7 @@ class MainWindow(QMainWindow):
             self._ligacoes[vista["gid"]] = lig
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
-            lig.widget.cursor_movido.connect(self.barra_estado.definir_xy)  # X/Y da barra seguem o mouse na planta
+            lig.widget.cursor_movido.connect(lambda x, y, l=lig: self._xy_da_planta(l, x, y))  # X/Y seguem o mouse
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
             hab = self.barra_estado.snaps_habilitados()
