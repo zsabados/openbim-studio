@@ -3,6 +3,7 @@
 import math
 from types import SimpleNamespace
 
+import ifcopenshell.guid
 import pytest
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QFocusEvent
@@ -12,7 +13,7 @@ from openbim_app import edicao as ED, esquadrias as ES, paredes as PA
 from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401
 from test_f2_s07_m1_oraculo import _n0, _orfaos, _parede, _sem_orfaos, _validar
 from test_f2_v2d_c10b_oraculo import (apertar, arrastar, cena, clicar_mundo, eixo, enquadrar, erros, esperar,  # noqa: F401
-                                      local, passos, soltar)
+                                      local, parede, passos, soltar)
 
 ESQUEMAS = [("IFC4", "MILLIMETRE", 1000.0), ("IFC2X3", "METRE", 1.0)]
 
@@ -91,6 +92,27 @@ def test_um_passo_de_desfazer_recusa_sem_mudar_e_nivel(novo):
     assert _eixo(x.f, b) == pytest.approx((4, 0, 4, 3), abs=1e-6)
 
 
+def _travar(s, h, guid):
+    with s.escrever() as esc, h.transacao(esc):
+        f = esc.arquivo
+        w = f.by_guid(guid)
+        for rel in list(w.HasAssociations):
+            f.remove(rel)
+        lista = f.createIfcMaterialList([f.createIfcMaterial("A"), f.createIfcMaterial("B")])
+        f.createIfcRelAssociatesMaterial(ifcopenshell.guid.new(), None, None, None, [w], lista)
+
+
+@pytest.mark.parametrize("esq,un,k", ESQUEMAS)
+def test_canto_com_vizinha_travada(novo, esq, un, k):
+    x = novo(casa(esq, un), k)
+    a, tp = _parede(x, (0.0, 0.0), (4.0, 0.0))
+    b, _ = _parede(x, (4.0, 0.0), (4.0, 3.0), tp=tp)
+    assert not ED.canto_travado(x.f, a, (0.0, 0.0), (5.0, 0.0))  # vizinha editável acompanha
+    _travar(x.s, x.h, b)
+    assert ED.canto_travado(x.f, a, (0.0, 0.0), (5.0, 0.0))
+    assert not ED.canto_travado(x.f, a, (-1.0, 0.0), (4.0, 0.0))  # a ponta do canto não saiu
+
+
 # --- tela (cena com deslocamento diferente de zero, eventos reais na janela) ---
 def _selecionar(t, g):
     enquadrar(t.lig, -5.0, 20.0)
@@ -156,6 +178,20 @@ def test_tela_digitar_comprimento_esc_e_recusa(cena, erros):
     _teclar(lig, "0,1")  # menor que a espessura
     assert passos(t) == n0 + 1 and lig.ferramenta is None
     assert t.avisos and "espessura" in t.avisos[-1]
+
+
+def test_tela_aviso_de_canto_aberto(cena, erros):
+    t, lig = cena, cena.lig
+    E = parede(t, (4.0, 0.0), (4.0, 3.0))
+    _travar(t.w.projeto.sessao, t.w.projeto.historico, E)
+    _refeito(t)
+    _selecionar(t, t.A)
+    apertar(lig, *local((4.0, 0.0)))
+    soltar(lig, *local((4.0, 0.0)))
+    t.avisos.clear()
+    _teclar(lig, "5")
+    assert eixo(t, t.A)[1][0] == pytest.approx(5.0, abs=1e-6)
+    assert t.avisos and "travada" in t.avisos[-1]
 
 
 def test_tela_sem_alca_em_parede_travada_porta_que_nao_cabe_e_foco(cena, erros):
