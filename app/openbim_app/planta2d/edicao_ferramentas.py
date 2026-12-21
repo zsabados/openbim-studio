@@ -1,0 +1,709 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Barras de opcoes e ferramentas 2D de edicao (F2-S09-UI): MM, CC, RR, MI, AL, TR."""
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
+
+from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI
+from openbim_app.planta2d import selecao2d, snaps2d
+from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada
+from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.viewport.parede_controle import DesenhoMover
+
+_LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
+_MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
+_TEXTO_ANG = frozenset("0123456789,.+-")
+_ERROS_EDICAO = (ED.EdicaoInvalida, ED.MoverInvalido, PA.ParedeInvalida, ES.EsquadriaInvalida, ET.EstruturaInvalida, PI.PisoInvalido)
+
+
+class BarraOpcoesMover(QWidget):
+    """Opcoes da ferramenta Mover: Restringir (ortogonal) e Desconectar."""
+
+    mudou = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("BarraOpcoesMover")
+        self._ck_restringir = QCheckBox(self.tr("Restringir"))
+        self._ck_desconectar = QCheckBox(self.tr("Desconectar"))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 2, 6, 2)
+        lay.addWidget(self._ck_restringir)
+        lay.addWidget(self._ck_desconectar)
+        self._ck_restringir.toggled.connect(lambda _v: self.mudou.emit())
+        self._ck_desconectar.toggled.connect(lambda _v: self.mudou.emit())
+
+    def restringir(self) -> bool:
+        return self._ck_restringir.isChecked()
+
+    def definir_restringir(self, ligado: bool) -> None:
+        self._ck_restringir.setChecked(bool(ligado))
+
+    def desconectar(self) -> bool:
+        return self._ck_desconectar.isChecked()
+
+    def definir_desconectar(self, ligado: bool) -> None:
+        self._ck_desconectar.setChecked(bool(ligado))
+
+
+class BarraOpcoesEspelhar(QWidget):
+    """Opcoes da ferramenta Espelhar: Copiar."""
+
+    mudou = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("BarraOpcoesEspelhar")
+        self._ck_copiar = QCheckBox(self.tr("Copiar"))
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(6, 2, 6, 2)
+        lay.addWidget(self._ck_copiar)
+        self._ck_copiar.toggled.connect(lambda _v: self.mudou.emit())
+
+    def copiar(self) -> bool:
+        return self._ck_copiar.isChecked()
+
+    def definir_copiar(self, ligado: bool) -> None:
+        self._ck_copiar.setChecked(bool(ligado))
+
+
+def _emitir_aviso(lig, texto="", ms=0) -> None:
+    if (v := getattr(lig, "_v", None)) is not None:
+        v.aviso_estado.emit(texto, ms)
+
+
+def _executar_edicao(lig, on_aplicado, fn, tr):
+    try:
+        res = fn()
+    except ModeloOcupado:
+        _emitir_aviso(lig, tr("Modelo ocupado, tente novamente"), 4000)
+        return False
+    except _ERROS_EDICAO as exc:
+        _emitir_aviso(lig, str(exc), 4000)
+        return False
+    if res is not None and on_aplicado is not None:
+        resumo = res.resumo if hasattr(res, "resumo") else res
+        if resumo is not None:
+            on_aplicado(resumo)
+    return True
+
+
+class FerramentaMover2D(FerramentaPontos2D):
+    """Mover 2D reusando FerramentaPontos2D + DesenhoMover, ligado ao Restringir de BarraOpcoesMover."""
+
+    def __init__(self, ligacao, desenho, despachar, barra=None, parent=None):
+        super().__init__(ligacao, desenho, despachar, None, parent)
+        self._barra = barra
+        if barra is not None:
+            barra.mudou.connect(self._ao_mudar_barra)
+            desenho.ortogonal(barra.restringir())
+
+    def _restringir(self) -> bool:
+        return bool(self._barra is not None and self._barra.restringir())
+
+    def _ao_mudar_barra(self) -> None:
+        if self._ativa:
+            self.desenho.ortogonal(self._restringir())
+            self._lig.widget.update()
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        super().mouse_mover(x, y, bool(shift) or self._restringir())
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        super().mouse_clicar(x, y, bool(shift) or self._restringir())
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if tecla in (Qt.Key_Return, Qt.Key_Enter):
+            self.desenho.ortogonal(self._restringir())
+        return super().tecla(tecla, texto, mods)
+
+
+class FerramentaCopiar2D(FerramentaPontos2D):
+    """Copiar (CC): 2 cliques (base -> destino) ou distancia + Tab + angulo + Enter -> edicao.copiar."""
+
+    def __init__(self, ligacao, sessao, historico, guids, simbolo="m", on_aplicado=None, parent=None):
+        self._sessao = sessao
+        self._historico = historico
+        self._guids = tuple(guids)
+        self._on_aplicado = on_aplicado
+        super().__init__(ligacao, DesenhoMover(0.0, simbolo), self._despachar_copiar, None, parent)
+
+    def dica(self) -> None:
+        msg = (self.tr("Clique o destino da cópia (digite distância, Tab ângulo, Enter)")
+               if self.desenho._inicio is not None else self.tr("Clique o ponto base da cópia"))
+        self._aviso(msg)
+
+    def _despachar_copiar(self) -> None:
+        pend = list(self.desenho.vetores_pedidos)
+        self.desenho.paredes_pedidas.clear()
+        if not pend:
+            self.dica()
+            return
+        ok = _executar_edicao(
+            self._lig, self._on_aplicado,
+            lambda: ED.copiar(self._sessao, self._historico, self._guids, pend[0]), self.tr,
+        )
+        if ok:
+            self.parar()
+        else:
+            self.encerrar_cadeia()
+
+
+class _BaseFerramentaEdicao2D(QObject):
+    """Base enxuta para ferramentas 2D de edicao com snaps, guias, aviso e Esc."""
+
+    def __init__(self, ligacao, sessao, historico, on_aplicado=None, parent=None):
+        super().__init__(parent)
+        self._lig = ligacao
+        self._sessao = sessao
+        self._historico = historico
+        self._on_aplicado = on_aplicado
+        ativos = getattr(ligacao.widget, "snaps_ativos", lambda: None)()
+        self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada), ativos=ativos)
+        self._ativa = True
+        self._mundo = None
+        self._cursor = None
+        self._snap = None
+        self._bloqueado = False
+
+    def _desl(self) -> tuple[float, float]:
+        params = getattr(self._lig, "_params", None)
+        return (float(params[3][0]), float(params[3][1])) if params is not None else (0.0, 0.0)
+
+    def _notificar_snap(self) -> None:
+        fn = getattr(self._lig.widget, "notificar_snap", None)
+        if fn is None:
+            return
+        if self._snap is not None:
+            fn(self._snap.tipo, bool(self.snaps.letra))
+        elif self.snaps.letra:
+            fn(snaps2d.LETRAS[self.snaps.letra], True)
+        else:
+            fn(None, False)
+
+    def ativa(self) -> bool:
+        return self._ativa
+
+    def espera_ponto(self) -> bool:
+        return self._ativa
+
+    def tecla_snap(self, letra) -> bool:
+        if not self._ativa:
+            return False
+        ok = self.snaps.definir_letra(letra)
+        self._notificar_snap()
+        return ok
+
+    def ponto_cursor(self):
+        return self._cursor or self._mundo
+
+    def cartao_info(self):
+        return ("", False)
+
+    def indicador(self):
+        if self._snap is not None:
+            return (self._snap.tipo, tuple(float(v) for v in self._snap.ponto[:2]))
+        return ("bloqueado", self._mundo) if self._bloqueado and self._mundo is not None else None
+
+    def guias(self):
+        if not self._ativa or self._mundo is None:
+            return ()
+        return snaps2d.guias_alinhamento(
+            self.snaps.pecas, self._mundo, self._lig.widget.metros_por_px(),
+            inicio=self._inicio_guia(), ocultos=self.snaps.ocultos, snap=self._snap,
+        )
+
+    def _inicio_guia(self):
+        return None
+
+    def _resolver(self, x, y, shift, inicio=None):
+        self._mundo = (float(x), float(y))
+        self.snaps.ocultos = set(self._lig.widget.escondidos())
+        r = self.snaps.resolver(self._mundo, self._lig.widget.metros_por_px(), inicio=inicio, shift=bool(shift))
+        self._bloqueado = bool(r.bloqueado)
+        return r
+
+    def _aviso(self, texto="", ms=0) -> None:
+        _emitir_aviso(self._lig, texto, ms)
+
+    def _ponto_livre_ou_snap(self, r):
+        return (float(r.ponto[0]), float(r.ponto[1])) if r.ponto is not None else self._mundo
+
+    def mouse_duplo(self, x, y, shift=False) -> None:
+        pass
+
+    def encerrar_cadeia(self) -> None:
+        self._snap = None
+        self._lig.widget.update()
+
+    def parar(self) -> None:
+        if not self._ativa:
+            return
+        self._ativa, self._snap, self._bloqueado = False, None, False
+        self.snaps.limpar_letra()
+        self._notificar_snap()
+        self._lig.definir_ferramenta(None)
+        self._aviso()
+        if (v := getattr(self._lig, "_v", None)) is not None:
+            v.ferramenta_mudou.emit("selecionar")
+        self._lig.widget.update()
+
+
+class FerramentaGirar2D(_BaseFerramentaEdicao2D):
+    """Girar (RR): clique centro + 2 cliques de angulo (ou digitar angulo em graus + Enter) -> edicao.girar."""
+
+    def __init__(self, ligacao, sessao, historico, guids, on_aplicado=None, parent=None):
+        super().__init__(ligacao, sessao, historico, on_aplicado, parent)
+        self._guids = tuple(guids)
+        self._centro = None
+        self._ref = None
+        self._texto = ""
+
+    def _inicio_guia(self):
+        return self._centro
+
+    def _angulo_digitado(self):
+        if not self._texto:
+            return None
+        try:
+            a = float(self._texto.replace(",", "."))
+        except ValueError:
+            return None
+        return a if math.isfinite(a) else None
+
+    def _texto_invalido(self) -> bool:
+        return bool(self._texto) and self._angulo_digitado() is None
+
+    def cartao_info(self):
+        if self._texto_invalido():
+            return (self._texto, True)
+        if self._texto:
+            return (f"{self._texto}°", False)
+        if self._centro is not None and self._ref is not None and self._cursor is not None:
+            cx, cy = self._centro
+            a0 = math.atan2(self._ref[1] - cy, self._ref[0] - cx)
+            a1 = math.atan2(self._cursor[1] - cy, self._cursor[0] - cx)
+            deg = math.degrees(math.atan2(math.sin(a1 - a0), math.cos(a1 - a0)))
+            return (f"{format(round(deg, 1), 'g')}°", False)
+        return ("", False)
+
+    def comandos(self):
+        if self._centro is None or self._cursor is None:
+            return []
+        linhas = [(*self._centro, *self._cursor)]
+        if self._ref is not None:
+            linhas.append((*self._centro, *self._ref))
+        return [("fantasma", linhas)]
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        r = self._resolver(x, y, shift, inicio=self._centro)
+        self._snap = r.snap
+        self._cursor = self._ponto_livre_ou_snap(r)
+        self._notificar_snap()
+        self._lig.widget.update()
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        r = self._resolver(x, y, shift, inicio=self._centro)
+        if r.bloqueado:
+            self._snap = None
+            self._aviso(self.tr("Sem {l} por perto.").format(l=self.snaps.letra or ""), 3000)
+            self._notificar_snap()
+            self._lig.widget.update()
+            return
+        self._snap = r.snap
+        pt = self._ponto_livre_ou_snap(r)
+        self.snaps.clique(r)
+        self._notificar_snap()
+        if self._centro is None:
+            self._centro = self._cursor = pt
+            self._texto = ""
+            self.dica()
+            self._lig.widget.update()
+            return
+        if math.hypot(pt[0] - self._centro[0], pt[1] - self._centro[1]) < 1e-6:
+            return
+        if self._ref is None:
+            self._ref = self._cursor = pt
+            self._texto = ""
+            self.dica()
+            self._lig.widget.update()
+            return
+        cx, cy = self._centro
+        a0 = math.atan2(self._ref[1] - cy, self._ref[0] - cx)
+        a1 = math.atan2(pt[1] - cy, pt[0] - cx)
+        self._executar_rotacao(math.atan2(math.sin(a1 - a0), math.cos(a1 - a0)))
+
+    def _executar_rotacao(self, angulo_rad: float) -> None:
+        dx, dy = self._desl()
+        centro_m = (self._centro[0] + dx, self._centro[1] + dy)
+        ok = _executar_edicao(
+            self._lig, self._on_aplicado,
+            lambda: ED.girar(self._sessao, self._historico, self._guids, centro_m, angulo_rad), self.tr,
+        )
+        if ok:
+            self.parar()
+        else:
+            self.encerrar_cadeia()
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if not self._ativa:
+            return False
+        if tecla == Qt.Key_Escape:
+            if self.snaps.letra:
+                self.snaps.limpar_letra()
+            elif self._texto:
+                self._texto = ""
+            elif self._ref is not None:
+                self._ref = None
+            elif self._centro is not None:
+                self._centro = None
+            else:
+                self.parar()
+                return True
+            self._snap = None
+            self._notificar_snap()
+            self.dica()
+            self._lig.widget.update()
+            return True
+        if tecla in _LETRAS and not mods & _MODS_TEXTO:
+            self.tecla_snap(_LETRAS[tecla])
+            self._lig.widget.update()
+            return True
+        if self._centro is not None and not mods & _MODS_TEXTO:
+            if tecla in (Qt.Key_Return, Qt.Key_Enter):
+                if (ang := self._angulo_digitado()) is not None:
+                    self._executar_rotacao(math.radians(ang))
+                return True
+            if tecla == Qt.Key_Backspace:
+                self._texto = self._texto[:-1]
+                self._lig.widget.update()
+                return True
+            if texto and all(c in _TEXTO_ANG for c in texto):
+                self._texto += texto
+                self._lig.widget.update()
+                return True
+        return False
+
+    def encerrar_cadeia(self) -> None:
+        self._centro = self._ref = None
+        self._texto = ""
+        super().encerrar_cadeia()
+
+    def dica(self) -> None:
+        if self._centro is None:
+            self._aviso(self.tr("Clique o centro de rotação"))
+        elif self._ref is None:
+            self._aviso(self.tr("Clique o ponto inicial ou digite o ângulo (°) + Enter"))
+        else:
+            self._aviso(self.tr("Clique o ponto final ou digite o ângulo (°) + Enter"))
+
+
+class FerramentaEspelhar2D(_BaseFerramentaEdicao2D):
+    """Espelhar (MI): 2 cliques definindo eixo (com fantasma) -> edicao.espelhar(..., copiar=barra.copiar())."""
+
+    def __init__(self, ligacao, sessao, historico, guids, barra=None, on_aplicado=None, parent=None):
+        super().__init__(ligacao, sessao, historico, on_aplicado, parent)
+        self._guids = tuple(guids)
+        self._barra = barra
+        self._p1 = None
+
+    def _inicio_guia(self):
+        return self._p1
+
+    def comandos(self):
+        if self._p1 is None or self._cursor is None:
+            return []
+        if math.hypot(self._cursor[0] - self._p1[0], self._cursor[1] - self._p1[1]) < 1e-6:
+            return []
+        return [("fantasma", [(*self._p1, *self._cursor)])]
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        r = self._resolver(x, y, shift, inicio=self._p1)
+        self._snap = r.snap
+        self._cursor = self._ponto_livre_ou_snap(r)
+        self._notificar_snap()
+        self._lig.widget.update()
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        r = self._resolver(x, y, shift, inicio=self._p1)
+        if r.bloqueado:
+            self._snap = None
+            self._aviso(self.tr("Sem {l} por perto.").format(l=self.snaps.letra or ""), 3000)
+            self._notificar_snap()
+            self._lig.widget.update()
+            return
+        self._snap = r.snap
+        pt = self._ponto_livre_ou_snap(r)
+        self.snaps.clique(r)
+        self._notificar_snap()
+        if self._p1 is None:
+            self._p1 = self._cursor = pt
+            self.dica()
+            self._lig.widget.update()
+            return
+        if math.hypot(pt[0] - self._p1[0], pt[1] - self._p1[1]) < 1e-6:
+            self._aviso(self.tr("Eixo de espelhamento nulo."), 3000)
+            return
+        dx, dy = self._desl()
+        p1_m = (self._p1[0] + dx, self._p1[1] + dy)
+        p2_m = (pt[0] + dx, pt[1] + dy)
+        copiar = bool(self._barra.copiar()) if self._barra is not None else False
+        ok = _executar_edicao(
+            self._lig, self._on_aplicado,
+            lambda: ED.espelhar(self._sessao, self._historico, self._guids, p1_m, p2_m, copiar=copiar), self.tr,
+        )
+        if ok:
+            self.parar()
+        else:
+            self.encerrar_cadeia()
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if not self._ativa:
+            return False
+        if tecla == Qt.Key_Escape:
+            if self.snaps.letra:
+                self.snaps.limpar_letra()
+            elif self._p1 is not None:
+                self._p1 = None
+            else:
+                self.parar()
+                return True
+            self._snap = None
+            self._notificar_snap()
+            self.dica()
+            self._lig.widget.update()
+            return True
+        if tecla in _LETRAS and not mods & _MODS_TEXTO:
+            self.tecla_snap(_LETRAS[tecla])
+            self._lig.widget.update()
+            return True
+        return False
+
+    def encerrar_cadeia(self) -> None:
+        self._p1 = None
+        super().encerrar_cadeia()
+
+    def dica(self) -> None:
+        msg = (self.tr("Clique o segundo ponto do eixo de espelhamento")
+               if self._p1 is not None else self.tr("Clique o primeiro ponto do eixo de espelhamento"))
+        self._aviso(msg)
+
+
+def _segmento_proximo(peca, x: float, y: float):
+    """Segmento (a, b) mais proximo de (x, y) entre eixo, corte e arestas de uma Peca."""
+    partes = []
+    if len(peca.segmentos):
+        partes.append(np.asarray(peca.segmentos, float).reshape(-1, 4))
+    if len(peca.arestas):
+        partes.append(np.asarray(peca.arestas, float).reshape(-1, 4))
+    if peca.eixo is not None:
+        partes.append(np.asarray(peca.eixo, float).reshape(1, 4))
+    if not partes:
+        return None
+    segs = np.vstack(partes)
+    a, b = segs[:, :2], segs[:, 2:]
+    ab = b - a
+    l2 = np.sum(ab * ab, axis=1)
+    ok = l2 > 1e-8
+    if not np.any(ok):
+        return None
+    segs, a, ab, l2 = segs[ok], a[ok], ab[ok], l2[ok]
+    t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / l2, 0.0, 1.0)
+    dist = np.hypot(a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y)
+    i = int(np.argmin(dist))
+    return ((float(segs[i, 0]), float(segs[i, 1])), (float(segs[i, 2]), float(segs[i, 3])))
+
+
+class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
+    """Alinhar (AL): 1o clique referencia (aresta/eixo ou ponto) + 2o clique peca alvo -> edicao.alinhar."""
+
+    def __init__(self, ligacao, sessao, historico, on_aplicado=None, parent=None):
+        super().__init__(ligacao, sessao, historico, on_aplicado, parent)
+        self._ref = None  # ((x0, y0), (x1, y1)) | (x, y) em coords locais
+
+    def comandos(self):
+        if self._ref is None:
+            return []
+        if isinstance(self._ref[0], tuple):
+            return [("fantasma", [(*self._ref[0], *self._ref[1])])]
+        px, py = self._ref
+        return [("fantasma", [(px - 0.15, py, px + 0.15, py), (px, py - 0.15, px, py + 0.15)])]
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        r = self._resolver(x, y, shift)
+        self._snap = r.snap
+        self._cursor = self._ponto_livre_ou_snap(r)
+        self._notificar_snap()
+        self._lig.widget.update()
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        r = self._resolver(x, y, shift)
+        if r.bloqueado:
+            self._snap = None
+            self._aviso(self.tr("Sem {l} por perto.").format(l=self.snaps.letra or ""), 3000)
+            self._notificar_snap()
+            self._lig.widget.update()
+            return
+        pt = self._ponto_livre_ou_snap(r)
+        cands = selecao2d.candidatos(
+            self._lig.camada, float(x), float(y),
+            self._lig.widget.metros_por_px(), self._lig.widget.escondidos(),
+        )
+        if self._ref is None:
+            ref = None
+            if cands and not (self.snaps.letra in ("E", "M", "I", "C") and r.snap is not None):
+                peca = self._lig.camada.peca(cands[0].guid)
+                if peca is not None:
+                    ref = _segmento_proximo(peca, float(x), float(y))
+            self._ref = ref if ref is not None else pt
+            self._snap = r.snap
+            self.snaps.clique(r)
+            self._notificar_snap()
+            self.dica()
+            self._lig.widget.update()
+            return
+        if not cands:
+            self._aviso(self.tr("Clique a peça alvo para alinhar."), 3000)
+            return
+        alvo_guid = cands[0].guid
+        dx, dy = self._desl()
+        if isinstance(self._ref[0], tuple):
+            ref_m = ((self._ref[0][0] + dx, self._ref[0][1] + dy), (self._ref[1][0] + dx, self._ref[1][1] + dy))
+        else:
+            ref_m = (self._ref[0] + dx, self._ref[1] + dy)
+        self._ref = None
+        self._snap = None
+        self._notificar_snap()
+        ok = _executar_edicao(
+            self._lig, self._on_aplicado,
+            lambda: ED.alinhar(self._sessao, self._historico, alvo_guid, ref_m), self.tr,
+        )
+        if ok:
+            self.dica()
+        self._lig.widget.update()
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if not self._ativa:
+            return False
+        if tecla == Qt.Key_Escape:
+            if self.snaps.letra:
+                self.snaps.limpar_letra()
+            elif self._ref is not None:
+                self._ref = None
+            else:
+                self.parar()
+                return True
+            self._snap = None
+            self._notificar_snap()
+            self.dica()
+            self._lig.widget.update()
+            return True
+        if tecla in _LETRAS and not mods & _MODS_TEXTO:
+            self.tecla_snap(_LETRAS[tecla])
+            self._lig.widget.update()
+            return True
+        return False
+
+    def encerrar_cadeia(self) -> None:
+        self._ref = None
+        super().encerrar_cadeia()
+
+    def dica(self) -> None:
+        msg = (self.tr("Clique a peça alvo para alinhar")
+               if self._ref is not None else self.tr("Clique a referência de alinhamento (aresta, eixo ou ponto)"))
+        self._aviso(msg)
+
+
+class FerramentaAparar2D(_BaseFerramentaEdicao2D):
+    """Aparar/Estender (TR): 1o clique peca 1 (lado a manter) + 2o clique peca 2 -> edicao.aparar_estender."""
+
+    def __init__(self, ligacao, sessao, historico, on_aplicado=None, parent=None):
+        super().__init__(ligacao, sessao, historico, on_aplicado, parent)
+        self._primeiro = None  # (guid, (x, y)) em coords locais
+
+    def comandos(self):
+        if self._primeiro is None:
+            return []
+        peca = self._lig.camada.peca(self._primeiro[0])
+        if peca is None:
+            return []
+        linhas = [tuple(float(v) for v in s) for s in peca.segmentos]
+        if not linhas and peca.eixo is not None:
+            linhas = [tuple(float(v) for v in peca.eixo)]
+        return [("fantasma", linhas)] if linhas else []
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        self._mundo = (float(x), float(y))
+        self._cursor = self._mundo
+        self._lig.widget.update()
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        cands = selecao2d.candidatos(
+            self._lig.camada, float(x), float(y),
+            self._lig.widget.metros_por_px(), self._lig.widget.escondidos(),
+        )
+        if not cands:
+            self._aviso(self.tr("Clique uma parede ou viga."), 3000)
+            return
+        pt = (float(x), float(y))
+        if self._primeiro is None:
+            self._primeiro = (cands[0].guid, pt)
+            self.dica()
+            self._lig.widget.update()
+            return
+        g1, p1 = self._primeiro
+        g2, p2 = cands[0].guid, pt
+        self._primeiro = None
+        dx, dy = self._desl()
+        ok = _executar_edicao(
+            self._lig, self._on_aplicado,
+            lambda: ED.aparar_estender(
+                self._sessao, self._historico, g1, (p1[0] + dx, p1[1] + dy), g2, (p2[0] + dx, p2[1] + dy),
+            ),
+            self.tr,
+        )
+        if ok:
+            self.dica()
+        self._lig.widget.update()
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if not self._ativa:
+            return False
+        if tecla == Qt.Key_Escape:
+            if self._primeiro is not None:
+                self._primeiro = None
+                self.dica()
+                self._lig.widget.update()
+            else:
+                self.parar()
+            return True
+        return False
+
+    def encerrar_cadeia(self) -> None:
+        self._primeiro = None
+        super().encerrar_cadeia()
+
+    def dica(self) -> None:
+        msg = (self.tr("Clique a segunda parede ou viga (lado a manter)")
+               if self._primeiro is not None else self.tr("Clique a primeira parede ou viga (lado a manter)"))
+        self._aviso(msg)

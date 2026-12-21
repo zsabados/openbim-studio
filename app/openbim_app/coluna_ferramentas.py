@@ -14,6 +14,12 @@ LARGURA_ALCA = 5
 MOTIVO_SEM_MEDIR = "A medição precisa do desenho acelerado."
 DICA_SELECIONAR = "Selecionar · Esc"
 DICA_MEDIR = "Medir · ME · Mede distância rápida entre pontos."
+DICA_MOVER = "Mover · MM · Move os elementos selecionados."
+DICA_COPIAR = "Copiar · CC · Copia os elementos selecionados."
+DICA_GIRAR = "Girar · RR · Gira os elementos selecionados."
+DICA_ESPELHAR = "Espelhar · MI · Espelha em torno de um eixo."
+DICA_ALINHAR = "Alinhar · AL · Alinha uma peça a uma referência."
+DICA_APARAR = "Aparar/Estender · TR · Apara ou estende duas peças."
 DICA_PAREDE = "Parede · WA · Desenha paredes no 3D."
 DICA_PORTA = "Porta · PO · Insere portas em paredes na planta."
 DICA_JANELA = "Janela · JA · Insere janelas em paredes na planta."
@@ -112,6 +118,12 @@ class ColunaFerramentas(QToolBar):
         grupos = {"selecionar": self.tr("Seleção"), "medir": self.tr("Modificar"), "parede": self.tr("Modelar")}
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
                                             ("medir", "Medir", DICA_MEDIR, "me"),
+                                            ("mover", "Mover", DICA_MOVER, "mm"),
+                                            ("copiar", "Copiar", DICA_COPIAR, "cc"),
+                                            ("girar", "Girar", DICA_GIRAR, "rr"),
+                                            ("espelhar", "Espelhar", DICA_ESPELHAR, "mi"),
+                                            ("alinhar", "Alinhar", DICA_ALINHAR, "al"),
+                                            ("aparar_estender", "Aparar/Estender", DICA_APARAR, "tr"),
                                             ("parede", "Parede", DICA_PAREDE, "wa"),
                                             ("porta", "Porta", DICA_PORTA, "po"),
                                             ("janela", "Janela", DICA_JANELA, "ja"),
