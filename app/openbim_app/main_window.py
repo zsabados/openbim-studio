@@ -1020,6 +1020,8 @@ class MainWindow(QMainWindow):
         ws = self._paredes_de(guids)
         if ws is None:
             return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not guids and (lig := self.ligacao_ativa()) is not None:
+            return self._iniciar_selecionar_planta(lig, "mover", self._iniciar_mover)
         if not ws:
             # peca de classe que ainda nao move (porta, janela, movel, laje): §7.4, so apaga por enquanto
             return sair(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione um ou mais elementos para mover."))
@@ -1049,12 +1051,27 @@ class MainWindow(QMainWindow):
         from openbim_app.viewport.parede_controle import DesenhoMover
         f = FerramentaMover2D(
             lig, DesenhoMover(0.0, simbolo), lambda: self._mover_selecao_planta(lig, guids), barra=self.barra_mover,
+            guids=guids, sessao=self.projeto.sessao,
         )
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
         self.viewport_3d.parar_parede()
         self.viewport_3d.aviso_estado.emit(self.tr("Clique o ponto base do movimento"), 0)
         lig.widget.update()
+        return True
+
+    def _iniciar_selecionar_planta(self, lig, nome: str, continuar) -> bool:
+        """MM/CC sem nada selecionado: modo "selecione e Enter", depois segue a ferramenta."""
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaSelecionar2D
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._ocultar_barras_opcoes()
+        f = FerramentaSelecionar2D(lig, continuar)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(nome)
+        self._atualizar_barra_selecao()
+        f.dica()
         return True
 
     def _mover_selecao_planta(self, lig, guids) -> None:
@@ -1087,6 +1104,8 @@ class MainWindow(QMainWindow):
         ws = self._paredes_de(guids)
         if ws is None:
             return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not guids and nome == "copiar":
+            return self._iniciar_selecionar_planta(lig, nome, lambda gs: self._iniciar_edicao_selecao(nome, gs))
         if not ws:
             return sair(self.tr("Selecione um ou mais elementos primeiro."))
         self._parar_ferramentas_planta()

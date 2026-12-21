@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
 
 from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI
 from openbim_app.planta2d import selecao2d, snaps2d
+from openbim_app.planta2d.vista import lados_peca
 from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada, desl_xy
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.viewport.parede_controle import DesenhoMover
@@ -92,15 +93,77 @@ def _executar_edicao(lig, on_aplicado, fn, tr):
     return True
 
 
+def alvos_previa(f, guids) -> dict:
+    """{guid: eixo | None} do que anda junto: portas/janelas da parede; sozinhas, so correm no eixo dela."""
+    out = dict.fromkeys(guids)
+    for g in guids:
+        e = f.by_guid(g)
+        for rel in getattr(e, "HasOpenings", None) or ():
+            for enche in rel.RelatedOpeningElement.HasFillings:
+                out[enche.RelatedBuildingElement.GlobalId] = None
+    for g in guids:
+        if f.by_guid(g).is_a() in ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase"):
+            d = ES._analisar(f, g)[1]
+            if d is not None and d[3].GlobalId not in guids:
+                out[g] = tuple(float(v) for v in ES._eixo_mundo_parede(d[4]))
+    return out
+
+
+def _ler_alvos(sessao, guids) -> dict:
+    try:
+        with sessao.ler(espera=0.2) as f:
+            return alvos_previa(f, guids)
+    except (ModeloOcupado, RuntimeError):
+        return dict.fromkeys(guids)
+
+
+def linhas_pecas(camada, guids) -> list:
+    presentes = camada.guids()
+    return [lado for g in guids if g in presentes for lado in lados_peca(camada.peca(g))]
+
+
+def _previa_transformada(camada, alvos, fn) -> list:
+    """[("previa", linhas)] com cada ponto passado por fn(x, y, eixo)."""
+    presentes = camada.guids()
+    linhas = [(*fn(x0, y0, eixo), *fn(x1, y1, eixo))
+              for g, eixo in alvos.items() if g in presentes
+              for x0, y0, x1, y1 in lados_peca(camada.peca(g))]
+    return [("previa", linhas)] if linhas else []
+
+
+def _previa_deslocada(camada, alvos, desenho) -> list:
+    """Deslocamento que o clique (ou o Enter, se ha valor digitado) aplicaria agora."""
+    if (f := desenho.fantasma()) is None:
+        return []
+    fim = f[1]
+    if (desenho.texto_digitado or desenho.texto_angulo) and (fim := desenho._ponto_enter(fim)) is None:
+        return []
+    vx, vy = float(fim[0] - f[0][0]), float(fim[1] - f[0][1])
+    if math.hypot(vx, vy) < 1e-6:
+        return []
+
+    def fn(x, y, eixo):
+        if eixo is None:
+            return (x + vx, y + vy)
+        ds = vx * eixo[0] + vy * eixo[1]
+        return (x + ds * eixo[0], y + ds * eixo[1])
+
+    return _previa_transformada(camada, alvos, fn)
+
+
 class FerramentaMover2D(FerramentaPontos2D):
     """Mover 2D reusando FerramentaPontos2D + DesenhoMover, ligado ao Restringir de BarraOpcoesMover."""
 
-    def __init__(self, ligacao, desenho, despachar, barra=None, parent=None):
+    def __init__(self, ligacao, desenho, despachar, barra=None, parent=None, *, guids=(), sessao=None):
         super().__init__(ligacao, desenho, despachar, None, parent)
         self._barra = barra
+        self._alvos = _ler_alvos(sessao, tuple(guids)) if sessao is not None else dict.fromkeys(guids)
         if barra is not None:
             barra.mudou.connect(self._ao_mudar_barra)
             desenho.ortogonal(barra.restringir())
+
+    def previa(self):
+        return _previa_deslocada(self._lig.camada, self._alvos, self.desenho)
 
     def _restringir(self) -> bool:
         return bool(self._barra is not None and self._barra.restringir())
@@ -131,6 +194,10 @@ class FerramentaCopiar2D(FerramentaPontos2D):
         self._guids = tuple(guids)
         self._on_aplicado = on_aplicado
         super().__init__(ligacao, DesenhoMover(0.0, simbolo), self._despachar_copiar, None, parent)
+        self._alvos = _ler_alvos(sessao, self._guids)
+
+    def previa(self):
+        return _previa_deslocada(self._lig.camada, self._alvos, self.desenho)
 
     def dica(self) -> None:
         msg = (self.tr("Clique o destino da cópia (digite distância, Tab ângulo, Enter)")
@@ -258,6 +325,7 @@ class FerramentaGirar2D(_BaseFerramentaEdicao2D):
     def __init__(self, ligacao, sessao, historico, guids, on_aplicado=None, parent=None):
         super().__init__(ligacao, sessao, historico, on_aplicado, parent)
         self._guids = tuple(guids)
+        self._alvos = _ler_alvos(sessao, self._guids)
         self._centro = None
         self._ref = None
         self._texto = ""
@@ -282,13 +350,29 @@ class FerramentaGirar2D(_BaseFerramentaEdicao2D):
             return (self._texto, True)
         if self._texto:
             return (f"{self._texto}°", False)
-        if self._centro is not None and self._ref is not None and self._cursor is not None:
-            cx, cy = self._centro
-            a0 = math.atan2(self._ref[1] - cy, self._ref[0] - cx)
-            a1 = math.atan2(self._cursor[1] - cy, self._cursor[0] - cx)
-            deg = math.degrees(math.atan2(math.sin(a1 - a0), math.cos(a1 - a0)))
-            return (f"{format(round(deg, 1), 'g')}°", False)
+        if (ang := self._angulo_previa()) is not None:
+            return (f"{format(round(math.degrees(ang), 1), 'g')}°", False)
         return ("", False)
+
+    def _angulo_previa(self):
+        """Angulo (rad) que o Enter/clique aplicaria agora, ou None."""
+        if self._centro is None:
+            return None
+        if self._texto:
+            a = self._angulo_digitado()
+            return None if a is None else math.radians(a)
+        if self._ref is None or self._cursor is None:
+            return None
+        cx, cy = self._centro
+        a0 = math.atan2(self._ref[1] - cy, self._ref[0] - cx)
+        a1 = math.atan2(self._cursor[1] - cy, self._cursor[0] - cx)
+        return math.atan2(math.sin(a1 - a0), math.cos(a1 - a0))
+
+    def previa(self):
+        if not (ang := self._angulo_previa()):
+            return []
+        ca, sa = math.cos(ang), math.sin(ang)
+        return _previa_transformada(self._lig.camada, self._alvos, lambda x, y, _e: ED._rot2d((x, y), self._centro, ca, sa))
 
     def comandos(self):
         if self._centro is None or self._cursor is None:
@@ -411,6 +495,7 @@ class FerramentaEspelhar2D(_BaseFerramentaEdicao2D):
     def __init__(self, ligacao, sessao, historico, guids, barra=None, on_aplicado=None, parent=None):
         super().__init__(ligacao, sessao, historico, on_aplicado, parent)
         self._guids = tuple(guids)
+        self._alvos = _ler_alvos(sessao, self._guids)
         self._barra = barra
         self._p1 = None
 
@@ -423,6 +508,19 @@ class FerramentaEspelhar2D(_BaseFerramentaEdicao2D):
         if math.hypot(self._cursor[0] - self._p1[0], self._cursor[1] - self._p1[1]) < 1e-6:
             return []
         return [("fantasma", [(*self._p1, *self._cursor)])]
+
+    def previa(self):
+        if not self.comandos():
+            return []
+        (ax, ay), (bx, by) = self._p1, self._cursor
+        n = math.hypot(bx - ax, by - ay)
+        tx, ty = (bx - ax) / n, (by - ay) / n
+
+        def fn(x, y, _eixo):
+            p = (x - ax) * tx + (y - ay) * ty
+            return (2 * (ax + p * tx) - x, 2 * (ay + p * ty) - y)
+
+        return _previa_transformada(self._lig.camada, self._alvos, fn)
 
     def mouse_mover(self, x, y, shift=False) -> None:
         if not self._ativa:
@@ -500,29 +598,33 @@ class FerramentaEspelhar2D(_BaseFerramentaEdicao2D):
         self._aviso(msg)
 
 
-def _segmento_proximo(peca, x: float, y: float):
-    """Segmento (a, b) mais proximo de (x, y) entre eixo, corte e arestas de uma Peca."""
-    partes = []
-    if len(peca.segmentos):
-        partes.append(np.asarray(peca.segmentos, float).reshape(-1, 4))
-    if len(peca.arestas):
-        partes.append(np.asarray(peca.arestas, float).reshape(-1, 4))
-    if peca.eixo is not None:
-        partes.append(np.asarray(peca.eixo, float).reshape(1, 4))
-    if not partes:
-        return None
-    segs = np.vstack(partes)
-    a, b = segs[:, :2], segs[:, 2:]
-    ab = b - a
-    l2 = np.sum(ab * ab, axis=1)
-    ok = l2 > 1e-8
-    if not np.any(ok):
-        return None
-    segs, a, ab, l2 = segs[ok], a[ok], ab[ok], l2[ok]
-    t = np.clip(((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1]) / l2, 0.0, 1.0)
-    dist = np.hypot(a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y)
-    i = int(np.argmin(dist))
-    return ((float(segs[i, 0]), float(segs[i, 1])), (float(segs[i, 2]), float(segs[i, 3])))
+class FerramentaSelecionar2D(_BaseFerramentaEdicao2D):
+    """MM/CC sem selecao: clique/caixa sao os da vista (sem mouse_clicar aqui); Enter entrega a selecao."""
+
+    def __init__(self, ligacao, continuar, parent=None):
+        super().__init__(ligacao, None, None, None, parent)
+        self._continuar = continuar
+
+    def espera_ponto(self) -> bool:
+        return False
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if not self._ativa:
+            return False
+        if tecla == Qt.Key_Escape:
+            self.parar()
+            return True
+        if tecla in (Qt.Key_Return, Qt.Key_Enter):
+            if guids := tuple(self._lig._v.guids_selecionados()):
+                self.parar()
+                self._continuar(guids)
+            else:
+                self.dica()
+            return True
+        return False
+
+    def dica(self) -> None:
+        self._aviso(self.tr("Selecione um ou mais elementos e tecle Enter (Esc cancela)"))
 
 
 def _face_clicada(peca, x: float, y: float, mpp: float, ref=None):
