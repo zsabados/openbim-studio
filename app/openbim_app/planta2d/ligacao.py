@@ -513,17 +513,21 @@ class LigacaoPlanta(QObject):
         except (ModeloOcupado, RuntimeError):
             return []
 
-    def alcas_parede(self, guid: str) -> list:
-        """[p1, p2, meio] em coords locais da parede editável deste nível; [] para o resto."""
+    def alcas_parede(self, guid: str):
+        """[p1, p2, meio] em coords locais da parede que as alças conseguem editar neste nível; [] para o resto;
+        None com o modelo ocupado (a vista tenta de novo)."""
+        from openbim_app import edicao
         from openbim_app.sessao_modelo import ModeloOcupado
         if self._params is None:
-            return []
+            return None
         try:
             with self._pr.sessao.ler(espera=0.1) as a:
-                mot, g = P._analisar(a, guid, permitir_abertura=True)
-        except (ModeloOcupado, RuntimeError, P.ParedeInvalida):
+                g = edicao._ler_parede(a, guid, ES)[0]  # mesmo critério do gravar: sem alça que sempre recusa
+        except ModeloOcupado:
+            return None
+        except (RuntimeError, P.ParedeInvalida, ES.EsquadriaInvalida):
             return []
-        if mot is not None or g.nivel != self._params[0]:
+        if g.nivel != self._params[0]:
             return []
         dx, dy = self._params[3][:2]
         a, b = (g.p1[0] - dx, g.p1[1] - dy), (g.p2[0] - dx, g.p2[1] - dy)
