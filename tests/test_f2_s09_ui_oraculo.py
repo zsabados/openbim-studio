@@ -12,7 +12,8 @@ from PySide6.QtWidgets import QApplication
 from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, icones, paredes as PA, pisos as PI
 from openbim_app.coluna_ferramentas import ColunaFerramentas
 from openbim_app.main_window import MainWindow
-from openbim_app.planta2d import edicao_ferramentas as EF, leve, snaps2d
+from openbim_app.planta2d import edicao_ferramentas as EF, leve, piso_ferramenta as PF, piso_opcoes as PO, snaps2d
+from openbim_app.transacao import Resumo
 from openbim_app.preferencias import ATALHOS_FABRICA
 from openbim_app.viewport.parede_controle import DesenhoMover
 from test_f2_s03_c1_oraculo import valido
@@ -336,3 +337,115 @@ def test_ferramenta_alinhar_e_aparar_2d(app, novo):
     assert ftr.tecla(Qt.Key_Escape) and not ftr.ativa()
     valido(x.f)
     valido(x2.f)
+
+
+def test_piso_contorno_confirmacao_esc_pausa_e_cancelar(app, novo):
+    x = novo(casa("IFC4", "MILLIMETRE"), 1000.0)
+    ns = PO.ler_niveis_validos(x.s)
+    b = PO.BarraOpcoesPiso()
+    b.recarregar(ns, [], "m")
+    b.travar_nivel(ns[0].guid)
+    assert not b._btn_confirmar.isVisibleTo(b) and not b._btn_cancelar.isVisibleTo(b)
+
+    b.definir_forma("contorno")
+    assert b._btn_confirmar.isVisibleTo(b) and b._btn_cancelar.isVisibleTo(b)
+    assert not b._btn_confirmar.isEnabled()
+
+    cam = leve.CamadaLeve(ns[0].guid, 1.2, (0.0, 3.0))
+    lig = _lig_fake(cam, [])
+    criados = []
+    ferr = PF.FerramentaPiso2D(lig, x.s, x.h, b, on_criado=criados.append)
+    b.confirmar.connect(ferr.confirmar_contorno)
+    b.cancelar.connect(ferr.cancelar_contorno)
+
+    for pt in ((0.0, 0.0), (4.0, 0.0)):
+        ferr.mouse_mover(*pt)
+        ferr.mouse_clicar(*pt)
+    assert not b._btn_confirmar.isEnabled()
+
+    ferr.mouse_mover(4.0, 3.0)
+    ferr.mouse_clicar(4.0, 3.0)
+    assert b._btn_confirmar.isEnabled()
+
+    # 1o Esc pausa: mantem pontos e contorno fechado, sem linha elastica do cursor nem clique acidental
+    ferr.mouse_mover(8.0, 8.0)
+    assert ferr.tecla(Qt.Key_Escape)
+    assert ferr._pausado and len(ferr._pontos) == 3
+    assert b._btn_confirmar.isEnabled()
+    assert ferr.cartao_info() == ("", False) and ferr.guias() == ()
+    segs = ferr.comandos()[0][1]
+    assert len(segs) == 3 and all(8.0 not in s for s in segs)
+    ferr.mouse_clicar(9.0, 9.0)
+    assert len(ferr._pontos) == 3
+
+    # Clique em ✓ Confirmar cria o piso e limpa rascunho/pausa
+    b._btn_confirmar.click()
+    assert len(criados) == 1
+    assert not ferr._pausado and ferr._pontos == [] and not b._btn_confirmar.isEnabled()
+    assert ferr.ativa()
+
+    # 1o Esc pausa e 2o Esc cancela contorno; 3o Esc sem pontos para a ferramenta
+    for pt in ((0.0, 0.0), (2.0, 0.0), (2.0, 2.0)):
+        ferr.mouse_clicar(*pt)
+    assert ferr.tecla(Qt.Key_Escape) and ferr._pausado
+    assert ferr.tecla(Qt.Key_Escape) and not ferr._pausado and ferr._pontos == []
+    assert not b._btn_confirmar.isEnabled() and ferr.ativa()
+
+    # ✕ Cancelar descarta contorno em rascunho
+    for pt in ((0.0, 0.0), (2.0, 0.0), (2.0, 2.0)):
+        ferr.mouse_clicar(*pt)
+    assert b._btn_confirmar.isEnabled()
+    b._btn_cancelar.click()
+    assert ferr._pontos == [] and not ferr._pausado and not b._btn_confirmar.isEnabled()
+    assert ferr.tecla(Qt.Key_Escape) and not ferr.ativa()
+    valido(x.f)
+
+
+def test_main_window_resumo_ao_criar_piso_estrutura_juntar_e_voltar_comodo(app, novo):
+    x = novo(casa("IFC4", "MILLIMETRE"), 1000.0)
+    n0 = _n0(x.f)
+    tp_p = PI.criar_tipo(x.s, x.h, "Laje 10", [LAJE])
+    g1 = PI.criar(x.s, x.h, PI.GeoPiso(n0, (PI.Regiao(((0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)), ()),), 0.0, tp_p, False))
+    g2 = PI.criar(x.s, x.h, PI.GeoPiso(n0, (PI.Regiao(((2.0, 0.0), (4.0, 0.0), (4.0, 2.0), (2.0, 2.0)), ()),), 0.0, tp_p, False))
+
+    resumos = []
+    cam = leve.CamadaLeve(n0, 1.2, (0.0, 3.0))
+    lig = _lig_fake(cam, [])
+    bp = PO.BarraOpcoesPiso()
+    bp.recarregar(PO.ler_niveis_validos(x.s), PO.ler_tipos(x.s), "m")
+    bp.definir_forma("contorno")
+    fake = SimpleNamespace(
+        projeto=SimpleNamespace(sessao=x.s, historico=x.h),
+        barra_piso=bp,
+        ligacao_ativa=lambda: lig,
+        _aplicar_resumo=lambda r=None: resumos.append(r),
+        _avisar_edicao=lambda msg: (_ for _ in ()).throw(AssertionError(msg)),
+    )
+
+    # _ao_criar_piso depois de criar piso/pilar/viga envia Resumo real nao-nulo
+    MainWindow._ao_criar_piso(fake, g1)
+    assert isinstance(resumos[-1], Resumo) and g2 in resumos[-1].criados
+
+    pil = ET.criar_pilar(x.s, x.h, ET.GeoPilar(n0, (1.0, 1.0), 0.0, 2.8, "retangular", 0.2, 0.2, None, 0.0, True, None), fabrica=("P20", "Concreto"))
+    MainWindow._ao_criar_piso(fake, pil)
+    assert isinstance(resumos[-1], Resumo) and pil in resumos[-1].criados
+
+    vig = ET.criar_viga(x.s, x.h, ET.GeoViga(n0, (0.0, 0.0), (2.0, 0.0), 0.0, 0.15, 0.4, None), fabrica=("V15x40", "Concreto"))
+    MainWindow._ao_criar_piso(fake, vig)
+    assert isinstance(resumos[-1], Resumo) and vig in resumos[-1].criados
+
+    # _juntar_pisos envia Resumo real com sobrevivente alterado e outro apagado
+    MainWindow._juntar_pisos(fake, [g1, g2])
+    r_j = resumos[-1]
+    assert isinstance(r_j, Resumo) and len(r_j.alterados) == 1 and len(r_j.apagados) == 1
+
+    # Voltar para modo comodo descarta rascunho na ferramenta ativa
+    ferr = PF.FerramentaPiso2D(lig, x.s, x.h, bp)
+    lig.definir_ferramenta(ferr)
+    for pt in ((0.0, 0.0), (3.0, 0.0), (3.0, 3.0)):
+        ferr.mouse_clicar(*pt)
+    assert len(ferr._pontos) == 3 and bp._btn_confirmar.isEnabled()
+    bp.definir_forma("comodo")
+    MainWindow._barra_piso_mudou(fake)
+    assert ferr._pontos == [] and not ferr._pausado and not bp._btn_confirmar.isVisibleTo(bp)
+    valido(x.f)

@@ -34,12 +34,18 @@ class FerramentaPiso2D(QObject):
         self._cursor = None
         self._snap = None
         self._bloqueado = False
+        self._pausado = False
         self._pontos = []
         self._previa = None  # (contorno, ligadas) no modo comodo
         self._cache_chave = None  # (nivel_gid, revisao)
         self._cache_pegadas = None
         self._furo_guid = None
         self._dividir_guid = None
+        self._sincronizar_confirmar()
+
+    def _sincronizar_confirmar(self) -> None:
+        if hasattr(self._barra, "definir_pode_confirmar"):
+            self._barra.definir_pode_confirmar(self._modo() == "contorno" and len(self._pontos) >= 3)
 
     def _notificar_snap(self) -> None:
         fn = getattr(self._lig.widget, "notificar_snap", None)
@@ -72,13 +78,13 @@ class FerramentaPiso2D(QObject):
         return self._cursor or self._mundo
 
     def cartao_info(self):
-        if self._modo() == "comodo" or not self._pontos or self._cursor is None:
+        if self._modo() == "comodo" or self._pausado or not self._pontos or self._cursor is None:
             return ("", False)
         self._sincronizar_entrada()
         return formatar_cartao(self._entrada, self._pontos[-1], self._cursor, self.tr)
 
     def guias(self):
-        if not self._ativa or self._modo() == "comodo" or self._mundo is None:
+        if not self._ativa or self._modo() == "comodo" or self._pausado or self._mundo is None:
             return ()
         ini = self._pontos[-1] if self._pontos else None
         return snaps2d.guias_alinhamento(
@@ -102,7 +108,9 @@ class FerramentaPiso2D(QObject):
         self._dividir_guid = None
         self._furo_guid = guid
         self._pontos = []
+        self._pausado = False
         self._previa = None
+        self._sincronizar_confirmar()
         self.dica()
         self._lig.widget.update()
 
@@ -110,7 +118,9 @@ class FerramentaPiso2D(QObject):
         self._furo_guid = None
         self._dividir_guid = guid
         self._pontos = []
+        self._pausado = False
         self._previa = None
+        self._sincronizar_confirmar()
         self.dica()
         self._lig.widget.update()
 
@@ -135,13 +145,13 @@ class FerramentaPiso2D(QObject):
         if not self._pontos:
             return []
         segs = [(*self._pontos[i], *self._pontos[i + 1]) for i in range(len(self._pontos) - 1)]
-        if self._cursor is not None:
+        if not self._pausado and self._cursor is not None:
             segs.append((*self._pontos[-1], *self._cursor))
             if modo != "dividir" and len(self._pontos) >= 2:
                 segs.append((*self._cursor, *self._pontos[0]))
         elif modo != "dividir" and len(self._pontos) >= 3:
             segs.append((*self._pontos[-1], *self._pontos[0]))
-        return [("fantasma", segs)]
+        return [("fantasma", segs)] if segs else []
 
     # --- entrada de mouse ---
     def _resolver(self, x, y, shift):
@@ -171,6 +181,11 @@ class FerramentaPiso2D(QObject):
                     self._previa = None
             self._lig.widget.update()
             return
+        if self._modo() == "contorno" and self._pausado:
+            self._snap = None
+            self._bloqueado = False
+            self._notificar_snap()
+            return
         r = self._resolver(x, y, shift)
         self._snap = r.snap
         self._cursor = (float(r.ponto[0]), float(r.ponto[1])) if r.ponto is not None else self._mundo
@@ -194,6 +209,7 @@ class FerramentaPiso2D(QObject):
             self._pontos, self._dividir_guid, self._snap = [], None, None
             self._sincronizar_entrada()
             self._entrada.limpar_textos()
+            self._sincronizar_confirmar()
             self._executar_dividir(gid, p1, p2)
             self.dica()
             self._lig.widget.update()
@@ -207,9 +223,12 @@ class FerramentaPiso2D(QObject):
             self._cursor = pt
             self._sincronizar_entrada()
             self._entrada.limpar_textos()
+            self._sincronizar_confirmar()
 
     def mouse_clicar(self, x, y, shift=False) -> None:
         if not self._ativa:
+            return
+        if self._modo() == "contorno" and self._pausado:
             return
         if self._modo() == "comodo":
             self.mouse_mover(x, y, shift)
@@ -237,7 +256,7 @@ class FerramentaPiso2D(QObject):
         self._lig.widget.update()
 
     def mouse_duplo(self, x, y, shift=False) -> None:
-        if self._ativa and self._modo() != "comodo" and len(self._pontos) >= 3:
+        if self._ativa and self._modo() != "comodo" and not self._pausado and len(self._pontos) >= 3:
             self._finalizar_poligono()
 
     def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
@@ -247,6 +266,11 @@ class FerramentaPiso2D(QObject):
             self._esc()
             return True
         if self._modo() != "comodo":
+            if self._pausado:
+                if tecla in (Qt.Key_Return, Qt.Key_Enter) and len(self._pontos) >= 3:
+                    self._finalizar_poligono()
+                    return True
+                return False
             if tecla in _LETRAS and not mods & _MODS_TEXTO:
                 self.tecla_snap(_LETRAS[tecla])
                 self._lig.widget.update()
@@ -287,10 +311,18 @@ class FerramentaPiso2D(QObject):
             self.snaps.limpar_letra()
         elif self._modo() != "comodo" and (self._entrada.texto_digitado or self._entrada.texto_angulo):
             self._entrada.limpar_textos()
+        elif self._modo() == "contorno" and self._pontos:
+            if not self._pausado:
+                self._pausado = True
+                self._entrada.limpar_textos()
+            else:
+                self.cancelar_contorno()
+                return
         elif self._pontos:
             self._pontos.pop()
             self._sincronizar_entrada()
             self._entrada.limpar_textos()
+            self._sincronizar_confirmar()
         elif self._dividir_guid is not None:
             self._dividir_guid = None
         elif self._furo_guid is not None:
@@ -300,6 +332,29 @@ class FerramentaPiso2D(QObject):
             return
         self._snap, self._bloqueado = None, False
         self._notificar_snap()
+        self.dica()
+        self._lig.widget.update()
+
+    def limpar_rascunho(self) -> None:
+        if self._pontos or self._pausado:
+            self._pontos = []
+            self._pausado = False
+            self._snap = None
+            self._bloqueado = False
+            self._sincronizar_entrada()
+            self._entrada.limpar_textos()
+            self._notificar_snap()
+        self._sincronizar_confirmar()
+
+    def confirmar_contorno(self) -> None:
+        if self._ativa and self._modo() == "contorno" and len(self._pontos) >= 3:
+            self._pausado = False
+            self._finalizar_poligono()
+
+    def cancelar_contorno(self) -> None:
+        if not self._ativa or self._modo() != "contorno":
+            return
+        self.limpar_rascunho()
         self.dica()
         self._lig.widget.update()
 
@@ -316,7 +371,11 @@ class FerramentaPiso2D(QObject):
     def _finalizar_poligono(self):
         pts = tuple(self._pontos)
         self._pontos = []
+        self._pausado = False
         self._snap = None
+        self._sincronizar_entrada()
+        self._entrada.limpar_textos()
+        self._sincronizar_confirmar()
         if self._furo_guid is not None:
             gid = self._furo_guid
             self._furo_guid = None
@@ -372,11 +431,12 @@ class FerramentaPiso2D(QObject):
     def parar(self) -> None:
         if not self._ativa:
             return
-        self._ativa, self._snap, self._bloqueado = False, None, False
-        self._pontos, self._previa, self._furo_guid = [], None, None
+        self._ativa, self._snap, self._bloqueado, self._pausado = False, None, False, False
+        self._pontos, self._previa, self._furo_guid, self._dividir_guid = [], None, None, None
         self._entrada._inicio = None
         self._entrada.limpar_textos()
         self.snaps.limpar_letra()
+        self._sincronizar_confirmar()
         self._notificar_snap()
         self._lig.definir_ferramenta(None)
         self._aviso()
@@ -397,6 +457,10 @@ class FerramentaPiso2D(QObject):
             self._aviso(self.tr("Clique o 2º ponto da linha de corte.") if self._pontos else self.tr("Clique o 1º ponto da linha de corte."))
         elif modo == "furo":
             self._aviso(self.tr("Clique os pontos do furo (Enter ou clique no 1º ponto para fechar)."))
+        elif self._pausado and len(self._pontos) >= 3:
+            self._aviso(self.tr("Contorno pausado: clique ✓ Confirmar (ou Enter) para criar, ou Esc/✕ Cancelar."))
+        elif self._pausado:
+            self._aviso(self.tr("Contorno pausado: Esc ou ✕ Cancelar para limpar."))
         elif self._pontos:
             self._aviso(self.tr("Clique o próximo ponto (Enter ou clique no 1º ponto para fechar)."))
         else:

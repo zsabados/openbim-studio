@@ -193,6 +193,8 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_piso)
         self._tb_piso.setVisible(False)
         self.barra_piso.mudou.connect(self._barra_piso_mudou)
+        self.barra_piso.confirmar.connect(self._confirmar_piso_contorno)
+        self.barra_piso.cancelar.connect(self._cancelar_piso_contorno)
         from openbim_app.planta2d.estrutura_opcoes import BarraOpcoesPilar, BarraOpcoesViga
         self.barra_pilar = BarraOpcoesPilar()
         self._tb_pilar = QToolBar(self)
@@ -757,6 +759,7 @@ class MainWindow(QMainWindow):
         self._barra_parede_visivel(False)
         self.barra_piso.recarregar(niveis, tipos, simbolo)
         self.barra_piso.travar_nivel(lig.camada.nivel)
+        self.barra_piso.definir_pode_confirmar(False)
         f = FerramentaPiso2D(lig, pr.sessao, pr.historico, self.barra_piso, on_criado=self._ao_criar_piso)
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
@@ -765,14 +768,31 @@ class MainWindow(QMainWindow):
         f.dica()
         return True
 
-    def _ao_criar_piso(self, _guid) -> None:
-        self._aplicar_resumo()
+    def _ao_criar_piso(self, guid) -> None:
+        from openbim_app.transacao import Resumo
+        resumo = getattr(self.projeto.historico, "ultimo_resumo", None) if self.projeto is not None else None
+        if resumo is None and guid:
+            resumo = Resumo((guid,), (), (), (), (), ())
+        self._aplicar_resumo(resumo)
 
     def _barra_piso_mudou(self):
         lig = self.ligacao_ativa()
-        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "dica"):
-            lig.ferramenta.dica()
+        if lig is not None and lig.ferramenta is not None:
+            if self.barra_piso.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho"):
+                lig.ferramenta.limpar_rascunho()
+            if hasattr(lig.ferramenta, "dica"):
+                lig.ferramenta.dica()
             lig.widget.update()
+
+    def _confirmar_piso_contorno(self) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "confirmar_contorno"):
+            lig.ferramenta.confirmar_contorno()
+
+    def _cancelar_piso_contorno(self) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "cancelar_contorno"):
+            lig.ferramenta.cancelar_contorno()
 
     def _iniciar_estrutura(self, modo: str) -> bool:
         from openbim_app.planta2d import estrutura_opcoes as EO
@@ -857,7 +877,8 @@ class MainWindow(QMainWindow):
 
     def _ao_criar_esquadria(self, guid: str, parede_guid: str) -> None:
         from openbim_app.transacao import Resumo
-        self._aplicar_resumo(Resumo((guid,), (parede_guid,), (), (), (), ()))
+        resumo = getattr(self.projeto.historico, "ultimo_resumo", None) if self.projeto is not None else None
+        self._aplicar_resumo(resumo or Resumo((guid,), (parede_guid,), (), (), (), ()))
 
     def _barra_esquadria_mudou(self):
         lig = self.ligacao_ativa()
@@ -949,12 +970,17 @@ class MainWindow(QMainWindow):
 
     def _juntar_pisos(self, guids) -> None:
         from openbim_app import pisos
+        from openbim_app.transacao import Resumo
         pr = self.projeto
         try:
-            pisos.juntar(pr.sessao, pr.historico, list(guids))
+            surv = pisos.juntar(pr.sessao, pr.historico, list(guids))
         except (ModeloOcupado, pisos.PisoInvalido) as e:
             return self._avisar_edicao(str(e))
-        self._aplicar_resumo()
+        resumo = getattr(pr.historico, "ultimo_resumo", None)
+        if resumo is None:
+            outros = tuple(g for g in dict.fromkeys(guids) if g != surv)
+            resumo = Resumo((), (surv,), outros, (), (), ())
+        self._aplicar_resumo(resumo)
 
     def _menu_contexto_planta(self, pos_global, guids) -> None:
         if not self._edicao_ligada() or not guids:

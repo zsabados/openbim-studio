@@ -180,6 +180,7 @@ class Historico:
         self._lh, self._lf, self._ch, self._cf = [], [], [], []  # lateral e custos: histórico e refazer (o IFC guarda as dele)
         self._descartados, self._aberta, self._quebrado, self._poda_pendente, self._revisao = 0, False, False, False, 0
         self._base_ifc = None
+        self._ultimo_resumo = None
         with sessao.escrever() as esc:  # abre escrever() próprio: dentro de outro escrever() da mesma thread dá ReentradaProibida
             a = self._arquivo = esc.arquivo
             if a.transaction is not None:
@@ -192,6 +193,7 @@ class Historico:
     quebrado = property(lambda s: s._quebrado)
     descartados = property(lambda s: s._descartados)
     revisao = property(lambda s: s._revisao)
+    ultimo_resumo = property(lambda s: s._ultimo_resumo)
     # o rótulo vive no Transaction do ifcopenshell, que já anda entre history e future junto com _lh e _lf
     rotulo_desfazer = property(lambda s: s._arquivo.history[-1].rotulo if s._lh and not s._quebrado else None)
     rotulo_refazer = property(lambda s: s._arquivo.future[-1].rotulo if s._lf and not s._quebrado else None)
@@ -333,6 +335,7 @@ class Historico:
                 self._anotar and self._anotar("transacao", enc, t.lado.ops)
                 self._lh.append(t.lado.ops)
                 self._ch.append(custo)
+                self._ultimo_resumo = t.resumo
             except BaseException:  # o passo sai dos dois lados (e o refazer anterior já se perdeu no end_transaction)
                 if len(self._lh) > n0:
                     self._lh.pop()
@@ -374,6 +377,7 @@ class Historico:
                 self._anotar and self._anotar("desfazer" if desfazer else "refazer", self._codificar(tr.operations) if self._codificar else None, lado_ops)
                 para.append(de.pop())
                 para_c.append(de_c.pop())
+                self._ultimo_resumo = resumo
             except BaseException:  # tudo volta: modelo e lateral (só o que já foi aplicado)
                 if aplicado:
                     self._aplicar_lado(lado_ops, desfazer)
@@ -406,3 +410,4 @@ class Historico:
         self._ch.clear(), self._cf.clear()
         self._descartados = 0
         self._sent = None
+        self._ultimo_resumo = None
