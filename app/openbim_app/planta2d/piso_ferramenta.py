@@ -1,0 +1,279 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Ferramenta de Piso na planta 2D (F2-S05-C10/C11, D1/D3/D5): modos Comodo, Contorno e Furo."""
+from __future__ import annotations
+
+import math
+
+from PySide6.QtCore import QObject, Qt
+
+from openbim_app import pisos, regiao_piso as RP
+from openbim_app.planta2d import snaps2d
+from openbim_app.planta2d.ferramentas import PecasDaCamada
+
+_LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P"}
+_MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
+_FECHAR_PX = 8.0
+
+
+class FerramentaPiso2D(QObject):
+    """Desenha pisos por Comodo (previa + vinculo D3) ou Contorno (snaps 2D) e adiciona furos."""
+
+    def __init__(self, ligacao, sessao, historico, barra, on_criado=None, parent=None):
+        super().__init__(parent)
+        self._lig = ligacao
+        self._sessao = sessao
+        self._historico = historico
+        self._barra = barra
+        self._on_criado = on_criado
+        self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada))
+        self._ativa = True
+        self._mundo = None
+        self._cursor = None
+        self._snap = None
+        self._bloqueado = False
+        self._pontos = []
+        self._previa = None  # (contorno, ligadas) no modo comodo
+        self._cache_chave = None  # (nivel_gid, revisao)
+        self._cache_pegadas = None
+        self._furo_guid = None
+
+    def ativa(self) -> bool:
+        return self._ativa
+
+    def espera_ponto(self) -> bool:
+        return self._ativa
+
+    def ponto_cursor(self):
+        return self._cursor or self._mundo
+
+    def cartao_info(self):
+        return ("", False)
+
+    def indicador(self):
+        if self._modo() == "comodo":
+            return None
+        if self._snap is not None:
+            return (self._snap.tipo, tuple(float(v) for v in self._snap.ponto[:2]))
+        return ("bloqueado", self._mundo) if self._bloqueado and self._mundo is not None else None
+
+    def _modo(self):
+        return "furo" if self._furo_guid is not None else self._barra.forma()
+
+    def iniciar_furo(self, guid):
+        self._furo_guid = guid
+        self._pontos = []
+        self._previa = None
+        self.dica()
+        self._lig.widget.update()
+
+    def _pegadas_cacheadas(self, nivel_gid):
+        chave = (nivel_gid, getattr(self._historico, "revisao", 0))
+        if chave != self._cache_chave or self._cache_pegadas is None:
+            with self._sessao.ler() as f:
+                self._cache_pegadas = pisos._pegadas_nivel(f, nivel_gid)
+            self._cache_chave = chave
+        return self._cache_pegadas
+
+    def comandos(self):
+        modo = self._modo()
+        if modo == "comodo":
+            if self._previa is None:
+                return []
+            pts = self._previa[0]
+            if len(pts) < 3:
+                return []
+            segs = [(*pts[i], *pts[(i + 1) % len(pts)]) for i in range(len(pts))]
+            return [("fantasma", segs)]
+        if not self._pontos:
+            return []
+        segs = [(*self._pontos[i], *self._pontos[i + 1]) for i in range(len(self._pontos) - 1)]
+        if self._cursor is not None:
+            segs.append((*self._pontos[-1], *self._cursor))
+            if len(self._pontos) >= 2:
+                segs.append((*self._cursor, *self._pontos[0]))
+        elif len(self._pontos) >= 3:
+            segs.append((*self._pontos[-1], *self._pontos[0]))
+        return [("fantasma", segs)]
+
+    # --- entrada de mouse ---
+    def _resolver(self, x, y, shift):
+        self._mundo = (float(x), float(y))
+        ini = self._pontos[-1] if self._pontos else None
+        self.snaps.ocultos = set(self._lig.widget.escondidos())
+        r = self.snaps.resolver(self._mundo, self._lig.widget.metros_por_px(), inicio=ini, shift=bool(shift))
+        self._bloqueado = bool(r.bloqueado)
+        return r
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        self._mundo = (float(x), float(y))
+        if self._modo() == "comodo":
+            self._snap = None
+            self._bloqueado = False
+            self._cursor = self._mundo
+            nivel = self._barra.nivel()
+            if nivel is None:
+                self._previa = None
+            else:
+                try:
+                    pegadas = self._pegadas_cacheadas(nivel)
+                    self._previa = RP.regiao_por_ponto(pegadas, self._mundo, self._barra.borda())
+                except (ValueError, RuntimeError):
+                    self._previa = None
+            self._lig.widget.update()
+            return
+        r = self._resolver(x, y, shift)
+        self._snap = r.snap
+        self._cursor = (float(r.ponto[0]), float(r.ponto[1])) if r.ponto is not None else self._mundo
+        self._lig.widget.update()
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        if not self._ativa:
+            return
+        if self._modo() == "comodo":
+            self.mouse_mover(x, y, shift)
+            if self._previa is not None:
+                cont, ligadas = self._previa
+                vin = pisos.Vinculo(self._barra.borda(), ligadas, ()) if self._barra.vincular() else None
+                self._criar_piso(cont, vin)
+            else:
+                self._aviso(self.tr("Clique dentro de um cômodo fechado."), 2500)
+            self._lig.widget.update()
+            return
+        r = self._resolver(x, y, shift)
+        if r.bloqueado:
+            self._snap = None
+            self._aviso(self.tr("Sem {l} por perto.").format(l=self.snaps.letra or ""), 3000)
+            self._lig.widget.update()
+            return
+        self._snap = r.snap
+        pt = (float(r.ponto[0]), float(r.ponto[1]))
+        tol = max(1e-4, _FECHAR_PX * self._lig.widget.metros_por_px())
+        if len(self._pontos) >= 3 and math.hypot(pt[0] - self._pontos[0][0], pt[1] - self._pontos[0][1]) <= tol:
+            self._finalizar_poligono()
+            return
+        if not self._pontos or math.hypot(pt[0] - self._pontos[-1][0], pt[1] - self._pontos[-1][1]) > 1e-6:
+            self._pontos.append(pt)
+            self._cursor = pt
+        self.snaps.clique(r)
+        self.dica()
+        self._lig.widget.update()
+
+    def mouse_duplo(self, x, y, shift=False) -> None:
+        if self._ativa and self._modo() != "comodo" and len(self._pontos) >= 3:
+            self._finalizar_poligono()
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if not self._ativa:
+            return False
+        if tecla == Qt.Key_Escape:
+            self._esc()
+            return True
+        if self._modo() != "comodo":
+            if tecla in _LETRAS and not mods & _MODS_TEXTO:
+                self.snaps.definir_letra(_LETRAS[tecla])
+                self._lig.widget.update()
+                return True
+            if tecla in (Qt.Key_Return, Qt.Key_Enter) and len(self._pontos) >= 3:
+                self._finalizar_poligono()
+                return True
+        return False
+
+    def _esc(self) -> None:
+        if self.snaps.letra:
+            self.snaps.limpar_letra()
+        elif self._pontos:
+            self._pontos.pop()
+        elif self._furo_guid is not None:
+            self._furo_guid = None
+        else:
+            self.parar()
+            return
+        self._snap, self._bloqueado = None, False
+        self.dica()
+        self._lig.widget.update()
+
+    def _finalizar_poligono(self):
+        pts = tuple(self._pontos)
+        self._pontos = []
+        self._snap = None
+        if self._furo_guid is not None:
+            gid = self._furo_guid
+            self._furo_guid = None
+            self._adicionar_furo(gid, pts)
+        else:
+            self._criar_piso(pts, None)
+        self.dica()
+        self._lig.widget.update()
+
+    def _criar_piso(self, contorno, vinculo):
+        nivel = self._barra.nivel()
+        desl = self._barra.deslocamento()
+        if nivel is None or desl is None:
+            self._aviso(self.tr("Deslocamento de topo inválido."), 3000)
+            return None
+        geo = pisos.GeoPiso(nivel, (pisos.Regiao(tuple(contorno), ()),), desl, self._barra.tipo(), self._barra.solo())
+        fab = self._barra.fabrica() if geo.tipo is None else None
+        try:
+            guid = pisos.criar(self._sessao, self._historico, geo, vinculo=vinculo, fabrica=fab)
+        except pisos.PisoInvalido as exc:
+            self._aviso(str(exc), 3500)
+            return None
+        self._previa = None
+        self._cache_chave = None
+        if self._on_criado is not None:
+            self._on_criado(guid)
+        return guid
+
+    def _adicionar_furo(self, guid, furo_pts):
+        from shapely.geometry import Polygon
+        try:
+            with self._sessao.ler() as f:
+                geo = pisos.ler(f, guid)
+            pf = Polygon(furo_pts)
+            novos_furos = []
+            achou = False
+            for rg in geo.regioes:
+                fs = list(rg.furos)
+                if not achou and Polygon(rg.contorno).covers(pf):
+                    fs.append(furo_pts)
+                    achou = True
+                novos_furos.append(tuple(fs))
+            if not achou:
+                self._aviso(self.tr("Furo precisa ficar dentro do piso."), 3500)
+                return
+            pisos.mudar(self._sessao, self._historico, guid, furos=tuple(novos_furos))
+        except pisos.PisoInvalido as exc:
+            self._aviso(str(exc), 3500)
+            return
+        if self._on_criado is not None:
+            self._on_criado(guid)
+
+    def parar(self) -> None:
+        if not self._ativa:
+            return
+        self._ativa, self._snap, self._bloqueado = False, None, False
+        self._pontos, self._previa, self._furo_guid = [], None, None
+        self.snaps.limpar_letra()
+        self._lig.definir_ferramenta(None)
+        self._aviso()
+        if (v := getattr(self._lig, "_v", None)) is not None:
+            v.ferramenta_mudou.emit("selecionar")
+        self._lig.widget.update()
+
+    def _aviso(self, texto="", ms=0) -> None:
+        v = getattr(self._lig, "_v", None)
+        if v is not None:
+            v.aviso_estado.emit(texto, ms)
+
+    def dica(self) -> None:
+        modo = self._modo()
+        if modo == "comodo":
+            self._aviso(self.tr("Clique dentro de um cômodo fechado para criar piso."))
+        elif modo == "furo":
+            self._aviso(self.tr("Clique os pontos do furo (Enter ou clique no 1º ponto para fechar)."))
+        elif self._pontos:
+            self._aviso(self.tr("Clique o próximo ponto (Enter ou clique no 1º ponto para fechar)."))
+        else:
+            self._aviso(self.tr("Clique o primeiro ponto do contorno do piso."))
