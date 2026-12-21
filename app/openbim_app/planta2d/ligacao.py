@@ -468,10 +468,11 @@ class LigacaoPlanta(QObject):
     def _carga_inicial(self) -> None:
         """Com cena: so quem cruza a faixa pede malha (§6.2); geometria da cena so aqui, na tela."""
         v, itens, ref = self._v, {}, self._params[4]
+        faixa = self._params[2]
+        # com nivel abaixo, a faixa dele ja traz o piso deste nivel; no mais baixo, ate 5 m abaixo (piso sob a cota)
+        abaixo = ref[1] if ref is not None else (faixa[0] - 5.0, faixa[0])
         for g, (mn, mx) in list(v._caixas.items()):
-            if (na_faixa(mn[2], mx[2], self._params[2])
-                    or (mn[2] < self._params[2][1] and mx[2] >= self._params[2][0] - 5.0)
-                    or (ref is not None and na_faixa(mn[2], mx[2], ref[1]))):
+            if na_faixa(mn[2], mx[2], faixa) or na_faixa(mn[2], mx[2], abaixo):
                 geo = v.geometria_peca(g, MAX_TRIANGULOS_CAPTURA)
                 itens[g] = (*(geo if geo is not None else (None, None)), (*mn, *mx))
         gl, desl = self._gl, self._params[3]

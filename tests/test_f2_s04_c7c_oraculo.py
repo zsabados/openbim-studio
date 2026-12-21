@@ -148,7 +148,7 @@ def test_botao_parede_na_coluna(qapp):
     from openbim_app.coluna_ferramentas import ColunaFerramentas
     c = ColunaFerramentas()
     acoes = [a.objectName() for a in c.actions() if a.objectName().startswith("Ferramenta")]
-    assert acoes == ["FerramentaSelecionar", "FerramentaMedir", "FerramentaParede"]
+    assert acoes == ["FerramentaSelecionar", "FerramentaMedir", "FerramentaParede", "FerramentaPiso"]
     a = next(x for x in c.actions() if x.objectName() == "FerramentaParede")
     assert a.isCheckable() and a.text() == "Parede" and "WA" in a.toolTip()
     escolhidas = []
