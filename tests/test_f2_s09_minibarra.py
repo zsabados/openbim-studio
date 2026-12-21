@@ -5,7 +5,7 @@ from PySide6.QtGui import QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QToolButton
 
-from openbim_app.planta2d.minibarra import posicionar
+from openbim_app.planta2d.minibarra import FOLGA, posicionar
 from s05_conteudo_aux import _limpa  # noqa: F401
 from test_f2_v2d_c7_oraculo import _pastas_isoladas, com_cena, janela7  # noqa: F401
 
@@ -27,6 +27,28 @@ def test_posicionar_desvia_de_cota_e_desiste_sem_espaco():
     assert posicionar(TAM, QRect(-10, -10, 900, 700), [], AREA) is None  # peca cobre a tela
     p = posicionar(TAM, QRect(900, 100, 50, 10), [], AREA)  # peca fora da tela: borda do lado dela
     assert AREA.contains(QRect(p, TAM)) and p.x() > 400
+
+
+def test_posicionar_fica_perto_mesmo_com_cota_longe():
+    peca, longe = QRect(300, 100, 200, 10), QRect(350, 300, 60, 20)
+    assert posicionar(TAM, peca, [longe], AREA).y() == peca.bottom() + FOLGA
+
+
+def _mouse(w, tipo, botao, botoes, x):
+    p = QPointF(x, 5)
+    QApplication.sendEvent(w, QMouseEvent(tipo, p, p, botao, botoes, Qt.NoModifier))
+
+
+def test_pan_com_botao_do_meio_nao_pisca(com_cena):
+    t, lig = com_cena, com_cena.lig
+    _selecionada(t)
+    _mouse(lig.widget, QEvent.MouseButtonPress, Qt.MiddleButton, Qt.MiddleButton, 5)
+    _mouse(lig.widget, QEvent.MouseMove, Qt.NoButton, Qt.MiddleButton, 25)
+    _pronta()
+    assert not t.w.barra_selecao_visivel()
+    _mouse(lig.widget, QEvent.MouseButtonRelease, Qt.MiddleButton, Qt.NoButton, 25)
+    _pronta()
+    assert t.w.barra_selecao_visivel()
 
 
 def _pronta():
@@ -101,6 +123,7 @@ def test_teclado_aciona_o_comando(com_cena):
     QTest.keyClick(botoes[2], Qt.Key_Space)
     _pronta()
     assert lig.ferramenta is not None and not t.w.barra_selecao_visivel()
+    assert lig.widget.hasFocus()  # angulo digitado e Esc chegam a ferramenta
 
 
 def test_canvas_estreito_usa_so_icones(com_cena):
@@ -118,6 +141,7 @@ def test_fechar_a_aba_nao_destroi_a_barra(com_cena):
     t = com_cena
     barra = _selecionada(t)
     t.w.abas.fechar_plantas()
+    QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
     _pronta()
     assert not t.w.barra_selecao_visivel() and len(barra.actions()) == 6
     t.w.abrir_planta(t.vistas["Planta Térreo"])
