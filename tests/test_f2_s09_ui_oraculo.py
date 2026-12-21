@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QToolBar
 
 from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, icones, paredes as PA, pisos as PI
 from openbim_app.coluna_ferramentas import ColunaFerramentas
@@ -16,11 +16,13 @@ from openbim_app.planta2d import edicao_ferramentas as EF, leve, piso_ferramenta
 from openbim_app.transacao import Resumo
 from openbim_app.preferencias import ATALHOS_FABRICA
 from openbim_app.viewport.parede_controle import DesenhoMover
+from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse da janela7)
 from test_f2_s03_c1_oraculo import valido
 from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401
 from test_f2_s05_m2a_oraculo import LAJE
 from test_f2_s05_ui1_oraculo import _WidgetFalso, _caixa_malha
 from test_f2_s07_m1_oraculo import _n0, _parede
+from test_f2_v2d_c7_oraculo import _pastas_isoladas, com_cena, janela7  # noqa: F401  (planta com peca real)
 
 
 @pytest.fixture(scope="module")
@@ -87,43 +89,52 @@ def test_coluna_modificar_icones_e_atalhos(app):
     col.close()
 
 
-def test_minibarra_contextual_e_popup_menu(app):
-    w = MainWindow()
-    w.show()
+def test_minibarra_contextual_e_popup_menu(app, com_cena):
+    # Design v4 06: mini-barra flutuante filha do canvas da planta, perto da selecao; nao aparece no 3D.
+    t, w, lig = com_cena, com_cena.w, com_cena.lig
+    assert [a.objectName() for a in w._tb_selecao.actions()] == [
+        "MiniBarra_mover", "MiniBarra_copiar", "MiniBarra_girar",
+        "MiniBarra_espelhar", "MiniBarra_alinhar", "MiniBarra_aparar_estender",
+    ]
+    popup = w.createPopupMenu()
+    if popup is not None:
+        ocultas = {w._tb_mover.toggleViewAction(), w._tb_espelhar.toggleViewAction()}
+        if isinstance(w._tb_selecao, QToolBar):
+            ocultas.add(w._tb_selecao.toggleViewAction())
+        assert not (set(popup.actions()) & ocultas)
+
+    w._atualizar_barra_selecao()
+    assert not w.barra_selecao_visivel()
+
+    t.v.definir_selecao((t.A,))
     app.processEvents()
-    try:
-        assert w.toolBarArea(w._tb_selecao) == Qt.ToolBarArea.TopToolBarArea
-        assert [a.objectName() for a in w._tb_selecao.actions()] == [
-            "MiniBarra_mover", "MiniBarra_copiar", "MiniBarra_girar",
-            "MiniBarra_espelhar", "MiniBarra_alinhar", "MiniBarra_aparar_estender",
-        ]
-        popup = w.createPopupMenu()
-        if popup is not None:
-            ocultas = {w._tb_selecao.toggleViewAction(), w._tb_mover.toggleViewAction(), w._tb_espelhar.toggleViewAction()}
-            assert not (set(popup.actions()) & ocultas)
+    assert t.v.guids_selecionados() == (t.A,)
+    assert w.barra_selecao_visivel()
+    assert w._tb_selecao.parentWidget() is lig.widget
 
-        sel = []
-        w.viewport_3d.guids_selecionados = lambda: tuple(sel)
-        w._atualizar_barra_selecao()
-        assert not w.barra_selecao_visivel()
+    w.coluna_ferramentas.definir_ferramenta("parede")
+    w._atualizar_barra_selecao()
+    assert not w.barra_selecao_visivel()
 
-        sel[:] = ["w1"]
-        w.viewport_3d.selecao_mudou.emit(("w1",))
-        assert w.barra_selecao_visivel()
+    w.coluna_ferramentas.definir_ferramenta("selecionar")
+    w._atualizar_barra_selecao()
+    assert w.barra_selecao_visivel()
 
-        w.coluna_ferramentas.definir_ferramenta("parede")
-        w._atualizar_barra_selecao()
-        assert not w.barra_selecao_visivel()
+    # aba 3D com a peca ainda selecionada: a barra nao aparece
+    w.abas.barra.setCurrentIndex(w.abas.indice_3d())
+    app.processEvents()
+    assert w.abas.aba_3d_ativa() and t.v.guids_selecionados() == (t.A,)
+    assert not w.barra_selecao_visivel()
+    w._atualizar_barra_selecao()
+    assert not w.barra_selecao_visivel()
 
-        w.coluna_ferramentas.definir_ferramenta("selecionar")
-        w._atualizar_barra_selecao()
-        assert w.barra_selecao_visivel()
+    w.abrir_planta(t.vistas["Planta Térreo"])
+    app.processEvents()
+    assert w.barra_selecao_visivel() and w._tb_selecao.parentWidget() is lig.widget
 
-        sel[:] = []
-        w.viewport_3d.selecao_mudou.emit(())
-        assert not w.barra_selecao_visivel()
-    finally:
-        w.close()
+    t.v.limpar_selecao()
+    app.processEvents()
+    assert not w.barra_selecao_visivel()
 
 
 def test_atalhos_mm_cc_rr_mi_al_tr_e_barras_opcoes(app):
