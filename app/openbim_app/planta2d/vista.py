@@ -13,7 +13,7 @@ from PySide6.QtCore import QT_TR_NOOP, QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
-from openbim_app.planta2d import ferramentas, selecao2d, snaps2d
+from openbim_app.planta2d import ferramentas, hachura, selecao2d, snaps2d
 
 MPP_INICIAL = 0.01
 MPP_MIN = 1e-4
@@ -61,6 +61,7 @@ class VistaPlanta(QWidget):
     realce_mudou = Signal(object)
     cursor_movido = Signal(float, float)
     vista_mudou = Signal()
+    menu_contexto_pedido = Signal(object, object)
 
     def __init__(self, camada, parent=None):
         super().__init__(parent)
@@ -201,6 +202,11 @@ class VistaPlanta(QWidget):
             if g in self._completo:
                 continue  # trocada pelo completo; a camada leve segue dona de clique e realce
             op = OPACIDADE_OUTRO_NIVEL if p.outro_nivel else 1.0
+            aneis_v = getattr(p, "aneis_vista", ())
+            if aneis_v:
+                hl = hachura.linhas_hachura(aneis_v, hachura.PADROES["generica"], 100.0)
+                if len(hl):
+                    cmds += self._cmds("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
             cmds += self._cmds("corte", g, p.segmentos, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
             cmds += self._cmds("vista", g, p.arestas, COR_VISTA, LARGURA_VISTA, p.provisoria, op)
         for tipo, guids in (("preselecao", (self._pre,) if self._pre else ()), ("selecao", self._sel)):
@@ -399,6 +405,9 @@ class VistaPlanta(QWidget):
         self._pan = self._press = self._caixa = self._mv = None
         self.update()
         super().focusOutEvent(ev)
+
+    def contextMenuEvent(self, ev):
+        self.menu_contexto_pedido.emit(ev.globalPos(), tuple(self._sel))
 
     def mouseReleaseEvent(self, ev):
         if ev.button() == Qt.MiddleButton:
