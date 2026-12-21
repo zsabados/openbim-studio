@@ -41,6 +41,17 @@ _NOME_SNAP = {"final": QT_TR_NOOP("Ponto final"), "meio": QT_TR_NOOP("Meio"), "i
               "paralelo": QT_TR_NOOP("Paralelo"), "alinhamento": QT_TR_NOOP("Alinhado"), "bloqueado": QT_TR_NOOP("Sem snap")}
 
 
+def lados_peca(p):
+    """Lados do contorno (anel fechado do corte, senao segmentos/arestas), em metros locais."""
+    if not len(p.aneis):
+        segs = p.segmentos if len(p.segmentos) else p.arestas
+        if len(p.segmentos) and len(p.arestas):
+            segs = np.vstack([p.segmentos, p.arestas])
+        return [tuple(float(v) for v in lado) for lado in segs]
+    return [(float(a[i][0]), float(a[i][1]), float(a[(i + 1) % len(a)][0]), float(a[(i + 1) % len(a)][1]))
+            for a in p.aneis for i in range(len(a))]
+
+
 @dataclass(frozen=True)
 class Comando:
     tipo: str  # "corte" | "vista" | "preselecao" | "selecao" | "caixa"
@@ -216,13 +227,6 @@ class VistaPlanta(QWidget):
             return np.vstack([p.segmentos, p.arestas])
         return p.segmentos if len(p.segmentos) else p.arestas
 
-    def _lados(self, p):
-        """Lados do contorno (anel fechado do corte, senao segmentos/arestas), em metros locais."""
-        if not len(p.aneis):
-            return [tuple(float(v) for v in lado) for lado in self._contorno(p)]
-        return [(float(a[i][0]), float(a[i][1]), float(a[(i + 1) % len(a)][0]), float(a[(i + 1) % len(a)][1]))
-                for a in p.aneis for i in range(len(a))]
-
     def _cmds(self, tipo, guid, linhas, cor, largura, tracejado=False, opacidade=1.0, camada="leve"):
         saida = []
         for x0, y0, x1, y1 in linhas:
@@ -268,7 +272,7 @@ class VistaPlanta(QWidget):
             for g in self._sel:
                 if g in esc or g not in self.camada.guids():
                     continue
-                linhas = [(x0 + dx, y0 + dy, x1 + dx, y1 + dy) for x0, y0, x1, y1 in self._lados(self.camada.peca(g))]
+                linhas = [(x0 + dx, y0 + dy, x1 + dx, y1 + dy) for x0, y0, x1, y1 in lados_peca(self.camada.peca(g))]
                 cmds += self._cmds("fantasma", g, linhas, COR_FANTASMA, LARGURA_FANTASMA)
         f = self._ferramenta()
         desenhar = None if f is None else getattr(f, "comandos", None)

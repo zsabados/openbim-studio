@@ -36,6 +36,7 @@ def test_previa_mover_e_copiar_seguem_o_cursor_e_o_valor_digitado(app, novo):
     base = _pts(EF.linhas_pecas(lig.camada, [w1]))
     for ferr in (EF.FerramentaMover2D(lig, DesenhoMover(0.0, "m"), lambda: None, guids=(w1,), sessao=x.s),
                  EF.FerramentaCopiar2D(lig, x.s, x.h, [w1], "m")):
+        ferr.snaps.ativos = set()  # sem snap: o vetor e o do cursor
         assert ferr.previa() == []
         ferr.mouse_clicar(0.0, 0.0)
         ferr.mouse_mover(1.0, 3.0)
