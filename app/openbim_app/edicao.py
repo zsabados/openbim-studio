@@ -361,7 +361,9 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
     velhos_w = [x.id() for x in (w.ObjectPlacement, w.Representation) if x is not None]
     mats_w = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
     paredes._gravar(f, w, geo_nova, tp)
-    _, base_nova = paredes._base_parede(f, w)
+    mot_nova, base_nova = paredes._base_parede(f, w)
+    if mot_nova is not None:
+        raise paredes.ParedeInvalida(f"parede inválida após edição: {mot_nova}")
     for cat, el, op, pos_m, larg, alt, peit, ab_esq, dob_ini in aberturas:
         esquadrias._regravar_par(f, el, op, w, base_nova, cat, pos_m, larg, alt, peit, ab_esq, dob_ini)
     for r in mats_w:
@@ -386,6 +388,9 @@ def _vincular_nivel(f, elem, n):
         paredes._rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[elem], RelatingStructure=n)
 
 
+_EXCLUIR_UNIDADES = ("IfcUnit", "IfcNamedUnit", "IfcDerivedUnit", "IfcMonetaryUnit")
+
+
 def _clonar_psets_extras(f, orig, novo):
     for rel in getattr(orig, "IsDefinedBy", ()) or ():
         if not rel.is_a("IfcRelDefinesByProperties"):
@@ -397,8 +402,33 @@ def _clonar_psets_extras(f, orig, novo):
             f, "IfcPropertySet",
             Name=pd.Name,
             Description=pd.Description,
-            HasProperties=[UE.copy(f, q) for q in (pd.HasProperties or ())],
+            HasProperties=[UE.copy_deep(f, q, exclude=list(_EXCLUIR_UNIDADES)) for q in (pd.HasProperties or ())],
         )
+        paredes._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[novo], RelatingPropertyDefinition=ps)
+
+
+def _clonar_pset_common(f, orig, novo, pset_nome, lb_padrao, estrutura):
+    pss = [
+        rel.RelatingPropertyDefinition
+        for rel in (getattr(orig, "IsDefinedBy", ()) or ())
+        if rel.is_a("IfcRelDefinesByProperties")
+        and rel.RelatingPropertyDefinition is not None
+        and rel.RelatingPropertyDefinition.is_a("IfcPropertySet")
+        and rel.RelatingPropertyDefinition.Name == pset_nome
+    ]
+    if not pss:
+        estrutura._gravar_pset_loadbearing(f, novo, pset_nome, lb_padrao)
+        return
+    for pd in pss:
+        extras = [
+            UE.copy_deep(f, q, exclude=list(_EXCLUIR_UNIDADES))
+            for q in (pd.HasProperties or ())
+            if getattr(q, "Name", None) != "LoadBearing"
+        ]
+        lb_q = next((q for q in (pd.HasProperties or ()) if getattr(q, "Name", None) == "LoadBearing"), None)
+        lb_val = lb_q.NominalValue.wrappedValue if (lb_q and lb_q.NominalValue is not None and lb_q.NominalValue.wrappedValue is not None) else lb_padrao
+        props = [*extras, f.createIfcPropertySingleValue("LoadBearing", None, f.createIfcBoolean(bool(lb_val)), None)]
+        ps = paredes._rel(f, "IfcPropertySet", Name=pd.Name, Description=pd.Description, HasProperties=props)
         paredes._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[novo], RelatingPropertyDefinition=ps)
 
 
@@ -489,7 +519,7 @@ def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, es
         estrutura._gravar_pilar(f, col_novo, n, pr, *geo_novo.ponto, geo_novo.base, geo_novo.altura, geo_novo.rotacao)
         if f.schema == "IFC4" and mps is not None:
             paredes._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[col_novo], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 5, None))
-        estrutura._gravar_pset_loadbearing(f, col_novo, "Pset_ColumnCommon", geo_novo.estrutural)
+        _clonar_pset_common(f, col_orig, col_novo, "Pset_ColumnCommon", geo_novo.estrutural, estrutura)
         _clonar_psets_extras(f, col_orig, col_novo)
         mapa[col_orig.GlobalId] = col_novo.GlobalId
         if (ic := _cod_seguro(col_orig.GlobalId)) is not None and (inc := _cod_seguro(col_novo.GlobalId)) is not None:
@@ -505,8 +535,7 @@ def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, es
         estrutura._gravar_viga(f, beam_novo, n, pr, geo_novo.p1, geo_novo.p2, geo_novo.deslocamento, geo_novo.altura)
         if f.schema == "IFC4" and mps is not None:
             paredes._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[beam_novo], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 8, None))
-        lb = (UE.get_psets(beam_orig, psets_only=True).get("Pset_BeamCommon") or {}).get("LoadBearing", True)
-        estrutura._gravar_pset_loadbearing(f, beam_novo, "Pset_BeamCommon", bool(lb))
+        _clonar_pset_common(f, beam_orig, beam_novo, "Pset_BeamCommon", True, estrutura)
         _clonar_psets_extras(f, beam_orig, beam_novo)
         mapa[beam_orig.GlobalId] = beam_novo.GlobalId
         if (ib := _cod_seguro(beam_orig.GlobalId)) is not None and (inb := _cod_seguro(beam_novo.GlobalId)) is not None:
@@ -520,6 +549,7 @@ def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, es
         _vincular_nivel(f, s_novo, n)
         pisos._gravar(f, s_novo, geo_novo, tp_s)
         s_novo.Name = s_orig.Name
+        _copiar_predefined(s_orig, s_novo)
         _clonar_psets_extras(f, s_orig, s_novo)
         mapa[s_orig.GlobalId] = s_novo.GlobalId
         if obim_info is not None and (ins := _cod_seguro(s_novo.GlobalId)) is not None:
@@ -648,8 +678,11 @@ def _gravar_edicao_in_place(f, t_lado, muros_ed, pilares_ed, vigas_ed, lajes_ed,
         estrutura._regravar(f, beam, geo_novo, True, f.by_guid(geo_novo.nivel))
     for s, geo_novo, tp_s in lajes_ed:
         nome_s = s.Name
+        pt_s = getattr(s, "PredefinedType", None)
         pisos._regravar(f, s, geo_novo, tp_s)
         s.Name = nome_s
+        if pt_s is not None and hasattr(s, "PredefinedType"):
+            s.PredefinedType = pt_s
     for g in lajes:
         if (i := _cod_seguro(g)) is None:
             continue
@@ -700,7 +733,7 @@ def girar(sessao, historico, guids, centro_m, angulo_rad):
             geo = estrutura.ler_pilar(f, g)
             np = rot(geo.ponto)
             _checar_coords_lim((np,), 1e6, estrutura.EstruturaInvalida)
-            nrot = 0.0 if geo.forma == "circular" else estrutura._norm_rot(geo.rotacao + ang)
+            nrot = 0.0 if geo.forma == "circular" else estrutura._norm_rot(geo.rotacao + ang_mod)
             pilares_ed.append((f.by_guid(g), geo._replace(ponto=np, rotacao=nrot)))
         vigas_ed = []
         for g in vigas:
@@ -717,6 +750,17 @@ def girar(sessao, historico, guids, centro_m, angulo_rad):
         with historico.transacao(esc, rotulo="Girar") as t:
             _gravar_edicao_in_place(f, t.lado, muros_ed, pilares_ed, vigas_ed, lajes_ed, lajes, muros, sems_por_laje, esquadrias, estrutura, pisos)
         return t.resumo
+
+
+def _inverter_op_importadas(f, muros_prep, mapa=None):
+    if f.schema == "IFC2X3":
+        return
+    for _w, _g, _tp, abs_w in muros_prep:
+        for cat, el, _op, _w0, _b0, _s0, _s1, _p, _a, ab_esq, dob_ini, _tp_g in abs_w:
+            if cat == "porta" and (ab_esq is None or dob_ini is None):
+                alvo = f.by_guid(mapa[el.GlobalId]) if mapa is not None else el
+                if alvo.OperationType in ("SINGLE_SWING_LEFT", "SINGLE_SWING_RIGHT"):
+                    alvo.OperationType = "SINGLE_SWING_RIGHT" if alvo.OperationType == "SINGLE_SWING_LEFT" else "SINGLE_SWING_LEFT"
 
 
 def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
@@ -788,6 +832,7 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
             ]
             with historico.transacao(esc, rotulo="Espelhar") as t:
                 mapa = _clonar_lote(f, t.lado, muros_plan, pilares_prep, vigas_prep, lajes_plan, (), esquadrias, estrutura, pisos)
+                _inverter_op_importadas(f, muros_prep, mapa)
             return ResultadoCopiar(t.resumo, mapa)
         muros_ed = [
             (w, geo_nova, tp_w, [
@@ -800,6 +845,7 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
         sems_por_laje = _obim_pisos_edicao(historico, lajes, m_set, refl, 1e6, pisos)
         with historico.transacao(esc, rotulo="Espelhar") as t:
             _gravar_edicao_in_place(f, t.lado, muros_ed, pilares_prep, vigas_prep, lajes_ed, lajes, muros, sems_por_laje, esquadrias, estrutura, pisos)
+            _inverter_op_importadas(f, muros_prep)
         return t.resumo
 
 
@@ -1003,6 +1049,8 @@ def aparar_estender(sessao, historico, g1, p1_click, g2, p2_click):
             exc_dom = paredes.ParedeInvalida if kind == "wall" else estrutura.EstruturaInvalida
             if L_new < 0.01 or round(L_new * k, 6) <= 0:
                 raise exc_dom("comprimento resultante inválido")
+            if kind == "wall" and L_new <= geo.espessura + 1e-6:
+                raise paredes.ParedeInvalida("comprimento resultante menor ou igual à espessura")
             abs_ed = []
             for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
                 s0n, s1n = s0 - ds0, s1 - ds0
