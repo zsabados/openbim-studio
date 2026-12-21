@@ -116,6 +116,8 @@ class PainelEsquadria(QWidget):
         g.setColumnStretch(1, 1)
 
         self.cmb_tipo.activated.connect(self._escolher_tipo)
+        self.cmb_tipo.currentIndexChanged.connect(
+            lambda _: self.btn_editar_tipo.setEnabled(self.cmb_tipo.currentData() is not None))
         self.edt_peitoril.returnPressed.connect(self._peitoril_enter)
         self.edt_boneca.returnPressed.connect(self._boneca_enter)
         self.edt_posicao.returnPressed.connect(self._posicao_enter)
@@ -202,7 +204,9 @@ class PainelEsquadria(QWidget):
         self.lbl_motivo.hide()
         for w in self._controles():
             w.setEnabled(True)
-        self.cmb_tipo.setCurrentIndex(next((i for i, t in enumerate(tipos) if t.guid == geo.tipo), -1))
+        self._idx_tipo = next((i for i, t in enumerate(tipos) if t.guid == geo.tipo), -1)
+        self.cmb_tipo.setCurrentIndex(self._idx_tipo)
+        self.btn_editar_tipo.setEnabled(self.cmb_tipo.currentData() is not None)
         self.edt_peitoril.setText(unidades.numero(geo.peitoril / mpu, simbolo, casas))
         self.edt_boneca.setText(unidades.numero(min(b_esq, b_dir) / mpu, simbolo, casas))
         self.edt_posicao.setText(unidades.numero(geo.pos_m / mpu, simbolo, casas))
@@ -251,6 +255,7 @@ class PainelEsquadria(QWidget):
         try:
             res = ES.mudar(sessao, historico, guid, **kw)
         except (ES.EsquadriaInvalida, ModeloOcupado) as e:
+            self.cmb_tipo.setCurrentIndex(self._idx_tipo)  # recusado: volta ao tipo da peca
             self._aviso(str(e))
             return
         self._mostrar(guid, sessao, historico, unidade)
