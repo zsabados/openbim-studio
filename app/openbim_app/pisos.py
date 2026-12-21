@@ -13,7 +13,11 @@ import numpy
 from openbim_app import estrutura as E
 from openbim_app import niveis as N
 from openbim_app import paredes as P
+from openbim_app import regiao_piso as RP
 from openbim_app import vistas_ifc as V
+from openbim_app.estado_projeto import EstadoProjetoInvalido
+from openbim_app.estado_projeto import codificar_guid_id as _cod
+from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
 _CAT = {"estrutura": "LoadBearing", "acabamento": "Finish"}
 _CAT_INV = {v: k for k, v in _CAT.items()}
@@ -39,6 +43,7 @@ Regiao = namedtuple("Regiao", "contorno furos")
 GeoPiso = namedtuple("GeoPiso", "nivel regioes deslocamento tipo solo")
 Camada = namedtuple("Camada", "material espessura funcao")
 TipoPiso = namedtuple("TipoPiso", "guid nome camadas editavel")
+Vinculo = namedtuple("Vinculo", "borda paredes sementes solto", defaults=(False,))
 
 
 def _num(v, o):
@@ -332,8 +337,44 @@ def _camadas_tp(f, tp, k):
         raise PisoInvalido("tipo inválido") from e
 
 
+def _validar_vinculo(f, vinculo, regioes):
+    if vinculo is None:
+        return None
+    _checar(isinstance(vinculo, Vinculo) and vinculo.borda in ("face_interna", "eixo"), "vínculo inválido")
+    _checar(vinculo.solto is False, "vínculo não pode nascer solto")
+    paredes_raw = _iter(vinculo.paredes, "paredes do vínculo")
+    _checar(bool(paredes_raw) and all(isinstance(w, str) for w in paredes_raw), "paredes do vínculo inválidas")
+    paredes_ok = list(dict.fromkeys(paredes_raw))
+    for wg in paredes_ok:
+        _ent(f, wg, "IfcWall", "parede")
+        try:
+            _cod(wg)
+        except EstadoProjetoInvalido as e:
+            raise PisoInvalido("GlobalId de parede fora do padrão") from e
+    if vinculo.sementes:
+        sems_raw = _iter(vinculo.sementes, "sementes")
+        _checar(len(sems_raw) == len(regioes), "quantidade de sementes diferente das regiões")
+        sementes = []
+        for p in sems_raw:
+            _checar(isinstance(p, (tuple, list)) and len(p) == 2, "semente inválida")
+            sx, sy = _num(p[0], "semente x"), _num(p[1], "semente y")
+            _checar(abs(sx) <= 1e6 and abs(sy) <= 1e6, "semente fora do limite")
+            sementes.append([sx, sy])
+    else:
+        sementes = _sementes_de(regioes)
+    return {"versao": 1, "borda": vinculo.borda, "paredes": paredes_ok, "sementes": sementes, "solto": False}
+
+
+def _sementes_de(regioes):
+    from shapely.geometry import Polygon
+    out = []
+    for rg in regioes:
+        rp = Polygon(rg.contorno, rg.furos).representative_point()
+        out.append([float(rp.x), float(rp.y)])
+    return out
+
+
 def criar(sessao, historico, geo, *, vinculo=None, fabrica=None):
-    _checar(vinculo is None, "vínculo só no C5a")
     geo = _validar_geo(geo)
     _checar(fabrica is None or (isinstance(fabrica, (tuple, list)) and len(fabrica) == 2), "fábrica inválida")
     fab = (_txt(fabrica[0], "nome da fábrica"), _validar_camadas(fabrica[1])) if fabrica else None
@@ -342,6 +383,7 @@ def criar(sessao, historico, geo, *, vinculo=None, fabrica=None):
         f, k = esc.arquivo, P._k(esc.arquivo)
         n = _ent(f, geo.nivel, "IfcBuildingStorey", "nível")
         _checar(N.nivel_ok(n), "nível inválido")
+        reg_v = _validar_vinculo(f, vinculo, geo.regioes)
         if geo.tipo is not None:
             tp = _ent(f, geo.tipo, "IfcSlabType", "tipo")
             camadas = _camadas_tp(f, tp, k)
@@ -356,7 +398,7 @@ def criar(sessao, historico, geo, *, vinculo=None, fabrica=None):
             else:
                 camadas = fab[1]
         _checar(round(math.fsum(c.espessura for c in camadas) * k, 6) > 0, "espessura some na unidade do arquivo")
-        with historico.transacao(esc, rotulo="Criar piso"):
+        with historico.transacao(esc, rotulo="Criar piso") as t:
             tp = tp or _novo_tipo(f, fab[0], fab[1])
             s = f.create_entity("IfcSlab", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
             P._vincular(f, s, tp)
@@ -365,6 +407,8 @@ def criar(sessao, historico, geo, *, vinculo=None, fabrica=None):
             else:
                 P._rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[s], RelatingStructure=n)
             _gravar(f, s, geo, tp)
+            if reg_v is not None:
+                t.lado.criar("pisos", _cod(s.GlobalId), reg_v)
         return s.GlobalId
 
 
@@ -740,6 +784,8 @@ def mudar(sessao, historico, guid, *, tipo=None, deslocamento=None, solo=None, f
         novo_geo = GeoPiso(g.nivel, novas_regs, novo_disl, tp.GlobalId, novo_solo)
         with historico.transacao(esc, rotulo="Editar piso") as t:
             _regravar(f, s, novo_geo, tp)
+            if regioes is not None and mud_regs:
+                limpar_vinculos(t.lado, [guid])
         return t.resumo
 
 
@@ -844,3 +890,361 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, camadas=None, continuar_t
                 if not dividido:
                     ls.LayerSetName = nome1
         return t.resumo
+
+
+# --- Cômodo, vínculo .obim, seguir paredes, mover, juntar e dividir (M2) ---
+
+def _reg_ok(r):
+    if not isinstance(r, dict):
+        return False
+    if type(r.get("versao")) is not int or r["versao"] != 1:
+        return False
+    if r.get("borda") not in ("face_interna", "eixo"):
+        return False
+    if type(r.get("solto")) is not bool:
+        return False
+    ps = r.get("paredes")
+    if not isinstance(ps, list) or not ps or any(not isinstance(x, str) or not x for x in ps):
+        return False
+    sems = r.get("sementes")
+    if not isinstance(sems, list) or not sems:
+        return False
+    for p in sems:
+        if not isinstance(p, list) or len(p) != 2:
+            return False
+        for c in p:
+            if not isinstance(c, numbers.Real) or isinstance(c, bool):
+                return False
+            try:
+                fc = float(c)
+            except OverflowError:
+                return False
+            if not math.isfinite(fc) or abs(fc) > 1e6:
+                return False
+    return True
+
+
+def _lado_de(obj):
+    return obj if hasattr(obj, "obter") else getattr(obj, "_lat", obj)
+
+
+def registros(lado):
+    """Lista (id_codificado, guid, registro) da coleção 'pisos'; id lixo é ignorado e mantido."""
+    lado = _lado_de(lado)
+    out = []
+    for i in lado.ids("pisos"):
+        try:
+            out.append((i, _decod(i), lado.obter("pisos", i)))
+        except EstadoProjetoInvalido:
+            pass
+    return out
+
+
+def limpar_vinculos(lado, guids_apagados):
+    lado = _lado_de(lado)
+    for g in guids_apagados:
+        if not isinstance(g, str):
+            continue
+        try:
+            i = _cod(g)
+        except EstadoProjetoInvalido:
+            continue
+        if lado.obter("pisos", i) is not None:
+            lado.apagar("pisos", i)
+
+
+def ler_vinculo(lado_ou_lateral, guid):
+    if not isinstance(guid, str):
+        return None
+    lado = _lado_de(lado_ou_lateral)
+    try:
+        i = _cod(guid)
+    except EstadoProjetoInvalido:
+        return None
+    r = lado.obter("pisos", i)
+    if r is None:
+        return None
+    if not _reg_ok(r):
+        return Vinculo(None, (), (), True)
+    return Vinculo(r["borda"], tuple(r["paredes"]), tuple((float(x), float(y)) for x, y in r["sementes"]), r["solto"])
+
+
+def solto(lado_ou_lateral, guid):
+    v = ler_vinculo(lado_ou_lateral, guid)
+    return bool(v is not None and v.solto)
+
+
+def _pegadas_nivel(arquivo, nivel_gid):
+    out = {}
+    for w in arquivo.by_type("IfcWall"):
+        rels = [r for r in (w.ContainedInStructure or ()) if r.is_a("IfcRelContainedInSpatialStructure")]
+        if len(rels) == 1 and rels[0].RelatingStructure and rels[0].RelatingStructure.GlobalId == nivel_gid:
+            pg = P.pegada(arquivo, w.GlobalId)
+            if pg is not None:
+                out[w.GlobalId] = pg
+    return out
+
+
+def regiao_por_paredes(arquivo, nivel, ponto, borda="face_interna"):
+    """Só leitura: detecta cômodo no nível (ou imediatamente abaixo se aberto e níveis ok)."""
+    _checar(borda in ("face_interna", "eixo"), "borda inválida")
+    _checar(isinstance(ponto, (tuple, list)) and len(ponto) == 2, "ponto inválido")
+    px, py = _num(ponto[0], "x"), _num(ponto[1], "y")
+    _checar(abs(px) <= 1e6 and abs(py) <= 1e6, "ponto fora do limite")
+    n = _ent(arquivo, nivel, "IfcBuildingStorey", "nível")
+    _checar(N.nivel_ok(n), "nível inválido")
+    candidatos = [n.GlobalId]
+    if N.niveis_ok(arquivo):
+        cota_n = U.get_local_placement(n.ObjectPlacement)[2, 3]
+        abaixo = [
+            (U.get_local_placement(s.ObjectPlacement)[2, 3], s.GlobalId)
+            for s in arquivo.by_type("IfcBuildingStorey")
+            if N.nivel_ok(s) and U.get_local_placement(s.ObjectPlacement)[2, 3] < cota_n - 1e-6
+        ]
+        if abaixo:
+            candidatos.append(max(abaixo)[1])
+    for ng in candidatos:
+        try:
+            cont, ligadas = RP.regiao_por_ponto(_pegadas_nivel(arquivo, ng), (px, py), borda)
+            regs_norm = _validar_regioes((Regiao(cont, ()),))
+            return regs_norm[0], ligadas
+        except ValueError as e:
+            if str(e) == "borda inválida":
+                raise PisoInvalido("borda inválida") from e
+            continue
+    raise PisoInvalido("aberto")
+
+
+def _polys_de_regioes(regioes):
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    u = unary_union([Polygon(r.contorno, r.furos) for r in regioes])
+    geoms = list(u.geoms) if hasattr(u, "geoms") else [u]
+    return [g for g in geoms if g.geom_type == "Polygon" and g.area >= 0.01]
+
+
+def _regioes_de_poly(poly):
+    ext = [(float(x), float(y)) for x, y in list(poly.exterior.coords)[:-1]]
+    furos = [[(float(x), float(y)) for x, y in list(ir.coords)[:-1]] for ir in poly.interiors]
+    return Regiao(ext, furos)
+
+
+def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
+    """Recalcula pisos vinculados às paredes mexidas (itera por guid, D5). Devolve guids que viraram soltos (D2)."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    lado = _lado_de(lado)
+    ign = set(ignorar or ())
+    mex = None if mexidas is None else set(mexidas)
+    soltos = []
+    for i, g, r in list(registros(lado)):
+        if g in ign:
+            continue
+        try:
+            s = f.by_guid(g)
+        except (RuntimeError, TypeError):
+            s = None
+        if s is None or s.is_a() not in ("IfcSlab", "IfcSlabStandardCase"):
+            lado.apagar("pisos", i)
+            continue
+        if not _reg_ok(r) or r["solto"]:
+            continue
+        if mex is not None and not (set(r["paredes"]) & mex):
+            continue
+        mot, geo_atual = _analisar(f, g)
+        if mot is not None or geo_atual.tipo is None:
+            lado.alterar("pisos", i, {**r, "solto": True})
+            soltos.append(g)
+            continue
+        pegadas = {}
+        ok = True
+        for wg in r["paredes"]:
+            pg = P.pegada(f, wg)
+            if pg is None:
+                ok = False
+                break
+            pegadas[wg] = pg
+        if not ok:
+            lado.alterar("pisos", i, {**r, "solto": True})
+            soltos.append(g)
+            continue
+        novos_polys = []
+        try:
+            for sem in r["sementes"]:
+                cont, _ = RP.regiao_por_ponto(pegadas, sem, r["borda"])
+                novos_polys.append(Polygon(cont))
+        except ValueError:
+            lado.alterar("pisos", i, {**r, "solto": True})
+            soltos.append(g)
+            continue
+        uniao = unary_union(novos_polys)
+        geoms = [gm for gm in (list(uniao.geoms) if hasattr(uniao, "geoms") else [uniao]) if gm.geom_type == "Polygon"]
+        if not geoms:
+            lado.alterar("pisos", i, {**r, "solto": True})
+            soltos.append(g)
+            continue
+        furos_antigos = [Polygon(fr) for rg in geo_atual.regioes for fr in rg.furos]
+        regs_raw = []
+        for gm in geoms:
+            ext = [(float(x), float(y)) for x, y in list(gm.exterior.coords)[:-1]]
+            mantidos, p_mant = [], []
+            for pf in furos_antigos:
+                if gm.covers(pf) and not gm.boundary.intersects(pf.boundary) and not any(pf.intersects(o) for o in p_mant):
+                    mantidos.append([(float(x), float(y)) for x, y in list(pf.exterior.coords)[:-1]])
+                    p_mant.append(pf)
+            regs_raw.append(Regiao(ext, mantidos))
+        try:
+            novas_regs = _validar_regioes(regs_raw, lim=1e6 + 1e-6)
+            tp = _ent(f, geo_atual.tipo, "IfcSlabType", "tipo")
+            _camadas_tp(f, tp, P._k(f))
+        except PisoInvalido:
+            lado.alterar("pisos", i, {**r, "solto": True})
+            soltos.append(g)
+            continue
+        novas_sems = _sementes_de(novas_regs)
+        sems_mud = (len(novas_sems) != len(r["sementes"]) or any(
+            math.hypot(a[0] - b[0], a[1] - b[1]) > 1e-6 for a, b in zip(novas_sems, r["sementes"])))
+        if not _regs_iguais(novas_regs, geo_atual.regioes, tol=1e-6):
+            _regravar(f, s, geo_atual._replace(regioes=novas_regs), tp)
+            lado.alterar("pisos", i, {**r, "sementes": novas_sems})
+        elif sems_mud:
+            lado.alterar("pisos", i, {**r, "sementes": novas_sems})
+    return sorted(soltos)
+
+
+def _checar_mover(f, guids, v):
+    k = P._k(f)
+    mexe = {g for g0 in guids for g in (g0, *N.dependentes(f, g0))}
+    for g in mexe:
+        e = f.by_guid(g)
+        if e.ObjectPlacement is not None and _tem_grade(e.ObjectPlacement):
+            raise PisoInvalido("posição em grade não se move")
+        try:
+            m = U.get_local_placement(e.ObjectPlacement) if e.ObjectPlacement else None
+        except Exception as exc:
+            raise PisoInvalido("posição que não se calcula") from exc
+        if e.is_a() in ("IfcSlab", "IfcSlabStandardCase") and m is None:
+            raise PisoInvalido("posição que não se calcula")
+        if m is not None and not numpy.all(numpy.isfinite(m)):
+            raise PisoInvalido("posição que não se calcula")
+        if m is not None and e.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
+            if (abs(m[:2, 3] / k + numpy.array(v[:2])) > 1e6).any():
+                raise PisoInvalido("destino fora de 1e6 m")
+
+
+def _pos_mover(lado, lajes, muros, v):
+    lado = _lado_de(lado)
+    m_set = set(muros or ())
+    for g in lajes:
+        try:
+            i = _cod(g)
+        except EstadoProjetoInvalido:
+            continue
+        r = lado.obter("pisos", i)
+        if r is None or not _reg_ok(r) or r["solto"]:
+            continue
+        if set(r["paredes"]) <= m_set:
+            sems = [[float(x + v[0]), float(y + v[1])] for x, y in r["sementes"]]
+            lado.alterar("pisos", i, {**r, "sementes": sems})
+        else:
+            lado.apagar("pisos", i)
+
+
+def mover(sessao, historico, guids, vetor):
+    _checar(isinstance(guids, (list, tuple)) and all(isinstance(g, str) for g in guids), "guids inválido")
+    _checar(isinstance(vetor, (list, tuple)) and len(vetor) == 3, "vetor inválido")
+    v = [_num(c, "vetor") for c in vetor]
+    _checar(all(abs(c) <= 1e6 for c in v) and v[2] == 0, "vetor fora de 1e6 m ou com dz")
+    gs = list(dict.fromkeys(guids))
+    if not gs or not any(v):
+        return None
+    with sessao.escrever(espera=0.2) as esc:
+        f, k = esc.arquivo, P._k(esc.arquivo)
+        for g in gs:
+            _ent(f, g, ("IfcSlab", "IfcSlabStandardCase"), "piso", exato=True)
+        _checar_mover(f, gs, v)
+        with historico.transacao(esc, rotulo="Mover") as t:
+            N._mover(f, gs, tuple(c * k for c in v))
+            _pos_mover(t.lado, gs, (), v)
+    return t.resumo
+
+
+def juntar(sessao, historico, guids):
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    _checar(isinstance(guids, (list, tuple)) and all(isinstance(g, str) for g in guids), "guids inválido")
+    gs = list(dict.fromkeys(guids))
+    _checar(len(gs) >= 2, "juntar exige ao menos 2 pisos")
+    with sessao.escrever(espera=0.2) as esc:
+        f, k = esc.arquivo, P._k(esc.arquivo)
+        geos = [ler(f, g) for g in gs]
+        g0 = geos[0]
+        _checar(g0.tipo is not None, "piso sem tipo")
+        for g in geos[1:]:
+            _checar(g.nivel == g0.nivel and g.tipo == g0.tipo and g.solo == g0.solo
+                    and abs(g.deslocamento - g0.deslocamento) <= 1e-6, "diferentes")
+        tp = _ent(f, g0.tipo, "IfcSlabType", "tipo")
+        _checar(round(math.fsum(c.espessura for c in _camadas_tp(f, tp, k)) * k, 6) > 0, "espessura some na unidade do arquivo")
+        areas = [sum(Polygon(r.contorno, r.furos).area for r in g.regioes) for g in geos]
+        max_area = max(areas)
+        idx_surv = next(idx for idx, ar in enumerate(areas) if max_area - ar <= 1e-9)
+        surv = gs[idx_surv]
+        outros = [g for g in gs if g != surv]
+        polys = [Polygon(r.contorno, r.furos) for g in geos for r in g.regioes]
+        uniao = unary_union(polys)
+        geoms = [gm for gm in (list(uniao.geoms) if hasattr(uniao, "geoms") else [uniao]) if gm.geom_type == "Polygon"]
+        novas_regs = _validar_regioes([_regioes_de_poly(gm) for gm in geoms], lim=1e6)
+        from openbim_app import edicao
+        with historico.transacao(esc, rotulo="Juntar pisos") as t:
+            vins = [t.lado.obter("pisos", _cod(g)) for g in gs]
+            todos_ligados = all(v is not None and _reg_ok(v) and not v["solto"] for v in vins)
+            mesma_borda = todos_ligados and len({v["borda"] for v in vins}) == 1
+            limpar_vinculos(t.lado, outros)
+            edicao._remover(f, {g: f.by_guid(g).is_a() for g in outros})
+            _regravar(f, f.by_guid(surv), g0._replace(regioes=novas_regs), tp)
+            si = _cod(surv)
+            if mesma_borda:
+                paredes_u = sorted({wg for v in vins for wg in v["paredes"]})
+                reg_v = {"versao": 1, "borda": vins[0]["borda"], "paredes": paredes_u,
+                         "sementes": _sementes_de(novas_regs), "solto": False}
+                (t.lado.criar if t.lado.obter("pisos", si) is None else t.lado.alterar)("pisos", si, reg_v)
+            elif t.lado.obter("pisos", si) is not None:
+                t.lado.apagar("pisos", si)
+        return surv
+
+
+def dividir(sessao, historico, guid, p1, p2):
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import split, unary_union
+    _checar(isinstance(guid, str), "piso inválido")
+    _checar(isinstance(p1, (tuple, list)) and len(p1) == 2 and isinstance(p2, (tuple, list)) and len(p2) == 2, "linha inválida")
+    a = (_num(p1[0], "p1 x"), _num(p1[1], "p1 y"))
+    b = (_num(p2[0], "p2 x"), _num(p2[1], "p2 y"))
+    _checar(all(abs(c) <= 1e6 for c in (*a, *b)) and math.hypot(b[0] - a[0], b[1] - a[1]) >= 1e-6, "linha inválida")
+    with sessao.escrever(espera=0.2) as esc:
+        f, k = esc.arquivo, P._k(esc.arquivo)
+        g = ler(f, guid)
+        _checar(g.tipo is not None, "piso sem tipo")
+        tp = _ent(f, g.tipo, "IfcSlabType", "tipo")
+        _checar(round(math.fsum(c.espessura for c in _camadas_tp(f, tp, k)) * k, 6) > 0, "espessura some na unidade do arquivo")
+        u = unary_union([Polygon(r.contorno, r.furos) for r in g.regioes])
+        partes_col = split(u, LineString([a, b]))
+        partes = [gm for gm in partes_col.geoms if gm.geom_type == "Polygon" and gm.area >= 0.01]
+        _checar(len(partes) >= 2, "nao_divide")
+        partes.sort(key=lambda gm: -gm.area)
+        regs_partes = [_validar_regioes((_regioes_de_poly(gm),), lim=1e6) for gm in partes]
+        n = f.by_guid(g.nivel)
+        with historico.transacao(esc, rotulo="Dividir piso") as t:
+            limpar_vinculos(t.lado, [guid])
+            _regravar(f, f.by_guid(guid), g._replace(regioes=regs_partes[0]), tp)
+            criados = [guid]
+            for regs in regs_partes[1:]:
+                novo_s = f.create_entity("IfcSlab", GlobalId=ifcopenshell.guid.new(), Name=tp.Name, **V._kw(f))
+                P._vincular(f, novo_s, tp)
+                if n.ContainsElements:
+                    n.ContainsElements[0].RelatedElements = (*n.ContainsElements[0].RelatedElements, novo_s)
+                else:
+                    P._rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[novo_s], RelatingStructure=n)
+                _gravar(f, novo_s, g._replace(regioes=regs), tp)
+                criados.append(novo_s.GlobalId)
+        return criados

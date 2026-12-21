@@ -21,7 +21,7 @@ class MoverInvalido(ValueError):
     """Classe que não move, alvo inexistente, posição em grade ou vetor/lista inválidos."""
 
 
-ResultadoApagar = namedtuple("ResultadoApagar", "resumo contagem_por_classe recusados")
+ResultadoApagar = namedtuple("ResultadoApagar", "resumo contagem_por_classe recusados soltos", defaults=((),))
 
 
 def _por_guid(arquivo, guid):
@@ -154,10 +154,12 @@ def apagar(sessao, historico, guids):
             for i, g, _ in paredes.registros(t.lado):  # o registro de topo da parede apagada sai no mesmo passo; id lixo fica
                 if g in feitas:
                     t.lado.apagar("paredes", i)
-            from openbim_app import estrutura
+            from openbim_app import estrutura, pisos
             estrutura.limpar_vinculos(t.lado, list(feitas))
+            pisos.limpar_vinculos(t.lado, list(feitas))
             _remover(a, feitas)
-    return ResultadoApagar(t.resumo, dict(contagem), recusados)
+            soltos = pisos.seguir_paredes(a, t.lado, list(feitas))
+    return ResultadoApagar(t.resumo, dict(contagem), recusados, tuple(soltos))
 
 
 def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no mesmo passo "Mover"; outra classe recusa
@@ -167,11 +169,11 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
     gs = list(dict.fromkeys(guids))
     if not gs or not any(v):
         return None
-    from openbim_app import estrutura, niveis
+    from openbim_app import estrutura, niveis, pisos
     from openbim_app.transacao import HistoricoQuebrado
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        muros, pecas = [], []
+        muros, pecas, lajes = [], [], []
         for g in gs:
             e = _por_guid(f, g)
             if e is None:
@@ -180,17 +182,25 @@ def mover(sessao, historico, guids, vetor):  # §7.4: parede, pilar e viga no me
                 muros.append(g)
             elif e.is_a("IfcColumn") or e.is_a("IfcBeam"):
                 pecas.append(g)
+            elif e.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
+                lajes.append(g)
             else:
-                raise MoverInvalido("esta peça não se move: só parede, pilar e viga")
+                raise MoverInvalido("esta peça não se move: só parede, pilar, viga e piso")
         try:
             k = paredes._k(f)
             if muros:
                 paredes._checar_mover(f, muros, v)
             if pecas:
                 estrutura._checar_mover(f, pecas, "peça")
+            if lajes:
+                pisos._checar_mover(f, lajes, v)
             with historico.transacao(esc, rotulo="Mover") as t:
                 niveis._mover(f, gs, tuple(c * k for c in v))
-        except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, HistoricoQuebrado):
+                if lajes:
+                    pisos._pos_mover(t.lado, lajes, muros, v)
+                if muros:
+                    pisos.seguir_paredes(f, t.lado, muros, ignorar=lajes)
+        except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, HistoricoQuebrado):
             raise
         except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
             raise MoverInvalido("não foi possível mover") from e

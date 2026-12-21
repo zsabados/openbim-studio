@@ -252,6 +252,9 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
                 (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(t_))
             elif topo:  # volta a fixa: mantém o Depth
                 t.lado.apagar("paredes", i)
+            if n != g:
+                from openbim_app import pisos
+                pisos.seguir_paredes(f, t.lado, [guid])
     return t.resumo
 
 
@@ -282,7 +285,10 @@ def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lo
         try:
             _checar_mover(f, [w.GlobalId for w in ws], v)
             with historico.transacao(esc, rotulo="Mover") as t:
-                N._mover(f, [w.GlobalId for w in ws], tuple(c * k for c in v))
+                g_m = [w.GlobalId for w in ws]
+                N._mover(f, g_m, tuple(c * k for c in v))
+                from openbim_app import pisos
+                pisos.seguir_paredes(f, t.lado, g_m)
         except ParedeInvalida:
             raise
         except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
@@ -413,13 +419,7 @@ def _ang(v):
     return math.acos(max(-1.0, min(1.0, v[2] / numpy.linalg.norm(v))))
 
 
-def _analisar(f, guid):  # (motivo, dados)
-    try:
-        w = f.by_guid(guid)
-    except (RuntimeError, TypeError, ValueError):
-        w = None
-    if w is None or not (w.is_a("IfcWall") or w.is_a("IfcCurtainWall")):
-        raise ParedeInvalida("parede inexistente")
+def _base_parede(f, w):
     k = _k(f)
     tol = TOL_MM * k
     if w.is_a("IfcCurtainWall") or w.is_a("IfcWallElementedCase") or any(r.RelatedObjects for r in (w.IsDecomposedBy or ())):
@@ -487,6 +487,42 @@ def _analisar(f, guid):  # (motivo, dados)
     t = float(y1 - y0)
     if not 0.01 * k - tol <= t <= 2.0 * k + tol:
         return "perfil", None
+    return None, (k, tol, cont, reps, ex, Mw, Ms, x0, y0, x1, y1, t)
+
+
+def pegada(arquivo, guid):
+    """(cantos_4pts_mundo_m, espessura_m) de parede reta mesmo com abertura/camadas/linha, ou None."""
+    try:
+        if not isinstance(guid, str):
+            return None
+        w = arquivo.by_guid(guid)
+        if w is None or not (w.is_a("IfcWall") or w.is_a("IfcCurtainWall")):
+            return None
+        mot, base = _base_parede(arquivo, w)
+        if mot is not None:
+            return None
+        k, _, _, _, _, Mw, Ms, x0, y0, x1, y1, t = base
+        M = Mw @ Ms
+        cantos = tuple((M @ (cx, cy, 0.0, 1.0))[:2] / k for cx, cy in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)))
+        cantos = tuple((float(p[0]), float(p[1])) for p in cantos)
+        if not all(math.isfinite(c) for p in cantos for c in p) or not math.isfinite(t / k):
+            return None
+        return cantos, float(t / k)
+    except Exception:
+        return None
+
+
+def _analisar(f, guid):  # (motivo, dados)
+    try:
+        w = f.by_guid(guid)
+    except (RuntimeError, TypeError, ValueError):
+        w = None
+    if w is None or not (w.is_a("IfcWall") or w.is_a("IfcCurtainWall")):
+        raise ParedeInvalida("parede inexistente")
+    mot, base = _base_parede(f, w)
+    if mot is not None:
+        return mot, None
+    k, tol, cont, reps, ex, Mw, Ms, x0, y0, x1, y1, t = base
     if w.HasOpenings:
         return "abertura", None
     tp = ifcopenshell.util.element.get_type(w)
@@ -634,6 +670,9 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
             tp.Name = nome
             for w, g in zip(eds, geos):
                 _regravar(f, w, g._replace(espessura=esp), tp)
+            if mud and eds:
+                from openbim_app import pisos
+                pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
     return t.resumo
 
 

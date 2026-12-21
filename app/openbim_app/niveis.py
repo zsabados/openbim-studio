@@ -467,6 +467,7 @@ def aplicar(sessao, historico, plano):
                     antigo, n.Name = n.Name, y
                     seguir_nome(a, n, antigo, y)
             paredes.recalcular_topos(a, t.lado, presas)
-            from openbim_app import estrutura
+            from openbim_app import estrutura, pisos
             estrutura.recalcular_vinculos(a, t.lado, passos)
+            pisos.seguir_paredes(a, t.lado, None)
     return t.resumo
