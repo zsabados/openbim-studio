@@ -580,13 +580,34 @@ class LigacaoPlanta(QObject):
                 self._carga_inicial()
             self.planta_atualizada.emit()
 
+    def _fora_da_faixa(self, bases) -> set:
+        """Fora das faixas (guid -> z da base), mas que a planta desenha (ver _calcular): peca do nivel da vista
+        abaixo do topo e viga ate 0,5 m acima dele. Modelo ocupado: pede todas, sobra e filtrada no corte."""
+        if not bases:
+            return set()
+        from openbim_app.sessao_modelo import ModeloOcupado
+        nivel, topo = self._params[0], self._params[2][1]
+        try:
+            with self._pr.sessao.ler(espera=0.5) as a:
+                niveis = niveis_das_pecas(a, list(bases))
+                return {g for g, z0 in bases.items()
+                        if (niveis.get(g) == nivel and z0 < topo) or (z0 >= topo and g in niveis and a.by_guid(g).is_a("IfcBeam"))}
+        except ModeloOcupado:
+            return set(bases)
+
     def _carga_inicial(self) -> None:
         """Com cena: so quem cruza a faixa pede malha (§6.2); geometria da cena so aqui, na tela."""
         v, itens, ref = self._v, {}, self._params[4]
-        for g, (mn, mx) in list(v._caixas.items()):
-            if (na_faixa(mn[2], mx[2], self._params[2])
-                    or (mn[2] < self._params[2][1] + 0.5 and mx[2] >= self._params[2][0] - 5.0)
-                    or (ref is not None and na_faixa(mn[2], mx[2], ref[1]))):
+        faixa = self._params[2]
+        # com nivel abaixo, a faixa dele ja traz o piso deste nivel; no mais baixo, ate 5 m abaixo (piso sob a cota)
+        abaixo = ref[1] if ref is not None else (faixa[0] - 5.0, faixa[0])
+        caixas = dict(v._caixas)
+        pedir = {g for g, (mn, mx) in caixas.items()
+                 if na_faixa(mn[2], mx[2], faixa) or na_faixa(mn[2], mx[2], abaixo)}
+        pedir |= self._fora_da_faixa({g: mn[2] for g, (mn, _) in caixas.items()
+                                      if g not in pedir and mn[2] < faixa[1] + 0.5})
+        for g, (mn, mx) in caixas.items():
+            if g in pedir:
                 geo = v.geometria_peca(g, MAX_TRIANGULOS_CAPTURA)
                 itens[g] = (*(geo if geo is not None else (None, None)), (*mn, *mx))
         gl, desl = self._gl, self._params[3]

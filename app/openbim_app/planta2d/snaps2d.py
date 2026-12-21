@@ -57,6 +57,15 @@ def _segmentos(pecas: Mapping, ocultos) -> np.ndarray:
     return _segmentos_das_pecas(pecas, ocultos)
 
 
+def _centros(pecas: Mapping, ocultos) -> list:
+    """Como `_segmentos`: usa o cache da camada quando houver."""
+    if hasattr(pecas, "centros"):
+        return pecas.centros(ocultos)
+    from openbim_app.planta2d.leve import centros_de  # tardio: leve puxa a geometria
+    esc = set(ocultos)
+    return [c for g, p in pecas.items() if g not in esc for c in centros_de((*p.aneis, *getattr(p, "aneis_vista", ())))]
+
+
 def _perpendiculares(seg, cursor, inicio, raio_m) -> list[tuple]:
     a, b = seg[:, :2], seg[:, 2:]
     ab = b - a
@@ -91,9 +100,12 @@ def _paralelos(seg, cursor, inicio, raio_m) -> list[tuple[tuple[float, float], t
     sel = (t_proj > 1e-9) & (dist <= raio_m)
     if not np.any(sel):
         return []
-    idxs = np.argsort(dist[sel])
+    idxs = np.argsort(dist[sel], kind="stable")
+    pes, seg_ok = pes[sel][idxs], seg_ok[sel][idxs]
+    chave = np.round(pes / _TOL_COINCIDE)  # grade ortogonal: milhares de retas dao o mesmo pe; tira antes do laco
+    primeiros = np.sort(np.unique(chave[:, 0] + 1j * chave[:, 1], return_index=True)[1])
     out = []
-    for p, s in zip(pes[sel][idxs], seg_ok[sel][idxs]):
+    for p, s in zip(pes[primeiros], seg_ok[primeiros]):
         pt = (float(p[0]), float(p[1]))
         if all(np.hypot(pt[0] - q[0], pt[1] - q[1]) >= _TOL_COINCIDE for q, _ in out):
             out.append((pt, tuple(float(x) for x in s)))
@@ -142,20 +154,10 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=Non
                 if all(np.hypot(p[0] - s.ponto[0], p[1] - s.ponto[1]) >= _TOL_COINCIDE for s in out):
                     out.append(Snap("perpendicular", p, float(np.hypot(*(cur - p))) / mpp))
     if ativos_set is None or "centro" in ativos_set:
-        esc = set(ocultos)
-        for guid, peca in pecas.items():
-            if guid in esc:
-                continue
-            for anel in (*peca.aneis, *getattr(peca, "aneis_vista", ())):
-                a = np.asarray(anel, float).reshape(-1, 2)
-                if len(a) > 1 and np.allclose(a[0], a[-1]):
-                    a = a[:-1]
-                if len(a) < 3:
-                    continue
-                cx, cy = float(a[:, 0].mean()), float(a[:, 1].mean())
-                dist_m = float(np.hypot(cur[0] - cx, cur[1] - cy))
-                if dist_m <= raio_m and all(np.hypot(cx - s.ponto[0], cy - s.ponto[1]) >= _TOL_COINCIDE for s in out):
-                    out.append(Snap("centro", (cx, cy), dist_m / mpp))
+        for cx, cy in _centros(pecas, ocultos):
+            dist_m = float(np.hypot(cur[0] - cx, cur[1] - cy))
+            if dist_m <= raio_m and all(np.hypot(cx - s.ponto[0], cy - s.ponto[1]) >= _TOL_COINCIDE for s in out):
+                out.append(Snap("centro", (cx, cy), dist_m / mpp))
     if inicio is not None and (ativos_set is None or "paralelo" in ativos_set):
         for p, _ref in _paralelos(seg_todos, cur, inicio, raio_m):
             if all(np.hypot(p[0] - s.ponto[0], p[1] - s.ponto[1]) >= _TOL_COINCIDE for s in out):

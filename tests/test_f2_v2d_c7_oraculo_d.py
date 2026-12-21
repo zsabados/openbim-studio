@@ -117,7 +117,7 @@ def test_05_ligacao_nao_puxa_a_janela():
 import sys
 sys.path[:0] = sys.argv[1:]
 import openbim_app.planta2d.ligacao as L
-assert hasattr(L, "LigacaoPlanta") and L.LETRAS_SNAP == frozenset("EMIP")
+assert hasattr(L, "LigacaoPlanta") and L.LETRAS_SNAP == frozenset("EMIPCL")
 sys.exit(1 if "openbim_app.main_window" in sys.modules else 0)
 """
     r = subprocess.run([sys.executable, "-I", "-c", script, str(APP), str(APP.parent / "geometria")], capture_output=True, text=True)

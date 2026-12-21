@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, Qt
 
 from openbim_app import esquadrias as ES, paredes as PA, unidades
 from openbim_app.planta2d import esquadria_opcoes as EO, leve
+from openbim_app.planta2d.ferramentas import desl_xy
 from openbim_app.sessao_modelo import ModeloOcupado
 
 _TEXTO = frozenset("0123456789,.")
@@ -66,10 +67,10 @@ class FerramentaEsquadria2D(QObject):
         if nivel is None:
             return []
         esc = tuple(sorted(self._lig.widget.escondidos()))
-        chave = (nivel, getattr(self._historico, "revisao", 0), esc)
+        desl = desl_xy(self._lig)
+        chave = (nivel, getattr(self._historico, "revisao", 0), esc, desl)
         if chave == self._cache_chave:
             return self._cache_paredes
-        desl = self._desl()
         ocultos = set(esc)
         lista = []
         with self._sessao.ler(espera=0.2) as f:
