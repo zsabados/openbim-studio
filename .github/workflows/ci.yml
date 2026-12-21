@@ -102,8 +102,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {grupo: g1, partes: "1 8 9 10", principal: true}
-          - {grupo: g2, partes: "2 11 12 13 14 15 16", principal: false}
+          - {grupo: g1, partes: "1", principal: true}
+          - {grupo: g2, partes: "8 9 10", principal: false}
+          - {grupo: g3, partes: "2 11 12 13", principal: false}
+          - {grupo: g4, partes: "14 15 16", principal: false}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
