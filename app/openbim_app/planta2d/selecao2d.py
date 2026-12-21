@@ -41,6 +41,8 @@ def candidatos(camada, x, y, metros_por_px, escondidos=()):
         if len(contorno) == 0:
             continue
         d = _dist_segmentos(x, y, contorno) / metros_por_px
+        if corte and len(p.arestas):
+            d = min(d, _dist_segmentos(x, y, p.arestas) / metros_por_px)
         fallback = False
         if d > RAIO_PX:
             if corte and any(_dentro(x, y, a) for a in p.aneis):

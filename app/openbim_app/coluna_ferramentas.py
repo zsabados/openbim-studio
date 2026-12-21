@@ -15,6 +15,8 @@ MOTIVO_SEM_MEDIR = "A medição precisa do desenho acelerado."
 DICA_SELECIONAR = "Selecionar · Esc"
 DICA_MEDIR = "Medir · ME · Mede distância rápida entre pontos."
 DICA_PAREDE = "Parede · WA · Desenha paredes no 3D."
+DICA_PORTA = "Porta · PO · Insere portas em paredes na planta."
+DICA_JANELA = "Janela · JA · Insere janelas em paredes na planta."
 DICA_PISO = "Piso · PI · Desenha pisos na planta."
 DICA_ESTRUTURA = "Estrutura · PL (Pilar) / VG (Viga)"
 MODOS_MEDIR = (("dois_pontos", "Dois pontos"), ("somar", "Somar trechos"))
@@ -111,6 +113,8 @@ class ColunaFerramentas(QToolBar):
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
                                             ("medir", "Medir", DICA_MEDIR, "me"),
                                             ("parede", "Parede", DICA_PAREDE, "wa"),
+                                            ("porta", "Porta", DICA_PORTA, "po"),
+                                            ("janela", "Janela", DICA_JANELA, "ja"),
                                             ("piso", "Piso", DICA_PISO, "pi"),
                                             ("estrutura", "Estrutura", DICA_ESTRUTURA, "pl")):
             if nome in grupos:
