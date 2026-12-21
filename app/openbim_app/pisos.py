@@ -385,9 +385,9 @@ def _eixos3d_ok(rp, checar_ort=True):
         return False
     ax = E._coords_ok(rp.Axis.DirectionRatios, 3, exato=True) if rp.Axis is not None else None
     rd = E._coords_ok(rp.RefDirection.DirectionRatios, 3, exato=True) if rp.RefDirection is not None else None
-    if rp.Axis is not None and (ax is None or numpy.linalg.norm(ax) <= 0):
+    if rp.Axis is not None and (ax is None or not (0.0 < float(numpy.linalg.norm(ax)) < math.inf)):
         return False
-    if rp.RefDirection is not None and (rd is None or numpy.linalg.norm(rd) <= 0):
+    if rp.RefDirection is not None and (rd is None or not (0.0 < float(numpy.linalg.norm(rd)) < math.inf)):
         return False
     if checar_ort and ax is not None and rd is not None:
         ua = numpy.asarray(ax, float) / float(numpy.linalg.norm(ax))
@@ -422,6 +422,8 @@ def _ler_perfil(pr, k):
     cls = pr.is_a() if pr is not None else None
     if cls not in ("IfcRectangleProfileDef", "IfcArbitraryClosedProfileDef", "IfcArbitraryProfileDefWithVoids"):
         return None
+    if getattr(pr, "ProfileType", None) != "AREA":
+        return None
     pos = getattr(pr, "Position", None)
     if pos is not None:
         if not pos.is_a("IfcAxis2Placement2D") or pos.Location is None:
@@ -430,7 +432,7 @@ def _ler_perfil(pr, k):
             return None
         if pos.RefDirection is not None:
             rd = E._coords_ok(pos.RefDirection.DirectionRatios, 2, exato=True)
-            if rd is None or math.hypot(rd[0], rd[1]) <= 0:
+            if rd is None or not (0.0 < math.hypot(rd[0], rd[1]) < math.inf):
                 return None
     if cls == "IfcRectangleProfileDef":
         if not (E._fpos(pr.XDim) and E._fpos(pr.YDim)):
@@ -494,6 +496,18 @@ def _checar_material(s, tp, prof, z_base_rel, k):
     return True
 
 
+def _tem_grade(pl):
+    vistos = set()
+    while pl is not None:
+        if pl.id() in vistos:
+            return False
+        vistos.add(pl.id())
+        if not pl.is_a("IfcLocalPlacement"):
+            return True
+        pl = pl.PlacementRelTo
+    return False
+
+
 def _analisar(arquivo, guid):
     try:
         # R3
@@ -510,16 +524,18 @@ def _analisar(arquivo, guid):
         if bool(s.HasOpenings) or bool(getattr(s, "HasProjections", ())):
             return "abertura", None
         # R13
-        if s.ObjectPlacement is not None and not _placement_cadeia_ok(s.ObjectPlacement, checar_ort=False):
+        if s.ObjectPlacement is not None and _tem_grade(s.ObjectPlacement):
             return "grade", None
         # R12
         if s.ObjectPlacement is None:
             return "sem_nivel", None
         rels = [r for r in (s.ContainedInStructure or ()) if r.is_a("IfcRelContainedInSpatialStructure")]
-        if len(rels) != 1 or rels[0].RelatingStructure is None or not rels[0].RelatingStructure.is_a("IfcBuildingStorey") \
-                or not N.nivel_ok(rels[0].RelatingStructure):
+        if len(rels) != 1 or rels[0].RelatingStructure is None or not rels[0].RelatingStructure.is_a("IfcBuildingStorey"):
             return "sem_nivel", None
-        n, k = rels[0].RelatingStructure, P._k(arquivo)
+        n = rels[0].RelatingStructure
+        if n.ObjectPlacement is None or not _placement_cadeia_ok(n.ObjectPlacement, checar_ort=False) or not N.nivel_ok(n):
+            return "sem_nivel", None
+        k = P._k(arquivo)
         # R6
         bodies = [r for r in (s.Representation.Representations if s.Representation else ())
                   if r.RepresentationIdentifier == "Body"]
@@ -574,6 +590,8 @@ def _analisar(arquivo, guid):
                 return "perfil", None
             ext_loc, inners_loc = lido_pr
             m_pr = m_sol @ (U.get_axis2placement(pr.Position) if getattr(pr, "Position", None) else numpy.eye(4))
+            if not E._mat_ok(m_pr):
+                return "perfil", None
 
             def _mundo(pts_loc):
                 return [(float((m_pr @ (px, py, 0.0, 1.0))[0]) / k,
@@ -602,7 +620,8 @@ def _analisar(arquivo, guid):
         except PisoInvalido:
             return "contorno", None
         return None, geo
-    except (AttributeError, TypeError, ValueError, IndexError, OverflowError, ZeroDivisionError, numpy.linalg.LinAlgError):
+    except (AttributeError, TypeError, ValueError, IndexError, OverflowError, ZeroDivisionError,
+            RuntimeError, KeyError, numpy.linalg.LinAlgError):
         return "corpo", None
 
 
@@ -698,8 +717,11 @@ def mudar(sessao, historico, guid, *, tipo=None, deslocamento=None, solo=None, f
         if furos is not None:
             fs_raw = _iter(furos, "furos")
             _checar(len(fs_raw) == len(g.regioes), "quantidade de listas de furos diferente das regiões")
+            for f_list in fs_raw:
+                for f_pts in _iter(f_list, "furos"):
+                    _norm_anel(f_pts, True, lim=1e6)
             regs_in = [Regiao(rg.contorno, f_list) for rg, f_list in zip(g.regioes, fs_raw)]
-            novas_regs = _validar_regioes(regs_in, lim=1e6)
+            novas_regs = _validar_regioes(regs_in, lim=1e6 + 1e-6)
         elif regioes is not None:
             novas_regs = _validar_regioes(regioes, lim=1e6)
         else:
@@ -752,13 +774,13 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, camadas=None, continuar_t
                     eds.append(o)
                     geos.append(g)
                 else:
-                    n_rels = [r for r in (o.ContainedInStructure or ()) if r.is_a("IfcRelContainedInSpatialStructure")]
+                    n_rels = [r for r in (getattr(o, "ContainedInStructure", ()) or ()) if r.is_a("IfcRelContainedInSpatialStructure")]
                     niv = n_rels[0].RelatingStructure.GlobalId if (
                         len(n_rels) == 1 and n_rels[0].RelatingStructure and n_rels[0].RelatingStructure.is_a("IfcBuildingStorey")
                     ) else None
                     trav.append((o.GlobalId, o.Name or "", niv, mot))
             if trav and not continuar_travadas:
-                raise TipoComTravadas(sorted(trav))
+                raise TipoComTravadas(sorted(trav, key=lambda x: (x[0], x[1], x[2] or "", x[3])))
         [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
         ls = a.RelatingMaterial
         dividido = (
