@@ -21,6 +21,13 @@ _MODS_TEXTO = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModif
 _EPS = 1e-9
 
 
+def desl_xy(lig) -> tuple[float, float]:
+    """Deslocamento da cena: a planta usa coordenadas locais; o modelo, mundo = local + isto."""
+    params = getattr(lig, "_params", None)
+    d = params[3] if params is not None else getattr(lig, "_desl_3d", lambda: (0.0, 0.0))()
+    return float(d[0]), float(d[1])
+
+
 def formatar_cartao(desenho, p0, p1, tr) -> tuple[str, bool]:
     """Texto e estado de erro do cartao distancia · angulo° para ferramentas com entrada polar."""
     if getattr(desenho, "texto_invalido", False):

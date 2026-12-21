@@ -590,7 +590,8 @@ def criar(sessao, historico, geo, *, fabrica=None) -> str:
         return elem.GlobalId
 
 
-def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abrir_esquerda=None, dobradica_inicio=None):
+def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abrir_esquerda=None, dobradica_inicio=None, fabrica=None):
+    """fabrica=(nome, largura, altura, material): cria o tipo e troca no mesmo passo."""
     if abrir_esquerda is not None:
         _checar(isinstance(abrir_esquerda, bool), "abrir_esquerda deve ser bool")
     if dobradica_inicio is not None:
@@ -610,12 +611,15 @@ def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abri
             info = _ler_tipo_info(f, tp_novo)
             _checar(info is not None and info.editavel, "tipo inválido")
             larg1, alt1 = info.largura, info.altura
+        elif fabrica is not None:
+            _checar(all((t.Name or "").strip() != fabrica[0] for t in f.by_type(_cls_tipo(f, cat))), "nome repetido")
+            larg1, alt1 = _validar_dims(fabrica[1], fabrica[2])
         pos1 = pos0 if p_in is None else p_in
         peit1 = peit0 if peit_in is None else peit_in
         ab1 = ab0 if abrir_esquerda is None else abrir_esquerda
         dob1 = dob0 if dobradica_inicio is None else dobradica_inicio
         sem_mud = (
-            (tipo is None or tipo == tp_g0)
+            (tipo is None or tipo == tp_g0) and fabrica is None
             and abs(pos1 - pos0) <= 1e-6 and abs(larg1 - larg0) <= 1e-6
             and abs(alt1 - alt0) <= 1e-6 and abs(peit1 - peit0) <= 1e-6
             and ab1 == ab0 and dob1 == dob0
@@ -625,6 +629,8 @@ def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abri
         _checar_limites_e_vaos(f, w, base, pos1, larg1, alt1, peit1, ignorar_ops=(op.GlobalId,))
         rot = "Editar porta" if cat == "porta" else "Editar janela"
         with historico.transacao(esc, rotulo=rot) as t:
+            if tipo is None and fabrica is not None:
+                tp_novo = _novo_tipo(f, cat, fabrica[0], larg1, alt1, fabrica[3])
             if tp_novo is not None and tp_novo.GlobalId != tp_g0:
                 P._vincular(f, e, tp_novo)
                 e.Name = tp_novo.Name

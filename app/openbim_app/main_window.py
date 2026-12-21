@@ -840,7 +840,9 @@ class MainWindow(QMainWindow):
     def _inserir_pilar_xy(self, x: float, y: float) -> None:
         lig = self.ligacao_ativa()
         if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "inserir_em"):
-            lig.ferramenta.inserir_em(x, y)
+            from openbim_app.planta2d.ferramentas import desl_xy
+            dx, dy = desl_xy(lig)  # X/Y digitado e coordenada do modelo; a ferramenta espera local
+            lig.ferramenta.inserir_em(x - dx, y - dy)
 
     def _iniciar_esquadria(self, categoria: str) -> bool:
         from openbim_app.planta2d import esquadria_opcoes as EO

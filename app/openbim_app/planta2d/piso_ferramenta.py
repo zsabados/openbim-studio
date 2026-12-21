@@ -8,7 +8,7 @@ from PySide6.QtCore import QObject, Qt
 
 from openbim_app import pisos, regiao_piso as RP
 from openbim_app.planta2d import snaps2d
-from openbim_app.planta2d.ferramentas import _TEXTO, PecasDaCamada, formatar_cartao
+from openbim_app.planta2d.ferramentas import _TEXTO, PecasDaCamada, formatar_cartao, desl_xy
 from openbim_app.viewport.parede_desenho import DesenhoParede
 
 _LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
@@ -125,10 +125,12 @@ class FerramentaPiso2D(QObject):
         self._lig.widget.update()
 
     def _pegadas_cacheadas(self, nivel_gid):
-        chave = (nivel_gid, getattr(self._historico, "revisao", 0))
+        dx, dy = desl_xy(self._lig)
+        chave = (nivel_gid, getattr(self._historico, "revisao", 0), dx, dy)
         if chave != self._cache_chave or self._cache_pegadas is None:
             with self._sessao.ler() as f:
-                self._cache_pegadas = pisos._pegadas_nivel(f, nivel_gid)
+                self._cache_pegadas = {g: (tuple((x - dx, y - dy) for x, y in cantos), esp)
+                                       for g, (cantos, esp) in pisos._pegadas_nivel(f, nivel_gid).items()}
             self._cache_chave = chave
         return self._cache_pegadas
 
@@ -360,7 +362,8 @@ class FerramentaPiso2D(QObject):
 
     def _executar_dividir(self, guid, p1, p2):
         try:
-            partes = pisos.dividir(self._sessao, self._historico, guid, p1, p2)
+            dx, dy = desl_xy(self._lig)
+            partes = pisos.dividir(self._sessao, self._historico, guid, (p1[0] + dx, p1[1] + dy), (p2[0] + dx, p2[1] + dy))
         except pisos.PisoInvalido as exc:
             self._aviso(str(exc), 3500)
             return None
@@ -391,7 +394,8 @@ class FerramentaPiso2D(QObject):
         if nivel is None or desl is None:
             self._aviso(self.tr("Deslocamento de topo inválido."), 3000)
             return None
-        geo = pisos.GeoPiso(nivel, (pisos.Regiao(tuple(contorno), ()),), desl, self._barra.tipo(), self._barra.solo())
+        dx, dy = desl_xy(self._lig)
+        geo = pisos.GeoPiso(nivel, (pisos.Regiao(tuple((x + dx, y + dy) for x, y in contorno), ()),), desl, self._barra.tipo(), self._barra.solo())
         fab = self._barra.fabrica() if geo.tipo is None else None
         try:
             guid = pisos.criar(self._sessao, self._historico, geo, vinculo=vinculo, fabrica=fab)
@@ -406,6 +410,8 @@ class FerramentaPiso2D(QObject):
 
     def _adicionar_furo(self, guid, furo_pts):
         from shapely.geometry import Polygon
+        dx, dy = desl_xy(self._lig)
+        furo_pts = tuple((x + dx, y + dy) for x, y in furo_pts)
         try:
             with self._sessao.ler() as f:
                 geo = pisos.ler(f, guid)

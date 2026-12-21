@@ -28,6 +28,10 @@ def montar_qss(t: dict[str, str] = TOKENS) -> str:
         f"QMenu {{ background: {t['bg-canvas']}; border: 1px solid {t['border-control']}; }}\n"
         f"QMenu::item:selected {{ background: {t['bg-hover']}; color: {t['text-primary']}; }}\n"
         f"QMenu::item:disabled {{ color: {t['text-disabled']}; }}\n"
+        # sem isto, QComboBox com QSS local pinta o item selecionado branco sobre branco
+        f"QComboBox {{ combobox-popup: 0; }}\n"
+        f"QComboBox QAbstractItemView {{ background: {t['bg-canvas']}; color: {t['text-primary']};"
+        f" selection-background-color: {t['accent-pressed']}; selection-color: {t['text-on-accent']}; }}\n"
     )
 
 
