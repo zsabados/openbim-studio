@@ -27,6 +27,11 @@ def regiao_por_ponto(pegadas, ponto, borda="face_interna", *, tol_toque=1e-3):
         raise ValueError("borda inválida")
     if not pegadas:
         raise ValueError("aberto")
+    if len(ponto) != 2 or not all(math.isfinite(float(c)) for c in ponto):
+        raise ValueError("dados inválidos")
+    for cantos, esp in pegadas.values():
+        if not math.isfinite(float(esp)) or any(not math.isfinite(float(c)) for p in cantos for c in p):
+            raise ValueError("dados inválidos")
     pt = Point(float(ponto[0]), float(ponto[1]))
     if borda == "face_interna":
         polys = []

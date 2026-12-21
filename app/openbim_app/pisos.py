@@ -1015,14 +1015,6 @@ def regiao_por_paredes(arquivo, nivel, ponto, borda="face_interna"):
     raise PisoInvalido("aberto")
 
 
-def _polys_de_regioes(regioes):
-    from shapely.geometry import Polygon
-    from shapely.ops import unary_union
-    u = unary_union([Polygon(r.contorno, r.furos) for r in regioes])
-    geoms = list(u.geoms) if hasattr(u, "geoms") else [u]
-    return [g for g in geoms if g.geom_type == "Polygon" and g.area >= 0.01]
-
-
 def _regioes_de_poly(poly):
     ext = [(float(x), float(y)) for x, y in list(poly.exterior.coords)[:-1]]
     furos = [[(float(x), float(y)) for x, y in list(ir.coords)[:-1]] for ir in poly.interiors]
@@ -1068,11 +1060,15 @@ def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
             lado.alterar("pisos", i, {**r, "solto": True})
             soltos.append(g)
             continue
-        novos_polys = []
+        novos_polys, novas_sems = [], []
         try:
             for sem in r["sementes"]:
                 cont, _ = RP.regiao_por_ponto(pegadas, sem, r["borda"])
-                novos_polys.append(Polygon(cont))
+                poly = Polygon(cont)
+                novos_polys.append(poly)
+                pt = poly.representative_point()
+                if not any(math.hypot(pt.x - s0[0], pt.y - s0[1]) <= 1e-6 for s0 in novas_sems):
+                    novas_sems.append([float(pt.x), float(pt.y)])
         except ValueError:
             lado.alterar("pisos", i, {**r, "solto": True})
             soltos.append(g)
@@ -1087,7 +1083,8 @@ def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
         regs_raw = []
         for gm in geoms:
             ext = [(float(x), float(y)) for x, y in list(gm.exterior.coords)[:-1]]
-            mantidos, p_mant = [], []
+            mantidos = [[(float(x), float(y)) for x, y in list(ir.coords)[:-1]] for ir in gm.interiors]
+            p_mant = [Polygon(ir) for ir in gm.interiors]
             for pf in furos_antigos:
                 if gm.covers(pf) and not gm.boundary.intersects(pf.boundary) and not any(pf.intersects(o) for o in p_mant):
                     mantidos.append([(float(x), float(y)) for x, y in list(pf.exterior.coords)[:-1]])
@@ -1101,7 +1098,6 @@ def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
             lado.alterar("pisos", i, {**r, "solto": True})
             soltos.append(g)
             continue
-        novas_sems = _sementes_de(novas_regs)
         sems_mud = (len(novas_sems) != len(r["sementes"]) or any(
             math.hypot(a[0] - b[0], a[1] - b[1]) > 1e-6 for a, b in zip(novas_sems, r["sementes"])))
         if not _regs_iguais(novas_regs, geo_atual.regioes, tol=1e-6):
@@ -1112,7 +1108,7 @@ def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
     return sorted(soltos)
 
 
-def _checar_mover(f, guids, v):
+def _checar_mover(f, guids, v, lado=None):
     k = P._k(f)
     mexe = {g for g0 in guids for g in (g0, *N.dependentes(f, g0))}
     for g in mexe:
@@ -1130,6 +1126,19 @@ def _checar_mover(f, guids, v):
         if m is not None and e.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
             if (abs(m[:2, 3] / k + numpy.array(v[:2])) > 1e6).any():
                 raise PisoInvalido("destino fora de 1e6 m")
+            mot, geo = _analisar(f, g)
+            if mot is None:
+                for rg in geo.regioes:
+                    for anel in (rg.contorno, *rg.furos):
+                        for x, y in anel:
+                            if abs(x + v[0]) > 1e6 or abs(y + v[1]) > 1e6:
+                                raise PisoInvalido("destino fora de 1e6 m")
+            if lado is not None:
+                vin = ler_vinculo(lado, g)
+                if vin is not None and not vin.solto:
+                    for sx, sy in vin.sementes:
+                        if abs(sx + v[0]) > 1e6 or abs(sy + v[1]) > 1e6:
+                            raise PisoInvalido("destino fora de 1e6 m")
 
 
 def _pos_mover(lado, lajes, muros, v):
@@ -1162,7 +1171,7 @@ def mover(sessao, historico, guids, vetor):
         f, k = esc.arquivo, P._k(esc.arquivo)
         for g in gs:
             _ent(f, g, ("IfcSlab", "IfcSlabStandardCase"), "piso", exato=True)
-        _checar_mover(f, gs, v)
+        _checar_mover(f, gs, v, historico)
         with historico.transacao(esc, rotulo="Mover") as t:
             N._mover(f, gs, tuple(c * k for c in v))
             _pos_mover(t.lado, gs, (), v)
@@ -1201,12 +1210,17 @@ def juntar(sessao, historico, guids):
             mesma_borda = todos_ligados and len({v["borda"] for v in vins}) == 1
             limpar_vinculos(t.lado, outros)
             edicao._remover(f, {g: f.by_guid(g).is_a() for g in outros})
-            _regravar(f, f.by_guid(surv), g0._replace(regioes=novas_regs), tp)
+            _regravar(f, f.by_guid(surv), geos[idx_surv]._replace(regioes=novas_regs), tp)
             si = _cod(surv)
             if mesma_borda:
                 paredes_u = sorted({wg for v in vins for wg in v["paredes"]})
+                sems_u = []
+                for v in vins:
+                    for p in v["sementes"]:
+                        if not any(math.hypot(p[0] - s0[0], p[1] - s0[1]) <= 1e-6 for s0 in sems_u):
+                            sems_u.append([float(p[0]), float(p[1])])
                 reg_v = {"versao": 1, "borda": vins[0]["borda"], "paredes": paredes_u,
-                         "sementes": _sementes_de(novas_regs), "solto": False}
+                         "sementes": sems_u, "solto": False}
                 (t.lado.criar if t.lado.obter("pisos", si) is None else t.lado.alterar)("pisos", si, reg_v)
             elif t.lado.obter("pisos", si) is not None:
                 t.lado.apagar("pisos", si)
@@ -1228,10 +1242,16 @@ def dividir(sessao, historico, guid, p1, p2):
         tp = _ent(f, g.tipo, "IfcSlabType", "tipo")
         _checar(round(math.fsum(c.espessura for c in _camadas_tp(f, tp, k)) * k, 6) > 0, "espessura some na unidade do arquivo")
         u = unary_union([Polygon(r.contorno, r.furos) for r in g.regioes])
-        partes_col = split(u, LineString([a, b]))
-        partes = [gm for gm in partes_col.geoms if gm.geom_type == "Polygon" and gm.area >= 0.01]
-        _checar(len(partes) >= 2, "nao_divide")
-        partes.sort(key=lambda gm: -gm.area)
+        base_polys = [gm for gm in (list(u.geoms) if hasattr(u, "geoms") else [u]) if gm.geom_type == "Polygon"]
+        linha = LineString([a, b])
+        por_poly = [
+            [gm for gm in split(bp, linha).geoms if gm.geom_type == "Polygon" and gm.area >= 0.01]
+            for bp in base_polys
+        ]
+        dividiu = any(len(ps) >= 2 for ps in por_poly)
+        partes = [gm for ps in por_poly for gm in ps]
+        _checar(dividiu and len(partes) >= 2, "nao_divide")
+        partes.sort(key=lambda gm: (-gm.area, gm.bounds[1], gm.bounds[0]))
         regs_partes = [_validar_regioes((_regioes_de_poly(gm),), lim=1e6) for gm in partes]
         n = f.by_guid(g.nivel)
         with historico.transacao(esc, rotulo="Dividir piso") as t:
