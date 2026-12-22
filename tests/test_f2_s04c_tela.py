@@ -73,13 +73,14 @@ def test_svg_unido_monta_prancha_e_estilo(novo):  # noqa: F811
 
 
 @pytest.mark.parametrize("alt", [2.8, 1.0], ids=["cortada", "mureta"])
-@pytest.mark.parametrize("nome", ["caso09_T", "caso20_tres"])
+@pytest.mark.parametrize("nome", ["caso09_T", "caso20_tres", "no4"])
 def test_parede_escondida_nao_abre_o_contorno_da_vizinha(novo, qapp, nome, alt):  # noqa: F811
     x = _abrir(novo)
-    gs = [_w(x, s, alt=alt) for s in PLANTAS[nome][0]]
+    no4 = [(((0, 0), (3, 0)), .15), (((3, 0), (6, 0)), .25), (((3, -3), (3, 0)), .10), (((3, 0), (3, 3)), .20)]
+    gs = [_w(x, s, e, alt=alt) for s, e in no4] if nome == "no4" else [_w(x, s, alt=alt) for s in PLANTAS[nome][0]]
     vista = plantas(x.f, x.f.by_guid(_n0(x.f)))[0].GlobalId
     with x.s.ler() as f:
-        svg = P.gerar_planta(f, vista, caminho_ifc=None, pesados="silhueta", componentes=True, motor_visivel=True).svg
+        svg = P.gerar_planta(f, vista, caminho_ifc=None, pesados="silhueta", componentes=True, motor_visivel=True, sem_projecao=True).svg  # como a tela pede
         pares = juncoes.pares_unidos(f)
     cam = leve.CamadaLeve("N", 1.2, (-1.0, 3.0))
     for g in gs:

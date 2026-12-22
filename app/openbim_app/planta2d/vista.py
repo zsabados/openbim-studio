@@ -308,7 +308,10 @@ class VistaPlanta(QWidget):
     def _tracos_sem_escondida(self) -> dict:
         """guid -> (cortada, segmentos) das peças do completo que perderam vizinha unida: só os pares vivos contam."""
         esc = set(self._esc)
-        soltas = {g for p in self._unioes if p & esc for g in p - esc if g in self._completo}
+        perto, antes = set(esc), set()
+        while perto != antes:  # o grupo inteiro: a linha some pela união de todos, não só do par
+            antes, perto = perto, perto.union(*(p for p in self._unioes if p & perto))
+        soltas = {g for g in perto - esc if g in self._completo}
         if not soltas:
             return {}
         chave = (self.camada.versao, self._esc, self._unioes)
