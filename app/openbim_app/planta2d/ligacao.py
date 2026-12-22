@@ -261,7 +261,7 @@ class LigacaoPlanta(QObject):
         self.widget.definir_completo({} if c is None else {
             g: x for g, x in c[1].items()
             if r.get(g, -1) <= c[0] and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA
-        }, materiais=self.materiais, pronto=self._hach)
+        }, materiais=getattr(self, "materiais", None), pronto=getattr(self, "_hach", None))
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)

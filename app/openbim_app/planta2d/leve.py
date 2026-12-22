@@ -10,8 +10,6 @@ from collections import namedtuple
 from dataclasses import dataclass
 
 import numpy as np
-from obim_geometria.aneis import aneis_de_segmentos
-from obim_geometria.corte_plano import cortar_malha_no_plano
 from openbim_app.planta2d import hachura as H
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA, analisar
 
@@ -22,6 +20,16 @@ _GRADE_SOLDA = 1e-5  # mesma grade do analisar; o corte exige malha soldada
 
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
 _log = logging.getLogger(__name__)
+
+
+def aneis_de_segmentos(*args):  # import tardio (regra 9): a janela abre e o --selftest passa sem obim_geometria
+    from obim_geometria.aneis import aneis_de_segmentos as f
+    return f(*args)
+
+
+def cortar_malha_no_plano(*args):
+    from obim_geometria.corte_plano import cortar_malha_no_plano as f
+    return f(*args)
 
 Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga", defaults=(None, False, False))
 
