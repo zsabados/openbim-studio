@@ -359,8 +359,8 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
     if not aberturas:
         paredes._regravar(f, w, geo_nova, tp)
         return
-    pl_w = w.ObjectPlacement
-    velhos_w = [x.id() for x in (pl_w, w.Representation) if x is not None]
+    pl_id = w.ObjectPlacement.id()
+    velhos_w = [x.id() for x in (w.ObjectPlacement, w.Representation) if x is not None]
     mats_w = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
     paredes._gravar(f, w, geo_nova, tp)
     mot_nova, base_nova = paredes._base_parede(f, w)
@@ -373,7 +373,11 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
             r.RelatedObjects = [x for x in r.RelatedObjects if x != w]
         else:
             UE.remove_deep2(f, r)
-    paredes._religar_filhos(f, pl_w, w.ObjectPlacement)  # depois dos vãos: só sobram filhos de fora
+    try:  # depois dos vãos: só sobram filhos de fora
+        velho = f.by_id(pl_id)
+    except RuntimeError:  # saiu junto com o último vão: não há filho preso
+        velho = None
+    paredes._religar_filhos(f, velho, w.ObjectPlacement)
     for eid in velhos_w:
         try:
             e = f.by_id(eid)
