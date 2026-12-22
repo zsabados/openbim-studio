@@ -87,12 +87,12 @@ def _livres(pegs, w, lado):
         else:  # ponta da parede: parede que encosta, mesmo sem cruzar a face
             alvo = Point(F.o + F.u * s)
             for gx, (pol, c, t) in outras.items():
-                if pol.distance(alvo) <= t + 1e-3 and pol.distance(eu) <= 2e-3:
+                if pol.distance(alvo) <= max(t, pegs[w][1]) + 1e-3 and pol.distance(eu) <= 2e-3:
                     r = _canto(F, c, d)
                     if r is None:
                         continue
                     v = (r[0] - s) * d  # 3t: quina aguda até uns 20 graus; antes da ponta só se X cruza o eixo depois dela
-                    if v <= 3 * max(t, pegs[w][1]) and (v >= -1e-3 or v >= -t and (r[2] - s) * d >= -1e-3):
+                    if v <= 3 * max(t, pegs[w][1]) and (v >= -1e-3 or v >= -max(t, pegs[w][1]) and (r[2] - s) * d >= -1e-3):
                         cands.append((v, gx, r))
         if not cands:
             return s, F.m, ["ponta"] if g is None else ["fixo", s]
