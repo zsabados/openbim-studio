@@ -52,9 +52,9 @@ class FerramentaForro2D(FerramentaPiso2D):
         dx, dy = desl_xy(self._lig)
         contorno = tuple((x + dx, y + dy) for x, y in contorno)
         redesenho = self._contorno_guid if self._barra.forma() == "contorno" else None
-        self._contorno_guid = None
-        if redesenho:
+        if redesenho:  # zera so no sucesso: contorno invalido segue redesenhando o mesmo forro
             return self._trocar_contorno(redesenho, contorno)
+        self._contorno_guid = None
         if nivel is None or altura is None:
             self._aviso(self.tr("Altura do forro inválida."), 3000)
             return None
@@ -84,6 +84,7 @@ class FerramentaForro2D(FerramentaPiso2D):
         except pisos.PisoInvalido as exc:
             self._aviso(str(exc), 3500)
             return None
+        self._contorno_guid = None
         if self._on_criado is not None:
             self._on_criado(guid)
         if len(cabem) < len(antigos):

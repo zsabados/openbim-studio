@@ -7,6 +7,9 @@ from openbim_app import forros, novo_projeto as NP, paredes as PA, pisos, vistas
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f1_s08_c6a2_oraculo_a import _aguardar, _janela_isolada
 from test_f1_s08_c6b1_oraculo import _abrir_e_esperar
+from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401
+from test_f2_s05_m2a_oraculo import _niveis
+from test_f2_s07b_forro_oraculo_ui import _barra, _ferramenta
 
 RET = ((0.0, 0.0), (4.0, 0.0), (4.0, 3.0), (0.0, 3.0))
 
@@ -65,3 +68,17 @@ def test_pi_desarma_ctrl_z_e_aviso_de_mover(tmp_path, monkeypatch):
 @pytest.fixture(scope="module", autouse=True)
 def app():
     return QApplication.instance() or QApplication([])
+
+
+def test_contorno_invalido_nao_cria_segundo_forro(novo):  # revisao Opus C2, achado 1
+    f = casa()
+    x = novo(f)
+    n0 = _niveis(f)[0].GlobalId
+    b = _barra(x, n0)
+    b.definir_forma("contorno")
+    ferr, criados = _ferramenta(x, n0, b)
+    g = forros.criar(x.s, x.h, forros.GeoForro(n0, (pisos.Regiao(RET, ()),), 2.6, None), fabrica=b.fabrica())
+    ferr.iniciar_contorno(g)
+    assert ferr._criar_piso(((0.0, 0.0), (4.0, 3.0), (4.0, 0.0), (0.0, 3.0)), None) is None  # cruzado
+    assert ferr._criar_piso(((0.0, 0.0), (5.0, 0.0), (5.0, 3.0), (0.0, 3.0)), None) == g
+    assert len(f.by_type("IfcCovering")) == 1 and criados == [g]
