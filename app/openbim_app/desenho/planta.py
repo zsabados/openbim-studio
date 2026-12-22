@@ -14,11 +14,8 @@ import ifcopenshell
 import ifcopenshell.util.element
 import ifcopenshell.util.placement
 import ifcopenshell.util.unit
-import numpy as np
-from shapely.geometry import MultiLineString
-from shapely.ops import unary_union
 
-from openbim_app import juncoes, registro, vistas_ifc
+from openbim_app import registro, vistas_ifc
 from openbim_app.desenho import auxiliar, selecao
 from openbim_app.desenho.cache import (
     CacheCancelado,
@@ -27,7 +24,6 @@ from openbim_app.desenho.cache import (
     resolver_assinatura,
 )
 from openbim_app.desenho.selecao import Selecao, SelecaoInvalida
-from openbim_app.planta2d import completo
 
 if TYPE_CHECKING:
     from openbim_app.desenho.cache import CacheDesenho
@@ -106,6 +102,17 @@ ET.register_namespace("ifc", "http://www.ifcopenshell.org/ns")
 ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
 
 
+def _unioes(ifc, ids, altura_corte):
+    """(pares, contornos) das paredes unidas; sem junção nossa não importa `juncoes` (que carrega geometria, regra 9)."""
+    try:
+        if any(r.Description == "OBIM:JUNCAO" for r in ifc.by_type("IfcRelConnectsPathElements")):  # paredes.JUNCAO
+            from openbim_app import juncoes
+            return juncoes.dados_planta(ifc, (ifc.by_id(i).GlobalId for i in ids), altura_corte)
+    except Exception:  # noqa: BLE001  junção estragada de fora: a planta sai com as linhas
+        registro.log.warning("planta: junções não lidas", exc_info=True)
+    return set(), {}
+
+
 def _d(segs) -> str:  # segmentos (m,4) já em coordenadas do SVG
     return " ".join(f"M{a!r},{b!r} L{c!r},{e!r}" for a, b, c, e in segs.tolist())
 
@@ -115,6 +122,13 @@ def _unir_svg(svg: str, pares, contornos) -> str:
     Corte: o caminho fica (preenchimento) sem traço e o traço vai num caminho aberto. Projeção: tira o trecho interno."""
     if not pares:
         return svg
+    import numpy as np  # tardios: importar a planta não pode carregar geometria (regra 9)
+    from shapely.geometry import MultiLineString
+    from shapely.ops import unary_union
+
+    from openbim_app import juncoes
+    from openbim_app.planta2d import completo
+
     raiz = ET.fromstring(svg)
     cortes, donos = {}, {}
     for g in raiz.iter(f"{{{_NS}}}g"):
@@ -253,7 +267,7 @@ def gerar_planta(
         )
 
     # lido já, com a janela aberta: depois do filho o modelo não está travado
-    unioes = juncoes.dados_planta(ifc, (ifc.by_id(i).GlobalId for i in sel.ids), altura_corte)
+    unioes = _unioes(ifc, sel.ids, altura_corte)
 
     cx_env = getattr(sel, "caixas_envolventes", None) or {}
     caixas_coords = {

@@ -239,7 +239,7 @@ class VistaPlanta(QWidget):
         chave = (self.camada.versao, self._esc)
         if not self._unioes:
             return {}
-        from openbim_app import juncoes  # tardio: paredes puxa ifcopenshell.geom (regra 9)
+        from openbim_app import juncoes  # tardio: paredes puxa a geometria (regra 9)
         if self._uniao_cache is None or self._uniao_cache[0] != chave:
             info, polis = {}, {}
             vivos = set(self.camada.guids()) - set(self._esc)
