@@ -118,6 +118,7 @@ class VistaPlanta(QWidget):
         super().__init__(parent)
         self.camada = camada
         self._unioes, self._uniao_cache = frozenset(), None
+        self._sem_cache = None
         self._centro = (0.0, 0.0)
         self._mpp = MPP_INICIAL
         self._sel: tuple = ()
@@ -256,7 +257,7 @@ class VistaPlanta(QWidget):
 
     def definir_completo(self, grupos, materiais=None, pronto=None):
         """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui."""
-        self._completo = dict(grupos)
+        self._completo, self._sem_cache = dict(grupos), None
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
         self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {})
         self.update()
@@ -304,15 +305,46 @@ class VistaPlanta(QWidget):
         return [Comando(tipo, guid, ((x0, y0), (x1, y1)), cor, largura, tracejado, opacidade, camada)
                 for (x0, x1), (y0, y1) in zip(xs, ys)]
 
-    def _cmds_completo(self, g, grupo):
+    def _tracos_sem_escondida(self) -> dict:
+        """guid -> (cortada, segmentos) das peças do completo que perderam vizinha unida: só os pares vivos contam."""
+        esc = set(self._esc)
+        soltas = {g for p in self._unioes if p & esc for g in p - esc if g in self._completo}
+        if not soltas:
+            return {}
+        chave = (self.camada.versao, self._esc, self._unioes)
+        if self._sem_cache is None or self._sem_cache[0] != chave:
+            from openbim_app import juncoes  # tardio: paredes puxa a geometria (regra 9)
+            info, polis = {}, {}
+            for g in {g for p in self._unioes for g in p} - esc:
+                p = self.camada.peca(g)
+                if g not in self._completo or p is None:
+                    continue
+                # mureta não tem `corte` no completo (e as linhas de vista vêm aparadas): contorno da camada leve
+                aneis = self._completo[g].corte or leve._aneis(self._contorno(p))
+                if aneis:
+                    info[g], polis[g] = (len(p.segmentos) > 0, p.z_topo), aneis
+            pares = [p for p in self._unioes if p <= set(info) and juncoes.mesmo_plano(*(info[g] for g in p))]
+            segs = juncoes.tracos_visiveis({g: polis[g] for g in soltas if g in polis} |
+                                           {g: polis[g] for p in pares for g in p}, pares)
+            self._sem_cache = chave, {g: (info[g][0], segs[g]) for g in soltas if g in segs}
+        return self._sem_cache[1]
+
+    def _cmds_completo(self, g, grupo, solta=None):
         saida = []
         if grupo.hachura:
             for a in grupo.hachura:
                 saida += self._cmds("hachura", g, np.hstack([a[:-1], a[1:]]), COR_HACHURA, LARGURA_HACHURA, camada="completo")
         elif (hc := self._hach_de_completo(g)) is not None:
             saida += self._cmds("hachura", g, hc, COR_HACHURA, LARGURA_HACHURA, camada="completo")
-        for tipo, polis, cor, larg in (("corte", grupo.corte if grupo.tracos is None else grupo.tracos, COR_CORTE, LARGURA_CORTE),
-                                       ("vista", grupo.vista, COR_VISTA, LARGURA_VISTA)):
+        corte, vista = grupo.corte if grupo.tracos is None else grupo.tracos, grupo.vista
+        if solta is not None:
+            cortada, segs = solta
+            if cortada:
+                corte = segs.reshape(-1, 2, 2)
+            else:
+                corte, vista = (), (*vista, *segs.reshape(-1, 2, 2))
+        for tipo, polis, cor, larg in (("corte", corte, COR_CORTE, LARGURA_CORTE),
+                                       ("vista", vista, COR_VISTA, LARGURA_VISTA)):
             for a in polis:
                 saida += self._cmds(tipo, g, np.hstack([a[:-1], a[1:]]), cor, larg, camada="completo")
         return saida
@@ -333,10 +365,10 @@ class VistaPlanta(QWidget):
 
     def comandos_desenho(self):
         esc, cmds = set(self._esc), []
-        unidos = self._tracos_unidos()
+        unidos, soltas = self._tracos_unidos(), self._tracos_sem_escondida()
         for g, grupo in self._completo.items():
             if g not in esc:
-                cmds += self._cmds_completo(g, grupo)
+                cmds += self._cmds_completo(g, grupo, soltas.get(g))
         for g in self.camada.guids():
             if g in esc:
                 continue

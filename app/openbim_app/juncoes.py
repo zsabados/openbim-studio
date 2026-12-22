@@ -43,7 +43,7 @@ def pares_unidos(f):
     """{frozenset({g1, g2})} das juntas por relação nossa com o mesmo material."""
     return {frozenset((r.RelatingElement.GlobalId, r.RelatedElement.GlobalId))
             for r in f.by_type("IfcRelConnectsPathElements")
-            if r.Description == PA.JUNCAO and _material(r.RelatingElement) == _material(r.RelatedElement)}
+            if r.Description == PA.JUNCAO and r.RelatingElement != r.RelatedElement and _material(r.RelatingElement) == _material(r.RelatedElement)}
 
 
 def tracos_visiveis(contornos, pares):

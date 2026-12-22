@@ -145,7 +145,7 @@ def _unir_svg(svg: str, pares, contornos) -> str:
             el.set("class", f"{el.get('class', '')} obim-sem-traco".strip())
             el.set("style", "stroke:none")
         if len(segs):
-            ET.SubElement(donos[guid][0][0], f"{{{_NS}}}path", {"class": "obim-traco", "style": "fill:none", "d": _d(segs)})
+            ET.SubElement(donos[guid][0][0], f"{{{_NS}}}path", {"class": "obim-traco", "style": "fill:none;stroke-linecap:square", "d": _d(segs)})
     grupos = {g: {g} for g in contornos}
     for a, b in map(tuple, pares):
         novo = grupos[a] | grupos[b]
