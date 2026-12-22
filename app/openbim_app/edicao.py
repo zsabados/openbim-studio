@@ -11,7 +11,7 @@ import ifcopenshell.ifcopenshell_wrapper as W
 import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement
 
-from openbim_app import juncoes, paredes, vistas_ifc as V
+from openbim_app import juncoes, paredes, rodapes, vistas_ifc as V
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id as _cod
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.transacao import HistoricoQuebrado
@@ -63,6 +63,10 @@ def _cascata(e, feitas):  # filhas e preenchimentos antes da mãe; `feitas` = {G
         for rel in x.IsDecomposedBy:
             for parte in rel.RelatedObjects:
                 descer(parte)
+        for rel in getattr(x, "HasCoverings", ()):
+            for c in rel.RelatedCoverings:
+                if rodapes._eh(c):
+                    descer(c)
         for rel in getattr(x, "HasOpenings", ()):
             op = rel.RelatedOpeningElement
             fills = []
@@ -208,6 +212,7 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
     from openbim_app import esquadrias, estrutura, niveis, pisos
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
+        gs = rodapes.fora_da_selecao(f, gs, MoverInvalido)
         forros = [g for g in gs if (e := _por_guid(f, g)) is not None and pisos._eh(e, pisos.FORRO)]  # forro só se move
         muros, pilares, vigas, lajes, esqs = _classificar(
             f, [g for g in gs if g not in forros], MoverInvalido, "esta peça não se move: só parede, pilar, viga, piso, forro, porta e janela")
@@ -272,6 +277,8 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
                         pisos._pos_mover(t.lado, lajes, muros, v)
                     if muros:
                         pisos.seguir_paredes(f, t.lado, muros, ignorar=lajes)
+                if desconectar or not muros:  # o rodapé é da parede: segue mesmo com piso e forro soltos
+                    rodapes.seguir(f, t.lado)
         except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, esquadrias.EsquadriaInvalida, HistoricoQuebrado):
             raise
         except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
@@ -579,6 +586,7 @@ def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, es
         if obim_info is not None and (ins := _cod_seguro(s_novo.GlobalId)) is not None:
             r_orig, novas_sems = obim_info
             t_lado.criar("pisos", ins, {**r_orig, "paredes": [mapa[wg] for wg in r_orig["paredes"]], "sementes": novas_sems})
+    rodapes.seguir(f, t_lado)  # parede e porta copiadas cortam os rodapés que já existem
     return mapa
 
 
@@ -625,6 +633,7 @@ def copiar(sessao, historico, guids, vetor):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         k = paredes._k(f)
+        gs = rodapes.fora_da_selecao(f, gs, EdicaoInvalida)
         muros, pilares, vigas, lajes, esqs = _classificar(f, gs)
         m_set = set(muros)
         desloc = lambda p: (p[0] + v[0], p[1] + v[1])  # noqa: E731
@@ -737,7 +746,7 @@ def girar(sessao, historico, guids, centro_m, angulo_rad):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         k = paredes._k(f)
-        muros, pilares, vigas, lajes, esqs = _classificar(f, gs)
+        muros, pilares, vigas, lajes, esqs = _classificar(f, rodapes.fora_da_selecao(f, gs, EdicaoInvalida))
         m_set = set(muros)
         for g in esqs:
             mot, d = esquadrias._analisar(f, g)
@@ -814,7 +823,7 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         k = paredes._k(f)
-        muros, pilares, vigas, lajes, esqs = _classificar(f, gs)
+        muros, pilares, vigas, lajes, esqs = _classificar(f, rodapes.fora_da_selecao(f, gs, EdicaoInvalida))
         m_set = set(muros)
         for g in esqs:
             mot, d = esquadrias._analisar(f, g)
@@ -869,6 +878,7 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
         lajes_ed = [(s, geo_novo, tp_s) for _g, s, geo_novo, tp_s in lajes_prep]
         sems_por_laje = _obim_pisos_edicao(historico, lajes, m_set, refl, 1e6, pisos)
         with historico.transacao(esc, rotulo="Espelhar") as t:
+            rodapes.trocar_lados(t.lado, m_set)  # antes de seguir
             _gravar_edicao_in_place(f, t.lado, muros_ed, pilares_prep, vigas_prep, lajes_ed, lajes, muros, sems_por_laje, esquadrias, estrutura, pisos)
             _inverter_op_importadas(f, muros_prep)
         return t.resumo
@@ -1044,6 +1054,7 @@ def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto, *, face_alvo=None):
             esquadrias._checar_limites_e_vaos(f, w, base, pos1, larg, alt, peit, ignorar_ops=(op.GlobalId,))
             with historico.transacao(esc, rotulo="Alinhar") as t:
                 niveis._mover(f, [op.GlobalId], (uw[0] * ds * k, uw[1] * ds * k, 0.0))
+                rodapes.seguir(f, t.lado)
             return t.resumo
         # lajes
         if tipo_ref == "ponto":
