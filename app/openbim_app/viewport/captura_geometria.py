@@ -417,15 +417,15 @@ def _agrupar_faces(
     return tuple(faces)
 
 
-def analisar(pontos: np.ndarray, triangulos: np.ndarray) -> GeometriaCaptura:
-    """Extrai vertices, arestas vivas juntadas, arcos e faces de uma peca."""
+def _arestas_juntadas(pontos: np.ndarray, triangulos: np.ndarray):
+    """Parte comum de `analisar` e `arestas_de_malha`; None quando nao ha o que analisar."""
     pontos_arr = np.asarray(pontos, dtype=np.float64)
     tri_arr = np.asarray(triangulos, dtype=np.int64)
 
     if len(tri_arr) > MAX_TRIANGULOS_CAPTURA:
-        return _resultado_vazio(grande_demais=True)
+        return None
     if len(pontos_arr) == 0 or len(tri_arr) == 0:
-        return _resultado_vazio()
+        return None
 
     pontos_finitos = np.all(np.isfinite(pontos_arr), axis=1)
     tri_finitos_mask = (
@@ -436,7 +436,7 @@ def analisar(pontos: np.ndarray, triangulos: np.ndarray) -> GeometriaCaptura:
     if np.any(tri_finitos_mask):
         tri_finitos_mask[tri_finitos_mask] &= np.all(pontos_finitos[tri_arr[tri_finitos_mask]], axis=1)
     if not np.any(tri_finitos_mask):
-        return _resultado_vazio()
+        return None
 
     idx_finitos = np.flatnonzero(tri_finitos_mask)
     pts, tri_sold = _soldar_vertices(pontos_arr, tri_arr[idx_finitos], pontos_finitos)
@@ -451,7 +451,7 @@ def analisar(pontos: np.ndarray, triangulos: np.ndarray) -> GeometriaCaptura:
         & (areas >= _AREA_MINIMA)
     )
     if not np.any(mascara):
-        return _resultado_vazio()
+        return None
 
     idx_orig = idx_finitos[mascara]
     tri_validos = tri_sold[mascara]
@@ -459,13 +459,30 @@ def analisar(pontos: np.ndarray, triangulos: np.ndarray) -> GeometriaCaptura:
 
     arestas_vivas, pares_nao_vivos = _extrair_arestas(tri_validos, normais)
     juntadas, adj_juntada = _juntar_arestas_colineares(pts, arestas_vivas)
-    vertices = _extrair_vertices_captura(pts, adj_juntada)
     arestas = (
-        np.array([[pts[u], pts[v]] for u, v in juntadas], dtype=np.float64)
+        pts[np.asarray(juntadas, dtype=np.int64)]
         if juntadas
         else np.empty((0, 2, 3), dtype=np.float64)
     )
+    return pts, tri_validos, idx_orig, areas[mascara], normais, pares_nao_vivos, adj_juntada, arestas
+
+
+def arestas_de_malha(pontos: np.ndarray, triangulos: np.ndarray) -> np.ndarray:
+    """So as arestas de `analisar` (n, 2, 3), sem vertices, arcos e faces."""
+    r = _arestas_juntadas(pontos, triangulos)
+    return np.empty((0, 2, 3), dtype=np.float64) if r is None else r[-1]
+
+
+def analisar(pontos: np.ndarray, triangulos: np.ndarray) -> GeometriaCaptura:
+    """Extrai vertices, arestas vivas juntadas, arcos e faces de uma peca."""
+    if len(triangulos) > MAX_TRIANGULOS_CAPTURA:
+        return _resultado_vazio(grande_demais=True)
+    r = _arestas_juntadas(pontos, triangulos)
+    if r is None:
+        return _resultado_vazio()
+    pts, tri_validos, idx_orig, areas, normais, pares_nao_vivos, adj_juntada, arestas = r
+    vertices = _extrair_vertices_captura(pts, adj_juntada)
     arcos = _detectar_arcos(pts, adj_juntada)
-    faces = _agrupar_faces(pts, tri_validos, idx_orig, areas[mascara], normais, pares_nao_vivos)
+    faces = _agrupar_faces(pts, tri_validos, idx_orig, areas, normais, pares_nao_vivos)
 
     return GeometriaCaptura(vertices=vertices, arestas=arestas, arcos=arcos, faces=faces, grande_demais=False)

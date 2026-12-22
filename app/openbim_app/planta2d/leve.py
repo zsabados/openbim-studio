@@ -11,12 +11,12 @@ from dataclasses import dataclass
 
 import numpy as np
 from openbim_app.planta2d import hachura as H
-from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA, analisar
+from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA, arestas_de_malha
 
 FOLGA_PLANO = 1e-6  # o plano de corte fica em z_c + FOLGA_PLANO (face horizontal em z_c nao some)
 ESCALA_PADRAO = 100.0
 _CELULA = 5.0  # m, lado da celula da grade
-_GRADE_SOLDA = 1e-5  # mesma grade do analisar; o corte exige malha soldada
+_GRADE_SOLDA = 1e-5  # mesma grade da captura; o corte exige malha soldada
 
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
 _log = logging.getLogger(__name__)
@@ -130,7 +130,7 @@ def _caixa_de(*grupos) -> tuple:
 
 
 def _arestas_de_vista(v: np.ndarray, t: np.ndarray) -> np.ndarray:
-    ar = analisar(v, t).arestas[:, :, :2].reshape(-1, 4)
+    ar = arestas_de_malha(v, t)[:, :, :2].reshape(-1, 4)
     ar = ar[np.hypot(ar[:, 2] - ar[:, 0], ar[:, 3] - ar[:, 1]) >= 1e-9]
     a, b = ar[:, :2], ar[:, 2:]
     troca = (a[:, 0] > b[:, 0]) | ((a[:, 0] == b[:, 0]) & (a[:, 1] > b[:, 1]))
