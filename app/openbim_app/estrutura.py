@@ -485,6 +485,10 @@ def _reg_pilar(topo, desl=0.0, invertida=False):
     return {"versao": 1, "classe": "pilar", "topo_nivel": topo, "deslocamento_topo": desl, "invertida": invertida}
 
 
+def _reg_viga(ref_nivel, desl=0.0):
+    return {"versao": 1, "classe": "viga", "ref_nivel": ref_nivel, "deslocamento_topo": float(desl), "alinhamento": "topo_centro"}
+
+
 def criar_viga(sessao, historico, geo, *, vincular_nivel=False, fabrica=None):
     if not isinstance(geo, GeoViga):
         raise EstruturaInvalida("geo inválido")
@@ -527,8 +531,7 @@ def criar_viga(sessao, historico, geo, *, vincular_nivel=False, fabrica=None):
                 P._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[beam], RelatingMaterial=f.createIfcMaterialProfileSetUsage(mps, 8, None))
             _gravar_pset_loadbearing(f, beam, "Pset_BeamCommon", True)
             if vincular_nivel:
-                t.lado.criar("estrutura", _cod(beam.GlobalId), {
-                    "versao": 1, "classe": "viga", "ref_nivel": geo.nivel, "deslocamento_topo": float(desl), "alinhamento": "topo_centro"})
+                t.lado.criar("estrutura", _cod(beam.GlobalId), _reg_viga(geo.nivel, desl))
         return beam.GlobalId
 
 
@@ -949,6 +952,10 @@ def _pedido(viga, **kw):  # validação de tudo o que veio, antes de abrir arqui
         if not isinstance(tp, bool):
             raise EstruturaInvalida("topo_preso deve ser bool")
         ped["topo_preso"] = tp
+    if (ac := kw.pop("acompanhar", None)) is not None:
+        if not viga or not isinstance(ac, bool):
+            raise EstruturaInvalida("acompanhar inválido")
+        ped["acompanhar"] = ac
     for nm, v in kw.items():
         if v is None:
             continue
@@ -992,6 +999,7 @@ def _regravar(f, col, g1, viga, n):  # grava a peça inteira de novo a partir do
         _gravar_pilar(f, col, n, pr, *g1.ponto, g1.base, g1.altura, g1.rotacao)
     if rep is not None:
         _herdar(f, col, rep, velhas)
+    P._religar_filhos(f, pl, col.ObjectPlacement)
     _limpar(f, rep, pl)
 
 
@@ -1048,7 +1056,7 @@ def _mudar(sessao, historico, guid, viga, ped):
                 raise EstruturaInvalida("altura travada: topo preso")
             if pedido and i is None:
                 raise EstruturaInvalida("GlobalId fora do padrão: não prende")
-            upd = {k_: v for k_, v in ped.items() if k_ not in ("tipo", "topo_preso")}
+            upd = {k_: v for k_, v in ped.items() if k_ not in ("tipo", "topo_preso", "acompanhar")}
             if tp and tp.GlobalId != g0.tipo:
                 upd["tipo"] = tp.GlobalId
                 upd.update(zip(("largura", "altura") if viga else ("forma", "largura", "profundidade", "diametro"),
@@ -1067,6 +1075,14 @@ def _mudar(sessao, historico, guid, viga, ped):
                     op = ("alterar", {**r, "invertida": False})
             elif pedido is False and r is not None:
                 op = ("apagar",)
+            elif viga and ped.get("acompanhar") is True:
+                if i is None:
+                    raise EstruturaInvalida("GlobalId fora do padrão: não prende")
+                if not _reg_ok(r, "viga") or r["ref_nivel"] != g1.nivel or abs(r["deslocamento_topo"] - g1.deslocamento) > 1e-6:
+                    op = ("alterar" if r is not None else "criar", _reg_viga(g1.nivel, g1.deslocamento))
+            elif viga and ped.get("acompanhar") is False:
+                if r is not None:
+                    op = ("apagar",)
             elif viga and r is not None and _reg_ok(r, "viga") and ("nivel" in ped or "deslocamento" in ped):
                 op = ("alterar", {**r, "ref_nivel": g1.nivel, "deslocamento_topo": g1.deslocamento})
             if not _dif(g0, g1) and op is None:
@@ -1074,7 +1090,7 @@ def _mudar(sessao, historico, guid, viga, ped):
             with historico.transacao(esc, rotulo=f"Editar {nome}") as t:
                 if g1.tipo != g0.tipo:
                     _trocar_tipo(f, col, tp, 8 if viga else 5)
-                if viga or _dif(g0, g1._replace(estrutural=g0.estrutural)):
+                if _dif(g0, g1 if viga else g1._replace(estrutural=g0.estrutural)):
                     _regravar(f, col, g1, viga, n_novo or f.by_guid(g1.nivel))
                 if viga and g1.nivel != g0.nivel:
                     for r in list(col.ContainedInStructure):
@@ -1095,8 +1111,8 @@ def mudar_pilar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=N
     return _mudar(sessao, historico, guid, False, _pedido(False, tipo=tipo, altura=altura, topo_preso=topo_preso, rotacao=rotacao, estrutural=estrutural, base=base))
 
 
-def mudar_viga(sessao, historico, guid, *, tipo=None, nivel=None, deslocamento=None):
-    return _mudar(sessao, historico, guid, True, _pedido(True, tipo=tipo, nivel=nivel, deslocamento=deslocamento))
+def mudar_viga(sessao, historico, guid, *, tipo=None, nivel=None, deslocamento=None, acompanhar=None):
+    return _mudar(sessao, historico, guid, True, _pedido(True, tipo=tipo, nivel=nivel, deslocamento=deslocamento, acompanhar=acompanhar))
 
 def _lista(guids):
     if not isinstance(guids, (list, tuple)) or any(not isinstance(g, str) for g in guids):
@@ -1218,12 +1234,19 @@ def _altura_ruim(f, alt):  # abaixo de 1 cm (invertida) ou acima de 100 m (limit
 def recalcular_vinculos(arquivo, lado, eventos):  # dentro da transação "Editar níveis"; devolve os GlobalId invertidos
     f, k, inv = arquivo, P._k(arquivo), []
     cotas = {n.guid: n.cota for n in N.ler_niveis(f)}
+    vigas_vinculadas = set()
     for i, g, r in _regs(lado):
         viga = isinstance(r, dict) and r.get("classe") == "viga"
         mot, geo = _seguro(f, g, viga)
         if mot or not _reg_ok(r, "viga" if viga else "pilar") or (not viga and r["topo_nivel"] not in cotas):
+            try:
+                if f.by_guid(g).is_a("IfcBeam"):
+                    vigas_vinculadas.add(g)
+            except (RuntimeError, TypeError, ValueError):
+                pass
             lado.apagar("estrutura", i)  # peça sumiu, travou, topo apagado ou registro ruim: vira fixa
         elif viga:
+            vigas_vinculadas.add(g)
             if r["ref_nivel"] not in cotas:  # ref apagado com destino: a viga fica onde está
                 lado.alterar("estrutura", i, {**r, "ref_nivel": geo.nivel, "deslocamento_topo": geo.deslocamento})
         else:
@@ -1235,6 +1258,33 @@ def recalcular_vinculos(arquivo, lado, eventos):  # dentro da transação "Edita
                 _regravar(f, f.by_guid(g), geo._replace(altura=alt / k), False, f.by_guid(geo.nivel))
             if ruim != r["invertida"]:
                 lado.alterar("estrutura", i, {**r, "invertida": ruim})
+    tem_dz_viga = False
+    dz_viga = {}
+    dz_nivel = {}
+    for ev in eventos or ():
+        if len(ev) >= 2 and ev[0] == "vigas_dz" and isinstance(ev[1], dict):
+            tem_dz_viga = True
+            for gm, dy in ev[1].items():
+                dz_viga[gm] = dz_viga.get(gm, 0.0) + float(dy)
+        elif len(ev) >= 3 and ev[0] == "mover":
+            dy = float(ev[2]) / k
+            for gn in ev[1]:
+                if isinstance(gn, str):
+                    dz_nivel[gn] = dz_nivel.get(gn, 0.0) + dy
+    if (tem_dz_viga and dz_viga) or (not tem_dz_viga and dz_nivel):
+        for b in f.by_type("IfcBeam"):
+            if b.GlobalId in vigas_vinculadas:
+                continue
+            mot, geo = _seguro(f, b.GlobalId, True)
+            if mot:
+                continue
+            dz = (dz_viga.get(b.GlobalId, 0.0) / k) if tem_dz_viga else dz_nivel.get(geo.nivel, 0.0)
+            if abs(dz) <= 1e-9:
+                continue
+            novo_desl = geo.deslocamento - dz
+            if abs(novo_desl) <= 1000.0 + 1e-9:
+                novo_desl = max(-1000.0, min(1000.0, novo_desl))
+                _regravar(f, b, geo._replace(deslocamento=novo_desl), True, f.by_guid(geo.nivel))
     return sorted(inv)
 
 
@@ -1422,6 +1472,7 @@ def _editar_tipo(sessao, historico, tipo, viga, ped, continuar):
                         _gravar_viga(f, x, n, _perfil_viga(f, tp, l1, p1), g.p1, g.p2, g.deslocamento, p1)
                     else:
                         _gravar_pilar(f, x, n, _perfil_para_instancia(f, tp)[1], *g.ponto, g.base, g.altura, 0.0 if forma1 == "circular" else g.rotacao)
+                    P._religar_filhos(f, pl, x.ObjectPlacement)
                     _limpar(f, rep, pl)
                 _limpar(f, *velhos)
             return t.resumo

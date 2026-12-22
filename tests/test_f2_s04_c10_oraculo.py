@@ -181,7 +181,8 @@ def test_so_parede_e_nao_inicia_sem_parede_ou_edicao(mv, m):
     mv.t.mp.setattr(mv.w, "_edicao_ligada", lambda: True)
     mv.w._acionar_comando("parede")  # Parede ativa vira Selecionar ao mover
     mv.w._acionar_comando("mover")
-    assert mv.w.coluna_ferramentas.ferramenta() == "selecionar" and not mv.t.barra_visivel and len(mv.cap) == 1
+    # F2-S09: a coluna ganhou o botao Mover, que fica marcado durante a ferramenta
+    assert mv.w.coluna_ferramentas.ferramenta() == "mover" and not mv.t.barra_visivel and len(mv.cap) == 1
 
 def test_botao_direito_mover(mv, m):
     g, nivel, w = _parede(m), _nivel(m), mv.w

@@ -47,7 +47,7 @@ X = _seg((-1, 0, 3, 0), (0, -1, 0, 3))  # em X, cruzam em (0, 0); meios em (1, 0
 def test_constantes_e_letras():
     m = _m()
     assert m.RAIO_CAPTURA_PX == 10
-    assert m.LETRAS == {"E": "final", "M": "meio", "I": "intersecao", "P": "perpendicular"}
+    assert m.LETRAS == {"E": "final", "M": "meio", "I": "intersecao", "P": "perpendicular", "C": "centro", "L": "paralelo"}
 
 
 def test_canto_do_L_a_4px_e_ponto_final_exato():

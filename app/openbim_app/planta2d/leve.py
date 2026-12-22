@@ -10,8 +10,6 @@ from collections import namedtuple
 from dataclasses import dataclass
 
 import numpy as np
-from obim_geometria.aneis import aneis_de_segmentos
-from obim_geometria.corte_plano import cortar_malha_no_plano
 from openbim_app.planta2d import hachura as H
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA, analisar
 
@@ -23,7 +21,17 @@ _GRADE_SOLDA = 1e-5  # mesma grade do analisar; o corte exige malha soldada
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
 _log = logging.getLogger(__name__)
 
-Malha = namedtuple("Malha", "verts tris nivel caixa", defaults=(None,))
+
+def aneis_de_segmentos(*args):  # import tardio (regra 9): a janela abre e o --selftest passa sem obim_geometria
+    from obim_geometria.aneis import aneis_de_segmentos as f
+    return f(*args)
+
+
+def cortar_malha_no_plano(*args):
+    from obim_geometria.corte_plano import cortar_malha_no_plano as f
+    return f(*args)
+
+Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga", defaults=(None, False, False))
 
 
 def escala_denominador(texto) -> float:
@@ -74,6 +82,9 @@ class Peca:
     provisoria: bool
     eixo: np.ndarray | None
     hachura: np.ndarray | None = None
+    z_topo: float = 0.0
+    aneis_vista: tuple = ()
+    eh_viga: bool = False
 
 
 def _limpar_colineares(anel: np.ndarray, tol: float = 1e-6) -> np.ndarray:
@@ -95,6 +106,13 @@ def _aneis(segs: np.ndarray) -> tuple:
     if not len(segs):
         return ()
     return tuple(_limpar_colineares(np.asarray(r, float)) for r in aneis_de_segmentos(segs)[0])
+
+
+def _aneis_vista(segs: np.ndarray) -> tuple:
+    try:
+        return tuple(a for a in _aneis(segs) if len(a) >= 3 and _area_anel(a) > 1e-9)
+    except Exception:
+        return ()
 
 
 def _retangulo(x0, y0, x1, y1) -> np.ndarray:
@@ -133,6 +151,7 @@ class CamadaLeve:
         self._grade: dict[tuple, set] = {}
         self.versao = 0
         self._segs_cache = None
+        self._centros_cache = None
 
     # --- indice em grade ---
     def _celulas(self, cx):
@@ -191,7 +210,8 @@ class CamadaLeve:
         cx = m.caixa if v is None or not len(v) else (*v.min(axis=0), *v.max(axis=0))
         r = _retangulo(cx[0], cx[1], cx[3], cx[4])
         return {"nivel": m.nivel, "outro": m.nivel != self.nivel, "eixo": None, "segs": np.zeros((0, 4)),
-                "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True, "hachura": None}
+                "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True, "hachura": None,
+                "z_topo": float(cx[5]), "aneis_vista": ()}
 
     def _montar(self, m, mat=None):
         outro = m.nivel != self.nivel
@@ -201,16 +221,17 @@ class CamadaLeve:
             z0, z1 = m.caixa[2], m.caixa[5]
         else:
             z0, z1 = float(v[:, 2].min()), float(v[:, 2].max())
+        eh_viga = bool(getattr(m, "eh_viga", False))
         cruza = z0 < zp < z1
-        if outro and not cruza and m.nivel not in self.niveis_referencia:
+        if outro and not cruza and m.nivel not in self.niveis_referencia and not (eh_viga and z1 > zp):
             return None
-        base = {"nivel": m.nivel, "outro": outro, "eixo": None}
+        base = {"nivel": m.nivel, "outro": outro, "eixo": None, "z_topo": float(z1), "eh_viga": eh_viga}
         t = None if m.tris is None else np.asarray(m.tris).reshape(-1, 3)
         if v is None or t is None or len(t) > self.max_triangulos:
             cx = m.caixa if v is None else (*v.min(axis=0), *v.max(axis=0))
             r = _retangulo(cx[0], cx[1], cx[3], cx[4])
             return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True,
-                    "hachura": None}
+                    "hachura": None, "aneis_vista": ()}
         if cruza:
             chaves = np.round(v / _GRADE_SOLDA).astype(np.int64)
             _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
@@ -228,12 +249,12 @@ class CamadaLeve:
             hach = (None if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA
                     else H.linhas_hachura(aneis, padrao, esc))
             return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
-                    "caixa": _caixa_de(segs), "prov": False, "hachura": hach}
+                    "caixa": _caixa_de(segs), "prov": False, "hachura": hach, "aneis_vista": ()}
         ar = _arestas_de_vista(v, t)
         if not len(ar):
             raise ValueError("peca sem aresta de vista")
         return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
-                "hachura": None}
+                "hachura": None, "aneis_vista": _aneis_vista(ar) if getattr(m, "eh_piso", False) else ()}
 
     def remover(self, guids) -> None:
         for g in guids:
@@ -244,10 +265,10 @@ class CamadaLeve:
         if not len(segs):
             raise ValueError("segmentos vazios; use remover")
         antigo = self._p.get(guid)
-        d = {"nivel": self.nivel, "outro": False, "eixo": None} if antigo is None else \
-            {k: antigo[k] for k in ("nivel", "outro", "eixo")}
+        d = {"nivel": self.nivel, "outro": False, "eixo": None, "z_topo": 0.0, "eh_viga": False} if antigo is None else \
+            {k: antigo.get(k, 0.0 if k == "z_topo" else False if k == "eh_viga" else None) for k in ("nivel", "outro", "eixo", "z_topo", "eh_viga")}
         self._por(guid, {**d, "segs": segs, "aneis": _aneis(segs), "ar": np.zeros((0, 4)),
-                         "caixa": _caixa_de(segs), "prov": True, "hachura": None})
+                         "caixa": _caixa_de(segs), "prov": True, "hachura": None, "aneis_vista": ()})
 
     def transladar(self, guids, vetor) -> None:
         dx, dy = float(vetor[0]), float(vetor[1])
@@ -258,6 +279,7 @@ class CamadaLeve:
             d["segs"] = d["segs"] + (dx, dy, dx, dy)
             d["ar"] = d["ar"] + (dx, dy, dx, dy)
             d["aneis"] = tuple(a + (dx, dy) for a in d["aneis"])
+            d["aneis_vista"] = tuple(a + (dx, dy) for a in d.get("aneis_vista", ()))
             d["caixa"] = (d["caixa"][0] + dx, d["caixa"][1] + dy, d["caixa"][2] + dx, d["caixa"][3] + dy)
             d["eixo"] = None if d["eixo"] is None else d["eixo"] + (dx, dy)
             if d.get("hachura") is not None:
@@ -284,7 +306,9 @@ class CamadaLeve:
         hach = d.get("hachura")
         return Peca(d["nivel"], d["segs"].copy(), tuple(a.copy() for a in d["aneis"]), d["ar"].copy(), tuple(d["caixa"]),
                     d["outro"], d["prov"], None if d["eixo"] is None else d["eixo"].copy(),
-                    None if hach is None else hach.copy())
+                    None if hach is None else hach.copy(),
+                    float(d.get("z_topo", 0.0)), tuple(a.copy() for a in d.get("aneis_vista", ())),
+                    bool(d.get("eh_viga", False)))
 
     def guids(self):
         return list(self._p)
@@ -331,6 +355,25 @@ class CamadaLeve:
                 mask[i:j] = False
         return segs[mask]
 
+    def centros(self, ocultos=()) -> list:
+        """Centros dos aneis das pecas visiveis, em cache pela versao da camada."""
+        if self._centros_cache is None or self._centros_cache[0] != self.versao:
+            todos = [(g, c) for g, d in self._p.items() for c in centros_de((*d["aneis"], *d.get("aneis_vista", ())))]
+            self._centros_cache = (self.versao, todos)
+        ocultos = set(ocultos)
+        return [c for g, c in self._centros_cache[1] if g not in ocultos]
+
+
+def centros_de(aneis) -> list:
+    out = []
+    for anel in aneis:
+        a = np.asarray(anel, float).reshape(-1, 2)
+        if len(a) > 1 and np.allclose(a[0], a[-1]):
+            a = a[:-1]
+        if len(a) >= 3:
+            out.append((float(a[:, 0].mean()), float(a[:, 1].mean())))
+    return out
+
 
 def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:
     """4 lados do corpo da parede; mesmo lado e deslocamento de paredes._gravar."""
@@ -344,6 +387,46 @@ def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:
     off = LINHAS[linha]
     c = [a + n * off, b + n * off, b + n * (off + 1), a + n * (off + 1)]
     return np.array([(*c[i], *c[(i + 1) % 4]) for i in range(4)], float)
+
+
+def simbolo_esquadria_segs(cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini) -> tuple[np.ndarray, np.ndarray]:
+    """(segs_corte, segs_vista) 2D para porta (folha 90 + arco; ou fechada se None) e janela (2 linhas finas)."""
+    nx, ny = -uy, ux
+    if cat == "porta":
+        if ab_esq is not None and dob_ini is not None:
+            s_h = -larg / 2.0 if dob_ini else larg / 2.0
+            hx, hy = cx + s_h * ux, cy + s_h * uy
+            lado = 1.0 if ab_esq else -1.0
+            ax, ay = hx + lado * larg * nx, hy + lado * larg * ny
+            segs = np.array([[hx, hy, ax, ay]], float)
+            ang0 = math.atan2(-s_h * uy, -s_h * ux)
+            ang1 = math.atan2(lado * ny, lado * nx)
+            da = (ang1 - ang0 + math.pi) % (2.0 * math.pi) - math.pi
+            n_seg = 16
+            pts = [(hx + larg * math.cos(ang0 + da * i / n_seg), hy + larg * math.sin(ang0 + da * i / n_seg))
+                   for i in range(n_seg + 1)]
+            ar = np.array([[pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]] for i in range(n_seg)], float)
+            return segs, ar
+        p0x, p0y = cx - (larg / 2.0) * ux, cy - (larg / 2.0) * uy
+        p1x, p1y = cx + (larg / 2.0) * ux, cy + (larg / 2.0) * uy
+        return np.array([[p0x, p0y, p1x, p1y]], float), np.zeros((0, 4), float)
+    off = min(0.03, max(0.01, float(esp) * 0.25))
+    p0x, p0y = cx - (larg / 2.0) * ux, cy - (larg / 2.0) * uy
+    p1x, p1y = cx + (larg / 2.0) * ux, cy + (larg / 2.0) * uy
+    ar = np.array([[p0x + d * nx, p0y + d * ny, p1x + d * nx, p1y + d * ny] for d in (-off, off)], float)
+    return np.zeros((0, 4), float), ar
+
+
+def preparar_esquadria(nivel_ativo, cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini, peitoril_abs, z_c):
+    """Entrada pronta para CamadaLeve.aplicar, ou None quando janela alta fica oculta acima de z_c."""
+    if cat == "janela" and peitoril_abs > z_c + 1e-6:
+        return None
+    segs, ar = simbolo_esquadria_segs(cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_ini)
+    return {
+        "nivel": nivel_ativo, "outro": False, "eixo": None,
+        "segs": segs, "aneis": (), "ar": ar, "caixa": _caixa_de(segs, ar),
+        "prov": False, "z_topo": float(peitoril_abs), "aneis_vista": (), "eh_viga": False,
+    }
 
 
 def z_corte(ifc, gid_vista, desl_z) -> float:

@@ -450,23 +450,40 @@ def aplicar(sessao, historico, plano):
         from openbim_app import paredes
         with historico.transacao(esc, rotulo="Editar níveis") as t:
             presas = paredes.presas(a, t.lado)  # decide presa/solta no arquivo de antes do plano
+            dz_viga = {}
+            eventos_res = []
             for tipo, x, y in passos:
                 if tipo == "mover":
                     ids = [novos.get(g, g) for g in x]
+                    mexe = set(ids).union(*(dependentes(a, g) for g in ids))
+                    for gm in mexe:
+                        try:
+                            if a.by_guid(gm).is_a("IfcBeam"):
+                                dz_viga[gm] = dz_viga.get(gm, 0.0) + float(y)
+                        except (RuntimeError, TypeError):
+                            pass
                     _mover(a, ids, (0.0, 0.0, y))
                     z0 = _z0(a)
                     for g in ids:
                         n = a.by_guid(g)
                         n.Elevation = float(U.get_local_placement(n.ObjectPlacement)[2, 3] - z0)
+                    eventos_res.append(("mover", ids, y))
                 elif tipo == "apagar":
-                    _apagar(a, a.by_guid(novos.get(x, x)), y and a.by_guid(novos.get(y, y)))
+                    xg, yg = novos.get(x, x), (y and novos.get(y, y))
+                    _apagar(a, a.by_guid(xg), yg and a.by_guid(yg))
+                    eventos_res.append(("apagar", xg, yg))
                 elif tipo == "inserir":
                     novos[x] = _inserir(a, y._replace(vizinho=novos.get(y.vizinho, y.vizinho)))
+                    eventos_res.append(("inserir", novos[x], y))
                 else:
-                    n = a.by_guid(novos.get(x, x))
+                    xg = novos.get(x, x)
+                    n = a.by_guid(xg)
                     antigo, n.Name = n.Name, y
                     seguir_nome(a, n, antigo, y)
+                    eventos_res.append(("renomear", xg, y))
+            eventos_res.append(("vigas_dz", dz_viga))
             paredes.recalcular_topos(a, t.lado, presas)
-            from openbim_app import estrutura
-            estrutura.recalcular_vinculos(a, t.lado, passos)
+            from openbim_app import estrutura, pisos
+            estrutura.recalcular_vinculos(a, t.lado, eventos_res)
+            pisos.seguir_paredes(a, t.lado, None)
     return t.resumo

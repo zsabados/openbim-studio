@@ -17,7 +17,8 @@ from openbim_app.registro import log
 
 ATALHOS_FABRICA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
                    "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
-                   "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME"}
+                   "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME",
+                   "pilar": "PL", "viga": "VG", "porta": "PO", "janela": "JA"}
 
 
 MAX_RECENTES = 10

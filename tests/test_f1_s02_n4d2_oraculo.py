@@ -349,7 +349,7 @@ def test_n6a_2_carregar_rejeita_valores_invalidos_com_warning(cfg, caplog, json_
         assert p.vista_inicial == (120.0, 15.0)
     assert math.isfinite(p.velocidade_voo) and p.velocidade_voo > 0
     assert all(math.isfinite(v) for v in p.vista_inicial) and -89.0 <= p.vista_inicial[1] <= 89.0
-    assert len(set(p.atalhos.values())) == len(ATALHOS_FABRICA) == 15
+    assert len(set(p.atalhos.values())) == len(ATALHOS_FABRICA) == 19  # +PL, VG, PO, JA (PO, F2-S06b/S07)
     assert any(r.levelno >= logging.WARNING for r in caplog.records)
 
 
