@@ -297,17 +297,21 @@ def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lo
     with sessao.escrever(espera=0.2) as esc:
         f, k = esc.arquivo, _k(esc.arquivo)
         ws = [_ent(f, g, "IfcWall", "parede") for g in dict.fromkeys(guids)]
+        from openbim_app import edicao, esquadrias, juncoes
         try:
-            _checar_mover(f, [w.GlobalId for w in ws], v)
-            from openbim_app import juncoes
-            juntas = juncoes.afetar(f, [w.GlobalId for w in ws])
+            g_m = [w.GlobalId for w in ws]
+            _checar_mover(f, g_m, v)
+            esticar = edicao.planejar_esticar(f, historico._lat, g_m, v)
+            todas = g_m + [p[0] for p in esticar]
+            juntas = juncoes.afetar(f, todas)
             with historico.transacao(esc, rotulo="Mover") as t:
-                g_m = [w.GlobalId for w in ws]
                 N._mover(f, g_m, tuple(c * k for c in v))
+                for g, nova, tp_w, abs_ed in esticar:
+                    edicao._regravar_parede(f, f.by_guid(g), nova, tp_w, abs_ed, esquadrias)
                 juncoes.resolver(f, t.lado, juntas)
                 from openbim_app import pisos
-                pisos.seguir_paredes(f, t.lado, g_m)
-        except ParedeInvalida:
+                pisos.seguir_paredes(f, t.lado, todas)
+        except (ParedeInvalida, esquadrias.EsquadriaInvalida):
             raise
         except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
             raise ParedeInvalida("não foi possível mover") from e
