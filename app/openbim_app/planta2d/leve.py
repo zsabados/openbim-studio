@@ -31,7 +31,7 @@ def cortar_malha_no_plano(*args):
     from obim_geometria.corte_plano import cortar_malha_no_plano as f
     return f(*args)
 
-Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga eh_forro", defaults=(None, False, False, False))
+Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga eh_forro eh_rodape", defaults=(None, False, False, False, False))
 
 
 def escala_denominador(texto) -> float:
@@ -85,6 +85,7 @@ class Peca:
     z_topo: float = 0.0
     aneis_vista: tuple = ()
     eh_viga: bool = False
+    eh_rodape: bool = False  # aparece na planta, mas não atrai o ímã
 
 
 def _limpar_colineares(anel: np.ndarray, tol: float = 1e-6) -> np.ndarray:
@@ -211,7 +212,7 @@ class CamadaLeve:
         r = _retangulo(cx[0], cx[1], cx[3], cx[4])
         return {"nivel": m.nivel, "outro": m.nivel != self.nivel, "eixo": None, "segs": np.zeros((0, 4)),
                 "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True, "hachura": None,
-                "z_topo": float(cx[5]), "aneis_vista": ()}
+                "z_topo": float(cx[5]), "aneis_vista": (), "eh_rodape": bool(getattr(m, "eh_rodape", False))}
 
     def _montar(self, m, mat=None):
         outro = m.nivel != self.nivel
@@ -225,7 +226,8 @@ class CamadaLeve:
         cruza = z0 < zp < z1
         if outro and not cruza and m.nivel not in self.niveis_referencia and not (eh_viga and z1 > zp):
             return None
-        base = {"nivel": m.nivel, "outro": outro, "eixo": None, "z_topo": float(z1), "eh_viga": eh_viga}
+        base = {"nivel": m.nivel, "outro": outro, "eixo": None, "z_topo": float(z1), "eh_viga": eh_viga,
+                "eh_rodape": bool(getattr(m, "eh_rodape", False))}
         t = None if m.tris is None else np.asarray(m.tris).reshape(-1, 3)
         if v is None or t is None or len(t) > self.max_triangulos:
             cx = m.caixa if v is None else (*v.min(axis=0), *v.max(axis=0))
@@ -266,7 +268,8 @@ class CamadaLeve:
             raise ValueError("segmentos vazios; use remover")
         antigo = self._p.get(guid)
         d = {"nivel": self.nivel, "outro": False, "eixo": None, "z_topo": 0.0, "eh_viga": False} if antigo is None else \
-            {k: antigo.get(k, 0.0 if k == "z_topo" else False if k == "eh_viga" else None) for k in ("nivel", "outro", "eixo", "z_topo", "eh_viga")}
+            {k: antigo.get(k, 0.0 if k == "z_topo" else False if k in ("eh_viga", "eh_rodape") else None)
+             for k in ("nivel", "outro", "eixo", "z_topo", "eh_viga", "eh_rodape")}
         self._por(guid, {**d, "segs": segs, "aneis": _aneis(segs), "ar": np.zeros((0, 4)),
                          "caixa": _caixa_de(segs), "prov": True, "hachura": None, "aneis_vista": ()})
 
@@ -308,7 +311,7 @@ class CamadaLeve:
                     d["outro"], d["prov"], None if d["eixo"] is None else d["eixo"].copy(),
                     None if hach is None else hach.copy(),
                     float(d.get("z_topo", 0.0)), tuple(a.copy() for a in d.get("aneis_vista", ())),
-                    bool(d.get("eh_viga", False)))
+                    bool(d.get("eh_viga", False)), bool(d.get("eh_rodape", False)))
 
     def guids(self):
         return list(self._p)
@@ -337,6 +340,8 @@ class CamadaLeve:
         if self._segs_cache is None or self._segs_cache[0] != self.versao:
             partes, faixas, n = [], {}, 0
             for g, d in self._p.items():
+                if d.get("eh_rodape"):
+                    continue
                 seg = self._segmentos_de(d)
                 if len(seg):
                     partes.append(seg)

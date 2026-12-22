@@ -14,7 +14,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from openbim_app import esquadrias as ES, juncoes, paredes as P, pisos
+from openbim_app import esquadrias as ES, juncoes, paredes as P, pisos, rodapes
 from openbim_app.planta2d import leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
@@ -428,7 +428,7 @@ class LigacaoPlanta(QObject):
                     mats = materiais.materiais_das_pecas(a, guids_mat)
                 except Exception:
                     log.warning("erro ao ler materiais", exc_info=True)
-            pisos_g, vigas_g, esq_g, forros_g = set(), set(), set(), set()
+            pisos_g, vigas_g, esq_g, forros_g, rodapes_g = set(), set(), set(), set(), set()
             params = self._params
             if params is None or not np.allclose(desl, params[3]):
                 params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
@@ -444,6 +444,8 @@ class LigacaoPlanta(QObject):
                         pisos_g.add(g)
                     elif pisos._eh(ent, pisos.FORRO):
                         forros_g.add(g)
+                    elif rodapes._eh(ent):
+                        rodapes_g.add(g)
                     elif cls in ("IfcBeam", "IfcBeamStandardCase"):
                         vigas_g.add(g)
                     elif cls in _CLASSES_ESQUADRIA:
@@ -463,7 +465,7 @@ class LigacaoPlanta(QObject):
             if v is None or not len(v):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
-                malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g, g in vigas_g, g in forros_g)
+                malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g, g in vigas_g, g in forros_g, g in rodapes_g)
         mats_malhas = {g: mats.get(g) for g in malhas}
         rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
         calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
