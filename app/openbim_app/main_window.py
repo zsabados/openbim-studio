@@ -1099,10 +1099,12 @@ class MainWindow(QMainWindow):
             return
         pr = self.projeto
         try:
-            so_paredes = False
+            so_paredes = aberto = False
             if not desconectar:
                 with pr.sessao.ler(espera=0.5) as a:
-                    so_paredes = all(a.by_guid(g).is_a("IfcWall") for g in guids)
+                    muros = [g for g in guids if a.by_guid(g).is_a("IfcWall")]
+                    so_paredes = len(muros) == len(guids)
+                    aberto = edicao.vizinhas_a_esticar(a, pr.historico._lat, muros, vetor)[1]
             if so_paredes:
                 r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
             else:
@@ -1113,6 +1115,8 @@ class MainWindow(QMainWindow):
             return self._avisar_edicao(str(e))
         if r is not None:
             self._aplicar_resumo(r)
+            if aberto:
+                self._avisar_edicao(self.tr("A parede vizinha está travada e não acompanhou: o canto ficou aberto"))
 
     def _iniciar_furo_piso(self, guid: str) -> None:
         if not self._iniciar_piso():
