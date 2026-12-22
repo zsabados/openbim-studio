@@ -189,7 +189,7 @@ class LigacaoPlanta(QObject):
         self.widget._prover_alcas = self.alcas_parede
         self.ferramenta = None
         self._simpl, self._chave, self._completo, self._rev_leve = self._tipo != "FORRO", None, None, {}  # completo: (revisao, grupos)
-        self._hach = {}  # hachura do completo, calculada no fundo
+        self._hach, self._hach_pedida = {}, None  # hachura do completo (fundo); completo com pedido em voo
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -255,17 +255,36 @@ class LigacaoPlanta(QObject):
         gl, c = r
         if not self._aberta or gl != self._gl:
             return
-        self._completo, self._hach = c and c[:2], c[3] if c else {}
+        self._completo, self._hach, self._hach_pedida = c and c[:2], c[3] if c else {}, None
         self._definir_simplificada(c is None or c[2])
         self._trocar()
 
     def _trocar(self) -> None:
         """Mostra o grupo do completo so se a peca nao mudou na camada leve depois da revisao dele."""
         c, r, cam = self._completo, self._rev_leve, getattr(self, "camada", None)
-        self.widget.definir_completo({} if c is None else {
+        mostrar = {} if c is None else {
             g: x for g, x in c[1].items()
             if r.get(g, -1) <= c[0] and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA
-        }, materiais=getattr(self, "materiais", None), pronto=getattr(self, "_hach", None))
+        }
+        mats = getattr(self, "materiais", None)
+        self.widget.definir_completo(mostrar, materiais=mats, pronto=getattr(self, "_hach", None), calcular=False)
+        if mats:
+            self._pedir_hachuras(mostrar, mats)
+
+    def _pedir_hachuras(self, grupos, mats) -> None:
+        """Manda ao fundo o que falta (ex.: material que chegou depois do completo); a tela nunca calcula."""
+        faltam = {g: x for g, x in grupos.items() if g not in self.widget._hach_comp}
+        if not faltam or self._hach_pedida is self._completo:  # 1 pedido por vez; o resto vai na volta
+            return
+        self._hach_pedida = self._completo
+        completo, mats, esc = self._completo, dict(mats), self.camada.escala_denominador
+
+        def chegou(hach):
+            if self._completo is completo:  # outro completo ou limpeza: descarta
+                self._hach_pedida = None
+                self._hach.update(hach)
+                self._trocar()
+        self._submeter(lambda: calcular_hachuras(faltam, mats, esc), chegou)
 
     # --- selecao, escondidos e teclas (C7b) ---
     @Slot(tuple)
