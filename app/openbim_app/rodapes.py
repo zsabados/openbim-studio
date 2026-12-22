@@ -92,7 +92,7 @@ def _livres(pegs, w, lado):
                     if r is None:
                         continue
                     v = (r[0] - s) * d  # 3t: quina aguda até uns 20 graus; antes da ponta só se X cruza o eixo depois dela
-                    if v <= 3 * t and (v >= -1e-3 or v >= -t and (r[2] - s) * d >= -1e-3):
+                    if v <= 3 * max(t, pegs[w][1]) and (v >= -1e-3 or v >= -t and (r[2] - s) * d >= -1e-3):
                         cands.append((v, gx, r))
         if not cands:
             return s, F.m, ["ponta"] if g is None else ["fixo", s]
