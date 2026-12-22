@@ -131,7 +131,7 @@ def _segmentos_perto(seg, cursor, raio_m) -> np.ndarray:
     return seg[np.sum(dif * dif, axis=1) <= raio_m * raio_m]
 
 
-def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=None) -> list[Snap]:
+def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=None, letra=None) -> list[Snap]:
     """Candidatos dentro do raio: final, intersecao, meio, perpendicular, centro e paralelo; empate pela menor dist_px."""
     ativos_set = None if ativos is None else frozenset(ativos)
     if ativos_set is not None and not ativos_set:
@@ -159,8 +159,11 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=Non
                     out.append(Snap(tipo, (c.ponto[0], c.ponto[1]), c.dist_px))
         if inicio is not None and (ativos_set is None or "perpendicular" in ativos_set):
             for p in _perpendiculares(seg, cur, inicio, raio_m):
+                dist_m = float(np.hypot(*(cur - p)))
+                if letra != "P" and dist_m > raio_m:  # sem P digitado, pe longe do cursor nao puxa (PO, 22/12/2026)
+                    continue
                 if all(np.hypot(p[0] - s.ponto[0], p[1] - s.ponto[1]) >= _TOL_COINCIDE for s in out):
-                    out.append(Snap("perpendicular", p, float(np.hypot(*(cur - p))) / mpp))
+                    out.append(Snap("perpendicular", p, dist_m / mpp))
     if ativos_set is None or "centro" in ativos_set:
         x, y = float(cur[0]), float(cur[1])
         for cx, cy in _centros(pecas, ocultos):
@@ -263,7 +266,7 @@ class SnapsPlanta:
 
     def resolver(self, cursor, metros_por_px, *, inicio=None, shift=False) -> Resultado:
         ativos = (LETRAS[self.letra],) if self.letra else self.ativos
-        cands = candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos, ativos=ativos)
+        cands = candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos, ativos=ativos, letra=self.letra)
         if self.letra and not cands:
             return Resultado(None, None, True)
         snap = self.rastrear(cands[0] if cands else None, cursor, metros_por_px, inicio)
