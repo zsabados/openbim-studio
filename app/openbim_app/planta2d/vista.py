@@ -5,6 +5,7 @@ Mover arrastando (C10b): aperto numa peca ja selecionada + movimento passa de LI
 aperto, fantasma transladado, destino com snap (Shift trava H/V); soltar emite mover_pedido, Esc cancela sem emitir."""
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -90,6 +91,7 @@ def _hachura_do_grupo(grupo, mat, esc):
     return segs if len(segs) else None
 
 
+log = logging.getLogger(__name__)
 FATIA_S, PAUSA_S = 0.005, 0.002  # fundo: trabalha 5 ms, dorme 2 ms
 
 
@@ -111,7 +113,12 @@ def calcular_hachuras(grupos, materiais, esc, *caches, calcular=True) -> dict:
         else:
             if not calcular:
                 continue
-            e = (grupo, mat, esc, _hachura_do_grupo(grupo, mat, esc))
+            try:
+                linhas = _hachura_do_grupo(grupo, mat, esc)
+            except Exception:  # uma peca ruim nao tira a hachura das outras; None evita repetir
+                log.warning("hachura-falhou:%s", g, exc_info=True)
+                linhas = None
+            e = (grupo, mat, esc, linhas)
         saida[g] = e
     return saida
 
@@ -244,6 +251,9 @@ class VistaPlanta(QWidget):
         self._completo = dict(grupos)
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
         self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {}, calcular=calcular)
+        if materiais and not calcular:  # ate a hachura chegar, a peca fica na camada leve (com a hachura dela)
+            leves = set(self.camada.guids())
+            self._completo = {g: x for g, x in self._completo.items() if g in self._hach_comp or g not in leves}
         self.update()
 
     # --- vista ---

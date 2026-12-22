@@ -188,7 +188,7 @@ class LigacaoPlanta(QObject):
         self.widget._prover_alcas = self.alcas_parede
         self.ferramenta = None
         self._simpl, self._chave, self._completo, self._rev_leve = self._tipo != "FORRO", None, None, {}  # completo: (revisao, grupos)
-        self._hach, self._hach_pedida = {}, None  # hachura do completo, calculada no fundo; ultimo pedido
+        self._hach, self._hach_pedida = {}, None  # hachura do completo (fundo); completo com pedido em voo
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -273,14 +273,14 @@ class LigacaoPlanta(QObject):
     def _pedir_hachuras(self, grupos, mats) -> None:
         """Manda ao fundo o que falta (ex.: material que chegou depois do completo); a tela nunca calcula."""
         faltam = {g: x for g, x in grupos.items() if g not in self.widget._hach_comp}
-        pedido = {g: (id(x), mats.get(g)) for g, x in faltam.items()}
-        if not faltam or pedido == self._hach_pedida:
+        if not faltam or self._hach_pedida is self._completo:  # 1 pedido por vez; o resto vai na volta
             return
-        self._hach_pedida = pedido
+        self._hach_pedida = self._completo
         completo, mats, esc = self._completo, dict(mats), self.camada.escala_denominador
 
         def chegou(hach):
             if self._completo is completo:  # outro completo ou limpeza: descarta
+                self._hach_pedida = None
                 self._hach.update(hach)
                 self._trocar()
         self._submeter(lambda: calcular_hachuras(faltam, mats, esc), chegou)
