@@ -6,6 +6,8 @@ aperto, fantasma transladado, destino com snap (Shift trava H/V); soltar emite m
 from __future__ import annotations
 
 import math
+import threading
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -88,11 +90,19 @@ def _hachura_do_grupo(grupo, mat, esc):
     return segs if len(segs) else None
 
 
+FATIA_S, PAUSA_S = 0.005, 0.002  # fundo: trabalha 5 ms, dorme 2 ms
+
+
 def calcular_hachuras(grupos, materiais, esc, *caches, calcular=True) -> dict:
     """guid -> (grupo, material, escala, linhas). Reaproveita a entrada de um cache com os mesmos tres. Pura: roda no fundo.
     calcular=False: so reaproveita; o que faltar fica de fora."""
     saida = {}
+    fundo = threading.current_thread() is not threading.main_thread()
+    vez = time.perf_counter()
     for g, grupo in grupos.items() if materiais else ():
+        if fundo and time.perf_counter() - vez > FATIA_S:  # cede o GIL: sem isso a tela espera o lote todo
+            time.sleep(PAUSA_S)
+            vez = time.perf_counter()
         mat = materiais.get(g)
         for cache in caches:
             e = cache.get(g)
