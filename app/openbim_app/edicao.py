@@ -221,9 +221,11 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
                 estrutura._checar_mover(f, pecas, "peça")
             if lajes:
                 pisos._checar_mover(f, lajes, v, None if desconectar else historico)
+            esticar = planejar_esticar(f, historico._lat, muros, v, set(esqs)) if muros and not desconectar else []
+            esticadas = [p[0] for p in esticar]
             esqs_soltas = []  # [(op_guid, ux*ds*k, uy*ds*k)]
             if esqs:
-                m_set = set(muros)
+                m_set = set(muros) | set(esticadas)  # a da esticada já vai no plano
                 por_parede = {}
                 for g in esqs:
                     mot, d = esquadrias._analisar(f, g)
@@ -250,12 +252,14 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
             livres = muros + pecas + lajes
             if not livres and not esqs_soltas:
                 return None
-            juntas = juncoes.afetar(f, muros)
+            juntas = juncoes.afetar(f, muros + esticadas)
             with historico.transacao(esc, rotulo="Mover") as t:
                 if livres:
                     niveis._mover(f, livres, tuple(c * k for c in v))
                 for op_g, dx_u, dy_u in esqs_soltas:
                     niveis._mover(f, [op_g], (dx_u, dy_u, 0.0))
+                for g, nova, tp_w, abs_ed in esticar:
+                    _regravar_parede(f, f.by_guid(g), nova, tp_w, abs_ed, esquadrias)
                 if juntas:
                     juncoes.resolver(f, t.lado, juntas)
                 if desconectar:
@@ -271,7 +275,7 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
                     if lajes:
                         pisos._pos_mover(t.lado, lajes, muros, v)
                     if muros:
-                        pisos.seguir_paredes(f, t.lado, muros, ignorar=lajes)
+                        pisos.seguir_paredes(f, t.lado, muros + esticadas, ignorar=lajes)
         except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, esquadrias.EsquadriaInvalida, HistoricoQuebrado):
             raise
         except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
@@ -1292,6 +1296,120 @@ def eixos_alca(guid, geo, vizinhas, p1, p2):
     return mud
 
 
+def vizinhas_a_esticar(f, lado, muros, v):
+    """({vizinha: {"p1"|"p2": (dx, dy)}}, há travada que abre) ao mover `muros` por `v` (m); só leitura.
+    Canto soma v; T (a ponta dela no meio da movida) corre na própria linha. Canto vence T na mesma ponta."""
+    from openbim_app import esquadrias
+    movidas, k, lidas, analisadas = set(muros), paredes._k(f), {}, {}
+    nomes, pontas = ("inicio", "fim"), ("p1", "p2")
+
+    def peca(g):
+        if g not in lidas:
+            lidas[g] = juncoes._ler(f, f.by_guid(g), False)
+        return lidas[g]
+
+    def analisar(g):
+        if g not in analisadas:
+            try:
+                analisadas[g] = paredes._analisar(f, g, permitir_abertura=True)
+            except Exception:  # noqa: BLE001  corpo estragado: conta como travada (a movida anda como hoje)
+                analisadas[g] = "estragada", None
+        return analisadas[g]
+
+    canto, te, travada, caixas = {}, {}, False, {}
+    for m in muros:
+        mot_m, geo = analisar(m)
+        if mot_m is not None:  # movida travada não estica ninguém
+            continue
+        pm, bm = (geo.p1, geo.p2), juncoes.bloqueios(lado, m)
+        ux, uy = geo.p2[0] - geo.p1[0], geo.p2[1] - geo.p1[1]
+        de_lado = abs(v[0] * uy - v[1] * ux) > 1e-9
+        folga = geo.espessura + juncoes.TOL_JUNTA  # a linha de referência pode estar na face
+        lo, hi = ([op(c) + s for c in zip(*pm)] for op, s in ((min, -folga), (max, folga)))
+        for rel in f.by_guid(geo.nivel).ContainsElements or ():
+            for w in rel.RelatedElements:
+                g = w.GlobalId
+                if not w.is_a("IfcWall") or g in movidas:
+                    continue
+                if g not in caixas:
+                    caixas[g] = juncoes._caixa(f, w)
+                if (c := caixas[g]) and any(c[1][i] > hi[i] or c[2][i] < lo[i] for i in (0, 1)):
+                    continue  # longe: não paga a leitura (sem caixa, lê)
+                mot, gw = analisar(g)
+                if mot is not None:
+                    try:
+                        livres = [p for i, p in enumerate(pm) if not bm[nomes[i]]]
+                        travada |= any(any(_dist_trecho(p, a, b) <= TOL_CANTO for p in livres)
+                                       or (de_lado and _dist_trecho(a, *pm) <= geo.espessura / 2 + juncoes.TOL_JUNTA)
+                                       for a, b in _pontas_travada(f, w, k))
+                    except Exception:  # noqa: BLE001  parede estragada de fora não impede o mover: não é vista
+                        pass
+                    continue
+                bw = juncoes.bloqueios(lado, g)
+                achados = [(i, j) for i, p in enumerate(pm) for j, q in enumerate((gw.p1, gw.p2)) if math.dist(p, q) <= TOL_CANTO]
+                a, b = peca(m), peca(g)
+                par = a and b and juncoes._perto(a, b) and juncoes._par(a, b)
+                if par and par[0] in ("L", "R"):
+                    achados.append(par[1:])
+                novos = [(canto, j, tuple(v[:2])) for i, j in achados if not (bm[nomes[i]] or bw[nomes[j]])]
+                if par and par[0] == "T" and par[1] is b and not bw[nomes[par[2]]] and de_lado:
+                    s = float((v[0] * a.n[0] + v[1] * a.n[1]) / (b.u @ a.n))
+                    novos.append((te, par[2], (float(b.u[0]) * s, float(b.u[1]) * s)))
+                if novos and not _acompanha(f, g, esquadrias):
+                    travada = True
+                    continue
+                for onde, j, d in novos:
+                    onde.setdefault(g, {})[pontas[j]] = d
+    return {g: {**te.get(g, {}), **canto.get(g, {})} for g in {*te, *canto}}, travada
+
+
+def canto_aberto_ao_mover(f, historico, muros, v) -> bool:
+    """Só para o aviso da tela: há vizinha travada que não vai acompanhar."""
+    try:
+        return vizinhas_a_esticar(f, historico._lat, muros, v)[1]
+    except Exception:  # noqa: BLE001  o aviso nunca impede o mover; quem recusa é o mover
+        return False
+
+
+def _aberturas_no_tamanho(antes, nova, abs_w, k, esquadrias, desliza=(), v=(0.0, 0.0)):
+    """Aberturas na parede que muda de tamanho: ficam à distância da ponta parada; as de `desliza` andam
+    ainda a parte de `v` ao longo da parede."""
+    L0, L = math.dist(antes.p1, antes.p2), math.dist(nova.p1, nova.p2)
+    ds = L - L0 if math.dist(antes.p2, nova.p2) <= 1e-6 else 0.0  # p2 parada: distância até ela fica
+    ao_longo = ((antes.p2[0] - antes.p1[0]) * v[0] + (antes.p2[1] - antes.p1[1]) * v[1]) / L0
+    if math.dist(antes.p2, nova.p2) > 1e-6:  # p2 andou: a posição conta de p1, e a porta já foi com ele
+        ao_longo -= sum((antes.p2[i] - antes.p1[i]) * (nova.p1[i] - antes.p1[i]) for i in (0, 1)) / L0
+    abs_ed, deslizou = [], False
+    for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
+        anda = el.GlobalId in desliza
+        deslizou |= anda
+        d = ds + (ao_longo if anda else 0.0)
+        s0, s1 = s0 + d, s1 + d
+        if (abs(L - L0) > 1e-6 or anda) and (s0 < esquadrias.MARGEM_MIN - 1e-6 or s1 > L - esquadrias.MARGEM_MIN + 1e-6):
+            raise esquadrias.EsquadriaInvalida("porta ou janela não cabe na parede nesse tamanho")
+        abs_ed.append((cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini))
+    if deslizou:
+        vaos = sorted((a[3] - a[4] / 2.0, a[3] + a[4] / 2.0) for a in abs_ed)
+        if any(b[0] < a[1] + esquadrias.GAP_VAOS - 1e-6 for a, b in zip(vaos, vaos[1:])):
+            raise esquadrias.EsquadriaInvalida("porta ou janela cruza outra na parede")
+    return abs_ed
+
+
+def planejar_esticar(f, lado, muros, v, desliza=()):
+    """[(guid, geo_nova, tipo, aberturas)] das vizinhas a regravar; recusa tudo antes de gravar."""
+    from openbim_app import esquadrias
+    k, plano = paredes._k(f), []
+    for g, deltas in vizinhas_a_esticar(f, lado, muros, v)[0].items():
+        antes, tp_w, abs_w = _ler_parede(f, g, esquadrias)
+        nova = antes._replace(**{c: tuple(p + d for p, d in zip(getattr(antes, c), dv)) for c, dv in deltas.items()})
+        L = math.dist(nova.p1, nova.p2)
+        virou = sum((antes.p2[i] - antes.p1[i]) * (nova.p2[i] - nova.p1[i]) for i in (0, 1)) <= 0
+        if L < 0.01 or round(L * k, 6) <= 0 or L <= nova.espessura + 1e-6 or virou:
+            raise paredes.ParedeInvalida('a parede vizinha ficaria curta demais ou invertida: use "Desconectar"')
+        plano.append((g, nova, tp_w, _aberturas_no_tamanho(antes, nova, abs_w, k, esquadrias, desliza, v)))
+    return plano
+
+
 def mover_pontas(sessao, historico, guid, p1, p2):
     """Alças da planta: a parede passa a ir de p1 a p2 (mundo); quem toca no canto acompanha. Um passo só.
     Aberturas ficam à mesma distância da ponta que não mexeu; se não couberem, recusa tudo."""
@@ -1311,13 +1429,7 @@ def mover_pontas(sessao, historico, guid, p1, p2):
             L0, L = math.dist(antes.p1, antes.p2), math.dist(nova.p1, nova.p2)
             if L < 0.01 or round(L * k, 6) <= 0 or L <= nova.espessura + 1e-6:
                 raise paredes.ParedeInvalida("comprimento menor ou igual à espessura")
-            ds = L - L0 if math.dist(antes.p2, nova.p2) <= 1e-6 else 0.0  # p2 parada: distância até ela fica
-            abs_ed = []
-            for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
-                s0, s1 = s0 + ds, s1 + ds
-                if abs(L - L0) > 1e-6 and (s0 < esquadrias.MARGEM_MIN - 1e-6 or s1 > L - esquadrias.MARGEM_MIN + 1e-6):
-                    raise esquadrias.EsquadriaInvalida("porta ou janela não cabe na parede nesse tamanho")
-                abs_ed.append((cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini))
+            abs_ed = _aberturas_no_tamanho(antes, nova, abs_w, k, esquadrias)
             plano.append((g, nova, tp_w, abs_ed))
         juntas = juncoes.afetar(f, list(mud))
         with historico.transacao(esc, rotulo="Editar parede") as t:
