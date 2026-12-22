@@ -181,6 +181,16 @@ def test_porta_escolhida_entre_duas_movidas_anda_so_v(novo, px, alt):  # noqa: F
     _sao(x)
 
 
+def test_porta_desliza_quando_a_vizinha_gira_e_fica_do_mesmo_tamanho(novo):  # noqa: F811
+    x = _abrir(novo)
+    m = _w(x, ((0.0, 5.0), (-4.0, 5.0)))
+    b = _w(x, ((0.0, 5.0), (0.0, 0.0)))
+    p = _porta(x, b, 2.5)
+    _ed(x, [m, p], (3.0, -1.0))
+    _eixo(x, b, (3, 4), (0, 0))  # 3-4-5: continua com 5 m
+    assert ES.ler(x.f, p).pos_m == pytest.approx(3.5, abs=1e-6)  # a parte de v ao longo da parede é 1 m
+
+
 def test_porta_que_desliza_sobre_outra_recusa_tudo(novo):  # noqa: F811
     x = _abrir(novo)
     a, b = _w(x, A), _w(x, B)
