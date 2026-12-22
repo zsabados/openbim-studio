@@ -319,8 +319,10 @@ def _gravar(f, piso, geo, tp):
 def _regravar(f, piso, geo, tp):
     P._vincular(f, piso, tp)
     mats = [r for r in piso.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-    velhos = [e for e in (piso.ObjectPlacement, piso.Representation) if e is not None]
+    pl = piso.ObjectPlacement
+    velhos = [e for e in (pl, piso.Representation) if e is not None]
     _gravar(f, piso, geo, tp)
+    P._religar_filhos(f, pl, piso.ObjectPlacement)
     for r in mats:
         if len(r.RelatedObjects) > 1:
             r.RelatedObjects = [x for x in r.RelatedObjects if x != piso]
