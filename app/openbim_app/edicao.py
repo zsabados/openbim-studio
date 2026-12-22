@@ -359,7 +359,8 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
     if not aberturas:
         paredes._regravar(f, w, geo_nova, tp)
         return
-    velhos_w = [x.id() for x in (w.ObjectPlacement, w.Representation) if x is not None]
+    pl_w = w.ObjectPlacement
+    velhos_w = [x.id() for x in (pl_w, w.Representation) if x is not None]
     mats_w = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
     paredes._gravar(f, w, geo_nova, tp)
     mot_nova, base_nova = paredes._base_parede(f, w)
@@ -372,6 +373,7 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
             r.RelatedObjects = [x for x in r.RelatedObjects if x != w]
         else:
             UE.remove_deep2(f, r)
+    paredes._religar_filhos(f, pl_w, w.ObjectPlacement)  # depois dos vãos: só sobram filhos de fora
     for eid in velhos_w:
         try:
             e = f.by_id(eid)
@@ -1175,6 +1177,18 @@ def redimensionar_parede(sessao, historico, guid, novo_comprimento):
 TOL_CANTO = 1e-3  # m: pontas mais perto que isto formam um canto
 
 
+def _acompanha(f, guid, esquadrias) -> bool:  # o mesmo critério do gravar
+    try:
+        _ler_parede(f, guid, esquadrias)
+    except (paredes.ParedeInvalida, esquadrias.EsquadriaInvalida):
+        return False
+    return True
+
+
+def _no_canto(a, b) -> bool:
+    return any(math.dist(p, q) <= TOL_CANTO for p in a for q in b)
+
+
 def ler_alca(f, guid):
     """(geo, [(guid, geo)] das paredes do mesmo nível com ponta num canto desta); só leitura."""
     from openbim_app import esquadrias
@@ -1185,7 +1199,7 @@ def ler_alca(f, guid):
             if not w.is_a("IfcWall") or w.GlobalId == guid:
                 continue
             mot, g = paredes._analisar(f, w.GlobalId, permitir_abertura=True)
-            if mot is None and any(math.dist(a, b) <= TOL_CANTO for a in (geo.p1, geo.p2) for b in (g.p1, g.p2)):
+            if mot is None and _no_canto((geo.p1, geo.p2), (g.p1, g.p2)) and _acompanha(f, w.GlobalId, esquadrias):
                 viz.append((w.GlobalId, g))
     return geo, viz
 
@@ -1226,9 +1240,13 @@ def canto_travado(f, guid, p1, p2) -> bool:
     k = paredes._k(f)
     for rel in f.by_guid(geo.nivel).ContainsElements or ():
         for w in rel.RelatedElements:
-            if not w.is_a("IfcWall") or w.GlobalId == guid or paredes._analisar(f, w.GlobalId, permitir_abertura=True)[0] is None:
+            if not w.is_a("IfcWall") or w.GlobalId == guid:
                 continue
-            if any(_dist_trecho(p, a, b) <= TOL_CANTO for a, b in _pontas_travada(f, w, k) for p in saem):
+            mot, g = paredes._analisar(f, w.GlobalId, permitir_abertura=True)
+            if mot is None:  # legível: só conta se toca a ponta que sai e não dá para regravar
+                if _no_canto(saem, (g.p1, g.p2)) and not _acompanha(f, w.GlobalId, esquadrias):
+                    return True
+            elif any(_dist_trecho(p, a, b) <= TOL_CANTO for a, b in _pontas_travada(f, w, k) for p in saem):
                 return True
     return False
 

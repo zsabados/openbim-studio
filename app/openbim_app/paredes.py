@@ -318,6 +318,19 @@ def _vincular(f, w, tp):  # 1 relação por tipo: tira a parede da antiga (vazia
         _rel(f, "IfcRelDefinesByType", RelatedObjects=[w], RelatingType=tp)
 
 
+def _religar_filhos(f, velho, novo):  # peças presas ao placement antigo passam ao novo, paradas no mundo
+    if velho is None or velho == novo or velho.PlacesObject:  # outro produto ainda usa o antigo: continua válido
+        return
+    inv = numpy.linalg.inv(U.get_local_placement(novo))
+    for p in [p for p in f.get_inverse(velho) if p.is_a("IfcLocalPlacement") and p.PlacementRelTo == velho]:
+        m, rel = inv @ U.get_local_placement(p), p.RelativePlacement
+        p.RelativePlacement = f.createIfcAxis2Placement3D(
+            f.createIfcCartesianPoint(m[:3, 3].tolist()), f.createIfcDirection(m[:3, 2].tolist()),
+            f.createIfcDirection(m[:3, 0].tolist()))
+        p.PlacementRelTo = novo
+        ifcopenshell.util.element.remove_deep2(f, rel)
+
+
 def _regravar(f, w, geo, tp):  # _gravar e depois solta posição, corpo e material antigos: nada órfão
     mats = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
     velhos = [w.ObjectPlacement, w.Representation]
@@ -327,7 +340,8 @@ def _regravar(f, w, geo, tp):  # _gravar e depois solta posição, corpo e mater
             r.RelatedObjects = [x for x in r.RelatedObjects if x != w]
         else:
             ifcopenshell.util.element.remove_deep2(f, r)
-    for e in velhos:  # com outro dono (filhos, corpo compartilhado) o remove_deep2 não apaga
+    _religar_filhos(f, velhos[0], w.ObjectPlacement)
+    for e in velhos:  # com outro dono (corpo compartilhado) o remove_deep2 não apaga
         ifcopenshell.util.element.remove_deep2(f, e)
 
 
