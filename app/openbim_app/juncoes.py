@@ -92,6 +92,11 @@ def _ler(f, w, desenhado):
         mot, g = PA._analisar(f, w.GlobalId, permitir_abertura=True, desenhado=desenhado)
         if mot or g.tipo is None or PA._desenhado(f, w) is None:  # sem Axis e usage não há como desfazer a junção
             return None
+        forma = w.Representation
+        rep = next(r for r in forma.Representations if r.RepresentationIdentifier == "Body")
+        if len(forma.ShapeOfProduct) > 1 or len(rep.OfProductRepresentation) > 1 \
+                or sum(x.is_a("IfcRepresentation") for x in f.get_inverse(rep.Items[0])) > 1:
+            return None  # mexer no corpo mudaria outra parede
     except Exception:  # noqa: BLE001  corpo estragado de fora não impede a ação nas outras
         return None
     a, b = np.array(g.p1), np.array(g.p2)
@@ -104,6 +109,16 @@ def _ler(f, w, desenhado):
     p.ret = [c - n * p.h, c + u * comp - n * p.h, c + u * comp + n * p.h, c + n * p.h]
     p.poli = Polygon(p.ret)
     return p
+
+
+def _caixa(f, w):  # conta barata, antes de ler: (nível, mín, máx) do retângulo desenhado no mundo, em m
+    try:
+        x0, y0, x1, y1, _ = PA._desenhado(f, w)
+        m = U.get_local_placement(w.ObjectPlacement)
+        q = np.array([(m @ (x, y, 0.0, 1.0))[:2] for x in (x0, x1) for y in (y0, y1)]) / PA._k(f)
+        return w.ContainedInStructure[0].RelatingStructure.GlobalId, q.min(0), q.max(0)
+    except Exception:  # noqa: BLE001  sem Axis, usage ou nível: _ler também recusa
+        return None
 
 
 def _perto(a, b):
@@ -239,6 +254,13 @@ def _no(membros, pares):  # 3 ou mais pontas: membros = [(parede, ponta)], pares
                                                pecas[p.guid][1])
                for p, i in membros}
     pos = {p.guid: n for n, p in enumerate(prioridade)}
+    usado = Polygon()
+    for chave in sorted(metades, key=lambda c: pos[c[0]]):
+        if metades[chave]:
+            poli, ao_longo = metades[chave]
+            resto = poli.difference(usado)
+            usado = usado.union(poli)
+            metades[chave] = max(getattr(resto, "geoms", [resto]), key=lambda g: g.area), ao_longo
     rels = []
     for _tipo, a, i, b, j in pares:
         a, i, b, j = (a, i, b, j) if pos[a.guid] < pos[b.guid] else (b, j, a, i)
@@ -246,7 +268,7 @@ def _no(membros, pares):  # 3 ou mais pontas: membros = [(parede, ponta)], pares
     return metades, rels
 
 
-def _juncoes(paredes, lado, afetadas):
+def _juncoes(f, paredes, lado, afetadas):
     """(metades {(guid, ponta): metade}, relações [(quem passa, ponta, quem cede, ponta)])."""
     bl = {p.guid: bloqueios(lado, p.guid) for p in paredes}
     livre = lambda p, i: not bl[p.guid]["fim" if i else "inicio"]  # noqa: E731
@@ -282,7 +304,9 @@ def _juncoes(paredes, lado, afetadas):
     por_guid = {p.guid: p for p in paredes}
 
     def aceitar(m, r):  # shortcut: corte que não cabe na parede (ângulo muito fechado) não junta
-        if all(x is not None and _cabe(por_guid[g], i, x, metades.get((g, 1 - i))) for (g, i), x in m.items()):
+        novas = {**metades, **{k: x for k, x in m.items() if x is not None}}
+        if all(x is not None and _cabe(por_guid[g], i, x, metades.get((g, 1 - i))) for (g, i), x in m.items()) \
+                and all((c := _contorno(por_guid[g], novas)) is not None and _locais(f, por_guid[g], c) for g, _ in m):
             metades.update(m)
             rels.extend(r)
 
@@ -304,22 +328,36 @@ def _juncoes(paredes, lado, afetadas):
     return metades, rels
 
 
-def _contorno(p, metades):  # pontos (mundo, m) do corpo; sem junção, o retângulo desenhado
-    if (p.guid, 0) not in metades and (p.guid, 1) not in metades:
-        return p.ret
-    a, b = (metades.get((p.guid, i)) or _reta_da_ponta(p, i) for i in (0, 1))
-    poli = a[0].intersection(b[0]).simplify(1e-7)
-    if poli.geom_type != "Polygon" or poli.interiors or not poli.is_valid or poli.is_empty:
-        return p.ret
-    return [np.array(q) for q in poli.exterior.coords[:-1]]
-
-
-def _regravar_curva(f, p, pts):  # troca só a curva do perfil e apaga a antiga; True se mudou
+def _locais(f, p, pts):
+    """(matriz do sólido, pontos locais como vão ao arquivo) ou None se, arredondados, não formam um anel simples."""
     k = PA._k(f)
     ex = PA._corpo(f, p.guid)
     m = U.get_local_placement(p.w.ObjectPlacement)
     if ex.Position:
         m = m @ U.get_axis2placement(ex.Position)
+    inv = np.linalg.inv(m)
+    loc = [[round(float(v), 6) for v in (inv @ (q[0] * k, q[1] * k, m[2, 3], 1.0))[:2]] for q in pts]
+    return (m, loc) if len(loc) > 2 and Polygon(loc).is_valid else None
+
+
+def _contorno(p, metades):  # pontos (mundo, m) do corpo; sem junção, o retângulo desenhado; None se degenera
+    if (p.guid, 0) not in metades and (p.guid, 1) not in metades:
+        return p.ret
+    a, b = (metades.get((p.guid, i)) or _reta_da_ponta(p, i) for i in (0, 1))
+    poli = a[0].intersection(b[0])
+    poli = poli.buffer(-2e-6, join_style=2, mitre_limit=1000).buffer(2e-6, join_style=2, mitre_limit=1000)  # tira lascas
+    poli = poli.simplify(5e-6)
+    if poli.geom_type != "Polygon" or poli.interiors or not poli.is_valid or poli.is_empty:
+        return None
+    return [np.array(q) for q in poli.exterior.coords[:-1]]
+
+
+def _regravar_curva(f, p, pts):  # troca só a curva do perfil e apaga a antiga; True se mudou
+    if pts is None or (novo := _locais(f, p, pts)) is None:
+        return False
+    m, loc = novo
+    k = PA._k(f)
+    ex = PA._corpo(f, p.guid)
     perfil = ex.SweptArea
     if perfil.is_a() != "IfcArbitraryClosedProfileDef" and pts is p.ret:
         return False  # retângulo de outro programa sem junção: não se toca
@@ -327,18 +365,12 @@ def _regravar_curva(f, p, pts):  # troca só a curva do perfil e apaga a antiga;
         c = perfil.OuterCurve
         velhos = [q.Coordinates for q in c.Points] if c.is_a("IfcPolyline") else c.Points.CoordList
         atual = Polygon([(m @ (q[0], q[1], 0.0, 1.0))[:2] / k for q in velhos])
-        if atual.symmetric_difference(Polygon(pts)).area < 1e-8:
+        if atual.exterior.hausdorff_distance(Polygon(pts).exterior) < 5e-6:  # folga do arredondamento em metros
             return False
-    inv = np.linalg.inv(m)
-    loc = [(inv @ (q[0] * k, q[1] * k, m[2, 3], 1.0))[:2] for q in pts]
-    loc = [f.createIfcCartesianPoint([round(float(v), 6) for v in q]) for q in loc]
+    loc = [f.createIfcCartesianPoint(q) for q in loc]
     curva = f.createIfcPolyline([*loc, loc[0]])
-    if len(f.get_inverse(ex)) > 1:  # sólido ou perfil compartilhado: a parede ganha o seu
-        novo = ifcopenshell.util.element.copy(f, ex)
-        rep = next(r for r in p.w.Representation.Representations if r.RepresentationIdentifier == "Body")
-        rep.Items = [novo]
-        ex = novo
-    if perfil.is_a() == "IfcArbitraryClosedProfileDef" and len(f.get_inverse(perfil)) == 1:
+    donos = [x for x in f.get_inverse(perfil) if x.is_a("IfcSweptAreaSolid")]  # perfil de 2 sólidos: a parede ganha o seu
+    if perfil.is_a() == "IfcArbitraryClosedProfileDef" and len(donos) == 1:
         velha, perfil.OuterCurve = perfil.OuterCurve, curva
     else:
         velha, ex.SweptArea = perfil, f.createIfcArbitraryClosedProfileDef("AREA", None, curva)
@@ -355,13 +387,31 @@ def resolver(f, lado, mexidas, tinham=()):
     mexidas = set(mexidas)
     tinham = set(tinham)  # perderam a relação agora: só estas se leem pelo desenhado (de fora cortada segue travada)
     ws = {w.GlobalId: w for w in f.by_type("IfcWall")}
-    lidas = {g: p for g, w in ws.items() if (p := _ler(f, w, g in tinham))}
-    vizinhas_rel = {x.GlobalId for g in mexidas if g in ws for x in _ligadas(ws[g])}
-    perto = lambda gs: {p.guid for p in lidas.values() for g in gs if g in lidas and p.guid != g and _perto(p, lidas[g])}  # noqa: E731
-    afetadas = mexidas | vizinhas_rel | perto(mexidas)
+    lidas, caixas = {}, {g: c for g, w in ws.items() if (c := _caixa(f, w))}
+
+    def ler(g):
+        if g not in lidas:
+            lidas[g] = _ler(f, ws[g], g in tinham) if g in ws else None
+        return lidas[g]
+
+    def perto(gs):
+        out = set()
+        for g in gs:
+            if not (p := ler(g)) or g not in caixas:
+                continue
+            nivel, lo, hi = caixas[g]
+            out |= {h for h, (n, a, b) in caixas.items() if h != g and n == nivel
+                    and (a <= hi + TOL_JUNTA + 1e-6).all() and (b >= lo - TOL_JUNTA - 1e-6).all()
+                    and (q := ler(h)) and _perto(p, q)}
+        return out
+
+    afetadas = mexidas | {x.GlobalId for g in mexidas if g in ws for x in _ligadas(ws[g])} | perto(mexidas)
     contexto = afetadas | perto(afetadas)
     contexto |= perto(contexto)
-    metades, rels = _juncoes([lidas[g] for g in sorted(contexto & set(lidas), key=lambda g: lidas[g].w.id())], lado, afetadas)
+    # ligada que já não está perto (cota de nível mudou) entra na conta, senão a relação fica sem o corte
+    contexto |= {x.GlobalId for g in afetadas if g in ws for x in _ligadas(ws[g])}
+    lidas = {g: p for g in contexto if (p := ler(g))}
+    metades, rels = _juncoes(f, sorted(lidas.values(), key=lambda p: p.w.id()), lado, afetadas)
 
     querem = {frozenset((a.guid, b.guid)): (a, ca, b, cb) for a, ca, b, cb in rels if {a.guid, b.guid} & afetadas}
     for r in list(dict.fromkeys(r for g in afetadas if g in ws for r in PA.unioes(ws[g]))):
