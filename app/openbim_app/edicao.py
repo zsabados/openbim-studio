@@ -357,7 +357,7 @@ def _ler_parede(f, wg, esquadrias):
     if geo.tipo is None:
         raise paredes.ParedeInvalida("parede sem tipo")
     tp = paredes._ent(f, geo.tipo, "IfcWallType", "tipo")
-    paredes._camada(tp)
+    paredes._camadas(f, tp)
     return geo, tp, _ler_aberturas_parede(f, f.by_guid(wg), esquadrias)
 
 
@@ -811,9 +811,6 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
         proj = (p[0] - p1[0]) * tx + (p[1] - p1[1]) * ty
         return (2.0 * (p1[0] + proj * tx) - p[0], 2.0 * (p1[1] + proj * ty) - p[1])
 
-    def inv_linha(ln):
-        return "esquerda" if ln == "direita" else ("direita" if ln == "esquerda" else "eixo")
-
     from openbim_app import esquadrias, estrutura, pisos
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
@@ -830,7 +827,9 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
             geo, tp_w, abs_w = _ler_parede(f, wg, esquadrias)
             np1, np2 = refl(geo.p1), refl(geo.p2)
             _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
-            geo_nova = geo._replace(p1=np1, p2=np2, linha=inv_linha(geo.linha))
+            if len(paredes._camadas_geo(f, geo.tipo, geo.espessura)) > 1:  # cartão S04b-B
+                raise paredes.ParedeInvalida("espelhar parede com camadas ainda não disponível")
+            geo_nova = geo._replace(p1=np1, p2=np2, linha=paredes._espelho(geo.linha))
             muros_prep.append((f.by_guid(wg), geo_nova, tp_w, abs_w))
         for g in pilares:
             geo = estrutura.ler_pilar(f, g)
