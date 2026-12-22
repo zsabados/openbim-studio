@@ -1310,7 +1310,10 @@ def vizinhas_a_esticar(f, lado, muros, v):
 
     def analisar(g):
         if g not in analisadas:
-            analisadas[g] = paredes._analisar(f, g, permitir_abertura=True)
+            try:
+                analisadas[g] = paredes._analisar(f, g, permitir_abertura=True)
+            except Exception:  # noqa: BLE001  corpo estragado: conta como travada (a movida anda como hoje)
+                analisadas[g] = "estragada", None
         return analisadas[g]
 
     canto, te, travada = {}, {}, False
@@ -1352,6 +1355,14 @@ def vizinhas_a_esticar(f, lado, muros, v):
                 for onde, j, d in novos:
                     onde.setdefault(g, {})[pontas[j]] = d
     return {g: {**te.get(g, {}), **canto.get(g, {})} for g in {*te, *canto}}, travada
+
+
+def canto_aberto_ao_mover(f, historico, muros, v) -> bool:
+    """Só para o aviso da tela: há vizinha travada que não vai acompanhar."""
+    try:
+        return vizinhas_a_esticar(f, historico._lat, muros, v)[1]
+    except Exception:  # noqa: BLE001  o aviso nunca impede o mover; quem recusa é o mover
+        return False
 
 
 def _aberturas_no_tamanho(antes, nova, abs_w, k, esquadrias, desliza=(), v=(0.0, 0.0)):
