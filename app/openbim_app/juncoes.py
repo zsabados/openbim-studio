@@ -28,6 +28,53 @@ def bloqueios(lado, guid):
     return {k: r.get(k) is True for k in ("inicio", "fim", "meio")}
 
 
+def vizinhas(f, guids):
+    """Paredes ligadas às `guids` por relação nossa. Chamar ANTES de apagar."""
+    gs = set(guids)
+    return {x.GlobalId for w in f.by_type("IfcWall") if w.GlobalId in gs for x in _ligadas(w)} - gs
+
+
+def _material(w):
+    m = ifcopenshell.util.element.get_material(w)
+    return m.ForLayerSet.MaterialLayers[0].Material if m is not None and m.is_a("IfcMaterialLayerSetUsage") else m
+
+
+def pares_unidos(f):
+    """{frozenset({g1, g2})} das juntas por relação nossa com o mesmo material."""
+    return {frozenset((r.RelatingElement.GlobalId, r.RelatedElement.GlobalId))
+            for r in f.by_type("IfcRelConnectsPathElements")
+            if r.Description == PA.JUNCAO and _material(r.RelatingElement) == _material(r.RelatedElement)}
+
+
+def afetar(f, guids):
+    """`mexidas` para o resolver: as `guids` e as vizinhas. Chamar antes de mexer."""
+    return set(guids) | vizinhas(f, guids)
+
+
+def nao_juntar(sessao, historico, guid, ponta, bloquear=True):
+    """Bloqueia (ou libera) a junção numa ponta. Um passo; None se nada muda."""
+    if not isinstance(guid, str) or ponta not in ("inicio", "fim") or not isinstance(bloquear, bool):
+        raise PA.ParedeInvalida("parede ou ponta inválida")
+    try:
+        i = codificar_guid_id(guid)
+    except EstadoProjetoInvalido as e:
+        raise PA.ParedeInvalida("GlobalId fora do padrão: sem registro possível") from e
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        PA._ent(f, guid, "IfcWall", "parede")
+        atual = bloqueios(historico._lat, guid)
+        if atual[ponta] == bloquear:
+            return None
+        novo, mexidas = {**atual, ponta: bloquear}, afetar(f, [guid])
+        with historico.transacao(esc, rotulo="Não juntar nesta ponta" if bloquear else "Permitir juntar") as t:
+            if not any(novo.values()):
+                t.lado.apagar("juncoes", i)
+            else:
+                (t.lado.criar if t.lado.obter("juncoes", i) is None else t.lado.alterar)("juncoes", i, {"versao": 1, **novo})
+            resolver(f, t.lado, mexidas)
+    return t.resumo
+
+
 def _perp(v):
     return np.array((-v[1], v[0]))
 
@@ -45,7 +92,7 @@ def _ler(f, w, desenhado):
         mot, g = PA._analisar(f, w.GlobalId, permitir_abertura=True, desenhado=desenhado)
         if mot or g.tipo is None or PA._desenhado(f, w) is None:  # sem Axis e usage não há como desfazer a junção
             return None
-    except PA.ParedeInvalida:
+    except Exception:  # noqa: BLE001  corpo estragado de fora não impede a ação nas outras
         return None
     a, b = np.array(g.p1), np.array(g.p2)
     comp = float(np.linalg.norm(b - a))
@@ -303,11 +350,12 @@ def _ligadas(w):
     return [x for r in PA.unioes(w) for x in (r.RelatingElement, r.RelatedElement) if x != w]
 
 
-def resolver(f, lado, mexidas):
+def resolver(f, lado, mexidas, tinham=()):
     """Dentro da transação: refaz relações e contornos das paredes `mexidas` e das vizinhas. Devolve os guids regravados."""
     mexidas = set(mexidas)
+    tinham = set(tinham)  # perderam a relação agora: só estas se leem pelo desenhado (de fora cortada segue travada)
     ws = {w.GlobalId: w for w in f.by_type("IfcWall")}
-    lidas = {g: p for g, w in ws.items() if (p := _ler(f, w, g in mexidas))}
+    lidas = {g: p for g, w in ws.items() if (p := _ler(f, w, g in tinham))}
     vizinhas_rel = {x.GlobalId for g in mexidas if g in ws for x in _ligadas(ws[g])}
     perto = lambda gs: {p.guid for p in lidas.values() for g in gs if g in lidas and p.guid != g and _perto(p, lidas[g])}  # noqa: E731
     afetadas = mexidas | vizinhas_rel | perto(mexidas)

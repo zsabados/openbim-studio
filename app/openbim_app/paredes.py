@@ -252,6 +252,8 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
         if topo and i is None:
             raise ParedeInvalida("GlobalId fora do padrão: não prende")
         t_, alt = _acima(f, g.nivel, g.base) if topo and topo_preso else (None, None)
+        from openbim_app import juncoes
+        juntas = juncoes.afetar(f, [guid])
         with historico.transacao(esc, rotulo="Editar parede") as t:
             if n != g:
                 _vincular(f, f.by_guid(guid), tp)
@@ -262,6 +264,7 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
             elif topo:  # volta a fixa: mantém o Depth
                 t.lado.apagar("paredes", i)
             if n != g:
+                juncoes.resolver(f, t.lado, juntas)
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, [guid])
     return t.resumo
@@ -293,9 +296,12 @@ def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lo
         ws = [_ent(f, g, "IfcWall", "parede") for g in dict.fromkeys(guids)]
         try:
             _checar_mover(f, [w.GlobalId for w in ws], v)
+            from openbim_app import juncoes
+            juntas = juncoes.afetar(f, [w.GlobalId for w in ws])
             with historico.transacao(esc, rotulo="Mover") as t:
                 g_m = [w.GlobalId for w in ws]
                 N._mover(f, g_m, tuple(c * k for c in v))
+                juncoes.resolver(f, t.lado, juntas)
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, g_m)
         except ParedeInvalida:
@@ -685,6 +691,8 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                     or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
                            for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
                     or any(x != ls for x in f.get_inverse(ly)))
+        from openbim_app import juncoes
+        juntas = juncoes.afetar(f, [w.GlobalId for w in eds])
         with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
             mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
             antigo = (tp.Name or "").strip()
@@ -725,6 +733,7 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
             for w, g in zip(eds, geos):
                 _regravar(f, w, g._replace(espessura=esp), tp)
             if mud and eds:
+                juncoes.resolver(f, t.lado, juntas)
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
     return t.resumo
