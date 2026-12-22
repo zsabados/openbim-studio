@@ -263,8 +263,9 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
                 (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(t_))
             elif topo:  # volta a fixa: mantém o Depth
                 t.lado.apagar("paredes", i)
-            if n != g:
+            if n != g or t_:  # só o topo também muda a altura, e com ela quem passa
                 juncoes.resolver(f, t.lado, juntas)
+            if n != g:
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, [guid])
     return t.resumo

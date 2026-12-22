@@ -63,3 +63,11 @@ def test_mover_parede_de_fora_em_meia_esquadria_nao_perde_o_corte(novo, modulo):
     antes = _corpo(x, a)
     modulo.mover(x.s, x.h, [a], (0.0, 1.0, 0.0))
     assert _corpo(x, a).area == pytest.approx(antes.area, abs=1e-9)
+
+
+def test_prender_o_topo_refaz_quem_passa(novo):  # noqa: F811
+    x = _abrir(novo)
+    a, b = _w(x, A, 0.25, 1.0), _w(x, B, 0.15, 1.0)
+    assert {r[0] for r in _rels(x)} == {a}
+    PA.mudar(x.s, x.h, b, topo_preso=True)
+    assert {r[0] for r in _rels(x)} == {b}
