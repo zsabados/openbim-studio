@@ -173,11 +173,11 @@ def _planos(F, trechos):  # por trecho: (s0, normal0, s1, normal1) no eixo local
     return [(s0, normal(c0, -1), s1, normal(c1, 1)) for s0, c0, s1, c1 in trechos]
 
 
-def _gravar(f, cov, n, F, lado, trechos, tipo):
+def _gravar(f, cov, n, F, lado, trechos, tipo, cota):
     k = P._k(f)
     mn = U.get_local_placement(n.ObjectPlacement)
     inv = numpy.linalg.inv(mn)
-    o, x = inv @ (F.o[0] * k, F.o[1] * k, mn[2, 3], 1.0), inv[:3, :3] @ (F.u[0], F.u[1], 0.0)
+    o, x = inv @ (F.o[0] * k, F.o[1] * k, cota * k, 1.0), inv[:3, :3] @ (F.u[0], F.u[1], 0.0)
     pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
     dr = lambda *c: f.createIfcDirection([float(v) for v in c])  # noqa: E731
     cov.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(pt(*o[:3]), dr(0, 0, 1), dr(*x)))
@@ -210,20 +210,25 @@ def _nova(F, trechos):
     return [*F.o, *F.u, *(v for s0, n0, s1, n1 in _planos(F, trechos) for v in (s0, *n0, s1, *n1))]
 
 
-def _atualizar(f, lado, i, guid, reg, forcar=False):
+def _atualizar(f, lado, i, guid, reg, forcar=False, cache=None, cota=None):
     """Recalcula uma peça; só regrava o que mudou. Dentro de transação."""
     cov, w = _por(f, guid), _por(f, reg["parede"])
     if cov is None or w is None:
         return
     n = _nivel(w)
-    pegs, tp = pisos._pegadas_nivel(f, n.GlobalId), UE.get_type(cov)
+    cache, tp = {} if cache is None else cache, UE.get_type(cov)
+    pegs = cache.get(n.GlobalId)
+    if pegs is None:
+        pegs = cache[n.GlobalId] = pisos._pegadas_nivel(f, n.GlobalId)
     if reg["parede"] not in pegs or tp is None or not (tipo := _ler_tipo(f, tp)).editavel:
         return
-    F, trechos, novo = _calcular(f, pegs, reg, tipo.altura, _cota(f, n))
+    if cota is None:  # peça que já existe fica na altura em que está (nível apagado com destino); nova nasce no piso
+        cota = _cota(f, n if cov.ObjectPlacement is None else cov)
+    F, trechos, novo = _calcular(f, pegs, reg, tipo.altura, cota)
     velha, nova = None if forcar else _assinatura(f, cov), _nova(F, trechos)
     if forcar or len(velha) != len(nova) or not numpy.allclose(velha, nova, rtol=0, atol=1e-6):
         velhos = [e for e in (cov.ObjectPlacement, cov.Representation) if e is not None]
-        _gravar(f, cov, n, F, reg["lado"], trechos, tipo)
+        _gravar(f, cov, n, F, reg["lado"], trechos, tipo, cota)
         for e in velhos:
             UE.remove_deep2(f, e)
     if novo != reg:
@@ -274,13 +279,13 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, perfil=None, altura=None,
         if t1 == list(t0[1:7]):
             return None
         _nome_livre(f, t1[0], menos=tp)
+        pecas = [c.GlobalId for c in f.by_type("IfcCovering") if UE.get_type(c) == tp]
+        regs = _com_registro(historico, pecas)
         with historico.transacao(esc, rotulo="Editar tipo de rodapé") as t:
             _regravar_tipo(f, tp, *t1)
-            for i, g, reg in pisos.registros(t.lado, COLECAO):
-                cov = _por(f, g)
-                if cov is not None and UE.get_type(cov) == tp:
-                    cov.Name = t1[0]
-                    _atualizar(f, t.lado, i, g, reg, forcar=True)
+            for g in pecas:
+                f.by_guid(g).Name = t1[0]
+                _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
 
 
@@ -322,7 +327,7 @@ def face_da_parede(arquivo, parede, ponto):
 
 def _planejar(f, lado, faces):
     """Registros das peças que faltam em cada face."""
-    existentes = [r for _, g, r in pisos.registros(lado, COLECAO) if _por(f, g) is not None]
+    existentes = [r for _, g, r in pisos.registros(lado, COLECAO) if _reg_ok(r) and _por(f, g) is not None]
     feitos, planos = {}, []
     for face in faces:
         w = pisos._ent(f, face.parede, "IfcWall", "parede")
@@ -398,12 +403,79 @@ def mudar(sessao, historico, guids, *, tipo):
         gs = [g for g in dict.fromkeys(guids) if UE.get_type(f.by_guid(g)) != tp]
         if not gs:
             return None
+        regs = _com_registro(historico, gs)
         with historico.transacao(esc, rotulo="Editar rodapé") as t:
-            regs = {g: (i, r) for i, g, r in pisos.registros(t.lado, COLECAO)}
             for g in gs:
                 cov = f.by_guid(g)
                 P._vincular(f, cov, tp)
                 cov.Name = tp.Name
-                if g in regs:
-                    _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
+                _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
+
+
+def _reg_ok(r):  # o .obim pode ter sido editado fora
+    def ponta(p):
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1e6  # noqa: E731
+        return isinstance(p, list) and (p == ["ponta"] or (len(p) == 2 and p[0] == "fixo" and num(p[1]))
+                                        or (len(p) == 3 and p[0] == "canto" and isinstance(p[1], str) and num(p[2])))
+
+    return (isinstance(r, dict) and r.get("versao") == 1 and isinstance(r.get("parede"), str) and r.get("lado") in _LADOS
+            and ponta(r.get("ini")) and ponta(r.get("fim")))
+
+
+def _com_registro(lado, guids):
+    """{guid: (id, registro)}; sem registro bom não há como regravar o corpo, então nada muda."""
+    regs = {g: (i, r) for i, g, r in pisos.registros(lado, COLECAO) if _reg_ok(r)}
+    _checar(all(g in regs for g in guids), "rodapé sem registro no projeto (.obim)")
+    return regs
+
+
+def seguir(f, lado, mexidas=None):
+    """Recalcula os rodapés depois de qualquer mudança. Dentro de transação.
+    `mexidas` não filtra: a mudança numa parede mexe no canto das outras, e porta apagada só traz os guids dela."""
+    lado, cache = pisos._lado_de(lado), {}
+    for i, g, r in pisos.registros(lado, COLECAO):
+        if _por(f, g) is None:
+            lado.apagar(COLECAO, i)
+        elif _reg_ok(r) and _analisar(f, g)[0] is None:  # peça editada fora fica como está
+            try:
+                _atualizar(f, lado, i, g, r, cache=cache)
+            except RodapeInvalido:  # parede sem nível: não derruba a edição dela
+                pass
+
+
+def dividir(sessao, historico, guid, ponto):
+    p = _ponto(ponto)
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        geo = ler(f, guid)
+        reg, n, cov = _com_registro(historico, [guid])[guid][1], f.by_guid(geo.nivel), f.by_guid(guid)
+        F, _livre, a, b = _extremos(pisos._pegadas_nivel(f, geo.nivel), reg)
+        s = float((p - F.o) @ F.u)
+        _checar(a[0] + _MIN <= s <= b[0] - _MIN, "ponto fora do rodapé ou perto demais da ponta")
+        with historico.transacao(esc, rotulo="Dividir rodapé") as t:
+            novo = _nova_peca(f, n, reg["parede"], UE.get_type(cov))
+            i, antes, depois = _cod(novo.GlobalId), {**reg, "fim": ["fixo", s]}, {**reg, "ini": ["fixo", s]}
+            t.lado.alterar(COLECAO, _cod(guid), antes)
+            t.lado.criar(COLECAO, i, depois)
+            z = _cota(f, cov)
+            _atualizar(f, t.lado, _cod(guid), guid, antes, forcar=True)
+            _atualizar(f, t.lado, i, novo.GlobalId, depois, forcar=True, cota=z)
+        return novo.GlobalId
+
+
+def fora_da_selecao(f, guids, exc):
+    """Tira os rodapés cuja parede também está na seleção (a parede leva); sem ela, recusa."""
+    rods = {g for g in guids if _eh(_por(f, g))}
+    for g in rods:
+        mot, geo = _analisar(f, g)
+        if mot is not None or geo.parede not in guids:
+            raise exc("o rodapé acompanha a parede: selecione a parede junto ou mova só ela")
+    return [g for g in guids if g not in rods]
+
+
+def trocar_lados(lado, paredes):
+    """Espelhar no lugar: a face esquerda passa a ser a direita."""
+    for i, _g, r in pisos.registros(lado, COLECAO):
+        if _reg_ok(r) and r["parede"] in paredes:
+            lado.alterar(COLECAO, i, {**r, "lado": _LADOS[1 - _LADOS.index(r["lado"])]})
