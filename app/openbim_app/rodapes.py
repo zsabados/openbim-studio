@@ -86,7 +86,7 @@ def _livres(pegs, w, lado):
             for gx, (pol, c, t) in outras.items():
                 if pol.distance(alvo) <= t + 1e-3 and pol.distance(eu) <= 2e-3:
                     r = _canto(F, c, d)
-                    if r is not None and -1e-3 <= (r[0] - s) * d <= 3 * t and pol.distance(Point(F.o + F.u * r[0])) <= pegs[w][1] + 1e-3:
+                    if r is not None and -1e-3 <= (r[0] - s) * d <= 3 * t:  # 3t: quina aguda até uns 20 graus
                         cands.append(((r[0] - s) * d, gx, r))
         if not cands:
             return s, F.m, ["ponta"] if g is None else ["fixo", s]
