@@ -1316,7 +1316,7 @@ def vizinhas_a_esticar(f, lado, muros, v):
                 analisadas[g] = "estragada", None
         return analisadas[g]
 
-    canto, te, travada = {}, {}, False
+    canto, te, travada, caixas = {}, {}, False, {}
     for m in muros:
         mot_m, geo = analisar(m)
         if mot_m is not None:  # movida travada não estica ninguém
@@ -1324,11 +1324,17 @@ def vizinhas_a_esticar(f, lado, muros, v):
         pm, bm = (geo.p1, geo.p2), juncoes.bloqueios(lado, m)
         ux, uy = geo.p2[0] - geo.p1[0], geo.p2[1] - geo.p1[1]
         de_lado = abs(v[0] * uy - v[1] * ux) > 1e-9
+        folga = geo.espessura + juncoes.TOL_JUNTA  # a linha de referência pode estar na face
+        lo, hi = ([op(c) + s for c in zip(*pm)] for op, s in ((min, -folga), (max, folga)))
         for rel in f.by_guid(geo.nivel).ContainsElements or ():
             for w in rel.RelatedElements:
                 g = w.GlobalId
                 if not w.is_a("IfcWall") or g in movidas:
                     continue
+                if g not in caixas:
+                    caixas[g] = juncoes._caixa(f, w)
+                if (c := caixas[g]) and any(c[1][i] > hi[i] or c[2][i] < lo[i] for i in (0, 1)):
+                    continue  # longe: não paga a leitura (sem caixa, lê)
                 mot, gw = analisar(g)
                 if mot is not None:
                     try:
@@ -1371,6 +1377,8 @@ def _aberturas_no_tamanho(antes, nova, abs_w, k, esquadrias, desliza=(), v=(0.0,
     L0, L = math.dist(antes.p1, antes.p2), math.dist(nova.p1, nova.p2)
     ds = L - L0 if math.dist(antes.p2, nova.p2) <= 1e-6 else 0.0  # p2 parada: distância até ela fica
     ao_longo = ((antes.p2[0] - antes.p1[0]) * v[0] + (antes.p2[1] - antes.p1[1]) * v[1]) / L0
+    if ds == 0.0:  # p1 andou: a porta já foi com ela
+        ao_longo -= sum((antes.p2[i] - antes.p1[i]) * (nova.p1[i] - antes.p1[i]) for i in (0, 1)) / L0
     abs_ed, deslizou = [], False
     for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
         anda = el.GlobalId in desliza
