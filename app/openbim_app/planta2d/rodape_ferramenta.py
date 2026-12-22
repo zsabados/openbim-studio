@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from openbim_app import pisos, regiao_piso as RP, rodapes
 from openbim_app.planta2d.ferramentas import desl_xy
 from openbim_app.planta2d.piso_ferramenta import FerramentaPiso2D
+from openbim_app.sessao_modelo import ModeloOcupado
 
 _ALCANCE_PX, _ALCANCE_MIN = 10.0, 0.15  # modo parede: só pega face perto do cursor (px de tela, mínimo em metros)
 
@@ -25,7 +26,7 @@ class FerramentaRodape2D(FerramentaPiso2D):
             return None
         dx, dy = desl_xy(self._lig)
         # shortcut: lê o modelo a cada movimento; guardar por face se pesar em projeto grande
-        with self._sessao.ler() as f:
+        with self._sessao.ler(espera=0) as f:  # ocupado: sem prévia, não trava a tela
             return rodapes.face_da_parede(f, g, (self._mundo[0] + dx, self._mundo[1] + dy))
 
     def mouse_mover(self, x, y, shift=False) -> None:
@@ -61,6 +62,7 @@ class FerramentaRodape2D(FerramentaPiso2D):
             if self._dividir_guid is not None:
                 criados = (rodapes.dividir(self._sessao, self._historico, self._dividir_guid, ponto),)
                 self._dividir_guid = None
+                self.dica()
             else:
                 if comodo:
                     try:
@@ -80,6 +82,9 @@ class FerramentaRodape2D(FerramentaPiso2D):
                                         fabrica=self._barra.fabrica() if tipo is None else None)
         except pisos.PisoInvalido as exc:
             self._aviso(str(exc), 3500)
+            return
+        except ModeloOcupado:
+            self._aviso(self.tr("Modelo ocupado, tente novamente"), 2500)
             return
         self._cache_chave = self._previa = None
         if self._on_criado is not None:
