@@ -529,6 +529,8 @@ def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob
     _gravar_esquadria(f, elem, op, cat, base, larg, alt, ab_esq, dob_ini)
     if ab_esq is not None or dob_ini is not None:
         _set_pset_inst(f, elem, ab_esq, dob_ini)
+    P._religar_filhos(f, velhos[2], elem.ObjectPlacement)
+    P._religar_filhos(f, velhos[0], op.ObjectPlacement)  # leva junto o antigo da esquadria, que sai a seguir
     _limpar_velhos(f, velhos)
 
 
