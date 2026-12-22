@@ -918,18 +918,18 @@ class MainWindow(QMainWindow):
                     continue
                 if el.is_a("IfcWall"):
                     muros.append(g)
-                elif el.is_a() in ("IfcSlab", "IfcSlabStandardCase", "IfcCovering"):
+                elif el.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
                     lajes.append(g)
             return muros, lajes
 
     def _confirmar_destravar_pisos(self, guids) -> bool:
         from openbim_app import pisos
         try:
-            muros, lajes = self._separar_muros_lajes(guids)
+            muros, _lajes = self._separar_muros_lajes(guids)
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
             return False
-        afetados = precisa_confirmar_destravar_piso(self.projeto.historico, lajes, muros)
+        afetados = precisa_confirmar_destravar_piso(self.projeto.historico, guids, muros)  # só quem tem vínculo (piso, forro) conta
         if not afetados:
             return True
         from PySide6.QtWidgets import QMessageBox

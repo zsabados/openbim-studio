@@ -1159,11 +1159,12 @@ def _checar_mover(f, guids, v, lado=None):
             m = U.get_local_placement(e.ObjectPlacement) if e.ObjectPlacement else None
         except Exception as exc:
             raise PisoInvalido("posição que não se calcula") from exc
-        if e.is_a() in PISO.classes + FORRO.classes and m is None:
+        peca = _eh(e, PISO) or _eh(e, FORRO)
+        if peca and m is None:
             raise PisoInvalido("posição que não se calcula")
         if m is not None and not numpy.all(numpy.isfinite(m)):
             raise PisoInvalido("posição que não se calcula")
-        if m is not None and e.is_a() in PISO.classes + FORRO.classes:
+        if m is not None and peca:
             if (abs(m[:2, 3] / k + numpy.array(v[:2])) > 1e6).any():
                 raise PisoInvalido("destino fora de 1e6 m")
             mot, geo = _analisar(f, g, _familia_de(e))
