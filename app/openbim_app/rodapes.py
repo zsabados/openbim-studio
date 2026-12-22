@@ -200,13 +200,16 @@ def _nova(F, trechos):
     return [*F.o, *F.u, *(v for s0, n0, s1, n1 in _planos(F, trechos) for v in (s0, *n0, s1, *n1))]
 
 
-def _atualizar(f, lado, i, guid, reg, forcar=False):
+def _atualizar(f, lado, i, guid, reg, forcar=False, cache=None):
     """Recalcula uma peça; só regrava o que mudou. Dentro de transação."""
     cov, w = _por(f, guid), _por(f, reg["parede"])
     if cov is None or w is None:
         return
     n = _nivel(w)
-    pegs, tp = pisos._pegadas_nivel(f, n.GlobalId), UE.get_type(cov)
+    cache, tp = {} if cache is None else cache, UE.get_type(cov)
+    pegs = cache.get(n.GlobalId)
+    if pegs is None:
+        pegs = cache[n.GlobalId] = pisos._pegadas_nivel(f, n.GlobalId)
     if reg["parede"] not in pegs or tp is None or not (tipo := _ler_tipo(f, tp)).editavel:
         return
     F, trechos, novo = _calcular(f, pegs, reg, tipo.altura, _cota(f, n))
@@ -312,7 +315,7 @@ def face_da_parede(arquivo, parede, ponto):
 
 def _planejar(f, lado, faces):
     """Registros das peças que faltam em cada face."""
-    existentes = [r for _, g, r in pisos.registros(lado, COLECAO) if _por(f, g) is not None]
+    existentes = [r for _, g, r in pisos.registros(lado, COLECAO) if _reg_ok(r) and _por(f, g) is not None]
     feitos, planos = {}, []
     for face in faces:
         w = pisos._ent(f, face.parede, "IfcWall", "parede")
@@ -397,3 +400,65 @@ def mudar(sessao, historico, guids, *, tipo):
                 if g in regs:
                     _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
+
+
+def _reg_ok(r):  # o .obim pode ter sido editado fora
+    def ponta(p):
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) <= 1e6  # noqa: E731
+        return isinstance(p, list) and (p == ["ponta"] or (len(p) == 2 and p[0] == "fixo" and num(p[1]))
+                                        or (len(p) == 3 and p[0] == "canto" and isinstance(p[1], str) and num(p[2])))
+
+    return (isinstance(r, dict) and r.get("versao") == 1 and isinstance(r.get("parede"), str) and r.get("lado") in _LADOS
+            and ponta(r.get("ini")) and ponta(r.get("fim")))
+
+
+def seguir(f, lado, mexidas=None):
+    """Recalcula os rodapés depois de qualquer mudança. Dentro de transação.
+    `mexidas` não filtra: a mudança numa parede mexe no canto das outras, e porta apagada só traz os guids dela."""
+    lado, cache = pisos._lado_de(lado), {}
+    for i, g, r in pisos.registros(lado, COLECAO):
+        if _por(f, g) is None:
+            lado.apagar(COLECAO, i)
+        elif _reg_ok(r) and _analisar(f, g)[0] is None:  # peça editada fora fica como está
+            try:
+                _atualizar(f, lado, i, g, r, cache=cache)
+            except RodapeInvalido:  # parede sem nível: não derruba a edição dela
+                pass
+
+
+def dividir(sessao, historico, guid, ponto):
+    p = _ponto(ponto)
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        geo = ler(f, guid)
+        regs = {g: r for _, g, r in pisos.registros(historico, COLECAO)}
+        _checar(_reg_ok(regs.get(guid)), "rodapé sem registro")
+        reg, n, cov = regs[guid], f.by_guid(geo.nivel), f.by_guid(guid)
+        F, _livre, a, b = _extremos(pisos._pegadas_nivel(f, geo.nivel), reg)
+        s = float((p - F.o) @ F.u)
+        _checar(a[0] + _MIN <= s <= b[0] - _MIN, "ponto fora do rodapé ou perto demais da ponta")
+        with historico.transacao(esc, rotulo="Dividir rodapé") as t:
+            novo = _nova_peca(f, n, reg["parede"], UE.get_type(cov))
+            i, antes, depois = _cod(novo.GlobalId), {**reg, "fim": ["fixo", s]}, {**reg, "ini": ["fixo", s]}
+            t.lado.alterar(COLECAO, _cod(guid), antes)
+            t.lado.criar(COLECAO, i, depois)
+            _atualizar(f, t.lado, _cod(guid), guid, antes, forcar=True)
+            _atualizar(f, t.lado, i, novo.GlobalId, depois, forcar=True)
+        return novo.GlobalId
+
+
+def fora_da_selecao(f, guids, exc):
+    """Tira os rodapés cuja parede também está na seleção (a parede leva); sem ela, recusa."""
+    rods = {g for g in guids if _eh(_por(f, g))}
+    for g in rods:
+        mot, geo = _analisar(f, g)
+        if mot is not None or geo.parede not in guids:
+            raise exc("o rodapé acompanha a parede: selecione a parede junto ou mova só ela")
+    return [g for g in guids if g not in rods]
+
+
+def trocar_lados(lado, paredes):
+    """Espelhar no lugar: a face esquerda passa a ser a direita."""
+    for i, _g, r in pisos.registros(lado, COLECAO):
+        if _reg_ok(r) and r["parede"] in paredes:
+            lado.alterar(COLECAO, i, {**r, "lado": _LADOS[1 - _LADOS.index(r["lado"])]})
