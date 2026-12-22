@@ -7,6 +7,7 @@ from s05_conteudo_aux import _limpa  # noqa: F401
 from test_f2_s03_c2_oraculo import novo  # noqa: F401
 from test_f2_s04c_oraculo import A, B, H, _abrir, _corpo, _igual, _rels, _ret, _sao, _w
 
+from openbim_app import edicao as ED
 from openbim_app import juncoes as J
 from openbim_app import paredes as PA
 
@@ -49,3 +50,16 @@ def test_perfil_retangular_de_fora_nao_e_trocado(novo):  # noqa: F811
             PA._corpo(f, a).SweptArea = f.createIfcRectangleProfileDef("AREA", None, pos, 6000.0, 150.0)
             assert J.resolver(f, t.lado, [a]) == set()
     assert PA._corpo(x.f, a).SweptArea.is_a("IfcRectangleProfileDef")
+
+
+@pytest.mark.parametrize("modulo", [ED, PA], ids=["edicao", "paredes"])
+def test_mover_parede_de_fora_em_meia_esquadria_nao_perde_o_corte(novo, modulo):  # noqa: F811
+    x = _abrir(novo)
+    a = _w(x, A, juntar=None)
+    with x.s.escrever() as esc, x.h.transacao(esc, rotulo="de fora"):
+        pts = PA._corpo(x.f, a).SweptArea.OuterCurve.Points
+        for p in (pts[2],):  # canto recuado 75 mm
+            p.Coordinates = (p.Coordinates[0] - 75.0, p.Coordinates[1])
+    antes = _corpo(x, a)
+    modulo.mover(x.s, x.h, [a], (0.0, 1.0, 0.0))
+    assert _corpo(x, a).area == pytest.approx(antes.area, abs=1e-9)
