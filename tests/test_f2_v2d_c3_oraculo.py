@@ -90,8 +90,47 @@ def test_perpendicular_pe_da_perpendicular():
     p = _seg((-2, 0, 8, 0))
     r = _res(p, (2.0, 0.02), inicio=(0.0, 5.0), letra="P")  # cursor longe do pe, perto da parede
     assert r.snap.tipo == "perpendicular" and _ap(r.ponto, (0.0, 0.0))
-    r = _res(p, (2.0, 0.02), inicio=(0.0, 5.0))  # sem letra: sem outro candidato perto, vale a perpendicular
-    assert r.snap.tipo == "perpendicular" and _ap(r.ponto, (0.0, 0.0))
+    r = _res(p, (2.0, 0.02), inicio=(0.0, 5.0))  # sem letra: pe a 2 m do cursor nao puxa (PO, 22/12/2026)
+    assert r.snap is None and not r.bloqueado and _ap(r.ponto, (2.0, 0.02))
+
+
+@pytest.mark.parametrize("ativos", [None, {"final", "intersecao", "meio", "perpendicular"}, {"perpendicular"}])
+@pytest.mark.parametrize("mpp,cursor,puxa", [
+    (0.01, (0.05, 0.02), True),    # pe a 5,4 px
+    (0.01, (0.099, 0.0), True),    # 9,9 px
+    (0.01, (0.101, 0.0), False),   # 10,1 px, em cima da parede
+    (0.01, (0.08, 0.08), False),   # parede a 8 px, pe a 11,3 px
+    (0.02, (0.15, 0.0), True),     # 7,5 px (zoom afastado)
+    (0.005, (0.08, 0.0), False),   # 16 px (zoom perto)
+])
+def test_perpendicular_sem_letra_so_com_o_pe_no_raio(ativos, mpp, cursor, puxa):
+    """PO, 22/12/2026: vale o raio de captura ate o pe. Ligar so a perpendicular na barra nao e digitar P."""
+    s = _sn(_seg((-2, 0, 8, 0)), ativos=ativos)
+    r = s.resolver(cursor, mpp, inicio=(0.0, 5.0))
+    assert not r.bloqueado
+    if puxa:
+        assert r.snap.tipo == "perpendicular" and _ap(r.ponto, (0.0, 0.0))
+        assert r.snap.dist_px == pytest.approx(np.hypot(*cursor) / mpp, abs=1e-6)
+    else:
+        assert r.snap is None and _ap(r.ponto, cursor)
+    assert s.definir_letra("P")  # com P o pe vale a qualquer distancia, com o cursor na parede
+    assert _ap(s.clique(s.resolver(cursor, mpp, inicio=(0.0, 5.0))), (0.0, 0.0))
+    r = s.resolver(cursor, mpp, inicio=(0.0, 5.0))  # P gasto no clique: volta a regra do raio
+    assert (r.snap is not None) is puxa
+
+
+def test_perpendicular_longe_nao_esconde_o_paralelo():
+    p = _seg((-2, 0, 8, 0), (10, 5, 12, 0))  # 2o segmento paralelo a (0, 5)-(2, 0)
+    r = _res(p, (2.0, 0.02), inicio=(0.0, 5.0))
+    assert r.snap.tipo == "paralelo" and np.hypot(r.ponto[0] - 2.0, r.ponto[1] - 0.02) < 0.1
+
+
+def test_medir_perpendicular_segue_a_mesma_regra():
+    from openbim_app.planta2d.ferramentas import SnapsMedir2D
+    s = SnapsMedir2D(_seg((-2, 0, 8, 0)))
+    assert _ap(s.resolver((2.0, 0.02), MPP, inicio=(0.0, 5.0)).ponto, (2.0, 0.02))
+    assert _ap(s.resolver((0.05, 0.02), MPP, inicio=(0.0, 5.0)).ponto, (0.0, 0.0))
+    assert s.definir_letra("P") and _ap(s.resolver((2.0, 0.02), MPP, inicio=(0.0, 5.0)).ponto, (0.0, 0.0))
 
 
 def test_perpendicular_sem_inicio_nao_existe():
