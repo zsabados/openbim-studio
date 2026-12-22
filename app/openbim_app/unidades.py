@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from decimal import ROUND_HALF_UP, Decimal, localcontext
 
 import ifcopenshell.util.unit as ifc_unit
@@ -72,15 +73,39 @@ def escolhas(preferencias, arquivo) -> dict[str, tuple[str, float, int | None]]:
     return {n: (s, f, c if ok(c := casas.get(n)) else _CASAS.get(s)) for n, (s, f) in por.items()}
 
 
+_NUM_PARTE_RE = re.compile(r"(?:\d+(?:[.,]\d*)?|[.,]\d+)(?:[eE][+-]?\d+)?")
+
+
 def ler_comprimento(texto: str, simbolo: str) -> float:
-    """Numero digitado na unidade `simbolo` (virgula ou ponto, sinal, simbolo opcional no fim); invalido = ValueError."""
+    """Numero ou soma/subtracao digitado na unidade `simbolo` (virgula ou ponto, sinal, simbolo opcional no fim); invalido = ValueError."""
     t = texto.strip()
-    if t.endswith(simbolo):
+    if simbolo and t.endswith(simbolo):
         t = t[: -len(simbolo)].strip()
-    try:
-        v = float(t.replace(",", "."))
-    except ValueError:
-        raise ValueError(f"numero invalido: {texto!r}") from None
-    if not math.isfinite(v):
+    if not t:
         raise ValueError(f"numero invalido: {texto!r}")
-    return v
+    pos, total, primeiro = 0, 0.0, True
+    while pos < len(t):
+        while pos < len(t) and t[pos].isspace():
+            pos += 1
+        if pos >= len(t):
+            break
+        if t[pos] in "+-":
+            sinal = 1.0 if t[pos] == "+" else -1.0
+            pos += 1
+            while pos < len(t) and t[pos].isspace():
+                pos += 1
+            if pos >= len(t) or t[pos] in "+-":
+                raise ValueError(f"numero invalido: {texto!r}")
+        elif primeiro:
+            sinal = 1.0
+        else:
+            raise ValueError(f"numero invalido: {texto!r}")
+        primeiro = False
+        m = _NUM_PARTE_RE.match(t, pos)
+        if m is None:
+            raise ValueError(f"numero invalido: {texto!r}")
+        total += sinal * float(m.group(0).replace(",", "."))
+        pos = m.end()
+    if not math.isfinite(total):
+        raise ValueError(f"numero invalido: {texto!r}")
+    return total

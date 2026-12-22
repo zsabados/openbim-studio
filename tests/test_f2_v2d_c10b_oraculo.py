@@ -171,7 +171,7 @@ def test_01_arrastar_parede_selecionada_2m_com_snap_no_ponto_final(cena, erros):
     (b1, _), caixa0, n0 = eixo(t, t.B), lig.camada.peca(t.A).caixa, passos(t)
     px = lig.widget.metros_por_px()
     base, fim = local(a2), local(b1)  # ponto final de A e ponto final inicial de B (2,00 m a direita)
-    press, dest = (base[0] + 2 * px, base[1] - px), (fim[0] + 6 * px, fim[1] - px)
+    press, dest = (base[0] - 8 * px, base[1] - px), (fim[0] + 6 * px, fim[1] - px)  # aperto no corpo, fora das alcas
     sb, sd = snap_esperado(lig, *press), snap_esperado(lig, *dest)
     for s, c, p in ((sb, press, base), (sd, dest, fim)):  # ponto final (canto) da ponta da parede, nao o pixel do mouse
         assert abs(s[0] - p[0]) < 1e-6 and abs(s[1] - p[1]) <= 0.08, (s, p)
@@ -224,7 +224,7 @@ def test_03_esc_no_meio_do_arrasto_nao_grava_nada(cena, erros):
     px = lig.widget.metros_por_px()
     base, fim = local(a2), local(eixo(t, t.B)[0])
     dest = (fim[0] + 6 * px, fim[1])
-    apertar(lig, base[0] + 2 * px, base[1] + px)
+    apertar(lig, base[0] - 8 * px, base[1] + px)  # no corpo, fora das alcas
     arrastar(lig, *dest)
     assert fantasmas(lig), "o arrasto comecou: fantasma na tela"
     tecla(lig, K.Key_Escape)

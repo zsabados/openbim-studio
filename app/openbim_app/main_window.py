@@ -28,7 +28,10 @@ from openbim_app.barra_superior import BarraSuperior
 from openbim_app.barra_estado import BarraEstadoStudio, texto_etapa
 from openbim_app.caminhos import ErroCaminho
 from openbim_app.camera_3d import EstadoCamera
-from openbim_app.coluna_ferramentas import ColunaFerramentas
+from openbim_app.coluna_ferramentas import (
+    ColunaFerramentas, DICA_ALINHAR, DICA_APARAR, DICA_COPIAR, DICA_ESPELHAR, DICA_GIRAR, DICA_MOVER,
+)
+from openbim_app.icones import icone
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.dialogo_niveis import DialogoNiveis
 from openbim_app.dialogo_eixos import DialogoEixos
@@ -70,6 +73,18 @@ from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.vistas_abas import AbasVistas
 from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
+
+
+def precisa_confirmar_destravar_piso(historico, lajes, muros) -> list[str]:
+    """D3: pisos com vinculo ativo movidos sem todas as paredes ligadas exigem confirmacao."""
+    from openbim_app import pisos
+    m_set = set(muros or ())
+    afetados = []
+    for g in lajes or ():
+        v = pisos.ler_vinculo(historico, g)
+        if v is not None and not v.solto and not (set(v.paredes) <= m_set):
+            afetados.append(g)
+    return afetados
 
 
 def _ifc_paths(mime):
@@ -159,8 +174,7 @@ class MainWindow(QMainWindow):
         self.abas.barra.currentChanged.connect(self._ao_mudar_aba_vistas)  # C9: depois do AbasVistas trocar a pagina
         self.abas.aba_fechada.connect(self._ao_aba_fechada)
         if hasattr(self.viewport_3d, "ferramenta_mudou"):
-            self.viewport_3d.ferramenta_mudou.connect(self.coluna_ferramentas.definir_ferramenta)
-            self.viewport_3d.ferramenta_mudou.connect(lambda n: n != "parede" and self._barra_parede_visivel(False))
+            self.viewport_3d.ferramenta_mudou.connect(self._ao_mudar_ferramenta_3d)
         from openbim_app.viewport.parede_opcoes import BarraOpcoesParede
         self.barra_parede = BarraOpcoesParede()
         self._tb_parede = QToolBar(self)
@@ -170,6 +184,58 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_parede)
         self._tb_parede.setVisible(False)
         self.barra_parede.mudou.connect(self._barra_parede_mudou)
+        from openbim_app.planta2d.piso_opcoes import BarraOpcoesPiso
+        self.barra_piso = BarraOpcoesPiso()
+        self._tb_piso = QToolBar(self)
+        self._acao_barra_piso = self._tb_piso.addWidget(self.barra_piso)
+        self._acao_barra_piso.setVisible(False)
+        self._tb_piso.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_piso)
+        self._tb_piso.setVisible(False)
+        self.barra_piso.mudou.connect(self._barra_piso_mudou)
+        self.barra_piso.confirmar.connect(self._confirmar_piso_contorno)
+        self.barra_piso.cancelar.connect(self._cancelar_piso_contorno)
+        from openbim_app.planta2d.estrutura_opcoes import BarraOpcoesPilar, BarraOpcoesViga
+        self.barra_pilar = BarraOpcoesPilar()
+        self._tb_pilar = QToolBar(self)
+        self._acao_barra_pilar = self._tb_pilar.addWidget(self.barra_pilar)
+        self._acao_barra_pilar.setVisible(False)
+        self._tb_pilar.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_pilar)
+        self._tb_pilar.setVisible(False)
+        self.barra_pilar.inserir_xy_pedido.connect(self._inserir_pilar_xy)
+        self.barra_viga = BarraOpcoesViga()
+        self._tb_viga = QToolBar(self)
+        self._acao_barra_viga = self._tb_viga.addWidget(self.barra_viga)
+        self._acao_barra_viga.setVisible(False)
+        self._tb_viga.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_viga)
+        self._tb_viga.setVisible(False)
+        from openbim_app.planta2d.esquadria_opcoes import BarraOpcoesEsquadria
+        self.barra_esquadria = BarraOpcoesEsquadria()
+        self._tb_esquadria = QToolBar(self)
+        self._acao_barra_esquadria = self._tb_esquadria.addWidget(self.barra_esquadria)
+        self._acao_barra_esquadria.setVisible(False)
+        self._tb_esquadria.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_esquadria)
+        self._tb_esquadria.setVisible(False)
+        self.barra_esquadria.mudou.connect(self._barra_esquadria_mudou)
+        from openbim_app.planta2d.edicao_ferramentas import BarraOpcoesEspelhar, BarraOpcoesMover
+        self.barra_mover = BarraOpcoesMover()
+        self._tb_mover = QToolBar(self)
+        self._acao_barra_mover = self._tb_mover.addWidget(self.barra_mover)
+        self._acao_barra_mover.setVisible(False)
+        self._tb_mover.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_mover)
+        self._tb_mover.setVisible(False)
+        self.barra_espelhar = BarraOpcoesEspelhar()
+        self._tb_espelhar = QToolBar(self)
+        self._acao_barra_espelhar = self._tb_espelhar.addWidget(self.barra_espelhar)
+        self._acao_barra_espelhar.setVisible(False)
+        self._tb_espelhar.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_espelhar)
+        self._tb_espelhar.setVisible(False)
+        self._tb_selecao = self._criar_barra_contextual_selecao()
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
         self.painel_propriedades.setMinimumWidth(240)
@@ -218,6 +284,7 @@ class MainWindow(QMainWindow):
         self.barra_estado.cancelar_pedido.connect(self.cancelar_abertura)
         self.barra_estado.sem_desenho_pedido.connect(self._abrir_pecas_sem_desenho)
         self.barra_estado.unidade_pedida.connect(lambda: self.abrir_configuracoes("Unidades"))
+        self.barra_estado.snap_alternado.connect(self._ao_alternar_snap_barra)
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.parede_criada.connect(self._parede_criada)
@@ -229,11 +296,21 @@ class MainWindow(QMainWindow):
         v.selecao_mudou.connect(self.painel_modelo.marcar_guids)
         v.selecao_mudou.connect(self._ctrl_propriedades.selecao_mudou)
         v.selecao_mudou.connect(lambda _g: setattr(self, "_pavimento_ativo", None))
+        v.selecao_mudou.connect(lambda _g: (self._atualizar_barra_selecao(), self._tb_selecao.agendar()))
+        v.escondidos_mudaram.connect(lambda: self._tb_selecao.agendar())
         self.painel_modelo.pavimento_pedido.connect(self._ao_pedir_pavimento)
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
+        ppi = self.painel_propriedades.painel_piso
+        ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
+        ppi.furo_pedido.connect(self._iniciar_furo_piso)
+        ppi.dividir_pedido.connect(self._iniciar_dividir_piso)
+        pe = self.painel_propriedades.painel_estrutura
+        pe.alterado.connect(lambda r: self._aplicar_resumo(r))
+        pesq = self.painel_propriedades.painel_esquadria
+        pesq.alterado.connect(lambda r: self._aplicar_resumo(r))
         v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
         v.camadas_pedido.connect(self._abrir_camadas)
         self.abas.camadas_pedido.connect(self._abrir_camadas)
@@ -319,7 +396,47 @@ class MainWindow(QMainWindow):
         if menu is not None:
             menu.removeAction(self.coluna_ferramentas.toggleViewAction())
             menu.removeAction(self._tb_parede.toggleViewAction())
+            menu.removeAction(self._tb_piso.toggleViewAction())
+            menu.removeAction(self._tb_pilar.toggleViewAction())
+            menu.removeAction(self._tb_viga.toggleViewAction())
+            menu.removeAction(self._tb_esquadria.toggleViewAction())
+            menu.removeAction(self._tb_mover.toggleViewAction())
+            menu.removeAction(self._tb_espelhar.toggleViewAction())
         return menu
+
+    def _criar_barra_contextual_selecao(self):
+        from openbim_app.planta2d.minibarra import MiniBarra
+        barra = MiniBarra(self)
+        for cmd, rot, dica, cod in (
+            ("mover", "Mover", DICA_MOVER, "mm"),
+            ("copiar", "Copiar", DICA_COPIAR, "cc"),
+            ("girar", "Girar", DICA_GIRAR, "rr"),
+            ("espelhar", "Espelhar", DICA_ESPELHAR, "mi"),
+            ("alinhar", "Alinhar", DICA_ALINHAR, "al"),
+            ("aparar_estender", "Aparar/Estender", DICA_APARAR, "tr"),
+        ):
+            a = QAction(icone(cod), self.tr(rot), barra)
+            a.setObjectName(f"MiniBarra_{cmd}")
+            a.setToolTip(dica)
+            a.triggered.connect(lambda _=False, c=cmd: self._acionar_comando(c))
+            if cmd == "aparar_estender":
+                a.setIconText(self.tr("Aparar"))  # rotulo curto do design; a dica tem o nome inteiro
+            barra.adicionar(a)
+        return barra
+
+    def _ferramenta_ativa(self) -> bool:
+        return (
+            self.coluna_ferramentas.ferramenta() != "selecionar"
+            or self.viewport_3d.parede_ativa()
+            or any(lig.ferramenta is not None for lig in self._ligacoes.values())
+        )
+
+    def _atualizar_barra_selecao(self) -> None:
+        if hasattr(self, "_tb_selecao"):
+            self._tb_selecao.atualizar(self.ligacao_ativa(), self.viewport_3d.guids_selecionados(), not self._ferramenta_ativa())
+
+    def barra_selecao_visivel(self) -> bool:
+        return hasattr(self, "_tb_selecao") and self._tb_selecao.isVisible()
 
     def barra_parede_visivel(self) -> bool:
         return self._acao_barra_parede.isVisible()
@@ -328,38 +445,128 @@ class MainWindow(QMainWindow):
         self._acao_barra_parede.setVisible(ligado)
         self._tb_parede.setVisible(ligado)
 
+    def barra_piso_visivel(self) -> bool:
+        return self._acao_barra_piso.isVisible()
+
+    def _barra_piso_visivel(self, ligado):
+        self._acao_barra_piso.setVisible(ligado)
+        self._tb_piso.setVisible(ligado)
+
+    def _barra_pilar_visivel(self, ligado):
+        self._acao_barra_pilar.setVisible(ligado)
+        self._tb_pilar.setVisible(ligado)
+
+    def _barra_viga_visivel(self, ligado):
+        self._acao_barra_viga.setVisible(ligado)
+        self._tb_viga.setVisible(ligado)
+
+    def barra_esquadria_visivel(self) -> bool:
+        return self._acao_barra_esquadria.isVisible()
+
+    def _barra_esquadria_visivel(self, ligado):
+        self._acao_barra_esquadria.setVisible(ligado)
+        self._tb_esquadria.setVisible(ligado)
+
+    def barra_mover_visivel(self) -> bool:
+        return self._acao_barra_mover.isVisible()
+
+    def _barra_mover_visivel(self, ligado):
+        self._acao_barra_mover.setVisible(ligado)
+        self._tb_mover.setVisible(ligado)
+
+    def barra_espelhar_visivel(self) -> bool:
+        return self._acao_barra_espelhar.isVisible()
+
+    def _barra_espelhar_visivel(self, ligado):
+        self._acao_barra_espelhar.setVisible(ligado)
+        self._tb_espelhar.setVisible(ligado)
+
+    def _ocultar_barras_opcoes(self, exceto: str | None = None) -> None:
+        for nome, fn in (
+            ("parede", self._barra_parede_visivel),
+            ("piso", self._barra_piso_visivel),
+            ("pilar", self._barra_pilar_visivel),
+            ("viga", self._barra_viga_visivel),
+            ("esquadria", self._barra_esquadria_visivel),
+            ("mover", self._barra_mover_visivel),
+            ("espelhar", self._barra_espelhar_visivel),
+        ):
+            if nome != exceto:
+                fn(False)
+
+    def _ao_mudar_ferramenta_3d(self, nome: str) -> None:
+        self.coluna_ferramentas.definir_ferramenta(nome)
+        self._ocultar_barras_opcoes(exceto={"porta": "esquadria", "janela": "esquadria"}.get(nome, nome))
+        self._atualizar_barra_selecao()
+
     def _desligar_parede(self):
         if self.coluna_ferramentas.ferramenta() != "parede" and not self.viewport_3d.parede_ativa() and not any(lig.ferramenta for lig in self._ligacoes.values()):
             return  # Parede inativa: nao mexer na ferramenta atual (ex.: Medir)
         self._parar_ferramentas_planta()
         self.viewport_3d.parar_parede()
-        self._barra_parede_visivel(False)
+        self._ocultar_barras_opcoes()
         self.coluna_ferramentas.definir_ferramenta("selecionar")
+        self._atualizar_barra_selecao()
 
     def _ferramenta_escolhida(self, nome):
         if nome == "parede":
-            return self._iniciar_parede()
+            self._ocultar_barras_opcoes(exceto="parede")
+            ok = self._iniciar_parede()
+            self._atualizar_barra_selecao()
+            return ok
+        if nome == "piso":
+            self._ocultar_barras_opcoes(exceto="piso")
+            ok = self._iniciar_piso()
+            self._atualizar_barra_selecao()
+            return ok
+        if nome == "pilar":
+            self._ocultar_barras_opcoes(exceto="pilar")
+            ok = self._iniciar_pilar()
+            self._atualizar_barra_selecao()
+            return ok
+        if nome == "viga":
+            self._ocultar_barras_opcoes(exceto="viga")
+            ok = self._iniciar_viga()
+            self._atualizar_barra_selecao()
+            return ok
+        if nome in ("porta", "janela"):
+            self._ocultar_barras_opcoes(exceto="esquadria")
+            ok = self._iniciar_esquadria(nome)
+            self._atualizar_barra_selecao()
+            return ok
+        if nome == "mover":
+            return self._iniciar_mover(self.viewport_3d.guids_selecionados())
+        if nome in ("copiar", "girar", "espelhar"):
+            return self._iniciar_edicao_selecao(nome)
+        if nome in ("alinhar", "aparar_estender"):
+            return self._iniciar_edicao_planta(nome)
         lig = self.ligacao_ativa()  # aba da planta na frente: medir na planta, o medidor do 3D nao entra (C11)
         self._parar_ferramentas_planta()  # Selecionar/Medir desarmam a ferramenta da planta (C9): barra some, clique nao cria
-        self._barra_parede_visivel(False)
+        self._ocultar_barras_opcoes()
         if lig is not None:
             self.viewport_3d.definir_ferramenta("selecionar")
             if nome == "medir":  # Medir na coluna SEMPRE arma a medicao da planta, com ou sem ferramenta em curso (REV-C11 §1)
-                return self._iniciar_medicao_planta(lig)
-            return self.coluna_ferramentas.definir_ferramenta(nome)
+                ok = self._iniciar_medicao_planta(lig)
+                self._atualizar_barra_selecao()
+                return ok
+            self.coluna_ferramentas.definir_ferramenta(nome)
+            self._atualizar_barra_selecao()
+            return
         if nome == "medir" and hasattr(self.viewport_3d, "definir_modo_medicao"):
             modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
             self.viewport_3d.definir_modo_medicao(modo)
         if hasattr(self.viewport_3d, "definir_ferramenta"):  # nasce na N6a
             self.viewport_3d.definir_ferramenta(nome)
         self.coluna_ferramentas.definir_ferramenta(nome)  # parar() emitiu "selecionar": a coluna segue a escolha do usuario
+        self._atualizar_barra_selecao()
 
     def _iniciar_medicao_planta(self, lig) -> bool:
         """Medir na planta (C11, spec §7.5): ferramenta de pontos com os snaps 2D e o rodape do 3D."""
         from openbim_app.planta2d.ferramentas import FerramentaMedir2D
         self._parar_ferramentas_planta()  # uma ferramenta da planta por vez, inclusive a medicao anterior da aba
         simbolo, mpu, casas = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"]
-        f = FerramentaMedir2D(lig, simbolo, mpu, casas)
+        modo = "soma" if self.coluna_ferramentas.modo_medir() == "somar" else "dois_pontos"
+        f = FerramentaMedir2D(lig, simbolo, mpu, casas, modo=modo)
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
         self.viewport_3d.definir_ferramenta("selecionar")
@@ -432,6 +639,9 @@ class MainWindow(QMainWindow):
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
         self._sincronizar_nivel_baixo(lig)
+        self._atualizar_barra_selecao()  # sai do canvas antigo antes de ele ser destruido
+        if lig is None:
+            self.barra_estado.definir_snap_ativo(None)
         if lig is None and not self.abas.aba_3d_ativa():
             return  # aba de planta recem-aberta, pagina ainda vazia: abrir_planta chama de novo com a ligacao
         armada = self.viewport_3d.parede_ativa() if lig is None else lig.ferramenta is not None
@@ -443,10 +653,41 @@ class MainWindow(QMainWindow):
                 self._ferramenta_escolhida("medir")
         elif not armada and coluna == "parede":
             self._iniciar_parede()  # sem isto o proprio botao Parede nao responde (ja marcado) e o clique nao desenha
+        elif coluna == "piso":
+            if lig is None:
+                self._parar_ferramentas_planta()
+                self._barra_piso_visivel(False)
+                self.coluna_ferramentas.definir_ferramenta("selecionar")
+            elif not armada:
+                self._iniciar_piso()
+        elif coluna in ("porta", "janela"):
+            if lig is None:
+                self._parar_ferramentas_planta()
+                self._barra_esquadria_visivel(False)
+                self.coluna_ferramentas.definir_ferramenta("selecionar")
+            elif not armada:
+                self._iniciar_esquadria(coluna)
+        elif coluna in ("copiar", "girar", "espelhar"):
+            if lig is None:
+                self._parar_ferramentas_planta()
+                self._ocultar_barras_opcoes()
+                self.coluna_ferramentas.definir_ferramenta("selecionar")
+            elif not armada:
+                self._iniciar_edicao_selecao(coluna)
+        elif coluna in ("alinhar", "aparar_estender"):
+            if lig is None:
+                self._parar_ferramentas_planta()
+                self._ocultar_barras_opcoes()
+                self.coluna_ferramentas.definir_ferramenta("selecionar")
+            elif not armada:
+                self._iniciar_edicao_planta(coluna)
         elif not armada:
             self._parar_ferramentas_planta()  # selecionar (ou nada) nao arma ferramenta nenhuma na aba nova
+            self._ocultar_barras_opcoes()
             self.coluna_ferramentas.definir_ferramenta("selecionar")
         self.barra_parede.travar_nivel(None if lig is None else lig.camada.nivel)
+        self.barra_piso.travar_nivel(None if lig is None else lig.camada.nivel)
+        self._atualizar_barra_selecao()
 
     def _parede_da_planta(self, lig, b) -> None:
         f = lig.ferramenta
@@ -491,19 +732,285 @@ class MainWindow(QMainWindow):
             self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=self._simbolo_parede, encadear=b.encadear(),
                                             topo_preso=b.topo_preso(), fabrica=b.fabrica())
 
+    def _iniciar_piso(self) -> bool:
+        from openbim_app.planta2d import piso_opcoes as PO  # tardio: regra 9
+        from openbim_app.planta2d.piso_ferramenta import FerramentaPiso2D
+        sair = lambda msg: (self._avisar_edicao(msg), self._barra_piso_visivel(False), self._barra_parede_visivel(False),
+                              self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para desenhar piso."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para desenhar pisos."))
+        pr = self.projeto
+        try:
+            niveis, tipos = PO.ler_niveis_validos(pr.sessao), PO.ler_tipos(pr.sessao)
+        except ModeloOcupado:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not niveis:
+            return sair(self.tr("O modelo não tem nível válido para desenhar pisos."))
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._barra_parede_visivel(False)
+        self.barra_piso.recarregar(niveis, tipos, simbolo)
+        self.barra_piso.travar_nivel(lig.camada.nivel)
+        self.barra_piso.definir_pode_confirmar(False)
+        f = FerramentaPiso2D(lig, pr.sessao, pr.historico, self.barra_piso, on_criado=self._ao_criar_piso)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self._barra_piso_visivel(True)
+        self.coluna_ferramentas.definir_ferramenta("piso")
+        f.dica()
+        return True
+
+    def _ao_criar_piso(self, guid) -> None:
+        from openbim_app.transacao import Resumo
+        resumo = getattr(self.projeto.historico, "ultimo_resumo", None) if self.projeto is not None else None
+        if resumo is None and guid:
+            resumo = Resumo((guid,), (), (), (), (), ())
+        self._aplicar_resumo(resumo)
+
+    def _barra_piso_mudou(self):
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None:
+            if self.barra_piso.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho"):
+                lig.ferramenta.limpar_rascunho()
+            if hasattr(lig.ferramenta, "dica"):
+                lig.ferramenta.dica()
+            lig.widget.update()
+
+    def _confirmar_piso_contorno(self) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "confirmar_contorno"):
+            lig.ferramenta.confirmar_contorno()
+
+    def _cancelar_piso_contorno(self) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "cancelar_contorno"):
+            lig.ferramenta.cancelar_contorno()
+
+    def _iniciar_estrutura(self, modo: str) -> bool:
+        from openbim_app.planta2d import estrutura_opcoes as EO
+        from openbim_app.planta2d.estrutura_ferramenta import FerramentaPilar2D, FerramentaViga2D
+        sair = lambda msg: (self._avisar_edicao(msg), self._barra_pilar_visivel(False), self._barra_viga_visivel(False),
+                              self._barra_piso_visivel(False), self._barra_parede_visivel(False),
+                              self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para desenhar pilar.") if modo == "pilar" else self.tr("Abra uma planta para desenhar viga."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para desenhar estrutura."))
+        pr = self.projeto
+        try:
+            niveis = EO.ler_niveis_validos(pr.sessao)
+            tipos = EO.ler_tipos_pilar(pr.sessao) if modo == "pilar" else EO.ler_tipos_viga(pr.sessao)
+        except ModeloOcupado:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not niveis:
+            return sair(self.tr("O modelo não tem nível válido."))
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._barra_parede_visivel(False)
+        self._barra_piso_visivel(False)
+        self._barra_pilar_visivel(modo == "pilar")
+        self._barra_viga_visivel(modo == "viga")
+        barra = self.barra_pilar if modo == "pilar" else self.barra_viga
+        barra.recarregar(niveis, tipos, simbolo)
+        barra.travar_nivel(lig.camada.nivel)
+        cls = FerramentaPilar2D if modo == "pilar" else FerramentaViga2D
+        f = cls(lig, pr.sessao, pr.historico, barra, on_criado=self._ao_criar_piso)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(modo)
+        f.dica()
+        return True
+
+    def _iniciar_pilar(self) -> bool:
+        return self._iniciar_estrutura("pilar")
+
+    def _iniciar_viga(self) -> bool:
+        return self._iniciar_estrutura("viga")
+
+    def _inserir_pilar_xy(self, x: float, y: float) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "inserir_em"):
+            from openbim_app.planta2d.ferramentas import desl_xy
+            dx, dy = desl_xy(lig)  # X/Y digitado e coordenada do modelo; a ferramenta espera local
+            lig.ferramenta.inserir_em(x - dx, y - dy)
+
+    def _iniciar_esquadria(self, categoria: str) -> bool:
+        from openbim_app.planta2d import esquadria_opcoes as EO
+        from openbim_app.planta2d.esquadria_ferramenta import FerramentaEsquadria2D
+        sair = lambda msg: (self._avisar_edicao(msg), self._barra_esquadria_visivel(False),
+                              self._barra_pilar_visivel(False), self._barra_viga_visivel(False),
+                              self._barra_piso_visivel(False), self._barra_parede_visivel(False),
+                              self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para inserir porta.") if categoria == "porta" else self.tr("Abra uma planta para inserir janela."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para inserir portas e janelas."))
+        pr = self.projeto
+        try:
+            tipos = EO.ler_tipos(pr.sessao, categoria)
+        except ModeloOcupado:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._barra_parede_visivel(False)
+        self._barra_piso_visivel(False)
+        self._barra_pilar_visivel(False)
+        self._barra_viga_visivel(False)
+        self.barra_esquadria.recarregar(categoria, tipos, simbolo)
+        self._barra_esquadria_visivel(True)
+        f = FerramentaEsquadria2D(lig, pr.sessao, pr.historico, self.barra_esquadria, on_criado=self._ao_criar_esquadria)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(categoria)
+        f.dica()
+        return True
+
+    def _ao_criar_esquadria(self, guid: str, parede_guid: str) -> None:
+        from openbim_app.transacao import Resumo
+        resumo = getattr(self.projeto.historico, "ultimo_resumo", None) if self.projeto is not None else None
+        self._aplicar_resumo(resumo or Resumo((guid,), (parede_guid,), (), (), (), ()))
+
+    def _barra_esquadria_mudou(self):
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "dica"):
+            lig.ferramenta.dica()
+            lig.widget.update()
+
     def _paredes_de(self, guids):
         try:
             with self.projeto.sessao.ler(espera=0) as a:
                 out = []
                 for g in guids:
                     try:
-                        if a.by_guid(g).is_a("IfcWall"):
+                        if a.by_guid(g).is_a() in (
+                            "IfcWall", "IfcWallStandardCase", "IfcSlab", "IfcSlabStandardCase",
+                            "IfcColumn", "IfcColumnStandardCase", "IfcBeam", "IfcBeamStandardCase",
+                            "IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase",
+                        ):
                             out.append(g)
                     except RuntimeError:
                         pass
                 return out
         except ModeloOcupado:
             return None
+
+    def _xy_da_planta(self, lig, x: float, y: float) -> None:
+        """Rodape em coordenada do modelo (a planta usa local), a mesma dos campos X/Y."""
+        from openbim_app.planta2d.ferramentas import desl_xy
+        dx, dy = desl_xy(lig)
+        self.barra_estado.definir_xy(x + dx, y + dy)
+
+    def _separar_muros_lajes(self, guids):
+        with self.projeto.sessao.ler(espera=0.5) as a:
+            muros, lajes = [], []
+            for g in guids:
+                try:
+                    el = a.by_guid(g)
+                except RuntimeError:
+                    continue
+                if el.is_a("IfcWall"):
+                    muros.append(g)
+                elif el.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
+                    lajes.append(g)
+            return muros, lajes
+
+    def _confirmar_destravar_pisos(self, guids) -> bool:
+        from openbim_app import pisos
+        try:
+            muros, lajes = self._separar_muros_lajes(guids)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        afetados = precisa_confirmar_destravar_piso(self.projeto.historico, lajes, muros)
+        if not afetados:
+            return True
+        from PySide6.QtWidgets import QMessageBox
+        cx = QMessageBox(
+            QMessageBox.Icon.Question,
+            self.tr("Mover piso"),
+            self.tr("Este piso está vinculado às paredes. Movê-lo sozinho vai destravar o vínculo."),
+            parent=self,
+        )
+        btn_ok = cx.addButton(self.tr("Destravar vínculo e mover"), QMessageBox.ButtonRole.AcceptRole)
+        cx.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+        cx.exec()
+        return cx.clickedButton() is btn_ok
+
+    def _mover_paredes(self, guids, vetor, *, desconectar: bool = False):
+        from openbim_app import edicao, esquadrias, estrutura, pisos
+        if not desconectar and not self._confirmar_destravar_pisos(guids):
+            return
+        pr = self.projeto
+        try:
+            so_paredes = False
+            if not desconectar:
+                with pr.sessao.ler(espera=0.5) as a:
+                    so_paredes = all(a.by_guid(g).is_a("IfcWall") for g in guids)
+            if so_paredes:
+                r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
+            else:
+                r = edicao.mover(pr.sessao, pr.historico, guids, vetor, desconectar=bool(desconectar))
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido, estrutura.EstruturaInvalida, esquadrias.EsquadriaInvalida) as e:
+            return self._avisar_edicao(str(e))
+        if r is not None:
+            self._aplicar_resumo(r)
+
+    def _iniciar_furo_piso(self, guid: str) -> None:
+        if not self._iniciar_piso():
+            return
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "iniciar_furo"):
+            lig.ferramenta.iniciar_furo(guid)
+
+    def _iniciar_dividir_piso(self, guid: str) -> None:
+        if not self._iniciar_piso():
+            return
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "iniciar_dividir"):
+            lig.ferramenta.iniciar_dividir(guid)
+
+    def _juntar_pisos(self, guids) -> None:
+        from openbim_app import pisos
+        from openbim_app.transacao import Resumo
+        pr = self.projeto
+        try:
+            surv = pisos.juntar(pr.sessao, pr.historico, list(guids))
+        except (ModeloOcupado, pisos.PisoInvalido) as e:
+            return self._avisar_edicao(str(e))
+        resumo = getattr(pr.historico, "ultimo_resumo", None)
+        if resumo is None:
+            outros = tuple(g for g in dict.fromkeys(guids) if g != surv)
+            resumo = Resumo((), (surv,), outros, (), (), ())
+        self._aplicar_resumo(resumo)
+
+    def _menu_contexto_planta(self, pos_global, guids) -> None:
+        if not self._edicao_ligada() or not guids:
+            return
+        try:
+            muros, lajes = self._separar_muros_lajes(guids)
+        except ModeloOcupado:
+            return
+        if not muros and not lajes:
+            return
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        if len(lajes) >= 2:
+            menu.addAction(self.tr("Juntar pisos"), lambda: self._juntar_pisos(lajes))
+        if len(lajes) == 1:
+            g = lajes[0]
+            menu.addAction(self.tr("Dividir piso"), lambda: self._iniciar_dividir_piso(g))
+        menu.addAction(self.tr("Mover"), lambda: self._iniciar_mover(tuple(guids)))
+        menu.exec(pos_global)
 
     def acao_mover_arvore(self, guids):
         if not self._edicao_ligada() or not self._paredes_de(guids):
@@ -513,35 +1020,66 @@ class MainWindow(QMainWindow):
         return ac
 
     def _iniciar_mover(self, guids) -> bool:
+        sair = lambda msg: (self._avisar_edicao(msg), self._ocultar_barras_opcoes(),
+                              self.coluna_ferramentas.definir_ferramenta("selecionar"),
+                              self._atualizar_barra_selecao(), False)[-1]  # noqa: E731
         if not self._edicao_ligada():
-            self._avisar_edicao(self.tr("Ligue a edição para mover paredes."))
-            return False
+            return sair(self.tr("Ligue a edição para mover paredes."))
         ws = self._paredes_de(guids)
         if ws is None:
-            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-            return False
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not guids and (lig := self.ligacao_ativa()) is not None:
+            return self._iniciar_selecionar_planta(lig, "mover", self._iniciar_mover)
         if not ws:
             # peca de classe que ainda nao move (porta, janela, movel, laje): §7.4, so apaga por enquanto
-            self._avisar_edicao(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione um ou mais elementos para mover."))
-            return False
+            return sair(self.tr("Mover esta peça vem depois.") if guids else self.tr("Selecione um ou mais elementos para mover."))
         self._desligar_parede()
         pr = self.projeto
         simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
         lig = self.ligacao_ativa()  # aba da planta na frente: mover na planta, o 3D nao fica armado atras
         if lig is not None:
-            return self._iniciar_mover_planta(lig, ws, simbolo)
-        return self.viewport_3d._parede_ctrl.iniciar_mover(ws, lambda v: self._mover_paredes(ws, v), simbolo)
+            ok = self._iniciar_mover_planta(lig, ws, simbolo)
+        else:
+            ok = self.viewport_3d._parede_ctrl.iniciar_mover(
+                ws, lambda v: self._mover_paredes(ws, v, desconectar=self.barra_mover.desconectar()), simbolo,
+            )
+        if ok:
+            self._ocultar_barras_opcoes(exceto="mover")
+            self._barra_mover_visivel(True)
+            self.coluna_ferramentas.definir_ferramenta("mover")
+        else:
+            self._ocultar_barras_opcoes()
+            self.coluna_ferramentas.definir_ferramenta("selecionar")
+        self._atualizar_barra_selecao()
+        return ok
 
     def _iniciar_mover_planta(self, lig, guids, simbolo) -> bool:
         """Ferramenta de pontos da planta (C10b): ponto base, destino por clique ou distancia + Tab + Enter."""
-        from openbim_app.planta2d.ferramentas import FerramentaPontos2D
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaMover2D
         from openbim_app.viewport.parede_controle import DesenhoMover
-        f = FerramentaPontos2D(lig, DesenhoMover(0.0, simbolo), lambda: self._mover_selecao_planta(lig, guids))
+        f = FerramentaMover2D(
+            lig, DesenhoMover(0.0, simbolo), lambda: self._mover_selecao_planta(lig, guids), barra=self.barra_mover,
+            guids=guids, sessao=self.projeto.sessao,
+        )
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
         self.viewport_3d.parar_parede()
         self.viewport_3d.aviso_estado.emit(self.tr("Clique o ponto base do movimento"), 0)
         lig.widget.update()
+        return True
+
+    def _iniciar_selecionar_planta(self, lig, nome: str, continuar) -> bool:
+        """MM/CC sem nada selecionado: modo "selecione e Enter", depois segue a ferramenta."""
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaSelecionar2D
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._ocultar_barras_opcoes()
+        f = FerramentaSelecionar2D(lig, continuar)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(nome)
+        self._atualizar_barra_selecao()
+        f.dica()
         return True
 
     def _mover_selecao_planta(self, lig, guids) -> None:
@@ -555,9 +1093,127 @@ class MainWindow(QMainWindow):
             self.viewport_3d.aviso_estado.emit(self.tr("Clique o destino (Shift ortogonal, digite a distância)") if f.desenho._inicio is not None
                                                else self.tr("Clique o ponto base do movimento"), 0)
             return
+        desconectar = self.barra_mover.desconectar()
         f.parar()
-        self._mover_paredes(guids, pend[0])
+        self._mover_paredes(guids, pend[0], desconectar=desconectar)
         lig.widget.update()
+
+    def _iniciar_edicao_selecao(self, nome: str, guids=None) -> bool:
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaCopiar2D, FerramentaEspelhar2D, FerramentaGirar2D
+        sair = lambda msg: (self._avisar_edicao(msg), self._ocultar_barras_opcoes(),
+                              self.coluna_ferramentas.definir_ferramenta("selecionar"),
+                              self._atualizar_barra_selecao(), False)[-1]  # noqa: E731
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para usar esta ferramenta."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para editar o modelo."))
+        guids = self.viewport_3d.guids_selecionados() if guids is None else guids
+        ws = self._paredes_de(guids)
+        if ws is None:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not guids and nome == "copiar":
+            return self._iniciar_selecionar_planta(lig, nome, lambda gs: self._iniciar_edicao_selecao(nome, gs))
+        if not ws:
+            return sair(self.tr("Selecione um ou mais elementos primeiro."))
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        pr = self.projeto
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        if nome == "copiar":
+            f = FerramentaCopiar2D(lig, pr.sessao, pr.historico, ws, simbolo=simbolo, on_aplicado=self._aplicar_resumo)
+        elif nome == "girar":
+            f = FerramentaGirar2D(lig, pr.sessao, pr.historico, ws, on_aplicado=self._aplicar_resumo)
+        else:
+            f = FerramentaEspelhar2D(lig, pr.sessao, pr.historico, ws, self.barra_espelhar, on_aplicado=self._aplicar_resumo)
+        self._ocultar_barras_opcoes(exceto="espelhar" if nome == "espelhar" else None)
+        if nome == "espelhar":
+            self._barra_espelhar_visivel(True)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(nome)
+        self._atualizar_barra_selecao()
+        f.dica()
+        lig.widget.update()
+        return True
+
+    def _iniciar_edicao_planta(self, nome: str) -> bool:
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaAlinhar2D, FerramentaAparar2D
+        sair = lambda msg: (self._avisar_edicao(msg), self._ocultar_barras_opcoes(),
+                              self.coluna_ferramentas.definir_ferramenta("selecionar"),
+                              self._atualizar_barra_selecao(), False)[-1]  # noqa: E731
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para usar esta ferramenta."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para editar o modelo."))
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._ocultar_barras_opcoes()
+        pr = self.projeto
+        cls = FerramentaAlinhar2D if nome == "alinhar" else FerramentaAparar2D
+        f = cls(lig, pr.sessao, pr.historico, on_aplicado=self._aplicar_resumo)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(nome)
+        self._atualizar_barra_selecao()
+        f.dica()
+        lig.widget.update()
+        return True
+
+    def _ao_alternar_snap_barra(self, tipo: str, ligado: bool) -> None:
+        for lig in self._ligacoes.values():
+            lig.widget.definir_snap_habilitado(tipo, ligado)
+
+    def _editar_cota_planta(self, guid: str, chave: str, val_m: float, extra) -> None:
+        if not self._edicao_ligada():
+            return self._avisar_edicao(self.tr("Ligue a edição para editar."))
+        from openbim_app import edicao, esquadrias, estrutura, pisos
+        pr = self.projeto
+        try:
+            if chave == "parede_comprimento":
+                r = edicao.redimensionar_parede(pr.sessao, pr.historico, guid, val_m)
+                if r is not None:
+                    self._aplicar_resumo(r)
+            elif chave in ("parede_paralela", "pilar_dist"):
+                d_atual, dx, dy = extra
+                delta = val_m - d_atual
+                if abs(delta) > 1e-9:
+                    self._mover_paredes([guid], (delta * dx, delta * dy, 0.0))
+            elif chave in ("esquadria_ini", "esquadria_fim"):
+                comp, larg = extra
+                pos_m = (val_m + larg / 2.0) if chave == "esquadria_ini" else (comp - val_m - larg / 2.0)
+                r = esquadrias.deslizar(pr.sessao, pr.historico, guid, pos_m)
+                if r is not None:
+                    self._aplicar_resumo(r)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido, estrutura.EstruturaInvalida, esquadrias.EsquadriaInvalida) as e:
+            self._avisar_edicao(str(e))
+
+    def _iniciar_alca(self, guid: str, ponta: int, x: float, y: float) -> None:
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return
+        if not self._edicao_ligada():
+            return self._avisar_edicao(self.tr("Ligue a edição para editar."))
+        from openbim_app import edicao, esquadrias
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaAlca2D
+        pr = self.projeto
+        try:
+            with pr.sessao.ler(espera=0.2) as a:
+                geo, viz = edicao.ler_alca(a, guid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (paredes.ParedeInvalida, esquadrias.EsquadriaInvalida) as e:
+            return self._avisar_edicao(str(e))
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        f = FerramentaAlca2D(lig, pr.sessao, pr.historico, guid, ponta, geo, viz, (x, y), simbolo=simbolo,
+                             on_aplicado=self._aplicar_resumo)
+        lig.definir_ferramenta(f)
+        f.dica()
 
     def _mover_arrastado(self, guids, vetor) -> None:
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
@@ -570,26 +1226,19 @@ class MainWindow(QMainWindow):
             return self._avisar_edicao(self.tr("Mover esta peça vem depois."))
         self._mover_paredes(ws, (float(vetor[0]), float(vetor[1]), 0.0))
 
-    def _mover_paredes(self, guids, vetor):
-        pr = self.projeto
-        try:
-            r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
-        except ModeloOcupado:
-            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-        except paredes.ParedeInvalida as e:
-            return self._avisar_edicao(str(e))
-        if r is not None:
-            self._aplicar_resumo(r)
-
     def _acionar_comando(self, comando):
         if comando == "mover":
-            self._iniciar_mover(self.viewport_3d.guids_selecionados())
+            if self.coluna_ferramentas.ferramenta() == "mover":
+                self._iniciar_mover(self.viewport_3d.guids_selecionados())
+            else:
+                self.coluna_ferramentas.escolher_ferramenta("mover")
             return
-        if comando == "parede":
-            self.coluna_ferramentas.escolher_ferramenta("parede")
-            return
-        if comando == "medir":
-            self.coluna_ferramentas.escolher_ferramenta("medir")
+        if comando in ("parede", "piso", "pilar", "viga", "porta", "janela", "medir",
+                       "copiar", "girar", "espelhar", "alinhar", "aparar_estender"):
+            if self.coluna_ferramentas.ferramenta() == comando:
+                self._ferramenta_escolhida(comando)
+            else:
+                self.coluna_ferramentas.escolher_ferramenta(comando)
             return
         if comando == "enquadrar_tudo":
             self.viewport_3d.enquadrar_tudo()
@@ -970,11 +1619,23 @@ class MainWindow(QMainWindow):
             from openbim_app.planta2d.ligacao import LigacaoPlanta  # tardio: puxa obim_geometria (regra 9)
             lig = LigacaoPlanta(self, vista, parent=self)
             lig.simplificada_mudou.connect(self._atualizar_aviso_planta)
+            for sinal in (lig.ferramenta_trocada, lig.planta_atualizada, lig.widget.vista_mudou):
+                sinal.connect(self._tb_selecao.agendar)
             self._ligacoes[vista["gid"]] = lig
             gid = vista["gid"]  # X da aba nao passa pela janela: o destroyed do widget limpa o dicionario
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
-            lig.widget.cursor_movido.connect(self.barra_estado.definir_xy)  # X/Y da barra seguem o mouse na planta
+            lig.widget.cursor_movido.connect(lambda x, y, l=lig: self._xy_da_planta(l, x, y))  # X/Y seguem o mouse
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
+            lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
+            hab = self.barra_estado.snaps_habilitados()
+            for tipo in ("final", "meio", "intersecao", "perpendicular"):
+                lig.widget.definir_snap_habilitado(tipo, tipo in hab)
+            lig.widget.snap_capturado.connect(self.barra_estado.definir_snap_ativo)
+            lig.widget.cota_editada.connect(self._editar_cota_planta)
+            lig.widget.alca_pedida.connect(self._iniciar_alca)
+            if self._modelo_ifc is not None:
+                simb = unidades.escolhas(self._prefs_unidades(), self._modelo_ifc)["comprimento"][0]
+                lig.widget.definir_simbolo_cota(simb)
             self.abas.trocar_pagina(i, lig.widget)
             self._ao_mudar_aba_vistas()  # a ligacao so nasce aqui: a troca de aba ja passou sem ela para armar a parede
             self._atualizar_aviso_planta()
@@ -2971,6 +3632,8 @@ class MainWindow(QMainWindow):
         self.barra_estado.definir_unidade(simbolo)
         self.viewport_3d.definir_unidade_comprimento(simbolo, mpu, casas)
         self._ctrl_propriedades.definir_unidades(esc)
+        for lig in self._ligacoes.values():
+            lig.widget.definir_simbolo_cota(simbolo)
 
     def _reaplicar_unidades(self):
         if self._modelo_ifc is not None:

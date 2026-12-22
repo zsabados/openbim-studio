@@ -143,11 +143,11 @@ def test_parede_com_portas_um_passo(m):  # critérios 1, 7 e 9
     assert not R.diferencas(m.foto(), depois)
 
 
-def test_porta_sozinha_deixa_o_vao(m):  # critério 2 (P2: o furo fica)
+def test_porta_sozinha_fecha_o_vao(m):  # critério 2 (PO 2026-12-21 revoga P2: o vão fecha)
     r = apagar(m, "Porta1")
     assert r.contagem_por_classe == {"IfcDoor": 1}
-    assert _por_nome(m.f, "Porta1") is None and m.existe("A", "Vao1", "Porta2")
-    assert not _por_nome(m.f, "Vao1").HasFillings and len(_por_nome(m.f, "A").HasOpenings) == 2
+    assert _por_nome(m.f, "Porta1") is None and _por_nome(m.f, "Vao1") is None and m.existe("A", "Porta2")
+    assert len(_por_nome(m.f, "A").HasOpenings) == 1
     assert len(m.f.by_type("IfcRelFillsElement")) == 1
     valido(m.f)
 

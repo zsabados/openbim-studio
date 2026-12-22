@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QCoreApplication, QElapsedTimer, QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QFontMetrics, QImage, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QCoreApplication, QElapsedTimer, QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QFontMetrics, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStatusBar, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStatusBar, QToolButton, QWidget
 
 from openbim_app.icones import PASTA as _PASTA_ICONES
 from openbim_app.tema import FONTE_MONO, TOKENS
@@ -99,6 +99,7 @@ class BarraEstadoStudio(QObject):
     cancelar_pedido = Signal()
     sem_desenho_pedido = Signal()
     unidade_pedida = Signal()
+    snap_alternado = Signal(str, bool)
 
     def __init__(self, barra: QStatusBar, parent=None):
         super().__init__(parent)
@@ -116,13 +117,20 @@ class BarraEstadoStudio(QObject):
         self._xy = QLabel(formatar_xy(None, None))
         self._escala = QLabel("1:50")  # shortcut: escala fixa do design; sem fonte de escala da vista ainda
         self._snaps = {}
-        for tipo, cod in _SNAPS:
-            ind = QLabel()
-            ind.setFixedSize(20, 20)
-            ind.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            ind.setPixmap(_icone_cor(cod, TOKENS["text-muted"]))
-            self._snaps[tipo] = ind
         self._snap_ativo = None
+        for tipo, cod in _SNAPS:
+            btn = QToolButton()
+            btn.setCheckable(True)
+            btn.setChecked(True)
+            btn.setAutoRaise(True)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedSize(20, 20)
+            btn.setIconSize(QSize(14, 14))
+            btn.setToolTip(tipo.capitalize())
+            btn.setIcon(QIcon(_icone_cor(cod, TOKENS["accent-snap"])))
+            btn.toggled.connect(lambda ligado, t=tipo: self._ao_alternar_snap(t, ligado))
+            self._snaps[tipo] = btn
 
         self._progresso_box = QWidget()
         layout_prog = QHBoxLayout(self._progresso_box)
@@ -197,7 +205,9 @@ class BarraEstadoStudio(QObject):
         barra.setStyleSheet(f"QStatusBar {{ font-weight: 600; color: {TOKENS['text-primary']}; background: transparent; }}"
                             " QStatusBar QLabel { font-weight: 400; }"
                             " QStatusBar::item { border: none; }"
-                            " QStatusBar QPushButton { padding: 0px 8px; min-height: 18px; max-height: 20px; }")
+                            " QStatusBar QPushButton { padding: 0px 8px; min-height: 18px; max-height: 20px; }"
+                            " QStatusBar QToolButton { border: none; border-radius: 4px; background: transparent; padding: 0px; }"
+                            f" QStatusBar QToolButton:checked {{ background: {TOKENS['accent-tint']}; }}")
 
     def definir_xy(self, x: float | None, y: float | None) -> None:
         self._xy.setText(formatar_xy(x, y))
@@ -205,17 +215,41 @@ class BarraEstadoStudio(QObject):
     def definir_escala(self, texto: str) -> None:
         self._escala.setText(texto)
 
+    def _atualizar_snap_btn(self, tipo: str) -> None:
+        btn = self._snaps[tipo]
+        cod = dict(_SNAPS)[tipo]
+        cap = self._snap_ativo is not None and self._snap_ativo[0] == tipo
+        forcado = bool(self._snap_ativo[1]) if cap else False
+        ligado = btn.isChecked()
+        if cap:
+            borda = f"1px solid {TOKENS['accent-snap']}" if forcado else f"1px solid {TOKENS['border-hover']}"
+            btn.setStyleSheet(f"background: {TOKENS['accent-tint']}; border: {borda}; border-radius: 4px;")
+        else:
+            btn.setStyleSheet("")
+        btn.setIcon(QIcon(_icone_cor(cod, TOKENS["accent-snap" if (ligado or cap) else "text-muted"])))
+
+    def _ao_alternar_snap(self, tipo: str, ligado: bool) -> None:
+        self._atualizar_snap_btn(tipo)
+        self.snap_alternado.emit(tipo, bool(ligado))
+
+    def definir_snap_habilitado(self, tipo: str, ligado: bool) -> None:
+        if tipo in self._snaps:
+            btn = self._snaps[tipo]
+            bloq = btn.blockSignals(True)
+            btn.setChecked(bool(ligado))
+            btn.blockSignals(bloq)
+            self._atualizar_snap_btn(tipo)
+
+    def snaps_habilitados(self) -> set[str]:
+        return {t for t, btn in self._snaps.items() if btn.isChecked()}
+
     def definir_snap_ativo(self, tipo: str | None, forcado: bool = False) -> None:
-        """Acende o indicador do tipo (so mostra; nao liga nem desliga imas). `None` apaga todos."""
+        """Acende a captura momentanea do tipo (nao altera o estado habilitado pelo usuario). `None` apaga."""
         if tipo is not None and tipo not in self._snaps:
             tipo = None
         self._snap_ativo = (tipo, bool(forcado)) if tipo else None
-        for t, cod in _SNAPS:
-            on = t == tipo
-            borda = f"1px solid {TOKENS['accent-snap']}" if on and forcado else "none"
-            self._snaps[t].setStyleSheet(
-                f"background: {TOKENS['accent-tint'] if on else 'transparent'}; border: {borda}; border-radius: 4px;")
-            self._snaps[t].setPixmap(_icone_cor(cod, TOKENS["accent-snap" if on else "text-muted"]))
+        for t, _cod in _SNAPS:
+            self._atualizar_snap_btn(t)
 
     def definir_dica(self, texto: str) -> None:
         if texto and self._barra.currentMessage() and not self._aviso_temp:
