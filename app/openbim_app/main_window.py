@@ -1837,14 +1837,15 @@ class MainWindow(QMainWindow):
 
     def _parede_criada(self, guid: str) -> None:
         from openbim_app.transacao import Resumo
-        vizinhas, pr = (), self.projeto
+        pr, vizinhas = self.projeto, ()
         ultimo = pr.historico.ultimo_resumo if pr is not None else None
         if ultimo is not None and guid in ultimo.criados:  # as vizinhas que a junção mudou se redesenham junto
+            vizinhas = ultimo.alterados
             try:
-                with pr.sessao.ler(espera=0.5) as a:
-                    vizinhas = tuple(g for g in ultimo.alterados if a.by_guid(g).is_a("IfcWall"))
-            except (ModeloOcupado, RuntimeError):
-                registro.log.warning("Vizinhas da parede nova não lidas", exc_info=True)
+                with pr.sessao.ler(espera=0) as a:
+                    vizinhas = tuple(g for g in vizinhas if a.by_guid(g).is_a("IfcWall"))
+            except ModeloOcupado:
+                pass  # a tela não espera: vão todas as alteradas (refaz a mais, nunca a menos)
         self._aplicar_resumo(Resumo((guid,), vizinhas, (), (), (), ()))
 
     def _pedir_parcial(self, pr, resumo) -> None:

@@ -13,7 +13,7 @@ from PySide6.QtCore import QT_TR_NOOP, QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QLineEdit, QWidget
 
-from openbim_app import juncoes, unidades
+from openbim_app import unidades
 from openbim_app.planta2d import ferramentas, hachura, leve, selecao2d, snaps2d
 
 MPP_INICIAL = 0.01
@@ -239,6 +239,7 @@ class VistaPlanta(QWidget):
         chave = (self.camada.versao, self._esc)
         if not self._unioes:
             return {}
+        from openbim_app import juncoes  # tardio: paredes puxa ifcopenshell.geom (regra 9)
         if self._uniao_cache is None or self._uniao_cache[0] != chave:
             info, polis = {}, {}
             vivos = set(self.camada.guids()) - set(self._esc)
