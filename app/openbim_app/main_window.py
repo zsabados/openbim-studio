@@ -918,7 +918,7 @@ class MainWindow(QMainWindow):
                     continue
                 if el.is_a("IfcWall"):
                     muros.append(g)
-                elif el.is_a() in ("IfcSlab", "IfcSlabStandardCase"):
+                elif el.is_a() in ("IfcSlab", "IfcSlabStandardCase", "IfcCovering"):
                     lajes.append(g)
             return muros, lajes
 
