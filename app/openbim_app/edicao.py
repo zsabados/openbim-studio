@@ -1300,7 +1300,7 @@ def vizinhas_a_esticar(f, lado, muros, v):
     """({vizinha: {"p1"|"p2": (dx, dy)}}, há travada que abre) ao mover `muros` por `v` (m); só leitura.
     Canto soma v; T (a ponta dela no meio da movida) corre na própria linha. Canto vence T na mesma ponta."""
     from openbim_app import esquadrias
-    movidas, k, lidas = set(muros), paredes._k(f), {}
+    movidas, k, lidas, analisadas = set(muros), paredes._k(f), {}, {}
     nomes, pontas = ("inicio", "fim"), ("p1", "p2")
 
     def peca(g):
@@ -1308,11 +1308,16 @@ def vizinhas_a_esticar(f, lado, muros, v):
             lidas[g] = juncoes._ler(f, f.by_guid(g), False)
         return lidas[g]
 
+    def analisar(g):
+        if g not in analisadas:
+            analisadas[g] = paredes._analisar(f, g, permitir_abertura=True)
+        return analisadas[g]
+
     canto, te, travada = {}, {}, False
     for m in muros:
-        if not _acompanha(f, m, esquadrias):  # movida travada não estica ninguém
+        mot_m, geo = analisar(m)
+        if mot_m is not None:  # movida travada não estica ninguém
             continue
-        geo = paredes._analisar(f, m, permitir_abertura=True)[1]
         pm, bm = (geo.p1, geo.p2), juncoes.bloqueios(lado, m)
         ux, uy = geo.p2[0] - geo.p1[0], geo.p2[1] - geo.p1[1]
         de_lado = abs(v[0] * uy - v[1] * ux) > 1e-9
@@ -1321,11 +1326,15 @@ def vizinhas_a_esticar(f, lado, muros, v):
                 g = w.GlobalId
                 if not w.is_a("IfcWall") or g in movidas:
                     continue
-                mot, gw = paredes._analisar(f, g, permitir_abertura=True)
+                mot, gw = analisar(g)
                 if mot is not None:
-                    travada |= any(any(_dist_trecho(p, a, b) <= TOL_CANTO for p in pm)
-                                   or (de_lado and _dist_trecho(a, *pm) <= geo.espessura / 2 + juncoes.TOL_JUNTA)
-                                   for a, b in _pontas_travada(f, w, k))
+                    try:
+                        livres = [p for i, p in enumerate(pm) if not bm[nomes[i]]]
+                        travada |= any(any(_dist_trecho(p, a, b) <= TOL_CANTO for p in livres)
+                                       or (de_lado and _dist_trecho(a, *pm) <= geo.espessura / 2 + juncoes.TOL_JUNTA)
+                                       for a, b in _pontas_travada(f, w, k))
+                    except Exception:  # noqa: BLE001  parede estragada de fora não impede o mover: não é vista
+                        pass
                     continue
                 bw = juncoes.bloqueios(lado, g)
                 achados = [(i, j) for i, p in enumerate(pm) for j, q in enumerate((gw.p1, gw.p2)) if math.dist(p, q) <= TOL_CANTO]
