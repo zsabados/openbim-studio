@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import ifcopenshell.util.element
 import ifcopenshell.util.placement as U
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from openbim_app import paredes as PA
@@ -44,6 +44,76 @@ def pares_unidos(f):
     return {frozenset((r.RelatingElement.GlobalId, r.RelatedElement.GlobalId))
             for r in f.by_type("IfcRelConnectsPathElements")
             if r.Description == PA.JUNCAO and _material(r.RelatingElement) == _material(r.RelatedElement)}
+
+
+def tracos_visiveis(contornos, pares):
+    """{guid: [polígonos (n,2)]} -> {guid: segmentos (m,4)}: só o trecho na borda da união do grupo ligado por `pares`."""
+    grupos = {g: {g} for g in contornos}
+    for par in pares:
+        a, b = tuple(par)
+        if a in grupos and b in grupos and grupos[a] is not grupos[b]:
+            novo = grupos[a] | grupos[b]
+            grupos.update(dict.fromkeys(novo, novo))
+    bordas, saida = {}, {}
+    for g, polis in contornos.items():
+        aneis = [np.asarray(p, float) for p in polis if len(p) >= 3]
+        chave = id(grupos[g])
+        if len(grupos[g]) > 1 and chave not in bordas:
+            bordas[chave] = _uniao([p for h in grupos[g] for p in contornos[h]]).boundary.buffer(1e-4)
+        segs = []
+        for p in aneis:
+            for a, b in zip(p, np.roll(p, -1, axis=0)):
+                if chave not in bordas:
+                    segs.append((*a, *b))
+                    continue
+                resto = LineString((a, b)).intersection(bordas[chave])
+                segs += [(*q, *r) for t in getattr(resto, "geoms", [resto]) if t.length > 5e-4
+                         for q, r in zip(t.coords, t.coords[1:])]
+        saida[g] = np.array(segs, float).reshape(-1, 4)
+    return saida
+
+
+def _uniao(polis):  # fecha frestas de arredondamento (0,1 mm) sem arredondar os cantos
+    q = dict(join_style=2, mitre_limit=1000)
+    return unary_union([Polygon(p).buffer(5e-5, **q) for p in polis if len(p) >= 3]).buffer(-5e-5, **q)
+
+
+def linhas_escondidas(polis):
+    """Trechos de contorno que ficam dentro da união: não se desenham."""
+    return unary_union([Polygon(p).exterior for p in polis]).difference(_uniao(polis).boundary.buffer(1e-4))
+
+
+def mesmo_plano(a, b):
+    """(cortada, z_topo) de cada lado: une só se as duas são cortadas, ou as duas vistas de cima com o mesmo topo."""
+    return (a[0] and b[0]) or (not a[0] and not b[0] and abs(a[1] - b[1]) < 1e-3)
+
+
+def dados_planta(f, guids, altura_corte):
+    """(pares que se desenham unidos, {guid: contorno (n,2) do Body no mundo, m}) das paredes `guids` de uma planta."""
+    k, guids = PA._k(f), set(guids)
+    info = {}
+    pares = [p for p in pares_unidos(f) if p <= guids]
+    for g in {g for p in pares for g in p}:
+        try:
+            w = f.by_guid(g)
+            ex = PA._corpo(f, g)
+            m = U.get_local_placement(w.ObjectPlacement)
+            if ex.Position:
+                m = m @ U.get_axis2placement(ex.Position)
+            if ex.SweptArea.is_a("IfcArbitraryClosedProfileDef"):
+                c = ex.SweptArea.OuterCurve
+                pts = [q.Coordinates for q in c.Points] if c.is_a("IfcPolyline") else c.Points.CoordList
+            else:
+                x0, y0, x1, y1, _ = PA._desenhado(f, w)
+                m, pts = U.get_local_placement(w.ObjectPlacement), [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+            anel = np.array([(m @ (q[0], q[1], 0.0, 1.0))[:2] for q in pts]) / k
+            z0 = float(m[2, 3]) / k
+            z1 = z0 + float(ex.Depth) / k
+            info[g] = (z0 < altura_corte < z1, z1), anel
+        except Exception:  # noqa: BLE001  corpo estragado de fora: a linha fica
+            continue
+    pares = {p for p in pares if all(g in info for g in p) and mesmo_plano(*(info[g][0] for g in p))}
+    return pares, {g: info[g][1] for p in pares for g in p}
 
 
 def afetar(f, guids):

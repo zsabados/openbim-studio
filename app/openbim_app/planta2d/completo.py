@@ -11,7 +11,8 @@ import numpy as np
 
 from openbim_app.prancha import SvgInvalido, _compose_transforms, _parse_path, _parse_transform, _validar_xml
 
-Grupo = namedtuple("Grupo", "guid classe corte vista hachura caixa")
+# tracos: linhas de corte a desenhar quando a peça está unida a outra (o corte segue inteiro); None = desenhar o corte
+Grupo = namedtuple("Grupo", "guid classe corte vista hachura caixa tracos", defaults=(None,))
 PlantaCompleta = namedtuple("PlantaCompleta", "grupos incompleta")
 
 _SVG = "{http://www.w3.org/2000/svg}"
@@ -57,6 +58,7 @@ def ler(svg, deslocamento=(0.0, 0.0)):
     if raiz.tag != _SVG + "svg":
         raise SvgInvalido("raiz nao e svg")
     acum = {}  # guid -> [classe, corte, vista, hachura]
+    tracos = {}  # só das peças unidas
     cont = [0]
 
     def visitar(el, tr, peca, fichas):
@@ -81,8 +83,13 @@ def ler(svg, deslocamento=(0.0, 0.0)):
         sx, sy, tx, ty = tr
         fs = set(fichas)
         a = acum.setdefault(peca[0], [peca[1], [], [], []])
+        if "obim-sem-traco" in fs:
+            tracos.setdefault(peca[0], [])
         for loc in _subcaminhos(el.get("d"), cont):
             arr = np.array([(sx * x + tx - dx, -(sy * y + ty) - dy) for x, y in loc], dtype=np.float64).reshape(-1, 2)
+            if "obim-traco" in fs:
+                tracos.setdefault(peca[0], []).append(arr)
+                continue
             if fs & {"hatch", "hachura"}:
                 alvo = 3
             elif fs & {"projection", "boundary"}:
@@ -102,5 +109,6 @@ def ler(svg, deslocamento=(0.0, 0.0)):
         if todos:
             t = np.vstack(todos)
             caixa = (float(t[:, 0].min()), float(t[:, 1].min()), float(t[:, 0].max()), float(t[:, 1].max()))
-        grupos[guid] = Grupo(guid, cls, tuple(corte), tuple(vista), tuple(hach), caixa)
+        grupos[guid] = Grupo(guid, cls, tuple(corte), tuple(vista), tuple(hach), caixa,
+                             tuple(tracos[guid]) if guid in tracos else None)
     return PlantaCompleta(grupos, "data-obim-incompleta" in raiz.attrib)
