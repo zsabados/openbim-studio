@@ -5,7 +5,10 @@ Mover arrastando (C10b): aperto numa peca ja selecionada + movimento passa de LI
 aperto, fantasma transladado, destino com snap (Shift trava H/V); soltar emite mover_pedido, Esc cancela sem emitir."""
 from __future__ import annotations
 
+import logging
 import math
+import threading
+import time
 from dataclasses import dataclass
 
 import numpy as np
@@ -88,17 +91,34 @@ def _hachura_do_grupo(grupo, mat, esc):
     return segs if len(segs) else None
 
 
-def calcular_hachuras(grupos, materiais, esc, *caches) -> dict:
-    """guid -> (grupo, material, escala, linhas). Reaproveita a entrada de um cache com os mesmos tres. Pura: roda no fundo."""
+log = logging.getLogger(__name__)
+FATIA_S, PAUSA_S = 0.005, 0.002  # fundo: trabalha 5 ms, dorme 2 ms
+
+
+def calcular_hachuras(grupos, materiais, esc, *caches, calcular=True) -> dict:
+    """guid -> (grupo, material, escala, linhas). Reaproveita a entrada de um cache com os mesmos tres. Pura: roda no fundo.
+    calcular=False: so reaproveita; o que faltar fica de fora."""
     saida = {}
+    fundo = threading.current_thread() is not threading.main_thread()
+    vez = time.perf_counter()
     for g, grupo in grupos.items() if materiais else ():
+        if fundo and time.perf_counter() - vez > FATIA_S:  # cede o GIL: sem isso a tela espera o lote todo
+            time.sleep(PAUSA_S)
+            vez = time.perf_counter()
         mat = materiais.get(g)
         for cache in caches:
             e = cache.get(g)
             if e is not None and e[0] is grupo and e[1] == mat and e[2] == esc:
                 break
         else:
-            e = (grupo, mat, esc, _hachura_do_grupo(grupo, mat, esc))
+            if not calcular:
+                continue
+            try:
+                linhas = _hachura_do_grupo(grupo, mat, esc)
+            except Exception:  # uma peca ruim nao tira a hachura das outras; None evita repetir
+                log.warning("hachura-falhou:%s", g, exc_info=True)
+                linhas = None
+            e = (grupo, mat, esc, linhas)
         saida[g] = e
     return saida
 
@@ -255,11 +275,14 @@ class VistaPlanta(QWidget):
             self._uniao_cache = chave, {g: (info[g][0], s) for g, s in segs.items()}
         return self._uniao_cache[1]
 
-    def definir_completo(self, grupos, materiais=None, pronto=None):
-        """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui."""
+    def definir_completo(self, grupos, materiais=None, pronto=None, calcular=True):
+        """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui (se calcular)."""
         self._completo, self._sem_cache = dict(grupos), None
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
-        self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {})
+        self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {}, calcular=calcular)
+        if materiais and not calcular:  # ate a hachura chegar, a peca fica na camada leve (com a hachura dela)
+            leves = set(self.camada.guids())
+            self._completo = {g: x for g, x in self._completo.items() if g in self._hach_comp or g not in leves}
         self.update()
 
     # --- vista ---
