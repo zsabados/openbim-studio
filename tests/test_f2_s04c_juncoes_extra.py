@@ -5,12 +5,15 @@ import math
 import pytest
 from s05_conteudo_aux import _limpa  # noqa: F401
 from test_f2_s03_c2_oraculo import novo  # noqa: F401
+from test_f2_s07_m1_oraculo import _n0
 from test_f2_s04c_oraculo import ESQ, A, B, H, L_15, _une, _abrir, _corpo, _igual, _rels, _ret, _sao, _w
 
 from openbim_app import edicao as ED
 from openbim_app import esquadrias as EQ
 from openbim_app import juncoes as J
+from openbim_app import niveis as N
 from openbim_app import paredes as PA
+from openbim_app.estado_projeto import codificar_guid_id
 
 
 def test_par_antigo_sem_relacao_nao_junta_pela_metade(novo):  # noqa: F811
@@ -185,3 +188,23 @@ def test_porta_em_parede_junta_se_edita(novo, esq, un, k):  # noqa: F811
     ED.redimensionar_parede(x.s, x.h, a, 4.0)
     assert PA._analisar(x.f, a, permitir_abertura=True)[0] is None
     _sao(x)
+
+
+def test_desenhar_parede_nao_trava_outra(novo):  # noqa: F811
+    x = _abrir(novo)
+    gs = [_w(x, ((1.5, 3.0), (0.0776470300848432, 4.5))),
+          _w(x, ((3.0, 1.5), (0.0433812921988965, 4.5)), 0.10),
+          _w(x, ((4.5, 3.0), (1.5817467643279792, 3.0)), 0.25, 1.0),
+          _w(x, ((0.0, 1.5), (0.0, 4.5)), 0.25, 1.0)]
+    assert [PA._analisar(x.f, g, permitir_abertura=True)[0] for g in gs] == [None] * 4
+    _sao(x)
+
+
+@pytest.mark.parametrize("esq,un,k", ESQ)
+def test_apagar_nivel_limpa_o_nao_juntar(novo, esq, un, k):  # noqa: F811
+    x = _abrir(novo, esq, un, k)
+    nivel = _n0(x.f)
+    a = _w(x, A)
+    J.nao_juntar(x.s, x.h, a, "inicio")
+    N.aplicar(x.s, x.h, [N.Apagar(nivel, None)])
+    assert x.h._lat.obter("juncoes", codificar_guid_id(a)) is None
