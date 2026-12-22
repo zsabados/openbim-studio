@@ -1377,7 +1377,7 @@ def _aberturas_no_tamanho(antes, nova, abs_w, k, esquadrias, desliza=(), v=(0.0,
     L0, L = math.dist(antes.p1, antes.p2), math.dist(nova.p1, nova.p2)
     ds = L - L0 if math.dist(antes.p2, nova.p2) <= 1e-6 else 0.0  # p2 parada: distância até ela fica
     ao_longo = ((antes.p2[0] - antes.p1[0]) * v[0] + (antes.p2[1] - antes.p1[1]) * v[1]) / L0
-    if ds == 0.0:  # p1 andou: a porta já foi com ela
+    if math.dist(antes.p2, nova.p2) > 1e-6:  # p2 andou: a posição conta de p1, e a porta já foi com ele
         ao_longo -= sum((antes.p2[i] - antes.p1[i]) * (nova.p1[i] - antes.p1[i]) for i in (0, 1)) / L0
     abs_ed, deslizou = [], False
     for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w:
