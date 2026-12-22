@@ -40,7 +40,7 @@ def _referencia(w):
 
 
 def _conferir(w, passo):
-    for centro, mpp in (((4.0, 2.0), 0.02), ((0.1, 0.05), 0.002), ((5.3, 1.7), 0.0071)):
+    for centro, mpp in (((4.0, 2.0), 0.02), ((0.1, 0.05), 0.002), ((5.3, 1.7), 0.0071), ((4.0, 2.0), 0.1), ((4.013, 2.007), 0.0537)):
         w.definir_vista(centro, mpp)
         tela = w.grab().toImage().convertToFormat(QImage.Format_RGB32)
         ref = _referencia(w)
