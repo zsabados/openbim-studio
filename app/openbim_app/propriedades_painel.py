@@ -15,6 +15,7 @@ from openbim_app.tema import TOKENS, qss_painel, titulo_painel
 from openbim_app.painel_esquadria import PainelEsquadria
 from openbim_app.painel_estrutura import PainelEstrutura
 from openbim_app.painel_parede import PainelParede
+from openbim_app.painel_forro import PainelForro
 from openbim_app.painel_piso import PainelPiso
 from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
@@ -75,6 +76,8 @@ class PainelPropriedades(QDockWidget):
         layout.addWidget(self.painel_parede)
         self.painel_piso = PainelPiso(conteudo)
         layout.addWidget(self.painel_piso)
+        self.painel_forro = PainelForro(conteudo)
+        layout.addWidget(self.painel_forro)
         self.painel_estrutura = PainelEstrutura(conteudo)
         layout.addWidget(self.painel_estrutura)
         self.painel_esquadria = PainelEsquadria(conteudo)
@@ -191,6 +194,7 @@ class PainelPropriedades(QDockWidget):
         """Limpa a ficha atual e exibe o estado vazio."""
         self.painel_parede.limpar()
         self.painel_piso.limpar()
+        self.painel_forro.limpar()
         self.painel_estrutura.limpar()
         self.painel_esquadria.limpar()
         self._ficha = None

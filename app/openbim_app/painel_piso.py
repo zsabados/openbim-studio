@@ -238,18 +238,24 @@ class PainelPiso(QWidget):
             return
         guid, sessao, historico, unidade = self._ctx
         try:
-            res = pisos.mudar(sessao, historico, guid, **kw)
+            res = self._mudar(guid, sessao, historico, **kw)
         except (pisos.PisoInvalido, ModeloOcupado) as e:
             self.lbl_aviso.setText(str(e))
             return
         self._mostrar(guid, sessao, historico, unidade)
         self.alterado.emit(res)
 
+    def _mudar(self, guid, sessao, historico, **kw):
+        return pisos.mudar(sessao, historico, guid, **kw)
+
+    def _dialogo(self, sessao, historico, unidade, tipo):
+        return DialogoTipoPiso(sessao, historico, unidade, tipo=tipo, parent=self)
+
     def _abrir_tipo(self, tipo):
         if not self._ctx:
             return
         guid, sessao, historico, unidade = self._ctx
-        d = DialogoTipoPiso(sessao, historico, unidade or ("m", 1.0, 2), tipo=tipo, parent=self)
+        d = self._dialogo(sessao, historico, unidade or ("m", 1.0, 2), tipo)
         if d.valido and d.exec() and d.guid_tipo:
             if tipo is None:
                 self._aplicar(tipo=d.guid_tipo)
