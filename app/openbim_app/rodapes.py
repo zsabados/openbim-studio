@@ -173,11 +173,11 @@ def _planos(F, trechos):  # por trecho: (s0, normal0, s1, normal1) no eixo local
     return [(s0, normal(c0, -1), s1, normal(c1, 1)) for s0, c0, s1, c1 in trechos]
 
 
-def _gravar(f, cov, n, F, lado, trechos, tipo):
+def _gravar(f, cov, n, F, lado, trechos, tipo, cota):
     k = P._k(f)
     mn = U.get_local_placement(n.ObjectPlacement)
     inv = numpy.linalg.inv(mn)
-    o, x = inv @ (F.o[0] * k, F.o[1] * k, mn[2, 3], 1.0), inv[:3, :3] @ (F.u[0], F.u[1], 0.0)
+    o, x = inv @ (F.o[0] * k, F.o[1] * k, cota * k, 1.0), inv[:3, :3] @ (F.u[0], F.u[1], 0.0)
     pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
     dr = lambda *c: f.createIfcDirection([float(v) for v in c])  # noqa: E731
     cov.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(pt(*o[:3]), dr(0, 0, 1), dr(*x)))
@@ -210,7 +210,7 @@ def _nova(F, trechos):
     return [*F.o, *F.u, *(v for s0, n0, s1, n1 in _planos(F, trechos) for v in (s0, *n0, s1, *n1))]
 
 
-def _atualizar(f, lado, i, guid, reg, forcar=False, cache=None):
+def _atualizar(f, lado, i, guid, reg, forcar=False, cache=None, cota=None):
     """Recalcula uma peça; só regrava o que mudou. Dentro de transação."""
     cov, w = _por(f, guid), _por(f, reg["parede"])
     if cov is None or w is None:
@@ -222,11 +222,13 @@ def _atualizar(f, lado, i, guid, reg, forcar=False, cache=None):
         pegs = cache[n.GlobalId] = pisos._pegadas_nivel(f, n.GlobalId)
     if reg["parede"] not in pegs or tp is None or not (tipo := _ler_tipo(f, tp)).editavel:
         return
-    F, trechos, novo = _calcular(f, pegs, reg, tipo.altura, _cota(f, n))
+    if cota is None:  # peça que já existe fica na altura em que está (nível apagado com destino); nova nasce no piso
+        cota = _cota(f, n if cov.ObjectPlacement is None else cov)
+    F, trechos, novo = _calcular(f, pegs, reg, tipo.altura, cota)
     velha, nova = None if forcar else _assinatura(f, cov), _nova(F, trechos)
     if forcar or len(velha) != len(nova) or not numpy.allclose(velha, nova, rtol=0, atol=1e-6):
         velhos = [e for e in (cov.ObjectPlacement, cov.Representation) if e is not None]
-        _gravar(f, cov, n, F, reg["lado"], trechos, tipo)
+        _gravar(f, cov, n, F, reg["lado"], trechos, tipo, cota)
         for e in velhos:
             UE.remove_deep2(f, e)
     if novo != reg:
@@ -456,8 +458,9 @@ def dividir(sessao, historico, guid, ponto):
             i, antes, depois = _cod(novo.GlobalId), {**reg, "fim": ["fixo", s]}, {**reg, "ini": ["fixo", s]}
             t.lado.alterar(COLECAO, _cod(guid), antes)
             t.lado.criar(COLECAO, i, depois)
+            z = _cota(f, cov)
             _atualizar(f, t.lado, _cod(guid), guid, antes, forcar=True)
-            _atualizar(f, t.lado, i, novo.GlobalId, depois, forcar=True)
+            _atualizar(f, t.lado, i, novo.GlobalId, depois, forcar=True, cota=z)
         return novo.GlobalId
 
 
