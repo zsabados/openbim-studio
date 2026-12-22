@@ -58,10 +58,13 @@ def pintar(pt, montado, largura_px, altura_px, centro, mpp):
         pt.setOpacity(opacidade)
         pt.setPen(QPen(QColor(cor), larg, Qt.DashLine if tracejado else Qt.SolidLine,
                        Qt.RoundCap if ponto else Qt.SquareCap))
-        desenhar, objetos, destino, colunas = ((pt.drawPoints, _pontos, _bufp, 2) if ponto else
-                                               (pt.drawLines, _linhas, _buf, 4))
+        destino, colunas = (_bufp, 2) if ponto else (_buf, 4)
         for i in range(ini, fim, _LOTE):
             k = min(_LOTE, fim - i)
             destino[:k] = s[i:i + k, :colunas]
-            desenhar(objetos if k == _LOTE else objetos[:k])
+            if ponto:  # um a um: drawPoints junta pontos sobrepostos num caminho só e o antialias muda
+                for p in _pontos[:k]:
+                    pt.drawPoint(p)
+            else:
+                pt.drawLines(_linhas if k == _LOTE else _linhas[:k])
     pt.setOpacity(1.0)
