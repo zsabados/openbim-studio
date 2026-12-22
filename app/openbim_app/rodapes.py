@@ -267,13 +267,13 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, perfil=None, altura=None,
         if t1 == list(t0[1:7]):
             return None
         _nome_livre(f, t1[0], menos=tp)
+        pecas = [c.GlobalId for c in f.by_type("IfcCovering") if UE.get_type(c) == tp]
+        regs = _com_registro(historico, pecas)
         with historico.transacao(esc, rotulo="Editar tipo de rodapé") as t:
             _regravar_tipo(f, tp, *t1)
-            for i, g, reg in pisos.registros(t.lado, COLECAO):
-                cov = _por(f, g)
-                if cov is not None and UE.get_type(cov) == tp:
-                    cov.Name = t1[0]
-                    _atualizar(f, t.lado, i, g, reg, forcar=True)
+            for g in pecas:
+                f.by_guid(g).Name = t1[0]
+                _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
 
 
@@ -391,14 +391,13 @@ def mudar(sessao, historico, guids, *, tipo):
         gs = [g for g in dict.fromkeys(guids) if UE.get_type(f.by_guid(g)) != tp]
         if not gs:
             return None
+        regs = _com_registro(historico, gs)
         with historico.transacao(esc, rotulo="Editar rodapé") as t:
-            regs = {g: (i, r) for i, g, r in pisos.registros(t.lado, COLECAO)}
             for g in gs:
                 cov = f.by_guid(g)
                 P._vincular(f, cov, tp)
                 cov.Name = tp.Name
-                if g in regs:
-                    _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
+                _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
 
 
@@ -410,6 +409,13 @@ def _reg_ok(r):  # o .obim pode ter sido editado fora
 
     return (isinstance(r, dict) and r.get("versao") == 1 and isinstance(r.get("parede"), str) and r.get("lado") in _LADOS
             and ponta(r.get("ini")) and ponta(r.get("fim")))
+
+
+def _com_registro(lado, guids):
+    """{guid: (id, registro)}; sem registro bom não há como regravar o corpo, então nada muda."""
+    regs = {g: (i, r) for i, g, r in pisos.registros(lado, COLECAO) if _reg_ok(r)}
+    _checar(all(g in regs for g in guids), "rodapé sem registro no projeto (.obim)")
+    return regs
 
 
 def seguir(f, lado, mexidas=None):
@@ -431,9 +437,7 @@ def dividir(sessao, historico, guid, ponto):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         geo = ler(f, guid)
-        regs = {g: r for _, g, r in pisos.registros(historico, COLECAO)}
-        _checar(_reg_ok(regs.get(guid)), "rodapé sem registro")
-        reg, n, cov = regs[guid], f.by_guid(geo.nivel), f.by_guid(guid)
+        reg, n, cov = _com_registro(historico, [guid])[guid][1], f.by_guid(geo.nivel), f.by_guid(guid)
         F, _livre, a, b = _extremos(pisos._pegadas_nivel(f, geo.nivel), reg)
         s = float((p - F.o) @ F.u)
         _checar(a[0] + _MIN <= s <= b[0] - _MIN, "ponto fora do rodapé ou perto demais da ponta")
