@@ -1104,7 +1104,7 @@ class MainWindow(QMainWindow):
                 with pr.sessao.ler(espera=0.5) as a:
                     muros = [g for g in guids if a.by_guid(g).is_a("IfcWall")]
                     so_paredes = len(muros) == len(guids)
-                    aberto = edicao.vizinhas_a_esticar(a, pr.historico._lat, muros, vetor)[1]
+                    aberto = edicao.canto_aberto_ao_mover(a, pr.historico, muros, vetor)
             if so_paredes:
                 r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
             else:
