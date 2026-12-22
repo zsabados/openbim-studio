@@ -14,7 +14,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from openbim_app import esquadrias as ES, paredes as P
+from openbim_app import esquadrias as ES, paredes as P, pisos
 from openbim_app.planta2d import leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
@@ -161,6 +161,7 @@ class LigacaoPlanta(QObject):
         super().__init__(parent)
         self._j, self._v, self._pr = janela, janela.viewport_3d, janela.projeto
         self.gid = vista["gid"]
+        self._tipo = vista.get("tipo") or "PLANTA"
         self._escala = leve.escala_denominador(vista.get("escala"))
         self.camada = leve.CamadaLeve(None, 0.0, (-float("inf"), float("inf")), escala_denominador=self._escala)
         self.widget = VistaPlanta(self.camada)
@@ -186,7 +187,7 @@ class LigacaoPlanta(QObject):
         self.widget._prover_cotas = self.cotas_temporarias
         self.widget._prover_alcas = self.alcas_parede
         self.ferramenta = None
-        self._simpl, self._chave, self._completo, self._rev_leve = True, None, None, {}  # completo: (revisao, grupos)
+        self._simpl, self._chave, self._completo, self._rev_leve = self._tipo != "FORRO", None, None, {}  # completo: (revisao, grupos)
         self._hach = {}  # hachura do completo, calculada no fundo
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
@@ -204,12 +205,13 @@ class LigacaoPlanta(QObject):
         return self._simpl
 
     def _definir_simplificada(self, v) -> None:
+        v = v and self._tipo != "FORRO"  # forro nao tem desenho completo: a leve e a unica
         if v != self._simpl:
             self._simpl = v
             self.simplificada_mudou.emit(v)
 
     def pedir_completo(self) -> None:
-        if not self._aberta:
+        if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
             return
         pr = self._pr
         try:
@@ -419,7 +421,7 @@ class LigacaoPlanta(QObject):
                     mats = materiais.materiais_das_pecas(a, guids_mat)
                 except Exception:
                     log.warning("erro ao ler materiais", exc_info=True)
-            pisos_g, vigas_g, esq_g = set(), set(), set()
+            pisos_g, vigas_g, esq_g, forros_g = set(), set(), set(), set()
             params = self._params
             if params is None or not np.allclose(desl, params[3]):
                 params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
@@ -433,6 +435,8 @@ class LigacaoPlanta(QObject):
                     cls = ent.is_a()
                     if cls in ("IfcSlab", "IfcSlabStandardCase"):
                         pisos_g.add(g)
+                    elif pisos._eh(ent, pisos.FORRO):
+                        forros_g.add(g)
                     elif cls in ("IfcBeam", "IfcBeamStandardCase"):
                         vigas_g.add(g)
                     elif cls in _CLASSES_ESQUADRIA:
@@ -452,7 +456,7 @@ class LigacaoPlanta(QObject):
             if v is None or not len(v):
                 v = t = None
             if g in niveis and (v is not None or cx is not None):  # Malha sem verts e sem caixa nunca chega a leve
-                malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g, g in vigas_g)
+                malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g, g in vigas_g, g in forros_g)
         mats_malhas = {g: mats.get(g) for g in malhas}
         rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
         calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
@@ -470,7 +474,8 @@ class LigacaoPlanta(QObject):
     def _calcular(self, malhas, remover, params, gl, gp, materiais=None, esq_info=None) -> Calculo:
         nivel, z_c, faixa, _ = params[:4]
         ref = params[4] if len(params) > 4 else None
-        ligado = bool(getattr(self, "_ligado", False))
+        forro = getattr(self, "_tipo", "PLANTA") == "FORRO"  # planta de forro: olha para cima, sem nivel de baixo
+        ligado = not forro and bool(getattr(self, "_ligado", False))
         escala = getattr(self, "_escala", leve.ESCALA_PADRAO)
         dentro, fora, guarda = {}, [], {}
         for g, m in malhas.items():
@@ -480,6 +485,10 @@ class LigacaoPlanta(QObject):
                    or (m.nivel == nivel and z0 < faixa[1])
                    or (eh_viga and z1 > z_c and z0 <= faixa[1] + 0.5))
             baixo = ref is not None and na_faixa(z0, z1, ref[1])
+            if bool(getattr(m, "eh_forro", False)):
+                meu, baixo = forro and m.nivel == nivel, False  # forro: so na planta de forro, a qualquer altura
+            elif forro and z1 <= z_c:
+                meu = False
             if ref is not None and m.nivel == ref[0] and (meu or baixo):
                 guarda[g] = m  # o religar refaz daqui, sem pedir ao 3D
             if meu or (ligado and baixo):
