@@ -536,6 +536,7 @@ class MainWindow(QMainWindow):
         self._atualizar_barra_selecao()
 
     def _ferramenta_escolhida(self, nome):
+        self._forro_pendente = None  # trocou de ferramenta: o furo/contorno pedido no painel morre
         if nome == "parede":
             self._ocultar_barras_opcoes(exceto="parede")
             ok = self._iniciar_parede()
@@ -782,6 +783,7 @@ class MainWindow(QMainWindow):
         if lig is None:
             return sair(self.tr("Abra uma planta para desenhar piso."))
         if getattr(lig, "_tipo", None) == "FORRO":  # o piso nasceria invisivel
+            self._parar_ferramentas_planta()  # antes do aviso: parar() limpa a barra de estado
             return sair(self.tr("Abra uma planta comum para desenhar piso."))
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para desenhar pisos."))
@@ -1060,8 +1062,12 @@ class MainWindow(QMainWindow):
         afetados = precisa_confirmar_destravar_piso(self.projeto.historico, guids, muros)  # só quem tem vínculo (piso, forro) conta
         if not afetados:
             return True
-        with self.projeto.sessao.ler(espera=0.5) as a:
-            forro = [_eh_forro(a.by_guid(g)) for g in afetados]
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                forro = [_eh_forro(a.by_guid(g)) for g in afetados]
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
         if all(forro):
             titulo = self.tr("Mover forro")
             texto = self.tr("Este forro está vinculado às paredes. Movê-lo sozinho vai destravar o vínculo.")

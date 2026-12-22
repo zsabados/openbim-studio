@@ -90,14 +90,6 @@ class FerramentaForro2D(FerramentaPiso2D):
             self._aviso(self.tr("{n} furo(s) fora do novo contorno foram removidos.").format(n=len(antigos) - len(cabem)), 5000)
         return guid
 
-    def mouse_clicar(self, x, y, shift=False):
-        if self._ativa and self._modo() == "comodo":
-            self.mouse_mover(x, y, shift)
-            if self._previa is None:
-                self._aviso(self.tr("Clique dentro de um cômodo fechado."), 2500)
-                return
-        super().mouse_clicar(x, y, shift)
-
     def dica(self):
         if self._modo() == "comodo":
             self._aviso(self.tr("Clique dentro de um cômodo fechado para criar forro."))
