@@ -414,7 +414,7 @@ class FerramentaPiso2D(QObject):
         furo_pts = tuple((x + dx, y + dy) for x, y in furo_pts)
         try:
             with self._sessao.ler() as f:
-                geo = pisos.ler(f, guid)
+                geo = self._ler_peca(f, guid)
             pf = Polygon(furo_pts)
             novos_furos = []
             achou = False
@@ -425,14 +425,24 @@ class FerramentaPiso2D(QObject):
                     achou = True
                 novos_furos.append(tuple(fs))
             if not achou:
-                self._aviso(self.tr("Furo precisa ficar dentro do piso."), 3500)
+                self._aviso(self._msg_fora(), 3500)
                 return
-            pisos.mudar(self._sessao, self._historico, guid, furos=tuple(novos_furos))
+            self._mudar_peca(guid, furos=tuple(novos_furos))
         except pisos.PisoInvalido as exc:
             self._aviso(str(exc), 3500)
             return
         if self._on_criado is not None:
             self._on_criado(guid)
+
+    # o forro troca estes tres
+    def _ler_peca(self, f, guid):
+        return pisos.ler(f, guid)
+
+    def _mudar_peca(self, guid, **kw):
+        return pisos.mudar(self._sessao, self._historico, guid, **kw)
+
+    def _msg_fora(self):
+        return self.tr("Furo precisa ficar dentro do piso.")
 
     def parar(self) -> None:
         if not self._ativa:

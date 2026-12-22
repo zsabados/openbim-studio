@@ -24,6 +24,7 @@ DICA_PAREDE = "Parede · WA · Desenha paredes no 3D."
 DICA_PORTA = "Porta · PO · Insere portas em paredes na planta."
 DICA_JANELA = "Janela · JA · Insere janelas em paredes na planta."
 DICA_PISO = "Piso · PI · Desenha pisos na planta."
+DICA_FORRO = "Forro · FO · Desenha forros na planta de forro."
 DICA_ESTRUTURA = "Estrutura · PL (Pilar) / VG (Viga)"
 MODOS_MEDIR = (("dois_pontos", "Dois pontos"), ("somar", "Somar trechos"))
 MODOS_ESTRUTURA = (("pilar", "Pilar · PL", "pl"), ("viga", "Viga · VG", "vg"))
@@ -128,6 +129,7 @@ class ColunaFerramentas(QToolBar):
                                             ("porta", "Porta", DICA_PORTA, "po"),
                                             ("janela", "Janela", DICA_JANELA, "ja"),
                                             ("piso", "Piso", DICA_PISO, "pi"),
+                                            ("forro", "Forro", DICA_FORRO, "fo"),
                                             ("estrutura", "Estrutura", DICA_ESTRUTURA, "pl")):
             if nome in grupos:
                 if nome != "selecionar":
