@@ -88,8 +88,9 @@ def _hachura_do_grupo(grupo, mat, esc):
     return segs if len(segs) else None
 
 
-def calcular_hachuras(grupos, materiais, esc, *caches) -> dict:
-    """guid -> (grupo, material, escala, linhas). Reaproveita a entrada de um cache com os mesmos tres. Pura: roda no fundo."""
+def calcular_hachuras(grupos, materiais, esc, *caches, calcular=True) -> dict:
+    """guid -> (grupo, material, escala, linhas). Reaproveita a entrada de um cache com os mesmos tres. Pura: roda no fundo.
+    calcular=False: so reaproveita; o que faltar fica de fora."""
     saida = {}
     for g, grupo in grupos.items() if materiais else ():
         mat = materiais.get(g)
@@ -98,6 +99,8 @@ def calcular_hachuras(grupos, materiais, esc, *caches) -> dict:
             if e is not None and e[0] is grupo and e[1] == mat and e[2] == esc:
                 break
         else:
+            if not calcular:
+                continue
             e = (grupo, mat, esc, _hachura_do_grupo(grupo, mat, esc))
         saida[g] = e
     return saida
@@ -226,11 +229,11 @@ class VistaPlanta(QWidget):
         self._cotas_cache = self._alcas_cache = None
         self.update()
 
-    def definir_completo(self, grupos, materiais=None, pronto=None):
-        """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui."""
+    def definir_completo(self, grupos, materiais=None, pronto=None, calcular=True):
+        """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui (se calcular)."""
         self._completo = dict(grupos)
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
-        self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {})
+        self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {}, calcular=calcular)
         self.update()
 
     # --- vista ---
