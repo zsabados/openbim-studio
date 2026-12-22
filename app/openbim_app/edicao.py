@@ -208,7 +208,10 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
     from openbim_app import esquadrias, estrutura, niveis, pisos
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        muros, pilares, vigas, lajes, esqs = _classificar(f, gs, MoverInvalido, "esta peça não se move: só parede, pilar, viga, piso, porta e janela")
+        forros = [g for g in gs if (e := _por_guid(f, g)) is not None and pisos._eh(e, pisos.FORRO)]  # forro só se move
+        muros, pilares, vigas, lajes, esqs = _classificar(
+            f, [g for g in gs if g not in forros], MoverInvalido, "esta peça não se move: só parede, pilar, viga, piso, forro, porta e janela")
+        lajes += forros
         pecas = pilares + vigas
         try:
             k = paredes._k(f)
@@ -260,9 +263,10 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
                         pisos.limpar_vinculos(t.lado, lajes)
                     if muros:
                         m_set, l_set = set(muros), set(lajes)
-                        for i, g, r in pisos.registros(t.lado):
-                            if g not in l_set and pisos._reg_ok(r) and not r["solto"] and (set(r["paredes"]) & m_set):
-                                t.lado.alterar("pisos", i, {**r, "solto": True})
+                        for col in (pisos.PISO.colecao, pisos.FORRO.colecao):
+                            for i, g, r in pisos.registros(t.lado, col):
+                                if g not in l_set and pisos._reg_ok(r) and not r["solto"] and (set(r["paredes"]) & m_set):
+                                    t.lado.alterar(col, i, {**r, "solto": True})
                 else:
                     if lajes:
                         pisos._pos_mover(t.lado, lajes, muros, v)

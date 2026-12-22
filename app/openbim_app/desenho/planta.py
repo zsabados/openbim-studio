@@ -206,6 +206,7 @@ def gerar_planta(
     sessao_selecao: selecao.SessaoSelecao | None = None,
     filho=None,
     pasta_cache_geometria: str | Path | None = None,
+    sem_projecao: bool = False,
     leitura=None,
     _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
@@ -304,6 +305,8 @@ def gerar_planta(
         pedido["componentes"] = True
     if motor_visivel:
         pedido["motor_visivel"] = True
+    if sem_projecao:  # so para quem descarta linha sem guid (tela); entra na chave do cache
+        pedido["sem_projecao"] = True
 
     if caminho_ifc is None:
         arq_cache, sig_chave = None, None

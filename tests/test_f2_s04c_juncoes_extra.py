@@ -13,6 +13,9 @@ from openbim_app import esquadrias as EQ
 from openbim_app import juncoes as J
 from openbim_app import niveis as N
 from openbim_app import paredes as PA
+from openbim_app import forros as FO
+from openbim_app import pisos
+from test_f2_s05_m2a_oraculo import LAJE
 from openbim_app.estado_projeto import codificar_guid_id
 
 
@@ -208,3 +211,28 @@ def test_apagar_nivel_limpa_o_nao_juntar(novo, esq, un, k):  # noqa: F811
     J.nao_juntar(x.s, x.h, a, "inicio")
     N.aplicar(x.s, x.h, [N.Apagar(nivel, None)])
     assert x.h._lat.obter("juncoes", codificar_guid_id(a)) is None
+
+
+@pytest.mark.parametrize("esq,un,k", ESQ)
+def test_comodo_de_forro_e_piso_com_paredes_juntas(novo, esq, un, k):  # noqa: F811
+    x = _abrir(novo, esq, un, k)
+    cantos = [(0.0, 0.0), (4.0, 0.0), (5.0, 3.0), (0.0, 3.0)]  # um lado inclinado: bico fora do retangulo
+    ws = [_w(x, (cantos[i], cantos[(i + 1) % 4])) for i in range(4)]
+    assert len(_rels(x)) == 4
+    n0 = _n0(x.f)
+    pecas = []
+    for M, geo in ((FO, lambda r: FO.GeoForro(n0, (r,), 2.6, None)),
+                   (pisos, lambda r: pisos.GeoPiso(n0, (r,), 0.0, tl, False))):
+        tl = pisos.criar_tipo(x.s, x.h, f"Laje {len(pecas)}", [LAJE])
+        reg, lig = M.regiao_por_paredes(x.f, n0, (1.5, 1.5), "face_interna")
+        assert set(lig) == set(ws)
+        g = M.criar(x.s, x.h, geo(reg), vinculo=pisos.Vinculo("face_interna", lig, ()),
+                    fabrica=("Gesso", [("Gesso", 0.0125, "acabamento")]) if M is FO else None)
+        pecas.append((M, g, reg))
+    for _, _, reg in pecas:
+        assert min(p[0] for p in reg.contorno) == pytest.approx(H, abs=1e-6)
+    PA.mover(x.s, x.h, [ws[3]], (0.5, 0.0, 0.0))  # para dentro do comodo; forro e piso seguem
+    for M, g, _ in pecas:
+        assert not M.solto(x.h, g)
+        assert min(p[0] for p in M.ler(x.f, g).regioes[0].contorno) == pytest.approx(H + 0.5, abs=1e-6)
+    _sao(x)

@@ -1481,7 +1481,7 @@ def _processar_base(pedido: dict, fase=None, f=None, abrir_s: float | None = Non
         st.set("svg-poly", True)
         st.set("door-arcs", True)
         st.set("section-height-from-storeys", True)
-        st.set("svg-project", True)
+        st.set("svg-project", not pedido.get("sem_projecao"))
         st.set("section-height", float(section_height))
 
         buf = ifcopenshell.geom.serializers.buffer()
@@ -1514,6 +1514,9 @@ def _processar_base(pedido: dict, fase=None, f=None, abrir_s: float | None = Non
         svg = buf.get_value()
         svg = _somente_pavimento(svg, pav.GlobalId)
         svg = _normalizar_svg_vazio(svg)
+        if pedido.get("sem_projecao") and not _PROJ_RE.search(svg):
+            # faixas.unir_planta exige o grupo de projecao, mesmo vazio
+            svg = svg.replace("</svg>", '<g class="projection">\n</g>\n</svg>')
 
         pesados_svg, pesados_info = [], []
         for el, n_faces, aneis in pesadas.values():
