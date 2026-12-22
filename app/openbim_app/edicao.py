@@ -11,7 +11,7 @@ import ifcopenshell.ifcopenshell_wrapper as W
 import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement
 
-from openbim_app import paredes, vistas_ifc as V
+from openbim_app import juncoes, paredes, vistas_ifc as V
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id as _cod
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.transacao import HistoricoQuebrado
@@ -180,7 +180,11 @@ def apagar(sessao, historico, guids):
         feitas = {}
         _cascata([a.by_guid(g) for g in alvos], feitas)
         contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
+        juntas = juncoes.vizinhas(a, feitas) - feitas.keys()
         with historico.transacao(esc, rotulo=rotulo_apagar(contagem) if contagem else None) as t:
+            for g in feitas:
+                if (i := _cod_seguro(g)) is not None and t.lado.obter("juncoes", i) is not None:
+                    t.lado.apagar("juncoes", i)
             for i, g, _ in paredes.registros(t.lado):  # o registro de topo da parede apagada sai no mesmo passo; id lixo fica
                 if g in feitas:
                     t.lado.apagar("paredes", i)
@@ -188,6 +192,8 @@ def apagar(sessao, historico, guids):
             estrutura.limpar_vinculos(t.lado, list(feitas))
             pisos.limpar_vinculos(t.lado, list(feitas))
             _remover(a, feitas)
+            if juntas:
+                juncoes.resolver(a, t.lado, juntas, tinham=juntas)
             soltos = pisos.seguir_paredes(a, t.lado, list(feitas))
     return ResultadoApagar(t.resumo, dict(contagem), recusados, tuple(soltos))
 
@@ -244,11 +250,14 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
             livres = muros + pecas + lajes
             if not livres and not esqs_soltas:
                 return None
+            juntas = juncoes.afetar(f, muros)
             with historico.transacao(esc, rotulo="Mover") as t:
                 if livres:
                     niveis._mover(f, livres, tuple(c * k for c in v))
                 for op_g, dx_u, dy_u in esqs_soltas:
                     niveis._mover(f, [op_g], (dx_u, dy_u, 0.0))
+                if juntas:
+                    juncoes.resolver(f, t.lado, juntas)
                 if desconectar:
                     if lajes:
                         pisos.limpar_vinculos(t.lado, lajes)
@@ -367,16 +376,16 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
     velhos_w = [x.id() for x in (w.ObjectPlacement, w.Representation) if x is not None]
     mats_w = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
     paredes._gravar(f, w, geo_nova, tp)
-    mot_nova, base_nova = paredes._base_parede(f, w)
-    if mot_nova is not None:
-        raise paredes.ParedeInvalida(f"parede inválida após edição: {mot_nova}")
-    for cat, el, op, pos_m, larg, alt, peit, ab_esq, dob_ini in aberturas:
-        esquadrias._regravar_par(f, el, op, w, base_nova, cat, pos_m, larg, alt, peit, ab_esq, dob_ini)
     for r in mats_w:
         if len(r.RelatedObjects) > 1:
             r.RelatedObjects = [x for x in r.RelatedObjects if x != w]
         else:
             UE.remove_deep2(f, r)
+    mot_nova, base_nova = paredes._base_parede(f, w)
+    if mot_nova is not None:
+        raise paredes.ParedeInvalida(f"parede inválida após edição: {mot_nova}")
+    for cat, el, op, pos_m, larg, alt, peit, ab_esq, dob_ini in aberturas:
+        esquadrias._regravar_par(f, el, op, w, base_nova, cat, pos_m, larg, alt, peit, ab_esq, dob_ini)
     try:  # depois dos vãos: só sobram filhos de fora
         velho = f.by_id(pl_id)
     except RuntimeError:  # saiu junto com o último vão: não há filho preso
@@ -508,6 +517,8 @@ def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, es
             rw = t_lado.obter("paredes", iw)
             if paredes.registro_ok(rw):
                 t_lado.criar("paredes", inw, paredes._registro(rw["topo_nivel"], rw["invertida"]))
+            if (rj := t_lado.obter("juncoes", iw)) is not None:
+                t_lado.criar("juncoes", inw, dict(rj))
         if abs_novas:
             _, base_nova = paredes._base_parede(f, w_novo)
             for cat, el_orig, op_orig, pos_m, larg, alt, peit, ab_esq, dob_ini, tp_g in abs_novas:
@@ -515,6 +526,8 @@ def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, es
                     f, w_novo, base_nova, n_w, cat, el_orig, op_orig, pos_m, larg, alt, peit, ab_esq, dob_ini, tp_g, esquadrias
                 )
                 mapa[el_orig.GlobalId] = el_novo.GlobalId
+    if muros_plan:
+        juncoes.resolver(f, t_lado, [mapa[w.GlobalId] for w, *_ in muros_plan])
     for cat, el_orig, op_orig, w_host, base_host, pos_novo, larg, alt, peit, ab_esq, dob_ini, tp_g in esqs_plan:
         n_w = esquadrias._nivel_da_parede(w_host)
         el_novo = _clonar_abertura(
@@ -705,6 +718,7 @@ def _gravar_edicao_in_place(f, t_lado, muros_ed, pilares_ed, vigas_ed, lajes_ed,
         else:
             t_lado.apagar("pisos", i)
     if muros:
+        juncoes.resolver(f, t_lado, juncoes.afetar(f, muros))
         pisos.seguir_paredes(f, t_lado, muros, ignorar=lajes)
 
 
@@ -984,8 +998,10 @@ def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto, *, face_alvo=None):
                 (cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini)
                 for cat, el, op, _w, _b, s0, s1, peit, alt, ab_esq, dob_ini, _tp in abs_w
             ]
+            juntas = juncoes.afetar(f, [alvo_guid])
             with historico.transacao(esc, rotulo="Alinhar") as t:
                 _regravar_parede(f, f.by_guid(alvo_guid), geo._replace(p1=np1, p2=np2), tp_w, abs_ed, esquadrias)
+                juncoes.resolver(f, t.lado, juntas)
                 pisos.seguir_paredes(f, t.lado, [alvo_guid])
             return t.resumo
         if vigas:
@@ -1139,6 +1155,7 @@ def aparar_estender(sessao, historico, g1, p1_click, g2, p2_click):
         if not alteracoes:
             return None
         muros_alt = []
+        juntas = juncoes.afetar(f, [ent.GlobalId for kind, ent, *_ in alteracoes if kind == "wall"])
         with historico.transacao(esc, rotulo="Aparar/Estender") as t:
             for kind, ent, geo_nova, tp_w, abs_ed in alteracoes:
                 if kind == "wall":
@@ -1147,6 +1164,7 @@ def aparar_estender(sessao, historico, g1, p1_click, g2, p2_click):
                 else:
                     estrutura._regravar(f, ent, geo_nova, True, f.by_guid(geo_nova.nivel))
             if muros_alt:
+                juncoes.resolver(f, t.lado, juntas)
                 pisos.seguir_paredes(f, t.lado, muros_alt)
         return t.resumo
 
@@ -1176,8 +1194,10 @@ def redimensionar_parede(sessao, historico, guid, novo_comprimento):
             if s0 < esquadrias.MARGEM_MIN - 1e-6 or s1 > comp - esquadrias.MARGEM_MIN + 1e-6:
                 raise esquadrias.EsquadriaInvalida("esquadria fora da parede após editar comprimento")
             abs_ed.append((cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini))
+        juntas = juncoes.afetar(f, [guid])
         with historico.transacao(esc, rotulo="Editar parede") as t:
             _regravar_parede(f, f.by_guid(guid), geo._replace(p2=np2), tp_w, abs_ed, esquadrias)
+            juncoes.resolver(f, t.lado, juntas)
             pisos.seguir_paredes(f, t.lado, [guid])
         return t.resumo
 
@@ -1299,9 +1319,11 @@ def mover_pontas(sessao, historico, guid, p1, p2):
                     raise esquadrias.EsquadriaInvalida("porta ou janela não cabe na parede nesse tamanho")
                 abs_ed.append((cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab_esq, dob_ini))
             plano.append((g, nova, tp_w, abs_ed))
+        juntas = juncoes.afetar(f, list(mud))
         with historico.transacao(esc, rotulo="Editar parede") as t:
             for g, nova, tp_w, abs_ed in plano:
                 _regravar_parede(f, f.by_guid(g), nova, tp_w, abs_ed, esquadrias)
+            juncoes.resolver(f, t.lado, juntas)
             pisos.seguir_paredes(f, t.lado, list(mud))
         return t.resumo
 

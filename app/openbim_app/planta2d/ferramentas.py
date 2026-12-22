@@ -392,7 +392,7 @@ class SnapsMedir2D(snaps2d.SnapsPlanta):
         if inicio is None:
             return super().resolver(cursor, metros_por_px, inicio=inicio, shift=shift)
         ativos = (snaps2d.LETRAS[self.letra],) if self.letra else self.ativos
-        cands = snaps2d.candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos, ativos=ativos)
+        cands = snaps2d.candidatos(self.pecas, cursor, metros_por_px, inicio, self.ocultos, ativos=ativos, letra=self.letra)
         if self.letra and not cands:
             return snaps2d.Resultado(None, None, True)
         snap = cands[0] if cands else None

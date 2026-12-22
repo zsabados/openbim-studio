@@ -70,7 +70,7 @@ def _perpendiculares_ref(seg, cursor, inicio, raio_m):
     perto = np.linalg.norm(cursor - (a + t_cursor[:, None] * ab), axis=1) <= raio_m
     sel = ok & perto & (t_inicio > 1e-9) & (t_inicio < 1 - 1e-9)
     pes = a[sel] + t_inicio[sel, None] * ab[sel]
-    return [(float(x), float(y)) for x, y in pes]
+    return [(float(x), float(y)) for x, y in pes if np.hypot(x - cursor[0], y - cursor[1]) <= raio_m]  # PO, 22/12/2026
 
 
 def _candidatos_ref(pecas, cursor, mpp, inicio=None, ocultos=()):
@@ -117,7 +117,7 @@ def test_01_resultado_identico_ao_atual_em_camada_sintetica():
     pecas = {g: c.peca(g) for g in c.guids()}
     casos = [((0.02, 0.03), None, ()), ((2.0, 4.01), (2.0, 1.0), ()), ((4.01, 3.01), None, ()),
              ((8.02, 0.02), None, ()), ((2.01, 7.01), None, ()), ((-1.99, 0.02), None, ()),
-             ((3.96, 1.3), (5.0, 1.3), ()), ((-1.99, 0.02), None, ("E",))]
+             ((3.96, 1.3), (5.0, 1.3), ()), ((3.99, 0.6), (5.0, 1.4), ()), ((-1.99, 0.02), None, ("E",))]
     tipos = set()
     for cursor, inicio, ocultos in casos:
         esperado = _candidatos_ref(pecas, cursor, MPP, inicio, ocultos)
