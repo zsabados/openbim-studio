@@ -41,7 +41,8 @@ def _cruzar(o1, u1, o2, u2):  # posição ao longo de (o1, u1) onde cruza a reta
 
 def _canto(F, cantos_x, d):
     """Meia-esquadria com a parede X; d = -1 no começo, 1 no fim. (s, direção do corte, s no eixo) ou None."""
-    dentro = max(float((numpy.array(p) - F.o) @ F.m) for p in cantos_x) > 1e-3  # X avança para o cômodo
+    c = [numpy.array(p, float) for p in cantos_x]  # pelas pontas do eixo de X: a quina de uma X grossa passa da face
+    dentro = max(float(((c[0] + c[3]) / 2 - F.o) @ F.m), float(((c[1] + c[2]) / 2 - F.o) @ F.m)) > 1e-3  # X avança para o cômodo
     for lado in _LADOS:
         X = _face(cantos_x, lado)
         if float(X.m @ F.u) * d * (-1 if dentro else 1) > 1e-6:
@@ -79,15 +80,20 @@ def _livres(pegs, w, lado):
         cands = []
         if g is not None:  # corte no meio: canto para dentro com quem cortou
             r = _canto(F, outras[g][1], d)
-            if r is not None:
+            if r is not None:  # quase alinhada: as faces só se cruzam longe, corte reto aqui mas o canto fica guardado
+                if abs(r[0] - s) > 3 * max(outras[g][2], pegs[w][1]):
+                    return s, F.m, ["canto", g, r[2]]
                 cands.append((0.0, g, r))
         else:  # ponta da parede: parede que encosta, mesmo sem cruzar a face
             alvo = Point(F.o + F.u * s)
             for gx, (pol, c, t) in outras.items():
-                if pol.distance(alvo) <= t + 1e-3 and pol.distance(eu) <= 2e-3:
+                if pol.distance(alvo) <= max(t, pegs[w][1]) + 1e-3 and pol.distance(eu) <= 2e-3:
                     r = _canto(F, c, d)
-                    if r is not None and -1e-3 <= (r[0] - s) * d <= 3 * t:  # 3t: quina aguda até uns 20 graus
-                        cands.append(((r[0] - s) * d, gx, r))
+                    if r is None:
+                        continue
+                    v = (r[0] - s) * d  # 3t: quina aguda até uns 20 graus; antes da ponta só se X cruza o eixo depois dela
+                    if v <= 3 * max(t, pegs[w][1]) and (v >= -1e-3 or v >= -max(t, pegs[w][1]) and (r[2] - s) * d >= -1e-3):
+                        cands.append((v, gx, r))
         if not cands:
             return s, F.m, ["ponta"] if g is None else ["fixo", s]
         _, gx, (sx, corte, s_eixo) = min(cands, key=lambda x: (x[0], x[1]))
@@ -99,10 +105,14 @@ def _livres(pegs, w, lado):
 def _ponta(F, pegs, w, reg, d):
     """Ponta guardada no registro -> (s, corte, ponta atualizada)."""
     if reg[0] == "canto":
-        from shapely.geometry import Polygon
-        x = pegs.get(reg[1])
-        if x is not None and Polygon(x[0]).distance(Polygon(pegs[w][0])) <= 2e-3 and (r := _canto(F, x[0], d)) is not None:
-            return r[0], r[1], ["canto", reg[1], r[2]]
+        from shapely.geometry import Point, Polygon
+        x, fim = pegs.get(reg[1]), 0.0 if d < 0 else F.comp
+        if x is not None and Polygon(x[0]).distance(Polygon(pegs[w][0])) <= 2e-3:
+            na_ponta = Point(F.o + F.u * fim).distance(Polygon(x[0])) <= x[1] + 1e-3
+            r = _canto(F, x[0], d)
+            if r is not None and (not na_ponta or abs(r[0] - fim) <= 3 * max(x[1], pegs[w][1])):
+                return r[0], r[1], ["canto", reg[1], r[2]]
+            return fim if na_ponta else min(max(reg[2], 0.0), F.comp), F.m, reg  # ainda toca: não esquece o canto
         return reg[2], F.m, ["fixo", reg[2]]  # a parede X saiu: fica onde o eixo dela estava
     return reg[1] if reg[0] == "fixo" else (0.0 if d < 0 else F.comp), F.m, reg
 
