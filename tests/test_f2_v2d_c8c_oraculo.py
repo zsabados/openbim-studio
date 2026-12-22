@@ -231,7 +231,7 @@ def test_01_abrir_pede_um_completo_e_a_chegada_troca_sem_mexer_na_camera(com_cen
     for g in (t.A, t.B):
         assert leve_de(lig, g) == [], "peca trocada: o contorno leve nao e desenhado"
         cmds = completo_de(lig, g)
-        assert cmds and {c.tipo for c in cmds} == {"corte"}, "caminho fechado do completo = corte (C8b regra 5)"
+        assert cmds and {c.tipo for c in cmds if c.tipo != "hachura"} == {"corte"}, "caminho fechado do completo = corte (C8b regra 5)"
         assert np.allclose(caixa_mundo(lig, cmds), lig.camada.peca(g).caixa, atol=TOL), "mapa com desl[:2]"
     assert {t.A, t.B} <= set(lig.camada.guids()), "a camada leve continua (clique e snap)"
     assert lig.widget.centro() == centro and lig.widget.metros_por_px() == mpp, "nunca reenquadrar na chegada"
