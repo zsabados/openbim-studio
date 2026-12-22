@@ -632,7 +632,7 @@ class MainWindow(QMainWindow):
 
     def _sincronizar_nivel_baixo(self, lig) -> None:
         """Menu Vista > Mostrar nivel de baixo espelha a planta da frente; sem planta na frente fica desabilitado."""
-        self.acao_nivel_baixo.setEnabled(lig is not None)
+        self.acao_nivel_baixo.setEnabled(lig is not None and getattr(lig, "_tipo", None) != "FORRO")
         self.acao_nivel_baixo.setChecked(lig is None or lig.nivel_baixo_ligado())
 
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
@@ -1549,7 +1549,9 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.painel_propriedades.toggleViewAction())
         view_menu.addAction(self.painel_modelo.toggleViewAction())
         self.menu_plantas = view_menu.addMenu(self.tr("Plantas"))
-        self.menu_plantas.aboutToShow.connect(self._atualizar_menu_plantas)
+        self.menu_plantas.aboutToShow.connect(lambda: self._atualizar_menu_plantas("PLANTA"))
+        self.menu_plantas_forro = view_menu.addMenu(self.tr("Plantas de forro"))
+        self.menu_plantas_forro.aboutToShow.connect(lambda: self._atualizar_menu_plantas("FORRO"))
 
         help_menu = self.menuBar().addMenu(self.tr("A&juda"))
         self.action_about = QAction(self.tr("Sobre"), self)
@@ -1565,44 +1567,50 @@ class MainWindow(QMainWindow):
             help_menu.addAction(self.action_menu_linux)
             self._atualizar_acao_menu_linux()
 
-    def _atualizar_menu_plantas(self):
+    def _atualizar_menu_plantas(self, tipo=None):
+        if tipo is None:
+            for t in ("PLANTA", "FORRO"):
+                self._atualizar_menu_plantas(t)
+            return
+        menu = self.menu_plantas_forro if tipo == "FORRO" else self.menu_plantas
         try:
             pr = self.projeto
             if pr is None:
-                self.menu_plantas.clear()
-                self.menu_plantas.setEnabled(False)
+                menu.clear()
+                menu.setEnabled(False)
                 return
             try:
                 with pr.sessao.ler(espera=0.05) as arq:
-                    vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == "PLANTA"]
+                    vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == tipo]
                     sem = [] if not self._edicao_ligada() else [(p.GlobalId, p.Name or p.GlobalId)
-                                                         for p in vistas_ifc.pavimentos_sem_planta(arq)]
+                                                         for p in vistas_ifc.pavimentos_sem_planta(arq, tipo)]
             except ModeloOcupado as exc:
                 registro.log.warning("Menu de plantas adiado, sessão ocupada: %s", exc)
                 return
-            self.menu_plantas.clear()
+            menu.clear()
             for vista in vistas:
                 nome = vista.get("nome")
                 if not isinstance(nome, str) or not nome.strip():
                     nome = vista["gid"]
-                acao = self.menu_plantas.addAction(nome)
+                acao = menu.addAction(nome)
                 acao.triggered.connect(lambda _c=False, v=vista: self.abrir_planta(v))
             for gid, nome in sem:  # IFC de fora: a planta nasce no primeiro clique
-                acao = self.menu_plantas.addAction(nome)
-                acao.triggered.connect(lambda _c=False, g=gid, n=nome: self._criar_planta_do_pavimento(g, n))
-            self.menu_plantas.setEnabled(bool(vistas or sem))
+                acao = menu.addAction(nome)
+                acao.triggered.connect(lambda _c=False, g=gid, n=nome, t=tipo: self._criar_planta_do_pavimento(g, n, t))
+            menu.setEnabled(bool(vistas or sem))
         except Exception as exc:
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
 
-    def _criar_planta_do_pavimento(self, gid_pav, nome_pav):
+    def _criar_planta_do_pavimento(self, gid_pav, nome_pav, tipo="PLANTA"):
         if not self._edicao_ligada():
             return
         pr = self.projeto
         try:
             with pr.sessao.escrever(espera=1.0) as esc:
                 with pr.historico.transacao(esc, rotulo="Criar planta") as t:  # IFC so grava em passo desfazivel
+                    prefixo = self.tr("Planta de forro") if tipo == "FORRO" else self.tr("Planta")
                     gid = vistas_ifc.criar_planta_do_pavimento(
-                        esc.arquivo, esc.arquivo.by_guid(gid_pav), self.tr("Planta") + " " + nome_pav)
+                        esc.arquivo, esc.arquivo.by_guid(gid_pav), prefixo + " " + nome_pav, tipo=tipo)
             with pr.sessao.ler(espera=1.0) as arq:
                 vista = vistas_ifc.ler_vista(arq, gid)
         except ModeloOcupado:

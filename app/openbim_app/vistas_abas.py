@@ -165,7 +165,7 @@ class AbasVistas(QWidget):
         nome = vista.get("nome")
         if not isinstance(nome, str) or not nome.strip():
             nome = gid
-        self.barra.addTab(icone("plan", 16, "repouso"), self.tr("Planta: %s") % nome)
+        self.barra.addTab(icone("plan", 16, "repouso"), nome if vista.get("tipo") == "FORRO" else self.tr("Planta: %s") % nome)
         self._ativar(indice)
         self._botao_fechar(indice)
         self._atualizar_excesso()
