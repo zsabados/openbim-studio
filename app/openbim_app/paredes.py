@@ -10,6 +10,7 @@ import ifcopenshell.util.element
 import ifcopenshell.util.placement as U
 import ifcopenshell.util.unit as UU
 import numpy
+from shapely.geometry import Polygon
 
 from openbim_app import niveis as N
 from openbim_app import vistas_ifc as V
@@ -19,6 +20,7 @@ from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
 Geo = namedtuple("Geo", "nivel p1 p2 base altura espessura linha tipo")
 LINHAS = {"eixo": -0.5, "direita": 0.0, "esquerda": -1.0}  # offset / espessura (§2.3)
+JUNCAO = "OBIM:JUNCAO"  # Description das relações de junção criadas por nós
 
 
 class ParedeInvalida(ValueError):
@@ -132,9 +134,11 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
          RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS2", "POSITIVE", off))
 
 
-def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
+def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None):
     if not isinstance(topo_preso, bool):
         raise ParedeInvalida("topo_preso inválido")
+    if juntar is not None and not isinstance(juntar, bool):
+        raise ParedeInvalida("juntar inválido")
     if not isinstance(geo, Geo):
         raise ParedeInvalida("geo inválido")
     if fabrica is not None and (not isinstance(fabrica, (tuple, list)) or len(fabrica) != 2):
@@ -176,6 +180,11 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None):
             _gravar(f, w, geo, tp)
             if topo:
                 t.lado.criar("paredes", _cod(w.GlobalId), _registro(topo))
+            if juntar:
+                from openbim_app import juncoes
+                juncoes.resolver(f, t.lado, [w.GlobalId])
+            elif juntar is False:
+                t.lado.criar("juncoes", _cod(w.GlobalId), {"versao": 1, "inicio": True, "fim": True, "meio": True})
         return w.GlobalId
 
 
@@ -243,6 +252,8 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
         if topo and i is None:
             raise ParedeInvalida("GlobalId fora do padrão: não prende")
         t_, alt = _acima(f, g.nivel, g.base) if topo and topo_preso else (None, None)
+        from openbim_app import juncoes
+        juntas = juncoes.afetar(f, [guid])
         with historico.transacao(esc, rotulo="Editar parede") as t:
             if n != g:
                 _vincular(f, f.by_guid(guid), tp)
@@ -252,6 +263,8 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
                 (t.lado.criar if r is None else t.lado.alterar)("paredes", i, _registro(t_))
             elif topo:  # volta a fixa: mantém o Depth
                 t.lado.apagar("paredes", i)
+            if n != g or t_:  # só o topo também muda a altura, e com ela quem passa
+                juncoes.resolver(f, t.lado, juntas)
             if n != g:
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, [guid])
@@ -284,9 +297,12 @@ def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lo
         ws = [_ent(f, g, "IfcWall", "parede") for g in dict.fromkeys(guids)]
         try:
             _checar_mover(f, [w.GlobalId for w in ws], v)
+            from openbim_app import juncoes
+            juntas = juncoes.afetar(f, [w.GlobalId for w in ws])
             with historico.transacao(esc, rotulo="Mover") as t:
                 g_m = [w.GlobalId for w in ws]
                 N._mover(f, g_m, tuple(c * k for c in v))
+                juncoes.resolver(f, t.lado, juntas)
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, g_m)
         except ParedeInvalida:
@@ -433,7 +449,38 @@ def _ang(v):
     return math.acos(max(-1.0, min(1.0, v[2] / numpy.linalg.norm(v))))
 
 
-def _base_parede(f, w):
+def unioes(w):
+    """Relações de junção nossas em que a parede entra."""
+    return [r for r in (*(getattr(w, "ConnectedTo", None) or ()), *(getattr(w, "ConnectedFrom", None) or ()))
+            if r.is_a("IfcRelConnectsPathElements") and r.Description == JUNCAO]
+
+
+def _eixo(reps):  # os 2 pontos do Axis; () se o item não é uma linha de 2 pontos; None sem Axis
+    ax = [r for r in reps if r.RepresentationIdentifier == "Axis"]
+    if not ax:
+        return None
+    it = ax[0].Items
+    c = it[0] if len(ax) == 1 and len(it) == 1 else None
+    if c is not None and c.is_a("IfcPolyline"):
+        ap = [q.Coordinates[:2] for q in c.Points]
+    elif c is not None and c.is_a("IfcIndexedPolyCurve") and not c.Segments:
+        ap = [q[:2] for q in c.Points.CoordList]
+    else:
+        ap = ()
+    return ap if len(ap) == 2 else ()
+
+
+def _desenhado(f, w):  # (x0, y0, x1, y1, t) pelo Axis e usage, na parede; None se falta um deles
+    ap = _eixo(w.Representation.Representations)
+    us = [r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    if not ap or len(us) != 1 or not us[0].is_a("IfcMaterialLayerSetUsage") or len(us[0].ForLayerSet.MaterialLayers) != 1:
+        return None
+    t = us[0].ForLayerSet.MaterialLayers[0].LayerThickness
+    y0 = ap[0][1] + us[0].OffsetFromReferenceLine - (t if us[0].DirectionSense == "NEGATIVE" else 0.0)
+    return ap[0][0], y0, ap[1][0], y0 + t, t
+
+
+def _base_parede(f, w, desenhado=False):
     k = _k(f)
     tol = TOL_MM * k
     if w.is_a("IfcCurtainWall") or w.is_a("IfcWallElementedCase") or any(r.RelatedObjects for r in (w.IsDecomposedBy or ())):
@@ -454,6 +501,7 @@ def _base_parede(f, w):
     if ex.Depth <= 0:
         return "corpo", None
     pr = ex.SweptArea
+    junta = desenhado or bool(unioes(w))  # corpo cortado ou esticado: o desenhado vem do Axis e do usage
     if pr.is_a() == "IfcRectangleProfileDef":
         X, Y = pr.XDim / 2, pr.YDim / 2
         pm = U.get_axis2placement(pr.Position) if pr.Position else numpy.eye(4)
@@ -468,12 +516,12 @@ def _base_parede(f, w):
             return "perfil", None
         if len(pts) > 1 and numpy.allclose(pts[0], pts[-1], atol=1e-9 * k):
             pts = pts[:-1]
-        if len(pts) != 4:
+        if len(pts) != 4 and not (junta and len(pts) > 2 and Polygon(pts).is_valid):
             return "perfil", None
     else:
         return "perfil", None
     P4 = numpy.array(pts, float)
-    for i in range(4):
+    for i in range(0 if junta else 4):
         a, b = P4[i] - P4[i - 1], P4[(i + 1) % 4] - P4[i]
         if abs(numpy.dot(a, b)) > TOL_ANG * numpy.linalg.norm(a) * numpy.linalg.norm(b):
             return "perfil", None
@@ -491,14 +539,22 @@ def _base_parede(f, w):
     if d[2] <= 0 or _ang(d) > TOL_ANG or _ang(Mw[:3, 2]) > TOL_ANG or _ang((Mw @ Ms)[:3, 2]) > TOL_ANG:
         return "inclinada", None
     loc = numpy.array([(Ms @ (x, y, 0.0, 1.0))[:2] for x, y in P4])
-    e = loc[1] - loc[0]
-    if min(abs(e[0]), abs(e[1])) > TOL_ANG * numpy.linalg.norm(e):
-        return "orientacao", None
-    x0, y0 = loc.min(0)
-    x1, y1 = loc.max(0)
-    if x1 - x0 <= y1 - y0:
-        return "orientacao", None
-    t = float(y1 - y0)
+    if junta:
+        d = _desenhado(f, w)
+        if d is None:
+            return "eixo", None
+        x0, y0, x1, y1, t = d
+        if loc[:, 1].min() < y0 - tol or loc[:, 1].max() > y1 + tol:
+            return "perfil", None
+    else:
+        e = loc[1] - loc[0]
+        if min(abs(e[0]), abs(e[1])) > TOL_ANG * numpy.linalg.norm(e):
+            return "orientacao", None
+        x0, y0 = loc.min(0)
+        x1, y1 = loc.max(0)
+        if x1 - x0 <= y1 - y0:
+            return "orientacao", None
+        t = float(y1 - y0)
     if not 0.01 * k - tol <= t <= 2.0 * k + tol:
         return "perfil", None
     return None, (k, tol, cont, reps, ex, Mw, Ms, x0, y0, x1, y1, t)
@@ -525,14 +581,14 @@ def pegada(arquivo, guid):
         return None
 
 
-def _analisar(f, guid, permitir_abertura=False):  # (motivo, dados)
+def _analisar(f, guid, permitir_abertura=False, desenhado=False):  # (motivo, dados)
     try:
         w = f.by_guid(guid)
     except (RuntimeError, TypeError, ValueError):
         w = None
     if w is None or not (w.is_a("IfcWall") or w.is_a("IfcCurtainWall")):
         raise ParedeInvalida("parede inexistente")
-    mot, base = _base_parede(f, w)
+    mot, base = _base_parede(f, w, desenhado)
     if mot is not None:
         return mot, None
     k, tol, cont, reps, ex, Mw, Ms, x0, y0, x1, y1, t = base
@@ -559,16 +615,8 @@ def _analisar(f, guid, permitir_abertura=False):  # (motivo, dados)
             us = mt
         elif not mt.is_a("IfcMaterial"):
             return "material", None
-    ax = [r for r in reps if r.RepresentationIdentifier == "Axis"]
-    if ax:
-        it = ax[0].Items
-        c = it[0] if len(ax) == 1 and len(it) == 1 else None
-        if c is not None and c.is_a("IfcPolyline"):
-            ap = [q.Coordinates[:2] for q in c.Points]
-        elif c is not None and c.is_a("IfcIndexedPolyCurve") and not c.Segments:
-            ap = [q[:2] for q in c.Points.CoordList]
-        else:
-            ap = ()
+    ap = _eixo(reps)
+    if ap is not None:
         if len(ap) != 2:
             return "eixo", None
         (a0, b0), (a1, b1) = ap
@@ -644,6 +692,8 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                     or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
                            for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
                     or any(x != ls for x in f.get_inverse(ly)))
+        from openbim_app import juncoes
+        juntas = juncoes.afetar(f, [w.GlobalId for w in eds])
         with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
             mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
             antigo = (tp.Name or "").strip()
@@ -684,6 +734,7 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
             for w, g in zip(eds, geos):
                 _regravar(f, w, g._replace(espessura=esp), tp)
             if mud and eds:
+                juncoes.resolver(f, t.lado, juntas)
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
     return t.resumo
