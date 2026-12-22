@@ -113,6 +113,31 @@ def test_canto_com_vizinha_travada(novo, esq, un, k):
     assert not ED.canto_travado(x.f, a, (-1.0, 0.0), (4.0, 0.0))  # a ponta do canto não saiu
 
 
+def _trocar_eixo(s, h, guid, indexado):
+    """Vizinha como vinda de outro programa: Axis em IfcIndexedPolyCurve, ou sem Axis."""
+    with s.escrever() as esc, h.transacao(esc):
+        f = esc.arquivo
+        w = f.by_guid(guid)
+        axis = next(r for r in w.Representation.Representations if r.RepresentationIdentifier == "Axis")
+        if indexado:
+            pts = [q.Coordinates[:2] for q in axis.Items[0].Points]
+            axis.Items = [f.createIfcIndexedPolyCurve(f.createIfcCartesianPointList2D(pts), None, False)]
+        else:
+            w.Representation.Representations = [r for r in w.Representation.Representations if r != axis]
+
+
+@pytest.mark.parametrize("esq,un,k,indexado", [("IFC4", "MILLIMETRE", 1000.0, True),
+                                              *[(*e, False) for e in ESQUEMAS]])
+def test_canto_com_vizinha_travada_importada(novo, esq, un, k, indexado):
+    x = novo(casa(esq, un), k)
+    a, tp = _parede(x, (0.0, 0.0), (4.0, 0.0))
+    b, _ = _parede(x, (4.0, 0.0), (4.0, 3.0), tp=tp)
+    _travar(x.s, x.h, b)
+    _trocar_eixo(x.s, x.h, b, indexado)
+    assert ED.canto_travado(x.f, a, (0.0, 0.0), (5.0, 0.0))
+    assert not ED.canto_travado(x.f, a, (-1.0, 0.0), (4.0, 0.0))
+
+
 # --- tela (cena com deslocamento diferente de zero, eventos reais na janela) ---
 def _selecionar(t, g):
     enquadrar(t.lig, -5.0, 20.0)

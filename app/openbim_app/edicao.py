@@ -1190,6 +1190,34 @@ def ler_alca(f, guid):
     return geo, viz
 
 
+def _dist_trecho(p, a, b) -> float:
+    ux, uy = b[0] - a[0], b[1] - a[1]
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / ((ux * ux + uy * uy) or 1.0)))
+    return math.dist(p, (a[0] + t * ux, a[1] + t * uy))
+
+
+def _pontas_travada(f, w, k) -> list:
+    """Pontas da parede travada como trechos (mundo, m): as do Axis ou, sem ele, os dois topos do corpo."""
+    for r in (w.Representation.Representations if w.Representation else ()):
+        c = r.Items[0] if r.RepresentationIdentifier == "Axis" else None
+        if c is None:
+            continue
+        if c.is_a("IfcPolyline"):
+            pts = [q.Coordinates for q in c.Points]
+        elif c.is_a("IfcIndexedPolyCurve") and not c.Segments:
+            pts = c.Points.CoordList
+        else:
+            continue
+        m = ifcopenshell.util.placement.get_local_placement(w.ObjectPlacement)
+        a, b = ((m @ (*q[:2], 0.0, 1.0))[:2] / k for q in (pts[0], pts[-1]))
+        return [(a, a), (b, b)]
+    # shortcut: sem Axis legível e com corpo que a pegada não lê, a vizinha não é vista
+    if (p := paredes.pegada(f, w.GlobalId)) is None:
+        return []
+    c = p[0]
+    return [(c[3], c[0]), (c[1], c[2])]
+
+
 def canto_travado(f, guid, p1, p2) -> bool:
     """True se levar `guid` a p1-p2 abre um canto com parede travada, que não acompanha."""
     from openbim_app import esquadrias
@@ -1200,14 +1228,7 @@ def canto_travado(f, guid, p1, p2) -> bool:
         for w in rel.RelatedElements:
             if not w.is_a("IfcWall") or w.GlobalId == guid or paredes._analisar(f, w.GlobalId, permitir_abertura=True)[0] is None:
                 continue
-            # shortcut: travada sem representação Axis de polilinha não é vista; usar o corpo se aparecer
-            eixo = next((r.Items[0] for r in (w.Representation.Representations if w.Representation else ())
-                         if r.RepresentationIdentifier == "Axis" and r.Items[0].is_a("IfcPolyline")), None)
-            if eixo is None:
-                continue
-            m = ifcopenshell.util.placement.get_local_placement(w.ObjectPlacement)
-            pontas = [(m @ (*q.Coordinates[:2], 0.0, 1.0))[:2] / k for q in (eixo.Points[0], eixo.Points[-1])]
-            if any(math.dist(a, b) <= TOL_CANTO for a in saem for b in pontas):
+            if any(_dist_trecho(p, a, b) <= TOL_CANTO for a, b in _pontas_travada(f, w, k) for p in saem):
                 return True
     return False
 
