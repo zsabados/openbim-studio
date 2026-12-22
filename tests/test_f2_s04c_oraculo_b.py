@@ -63,16 +63,10 @@ def test_caixa_desligada_nao_junta_nem_depois_de_mover(novo):  # noqa: F811
     assert _rels(x) == {(a, "ATSTART", c, "ATSTART")}
 
 
-def _mover_pa(x, g, v):
-    return PA.mover(x.s, x.h, [g], v)
+def test_caso18_mover_desfaz_a_junta_e_voltar_refaz(novo):  # noqa: F811
+    def mover(x, g, v):  # PO, 22/12: sem "Desconectar" a vizinha estica (test_f2_mover_vizinhas_oraculo)
+        return ED.mover(x.s, x.h, [g], v, desconectar=True)
 
-
-def _mover_ed(x, g, v):
-    return ED.mover(x.s, x.h, [g], v)
-
-
-@pytest.mark.parametrize("mover", [_mover_pa, _mover_ed])
-def test_caso18_mover_desfaz_a_junta_e_voltar_refaz(novo, mover):  # noqa: F811
     x = _abrir(novo)
     a, b = _w(x, A), _w(x, B)
     f1 = x.foto()
