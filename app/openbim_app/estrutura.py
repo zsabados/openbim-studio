@@ -999,6 +999,7 @@ def _regravar(f, col, g1, viga, n):  # grava a peça inteira de novo a partir do
         _gravar_pilar(f, col, n, pr, *g1.ponto, g1.base, g1.altura, g1.rotacao)
     if rep is not None:
         _herdar(f, col, rep, velhas)
+    P._religar_filhos(f, pl, col.ObjectPlacement)
     _limpar(f, rep, pl)
 
 
@@ -1471,6 +1472,7 @@ def _editar_tipo(sessao, historico, tipo, viga, ped, continuar):
                         _gravar_viga(f, x, n, _perfil_viga(f, tp, l1, p1), g.p1, g.p2, g.deslocamento, p1)
                     else:
                         _gravar_pilar(f, x, n, _perfil_para_instancia(f, tp)[1], *g.ponto, g.base, g.altura, 0.0 if forma1 == "circular" else g.rotacao)
+                    P._religar_filhos(f, pl, x.ObjectPlacement)
                     _limpar(f, rep, pl)
                 _limpar(f, *velhos)
             return t.resumo
