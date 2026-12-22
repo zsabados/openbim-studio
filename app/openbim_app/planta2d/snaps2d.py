@@ -85,6 +85,10 @@ def _paralelos(seg, cursor, inicio, raio_m) -> list[tuple[tuple[float, float], t
     v = cursor - ini
     if float(np.hypot(v[0], v[1])) <= 1e-9 or not len(seg):
         return []
+    # filtro barato por colunas (folga 1e-6 m): a conta exata abaixo so ve quem pode entrar no raio
+    ax, ay, bx, by = seg.T
+    abx, aby = bx - ax, by - ay
+    seg = seg[np.abs(v[0] * aby - v[1] * abx) <= (raio_m + 1e-6) * np.sqrt(abx * abx + aby * aby)]
     a, b = seg[:, :2], seg[:, 2:]
     ab = b - a
     l2 = np.sum(ab * ab, axis=1)
@@ -114,6 +118,10 @@ def _paralelos(seg, cursor, inicio, raio_m) -> list[tuple[tuple[float, float], t
 
 def _segmentos_perto(seg, cursor, raio_m) -> np.ndarray:
     """Descarta segmentos longe do cursor: nenhum vertice, meio, intersecao ou pe cai fora do raio."""
+    ax, ay, bx, by = seg.T  # primeiro a caixa de cada segmento, bem mais barata que a distancia
+    x, y, r = float(cursor[0]), float(cursor[1]), raio_m + 1e-9
+    seg = seg[(np.minimum(ax, bx) <= x + r) & (np.maximum(ax, bx) >= x - r)
+              & (np.minimum(ay, by) <= y + r) & (np.maximum(ay, by) >= y - r)]
     a, b = seg[:, :2], seg[:, 2:]
     ab = b - a
     l2 = np.sum(ab * ab, axis=1)
@@ -154,7 +162,10 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=Non
                 if all(np.hypot(p[0] - s.ponto[0], p[1] - s.ponto[1]) >= _TOL_COINCIDE for s in out):
                     out.append(Snap("perpendicular", p, float(np.hypot(*(cur - p))) / mpp))
     if ativos_set is None or "centro" in ativos_set:
+        x, y = float(cur[0]), float(cur[1])
         for cx, cy in _centros(pecas, ocultos):
+            if abs(cx - x) > raio_m or abs(cy - y) > raio_m:
+                continue
             dist_m = float(np.hypot(cur[0] - cx, cur[1] - cy))
             if dist_m <= raio_m and all(np.hypot(cx - s.ponto[0], cy - s.ponto[1]) >= _TOL_COINCIDE for s in out):
                 out.append(Snap("centro", (cx, cy), dist_m / mpp))
