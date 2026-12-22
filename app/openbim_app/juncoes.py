@@ -110,13 +110,21 @@ def _quem_passa(a, b):  # no L: quem cobre sozinho a altura da outra; senão a m
 
 
 def _metade(p, ponta, direita, esquerda):
-    """Do meio da parede até o corte da ponta; `direita`/`esquerda` = pontos nas faces -h/+h. None se degenera."""
-    meio = p.fim[0] + p.u * p.comp / 2
-    sinal = 1 if ponta else -1
-    if any(np.dot(q - meio, p.u) * sinal <= 1e-6 for q in (direita, esquerda)):
-        return None  # shortcut: corte além do meio (parede curta ou ângulo muito fechado) não junta
-    poli = Polygon([meio - p.n * p.h, direita, esquerda, meio + p.n * p.h])
-    return poli if poli.is_valid else None
+    """(polígono, posições ao longo da parede) do corte da ponta; `direita`/`esquerda` = pontos nas faces -h/+h.
+    O polígono vai do corte até além da outra ponta: o corpo é a interseção das duas pontas. None se degenera."""
+    longe = p.fim[1 - ponta] + p.fora[1 - ponta] * _GRANDE
+    poli = Polygon([longe - p.n * p.h, direita, esquerda, longe + p.n * p.h])
+    return (poli, [float(np.dot(q - p.fim[0], p.u)) for q in (direita, esquerda)]) if poli.is_valid else None
+
+
+def _reta_da_ponta(p, ponta):
+    return _metade(p, ponta, p.fim[ponta] - p.n * p.h, p.fim[ponta] + p.n * p.h)
+
+
+def _cabe(p, ponta, metade, outra):  # o corte não passa do corte (ou da ponta desenhada) do outro lado, em nenhuma face
+    outra = outra or _reta_da_ponta(p, 1 - ponta)
+    ini, fim = (outra, metade) if ponta else (metade, outra)
+    return all(b - a > 1e-6 for a, b in zip(ini[1], fim[1]))
 
 
 def _por_reta(p, ponta, q, m):
@@ -165,7 +173,7 @@ def _no(membros, pares):  # 3 ou mais pontas: membros = [(parede, ponta)], pares
     pecas = {}
     for n, (p, i) in enumerate(roda):
         d, e = cantos[n - 1][1], cantos[n][0]  # direita e esquerda olhando do nó para a parede
-        pecas[p.guid] = _metade(p, i, *((e, d) if i else (d, e)))
+        pecas[p.guid] = _metade(p, i, *((e, d) if i else (d, e)))  # direita = face -h
     prioridade = sorted((p for p, _ in membros), key=lambda p: (p.guid not in reta, *_ordem(p)))
     usado, regioes = Polygon(), {}
     for p in prioridade:
@@ -180,7 +188,8 @@ def _no(membros, pares):  # 3 ou mais pontas: membros = [(parede, ponta)], pares
         usado = usado.union(regioes[p.guid])
     primeiro = prioridade[0].guid
     regioes[primeiro] = regioes[primeiro].union(centro.difference(usado))
-    metades = {(p.guid, i): pecas[p.guid] and unary_union([pecas[p.guid], regioes[p.guid].buffer(1e-9, join_style=2)])
+    metades = {(p.guid, i): pecas[p.guid] and (unary_union([pecas[p.guid][0], regioes[p.guid].buffer(1e-9, join_style=2)]),
+                                               pecas[p.guid][1])
                for p, i in membros}
     pos = {p.guid: n for n, p in enumerate(prioridade)}
     rels = []
@@ -190,14 +199,16 @@ def _no(membros, pares):  # 3 ou mais pontas: membros = [(parede, ponta)], pares
     return metades, rels
 
 
-def _juncoes(paredes, lado):
-    """(metades {(guid, ponta): polígono}, relações [(quem passa, ponta, quem cede, ponta)])."""
+def _juncoes(paredes, lado, afetadas):
+    """(metades {(guid, ponta): metade}, relações [(quem passa, ponta, quem cede, ponta)])."""
     bl = {p.guid: bloqueios(lado, p.guid) for p in paredes}
     livre = lambda p, i: not bl[p.guid]["fim" if i else "inicio"]  # noqa: E731
     pontas, tes, xis = [], {}, []
     for n, a in enumerate(paredes):
         for b in paredes[n + 1:]:
-            r = _perto(a, b) and _par(a, b)
+            # par sem relação só nasce se os dois corpos vão ser regravados
+            ligado = b.guid in {x.GlobalId for x in _ligadas(a.w)}
+            r = (ligado or {a.guid, b.guid} <= afetadas) and _perto(a, b) and _par(a, b)
             if not r:
                 continue
             if r[0] == "X":
@@ -221,8 +232,10 @@ def _juncoes(paredes, lado):
         grupos.append(novo)
     metades, rels = {}, [(a, "ATPATH", b, "ATPATH") for a, b in xis]
 
-    def aceitar(m, r):
-        if all(x is not None for x in m.values()):
+    por_guid = {p.guid: p for p in paredes}
+
+    def aceitar(m, r):  # shortcut: corte que não cabe na parede (ângulo muito fechado) não junta
+        if all(x is not None and _cabe(por_guid[g], i, x, metades.get((g, 1 - i))) for (g, i), x in m.items()):
             metades.update(m)
             rels.extend(r)
 
@@ -247,13 +260,9 @@ def _juncoes(paredes, lado):
 def _contorno(p, metades):  # pontos (mundo, m) do corpo; sem junção, o retângulo desenhado
     if (p.guid, 0) not in metades and (p.guid, 1) not in metades:
         return p.ret
-    meio = p.fim[0] + p.u * p.comp / 2
-    partes = [metades.get((p.guid, i)) or _metade(p, i, p.fim[i] - p.n * p.h, p.fim[i] + p.n * p.h) for i in (0, 1)]
-    if any(x is None for x in partes):
-        return p.ret
-    poli = unary_union(partes).simplify(1e-7)
-    if poli.geom_type != "Polygon" or poli.interiors or not poli.is_valid or not poli.contains(Polygon(
-            [meio - p.n * p.h / 2, meio + p.n * p.h / 2, meio + p.u * 1e-4]).centroid):
+    a, b = (metades.get((p.guid, i)) or _reta_da_ponta(p, i) for i in (0, 1))
+    poli = a[0].intersection(b[0]).simplify(1e-7)
+    if poli.geom_type != "Polygon" or poli.interiors or not poli.is_valid or poli.is_empty:
         return p.ret
     return [np.array(q) for q in poli.exterior.coords[:-1]]
 
@@ -265,6 +274,8 @@ def _regravar_curva(f, p, pts):  # troca só a curva do perfil e apaga a antiga;
     if ex.Position:
         m = m @ U.get_axis2placement(ex.Position)
     perfil = ex.SweptArea
+    if perfil.is_a() != "IfcArbitraryClosedProfileDef" and pts is p.ret:
+        return False  # retângulo de outro programa sem junção: não se toca
     if perfil.is_a() == "IfcArbitraryClosedProfileDef":
         c = perfil.OuterCurve
         velhos = [q.Coordinates for q in c.Points] if c.is_a("IfcPolyline") else c.Points.CoordList
@@ -302,7 +313,7 @@ def resolver(f, lado, mexidas):
     afetadas = mexidas | vizinhas_rel | perto(mexidas)
     contexto = afetadas | perto(afetadas)
     contexto |= perto(contexto)
-    metades, rels = _juncoes([lidas[g] for g in sorted(contexto & set(lidas), key=lambda g: lidas[g].w.id())], lado)
+    metades, rels = _juncoes([lidas[g] for g in sorted(contexto & set(lidas), key=lambda g: lidas[g].w.id())], lado, afetadas)
 
     querem = {frozenset((a.guid, b.guid)): (a, ca, b, cb) for a, ca, b, cb in rels if {a.guid, b.guid} & afetadas}
     for r in list(dict.fromkeys(r for g in afetadas if g in ws for r in PA.unioes(ws[g]))):
