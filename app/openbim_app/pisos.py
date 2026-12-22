@@ -978,7 +978,7 @@ def registros(lado, colecao="pisos"):
 
 
 def limpar_vinculos(lado, guids_apagados):
-    """Vale para piso e forro."""
+    """Vale para piso, forro e rodapé."""
     lado = _lado_de(lado)
     for g in guids_apagados:
         if not isinstance(g, str):
@@ -987,7 +987,7 @@ def limpar_vinculos(lado, guids_apagados):
             i = _cod(g)
         except EstadoProjetoInvalido:
             continue
-        for col in (PISO.colecao, FORRO.colecao):
+        for col in (PISO.colecao, FORRO.colecao, "rodapes"):
             if lado.obter(col, i) is not None:
                 lado.apagar(col, i)
 
@@ -1064,7 +1064,9 @@ def _regioes_de_poly(poly):
 
 
 def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
-    """Recalcula pisos e forros vinculados às paredes mexidas. Devolve guids que viraram soltos."""
+    """Recalcula pisos, forros e rodapés depois de mexer em paredes. Devolve guids que viraram soltos."""
+    from openbim_app import rodapes
+    rodapes.seguir(f, lado, mexidas)
     return sorted(g for fam in (PISO, FORRO) for g in _seguir(f, lado, fam, mexidas, ignorar))
 
 
