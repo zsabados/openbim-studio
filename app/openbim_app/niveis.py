@@ -448,6 +448,7 @@ def aplicar(sessao, historico, plano):
             return None
         novos = {}  # chave do nível inserido -> GlobalId
         from openbim_app import paredes
+        from openbim_app.edicao import _cod_seguro
         with historico.transacao(esc, rotulo="Editar níveis") as t:
             presas = paredes.presas(a, t.lado)  # decide presa/solta no arquivo de antes do plano
             dz_viga = {}
@@ -470,6 +471,10 @@ def aplicar(sessao, historico, plano):
                     eventos_res.append(("mover", ids, y))
                 elif tipo == "apagar":
                     xg, yg = novos.get(x, x), (y and novos.get(y, y))
+                    if not yg:  # as paredes vão junto: o "não juntar" delas também
+                        for g in dependentes(a, xg):
+                            if a.by_guid(g).is_a("IfcWall") and (i := _cod_seguro(g)) is not None and t.lado.obter("juncoes", i) is not None:
+                                t.lado.apagar("juncoes", i)
                     _apagar(a, a.by_guid(xg), yg and a.by_guid(yg))
                     eventos_res.append(("apagar", xg, yg))
                 elif tipo == "inserir":

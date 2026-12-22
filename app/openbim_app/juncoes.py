@@ -484,6 +484,11 @@ def resolver(f, lado, mexidas, tinham=()):
     metades, rels = _juncoes(f, sorted(lidas.values(), key=lambda p: p.w.id()), lado, afetadas)
 
     querem = {frozenset((a.guid, b.guid)): (a, ca, b, cb) for a, ca, b, cb in rels if {a.guid, b.guid} & afetadas}
+    # relação que vai sumir com vizinha de fora: regravar a vizinha também, senão fica cortada e travada
+    soltas = {h for g in afetadas if g in ws for x in _ligadas(ws[g]) if (h := x.GlobalId) in lidas
+              and g in lidas and frozenset((g, h)) not in querem} - afetadas
+    if soltas:
+        return resolver(f, lado, afetadas | soltas, tinham)
     for r in list(dict.fromkeys(r for g in afetadas if g in ws for r in PA.unioes(ws[g]))):
         a, b = r.RelatingElement.GlobalId, r.RelatedElement.GlobalId
         novo = querem.pop(frozenset((a, b)), None)
