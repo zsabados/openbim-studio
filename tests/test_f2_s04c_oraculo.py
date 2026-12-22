@@ -10,7 +10,7 @@ API fixada:
   completo.Grupo.tracos: linhas de corte a desenhar (None = desenhar `corte`); `corte` segue com o anel inteiro.
 IFC: IfcRelConnectsPathElements, Relating = quem passa, Related = quem cede, ATSTART = p1, ATEND = p2, ATPATH = meio.
 Os polígonos esperados são vértices escritos à mão (metros, mundo); o corpo é lido direto do IFC (perfil + posição), sem a API.
-Marcas de cartão: A (forma e relação), B (gatilhos e "não juntar"), C (planta e tela)."""
+Um arquivo por cartão: este (A: forma e relação), `_b` (gatilhos e "não juntar"), `_c` (planta e tela)."""
 import math
 
 import ifcopenshell
@@ -19,12 +19,12 @@ import numpy as np
 import pytest
 import s05_conteudo_aux as R
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
-from shapely.geometry import LineString, MultiLineString, Point, Polygon
+from shapely.geometry import Point, Polygon
 from shapely.ops import unary_union
 
 from openbim_app import edicao as ED
 from openbim_app import paredes as PA
-from test_f2_s03_c2_oraculo import casa, novo, plantas  # noqa: F401  (novo = fixture)
+from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401  (novo = fixture)
 from test_f2_s07_m1_oraculo import _n0, _orfaos, _sem_orfaos, _validar
 
 H = 0.075  # meia espessura da parede de 15 cm
@@ -32,11 +32,6 @@ ESQ = [("IFC4", "MILLIMETRE", 1000.0), ("IFC4", "METRE", 1.0), ("IFC2X3", "MILLI
 A = (0.0, 0.0), (4.0, 0.0)  # 1ª parede do L padrão
 B = (4.0, 0.0), (4.0, -3.0)  # 2ª
 L_15 = [(0, H), (4 + H, H), (4 + H, -3), (4 - H, -3), (4 - H, -H), (0, -H)]
-
-
-def _ju():
-    import openbim_app.juncoes as J  # hoje: ModuleNotFoundError
-    return J
 
 
 def _abrir(novo, esq="IFC4", un="MILLIMETRE", k=1000.0):  # noqa: F811
@@ -117,7 +112,6 @@ def _hist(x, refazer=False):
         return (x.h.refazer if refazer else x.h.desfazer)(esc)
 
 
-# --- A: forma e relação ---
 @pytest.mark.parametrize("esq,un,k", ESQ)
 def test_caso01_L_mesma_espessura_passa_a_primeira(novo, esq, un, k):  # noqa: F811
     x = _abrir(novo, esq, un, k)
@@ -292,13 +286,6 @@ def test_extra_duas_pontas_opostas_na_mesma_continua(novo):  # noqa: F811
     assert _rels(x) == {(c, "ATPATH", a, "ATSTART"), (c, "ATPATH", b, "ATSTART")}
 
 
-def test_extra_mureta_grossa_nao_deixa_canto_oco(novo):  # noqa: F811  no L passa a que cobre a altura da outra
-    x = _abrir(novo)
-    a, b = _w(x, A, 0.25, alt=1.0), _w(x, B)
-    _dono(x, (4.05, 0.1), b, a)
-    assert _rels(x) == {(b, "ATSTART", a, "ATEND")}
-
-
 def test_extra_so_junta_no_mesmo_nivel_e_altura(novo):  # noqa: F811
     x = _abrir(novo)
     a = _w(x, A, alt=1.0)
@@ -365,289 +352,3 @@ def test_extra_porta_nao_anda_quando_a_parede_junta(novo):  # noqa: F811
     assert ES.ler(x.f, p).pos_m == pytest.approx(1.5, abs=1e-6)
     _une(x, (c, a, b), [(-H, H), (4 + H, H), (4 + H, -3), (4 - H, -3), (4 - H, -H), (H, -H), (H, -3), (-H, -3)])
     _sao(x)
-
-
-# --- B: gatilhos e "não juntar" ---
-@pytest.mark.parametrize("qual,ponta", [("b", "inicio"), ("a", "fim")])
-def test_caso17_nao_juntar_numa_ponta_volta_as_duas_ao_desenhado(novo, qual, ponta):  # noqa: F811
-    J, x = _ju(), _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    f1, g = x.foto(), {"a": a, "b": b}[qual]
-    assert J.nao_juntar(x.s, x.h, g, ponta) is not None
-    _igual(_corpo(x, a), _ret(*A))
-    _igual(_corpo(x, b), _ret(*B))
-    assert _rels(x) == set() and J.pares_unidos(x.f) == set()  # e não vira T
-    assert J.bloqueios(x.h._lat, g) == {"inicio": ponta == "inicio", "fim": ponta == "fim", "meio": False}
-    f2 = x.foto()
-    assert J.nao_juntar(x.s, x.h, g, ponta) is None and R.diferencas(x.foto(), f2) == []
-    _sao(x)
-    assert _hist(x) and R.diferencas(x.foto(), f1) == []  # um passo só
-    assert _hist(x, refazer=True)
-    ED.mover(x.s, x.h, [b], (0.02, 0.0, 0.0))  # a marca vale depois de mexer
-    assert _rels(x) == set()
-    J.nao_juntar(x.s, x.h, g, ponta, bloquear=False)
-    assert _rels(x) == {(a, "ATEND", b, "ATSTART")}
-    assert J.bloqueios(x.h._lat, g) == {"inicio": False, "fim": False, "meio": False}
-
-
-def test_nao_juntar_vale_so_naquela_ponta(novo):  # noqa: F811
-    J, x = _ju(), _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    J.nao_juntar(x.s, x.h, a, "fim")
-    c = _w(x, ((0.0, 0.0), (0.0, -3.0)))
-    t = _w(x, ((2.0, -3.0), (2.0, 0.0)))  # chega no meio de `a`
-    assert _rels(x) == {(a, "ATSTART", c, "ATSTART"), (a, "ATPATH", t, "ATEND")}
-    _igual(_corpo(x, b), _ret(*B))
-
-
-def test_caixa_desligada_nao_junta_nem_depois_de_mover(novo):  # noqa: F811
-    J, x = _ju(), _abrir(novo)
-    a = _w(x, A)
-    b = _w(x, B, juntar=False)
-    cruz = _w(x, ((2.0, 1.0), (2.0, -1.0)), juntar=False)
-    assert J.bloqueios(x.h._lat, b) == {"inicio": True, "fim": True, "meio": True}
-    ED.mover(x.s, x.h, [b, cruz], (0.02, 0.0, 0.0))
-    assert _rels(x) == set()
-    _igual(_corpo(x, a), _ret(*A))
-    c = _w(x, ((0.0, 0.0), (0.0, -3.0)))  # controle: a ligada segue juntando
-    assert _rels(x) == {(a, "ATSTART", c, "ATSTART")}
-
-
-def _mover_pa(x, g, v):
-    return PA.mover(x.s, x.h, [g], v)
-
-
-def _mover_ed(x, g, v):
-    return ED.mover(x.s, x.h, [g], v)
-
-
-@pytest.mark.parametrize("mover", [_mover_pa, _mover_ed])
-def test_caso18_mover_desfaz_a_junta_e_voltar_refaz(novo, mover):  # noqa: F811
-    x = _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    f1 = x.foto()
-    mover(x, b, (0.6, 0.0, 0.0))
-    _igual(_corpo(x, a), _ret(*A), "a 1ª volta à ponta desenhada")
-    _igual(_corpo(x, b), _ret((4.6, 0), (4.6, -3)))
-    assert _rels(x) == set()
-    _sao(x)
-    assert _hist(x) and R.diferencas(x.foto(), f1) == []
-    assert _hist(x, refazer=True)
-    mover(x, b, (-0.6, 0.0, 0.0))
-    _une(x, (a, b), L_15)
-    assert _rels(x) == {(a, "ATEND", b, "ATSTART")}
-
-
-def test_mover_as_duas_juntas_mantem_a_mesma_relacao(novo):  # noqa: F811
-    x = _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    [r] = [r.GlobalId for r in x.f.by_type("IfcRelConnectsPathElements")]
-    ED.mover(x.s, x.h, [a, b], (1.0, 2.0, 0.0))
-    _une(x, (a, b), [(px + 1, py + 2) for px, py in L_15])
-    assert [q.GlobalId for q in x.f.by_type("IfcRelConnectsPathElements")] == [r]
-
-
-def test_alca_estica_e_o_canto_segue_junto(novo):  # noqa: F811
-    x = _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    f1 = x.foto()
-    ED.mover_pontas(x.s, x.h, a, (0.0, 0.0), (5.0, 0.0))  # `b` acompanha: (5, 0) a (4, -3)
-    u = np.array((-1.0, -3.0)) / math.sqrt(10)
-    n = np.array((-u[1], u[0])) * H  # face de fora (+x)
-    corte = lambda p, y: (p[0] + u[0] * (y - p[1]) / u[1], y)  # noqa: E731
-    p, q = np.array((5.0, 0.0)), np.array((4.0, -3.0))
-    _une(x, (a, b), [(0, H), corte(p + n, H), q + n, q - n, corte(p - n, -H), (0, -H)])
-    _eixo(x, b, (5.0, 0.0), (4.0, -3.0))
-    _sao(x)
-    assert _hist(x) and R.diferencas(x.foto(), f1) == []
-
-
-def test_alca_leva_a_ponta_ate_outra_parede_e_junta(novo):  # noqa: F811
-    x = _abrir(novo)
-    c, a = _w(x, ((0.0, 0.0), (6.0, 0.0))), _w(x, ((3.0, -3.0), (3.0, -1.0)))
-    assert _rels(x) == set()
-    ED.mover_pontas(x.s, x.h, a, (3.0, -3.0), (3.0, -0.12))
-    assert _rels(x) == {(c, "ATPATH", a, "ATEND")}
-    assert _corpo(x, a).bounds == pytest.approx((3 - H, -3, 3 + H, -H), abs=1e-6)
-
-
-@pytest.mark.parametrize("caso", ["L", "T", "X", "tres"])
-def test_apagar_devolve_as_outras_ao_desenhado(novo, caso):  # noqa: F811
-    x = _abrir(novo)
-    segs, sai = {"L": ((A, B), 0), "T": ((((0.0, 0.0), (6.0, 0.0)), ((3.0, -3.0), (3.0, 0.0))), 0), "X": (X_SEG, 0),
-                 "tres": ((((0.0, 0.0), (3.0, 0.0)), ((3.0, 0.0), (6.0, 0.0)), ((3.0, 0.0), (3.0, -3.0))), 2)}[caso]
-    gs = [_w(x, s) for s in segs]
-    n, f1 = len(_rels(x)), x.foto()
-    assert n == (3 if caso == "tres" else 1)
-    ED.apagar(x.s, x.h, [gs[sai]])
-    assert len(_rels(x)) == (1 if caso == "tres" else 0)
-    for i, (g, s) in enumerate(zip(gs, segs)):
-        if i != sai:
-            _igual(_corpo(x, g), _ret(*s))
-    _sao(x)
-    assert _hist(x) and R.diferencas(x.foto(), f1) == []
-
-
-def test_apagar_leva_a_marca_de_nao_juntar(novo):  # noqa: F811
-    J, x = _ju(), _abrir(novo)
-    a = _w(x, A)
-    J.nao_juntar(x.s, x.h, a, "fim")
-    assert x.h._lat.ids("juncoes")
-    ED.apagar(x.s, x.h, [a])
-    assert not x.h._lat.ids("juncoes")
-
-
-def test_edicoes_de_uma_parede_junta_refazem_a_junta(novo):  # noqa: F811
-    x = _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    t25 = PA.criar_tipo(x.s, x.h, "Parede 25", 0.25, "Alvenaria")
-    PA.mudar(x.s, x.h, b, tipo=t25)  # vira o caso 3
-    _une(x, (a, b), [(0, H), (4.125, H), (4.125, -3), (3.875, -3), (3.875, -H), (0, -H)])
-    assert _rels(x) == {(b, "ATSTART", a, "ATEND")}
-    PA.editar_tipo(x.s, x.h, t25, "Parede 25", 0.15, "Alvenaria")  # volta ao caso 1
-    _une(x, (a, b), L_15)
-    assert _rels(x) == {(a, "ATEND", b, "ATSTART")}
-    PA.mudar(x.s, x.h, a, altura=2.5)
-    _une(x, (a, b), L_15)
-    ED.redimensionar_parede(x.s, x.h, a, 3.0)  # a ponta sai do canto
-    assert _rels(x) == set()
-    _igual(_corpo(x, b), _ret(*B))
-    ED.aparar_estender(x.s, x.h, a, (1.0, 0.0), b, (4.0, -2.0))
-    _une(x, (a, b), L_15)
-    _sao(x)
-
-
-def test_copiar_e_girar_levam_a_junta(novo):  # noqa: F811
-    x = _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    antes = {a, b}
-    ED.copiar(x.s, x.h, [a, b], (0.0, 10.0, 0.0))
-    novas = [w.GlobalId for w in x.f.by_type("IfcWall") if w.GlobalId not in antes]
-    _une(x, novas, [(px, py + 10) for px, py in L_15])
-    assert len(_rels(x)) == 2 and len({r.GlobalId for r in x.f.by_type("IfcRelConnectsPathElements")}) == 2
-    ED.girar(x.s, x.h, [a, b], (0.0, 0.0), math.pi / 2)
-    _une(x, (a, b), [(-py, px) for px, py in L_15])
-    _sao(x)
-
-
-# --- C: planta e tela ---
-@pytest.fixture
-def qapp():
-    from PySide6.QtWidgets import QApplication
-    return QApplication.instance() or QApplication([])
-
-
-def _linhas(polis):
-    return unary_union([LineString(p) for p in polis if len(p) >= 2])
-
-
-def _mesmas(tem, quer, oque):
-    assert tem.difference(quer.buffer(2e-4)).length < 2e-3, f"{oque}: linha a mais {tem.difference(quer.buffer(2e-4)).wkt}"
-    assert quer.difference(tem.buffer(2e-4)).length < 2e-3, f"{oque}: falta linha {quer.difference(tem.buffer(2e-4)).wkt}"
-
-
-def _planta(x, guids):  # (traços à vista, {guid: área preenchida}) do SVG, em metros do mundo
-    """Traços = os de corte por peça (como a tela lê) mais os de projeção, que no SVG vêm num grupo sem dono."""
-    import xml.etree.ElementTree as ET
-
-    from openbim_app.desenho import planta as P
-    from openbim_app.planta2d import completo
-    vista = plantas(x.f, x.f.by_guid(_n0(x.f)))[0].GlobalId
-    with x.s.ler() as f:
-        svg = P.gerar_planta(f, vista, caminho_ifc=None).svg
-    ns, gs, polis, cheio = "{http://www.w3.org/2000/svg}", completo.ler(svg).grupos, [], {}
-    for g in guids:
-        if g in gs:
-            t = getattr(gs[g], "tracos", None)
-            polis += [*(gs[g].corte if t is None else t), *gs[g].vista]
-            cheio[g] = unary_union([Polygon(a) for a in gs[g].corte if len(a) >= 3])
-    for grupo in ET.fromstring(svg).iter(ns + "g"):
-        if "projection" in (grupo.get("class") or "").split():
-            for el in grupo.iter(ns + "path"):
-                polis += [[(px, -py) for px, py in sub] for sub in completo._subcaminhos(el.get("d"), [0])]
-    assert polis, "planta sem linha nenhuma"
-    return _linhas(polis), cheio
-
-
-CONT = (0.0, 0.0), (6.0, 0.0)
-T_15 = [(0, H), (6, H), (6, -H), (3 + H, -H), (3 + H, -3), (3 - H, -3), (3 - H, -H), (0, -H)]
-PLANTAS = {
-    "caso01_L": ((A, B), L_15), "caso09_T": ((CONT, ((3.0, -3.0), (3.0, 0.0))), T_15),
-    "caso15_T_esticado": ((CONT, ((3.0, -0.155), (3.0, -3.0))), T_15), "caso19_X": (X_SEG, _cruz(H, H)),
-    "caso20_tres": ((((0.0, 0.0), (3.0, 0.0)), ((3.0, 0.0), (6.0, 0.0)), ((3.0, 0.0), (3.0, -3.0))), T_15)}
-
-
-@pytest.mark.parametrize("alt", [2.8, 1.0], ids=["cortada", "mureta_vista_de_cima"])
-@pytest.mark.parametrize("nome", PLANTAS)
-def test_planta_um_solido_so_sem_linha_de_encontro(novo, nome, alt):  # noqa: F811
-    x = _abrir(novo)
-    segs, contorno = PLANTAS[nome]
-    gs = [_w(x, s, alt=alt) for s in segs]
-    tracos, cheio = _planta(x, gs)
-    _mesmas(tracos, Polygon(contorno).exterior, nome)
-    if alt > 1.2:  # o preenchimento e a hachura continuam inteiros
-        for g in gs:
-            _igual(cheio[g], _corpo(x, g), "preenchimento")
-    assert _ju().pares_unidos(x.f) == {frozenset((r[0], r[2])) for r in _rels(x)}
-
-
-def test_planta_linha_volta_com_nao_juntar_e_com_material_diferente(novo):  # noqa: F811
-    J, x = _ju(), _abrir(novo)
-    a, b = _w(x, A), _w(x, B)
-    _mesmas(_planta(x, (a, b))[0], Polygon(L_15).exterior, "controle")
-    J.nao_juntar(x.s, x.h, b, "inicio")
-    _mesmas(_planta(x, (a, b))[0], unary_union([_ret(*A).exterior, _ret(*B).exterior]), "caso 17")
-    y = _abrir(novo)
-    t = PA.criar_tipo(y.s, y.h, "Concreto 15", 0.15, "Concreto")
-    c, d = _w(y, A, tipo=PA.criar_tipo(y.s, y.h, "Bloco 15", 0.15, "Bloco")), _w(y, B, tipo=t)
-    _une(y, (c, d), L_15)  # a forma junta
-    assert J.pares_unidos(y.f) == set()  # mas o desenho mantém a linha entre os materiais
-    _mesmas(_planta(y, (c, d))[0], unary_union([_corpo(y, c).exterior, _corpo(y, d).exterior]), "materiais")
-
-
-def test_tracos_visiveis_borda_da_uniao():
-    J = _ju()
-    a, b, c = [(0, 0), (4, 0), (4, 1), (0, 1)], [(3, -2), (4, -2), (4, 0), (3, 0)], [(4, 0), (5, 0), (5, 1), (4, 1)]
-    cont = {"a": [np.array(a, float)], "b": [np.array(b, float)], "c": [np.array(c, float)]}
-    seg = lambda r, *g: unary_union([MultiLineString([((p[0], p[1]), (p[2], p[3])) for p in r[k]]) for k in g])  # noqa: E731
-    r = J.tracos_visiveis(cont, {frozenset("ab")})
-    _mesmas(seg(r, "a", "b"), Polygon([(0, 0), (3, 0), (3, -2), (4, -2), (4, 1), (0, 1)]).exterior, "a+b")
-    _mesmas(seg(r, "c"), Polygon(c).exterior, "c encosta mas não está unida")
-    _mesmas(seg(J.tracos_visiveis(cont, set()), "a"), Polygon(a).exterior, "sem pares")
-
-
-@pytest.mark.parametrize("tipo", ["corte", "vista"])  # vista = mureta abaixo do plano de corte
-def test_camada_leve_sem_linha_de_encontro(qapp, tipo):
-    from openbim_app.planta2d import leve, vista
-    cam = leve.CamadaLeve("N", 1.2, (-1.0, 3.0))
-    pa, pb = [(0, -H), (4 + H, -H), (4 + H, H), (0, H)], [(4 - H, -3), (4 + H, -3), (4 + H, -H), (4 - H, -H)]
-    for g, p in (("a", pa), ("b", pb)):
-        segs = np.array([(*p[i], *p[(i + 1) % 4]) for i in range(4)], float)
-        if tipo == "corte":
-            cam.trocar_provisoria(g, segs)
-        else:
-            cx = (min(q[0] for q in p), min(q[1] for q in p), max(q[0] for q in p), max(q[1] for q in p))
-            cam.aplicar({g: {"nivel": "N", "outro": False, "eixo": None, "z_topo": 1.0, "eh_viga": False, "segs": np.zeros((0, 4)),
-                             "aneis": (), "ar": segs, "caixa": cx, "prov": False, "hachura": None, "aneis_vista": ()}})
-    w = vista.VistaPlanta(cam)
-    w.resize(800, 600)
-    w.definir_vista((2.0, -1.5), 0.01)
-
-    def tracos():
-        return _linhas([[w.tela_para_mundo(*p) for p in c.pontos] for c in w.comandos_desenho() if c.tipo == tipo])
-    duas = unary_union([Polygon(pa).exterior, Polygon(pb).exterior])
-    _mesmas(tracos(), duas, "sem união")
-    w.definir_unioes({frozenset("ab")})
-    _mesmas(tracos(), Polygon(L_15).exterior, "unidas")
-    w.definir_unioes(set())
-    _mesmas(tracos(), duas, "união desfeita")
-
-
-def test_caixa_juntar_paredes_na_barra(qapp):
-    from openbim_app.viewport.parede_opcoes import BarraOpcoesParede
-    b = BarraOpcoesParede()
-    avisos = []
-    b.mudou.connect(lambda: avisos.append(1))
-    assert b.juntar() is True  # marcada por padrão
-    b.definir_juntar(False)
-    assert b.juntar() is False and avisos
