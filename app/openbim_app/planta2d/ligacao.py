@@ -214,7 +214,8 @@ class LigacaoPlanta(QObject):
         pr = self._pr
         try:
             self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
-                                          revisao=pr.historico.revisao, leitura=pr.sessao.ler)
+                                          revisao=pr.historico.revisao, leitura=pr.sessao.ler,
+                                          sem_projecao=True)
         except Exception:  # tambem e slot do QTimer: nao pode levantar
             log.warning("planta %s: pedido do completo falhou", self.gid, exc_info=True)
             self._definir_simplificada(True)
