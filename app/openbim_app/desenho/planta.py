@@ -139,9 +139,12 @@ def _unir_svg(svg: str, pares, contornos) -> str:
     dentro = unary_union([juncoes.linhas_escondidas([contornos[g] * (1, -1) for g in grupo])
                           for grupo in {id(v): v for v in grupos.values()}.values()]).buffer(1e-4)
     for g in raiz.iter(f"{{{_NS}}}g"):
-        if "projection" not in (g.get("class") or "").split():
+        # linhas soltas ("projection") ou, no motor de visibilidade, no grupo da própria peça vista de cima
+        if "projection" not in (g.get("class") or "").split() and g.get(_NS_GUID) not in contornos:
             continue
         for el in list(g.findall(f"{{{_NS}}}path")):
+            if "obim-" in (el.get("class") or ""):
+                continue
             linha = MultiLineString([p for p in completo._subcaminhos(el.get("d"), [0]) if len(p) >= 2])
             if not linha.intersects(dentro):
                 continue
