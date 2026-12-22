@@ -11,7 +11,7 @@ import ifcopenshell.ifcopenshell_wrapper as W
 import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement
 
-from openbim_app import juncoes, paredes, rodapes, vistas_ifc as V
+from openbim_app import juncoes, paredes, vistas_ifc as V
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id as _cod
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.transacao import HistoricoQuebrado
@@ -52,6 +52,8 @@ def apagaveis(arquivo, guids):
 
 
 def _cascata(e, feitas):  # filhas e preenchimentos antes da mãe; `feitas` = {GlobalId: classe}, na ordem de apagar
+    from openbim_app import rodapes  # tardio: edicao não puxa estrutura ao importar
+
     vistos = set()
     objs = {}
 
@@ -209,7 +211,7 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
     gs = _guids_lista(guids, MoverInvalido)
     if not gs or not any(v):
         return None
-    from openbim_app import esquadrias, estrutura, niveis, pisos
+    from openbim_app import esquadrias, estrutura, niveis, pisos, rodapes
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         gs = rodapes.fora_da_selecao(f, gs, MoverInvalido)
@@ -586,6 +588,7 @@ def _clonar_lote(f, t_lado, muros_plan, pilares_plan, vigas_plan, lajes_plan, es
         if obim_info is not None and (ins := _cod_seguro(s_novo.GlobalId)) is not None:
             r_orig, novas_sems = obim_info
             t_lado.criar("pisos", ins, {**r_orig, "paredes": [mapa[wg] for wg in r_orig["paredes"]], "sementes": novas_sems})
+    from openbim_app import rodapes
     rodapes.seguir(f, t_lado)  # parede e porta copiadas cortam os rodapés que já existem
     return mapa
 
@@ -629,7 +632,7 @@ def copiar(sessao, historico, guids, vetor):
     gs = _guids_lista(guids, EdicaoInvalida)
     if not gs:
         return None
-    from openbim_app import esquadrias, estrutura, pisos
+    from openbim_app import esquadrias, estrutura, pisos, rodapes
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         k = paredes._k(f)
@@ -742,7 +745,7 @@ def girar(sessao, historico, guids, centro_m, angulo_rad):
         return None
     ca, sa = math.cos(ang), math.sin(ang)
     rot = lambda p: _rot2d(p, centro, ca, sa)  # noqa: E731
-    from openbim_app import esquadrias, estrutura, pisos
+    from openbim_app import esquadrias, estrutura, pisos, rodapes
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         k = paredes._k(f)
@@ -819,7 +822,7 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
     def inv_linha(ln):
         return "esquerda" if ln == "direita" else ("direita" if ln == "esquerda" else "eixo")
 
-    from openbim_app import esquadrias, estrutura, pisos
+    from openbim_app import esquadrias, estrutura, pisos, rodapes
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         k = paredes._k(f)
@@ -972,7 +975,7 @@ def alinhar(sessao, historico, alvo_guid, ref_reta_ou_ponto, *, face_alvo=None):
         tipo_face, face_alvo = _parse_ref_alinhar(face_alvo)
         if tipo_face != "reta":
             raise EdicaoInvalida("face inválida")
-    from openbim_app import esquadrias, estrutura, niveis, pisos
+    from openbim_app import esquadrias, estrutura, niveis, pisos, rodapes
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         k = paredes._k(f)
