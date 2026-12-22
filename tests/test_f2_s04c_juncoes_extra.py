@@ -236,3 +236,12 @@ def test_comodo_de_forro_e_piso_com_paredes_juntas(novo, esq, un, k):  # noqa: F
         assert not M.solto(x.h, g)
         assert min(p[0] for p in M.ler(x.f, g).regioes[0].contorno) == pytest.approx(H + 0.5, abs=1e-6)
     _sao(x)
+
+
+def test_relacao_da_parede_com_ela_mesma_nao_vira_par(novo):  # noqa: F811
+    x = _abrir(novo)
+    a = x.f.by_guid(_w(x, A))
+    _fora(x, lambda f: PA._rel(f, "IfcRelConnectsPathElements", Description=PA.JUNCAO, RelatingElement=a, RelatedElement=a,
+                               RelatingPriorities=[], RelatedPriorities=[], RelatingConnectionType="ATEND",
+                               RelatedConnectionType="ATSTART"))
+    assert J.pares_unidos(x.f) == set()
