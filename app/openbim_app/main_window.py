@@ -77,6 +77,11 @@ from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
 
+def _eh_forro(el) -> bool:
+    from openbim_app import pisos
+    return pisos._eh(el, pisos.FORRO)
+
+
 def precisa_confirmar_destravar_piso(historico, lajes, muros) -> list[str]:
     """D3: pisos com vinculo ativo movidos sem todas as paredes ligadas exigem confirmacao."""
     from openbim_app import pisos
@@ -197,6 +202,18 @@ class MainWindow(QMainWindow):
         self.barra_piso.mudou.connect(self._barra_piso_mudou)
         self.barra_piso.confirmar.connect(self._confirmar_piso_contorno)
         self.barra_piso.cancelar.connect(self._cancelar_piso_contorno)
+        from openbim_app.planta2d.forro_opcoes import BarraOpcoesForro
+        self.barra_forro = BarraOpcoesForro()
+        self._tb_forro = QToolBar(self)
+        self._acao_barra_forro = self._tb_forro.addWidget(self.barra_forro)
+        self._acao_barra_forro.setVisible(False)
+        self._tb_forro.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_forro)
+        self._tb_forro.setVisible(False)
+        self.barra_forro.mudou.connect(lambda: self._barra_piso_mudou(self.barra_forro))
+        self.barra_forro.confirmar.connect(self._confirmar_piso_contorno)  # valem para a ferramenta ativa
+        self.barra_forro.cancelar.connect(self._cancelar_piso_contorno)
+        self._forro_pendente = None  # furo/contorno pedido no painel antes de a planta de forro armar
         from openbim_app.planta2d.estrutura_opcoes import BarraOpcoesPilar, BarraOpcoesViga
         self.barra_pilar = BarraOpcoesPilar()
         self._tb_pilar = QToolBar(self)
@@ -309,6 +326,10 @@ class MainWindow(QMainWindow):
         ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
         ppi.furo_pedido.connect(self._iniciar_furo_piso)
         ppi.dividir_pedido.connect(self._iniciar_dividir_piso)
+        pfo = self.painel_propriedades.painel_forro
+        pfo.alterado.connect(lambda r: self._aplicar_resumo(r))
+        pfo.furo_pedido.connect(lambda g: self._pedir_no_forro("iniciar_furo", g))
+        pfo.contorno_pedido.connect(lambda g: self._pedir_no_forro("iniciar_contorno", g))
         pe = self.painel_propriedades.painel_estrutura
         pe.alterado.connect(lambda r: self._aplicar_resumo(r))
         pesq = self.painel_propriedades.painel_esquadria
@@ -399,6 +420,7 @@ class MainWindow(QMainWindow):
             menu.removeAction(self.coluna_ferramentas.toggleViewAction())
             menu.removeAction(self._tb_parede.toggleViewAction())
             menu.removeAction(self._tb_piso.toggleViewAction())
+            menu.removeAction(self._tb_forro.toggleViewAction())
             menu.removeAction(self._tb_pilar.toggleViewAction())
             menu.removeAction(self._tb_viga.toggleViewAction())
             menu.removeAction(self._tb_esquadria.toggleViewAction())
@@ -454,6 +476,10 @@ class MainWindow(QMainWindow):
         self._acao_barra_piso.setVisible(ligado)
         self._tb_piso.setVisible(ligado)
 
+    def _barra_forro_visivel(self, ligado):
+        self._acao_barra_forro.setVisible(ligado)
+        self._tb_forro.setVisible(ligado)
+
     def _barra_pilar_visivel(self, ligado):
         self._acao_barra_pilar.setVisible(ligado)
         self._tb_pilar.setVisible(ligado)
@@ -487,6 +513,7 @@ class MainWindow(QMainWindow):
         for nome, fn in (
             ("parede", self._barra_parede_visivel),
             ("piso", self._barra_piso_visivel),
+            ("forro", self._barra_forro_visivel),
             ("pilar", self._barra_pilar_visivel),
             ("viga", self._barra_viga_visivel),
             ("esquadria", self._barra_esquadria_visivel),
@@ -511,6 +538,7 @@ class MainWindow(QMainWindow):
         self._atualizar_barra_selecao()
 
     def _ferramenta_escolhida(self, nome):
+        self._forro_pendente = None  # trocou de ferramenta: o furo/contorno pedido no painel morre
         if nome == "parede":
             self._ocultar_barras_opcoes(exceto="parede")
             ok = self._iniciar_parede()
@@ -519,6 +547,11 @@ class MainWindow(QMainWindow):
         if nome == "piso":
             self._ocultar_barras_opcoes(exceto="piso")
             ok = self._iniciar_piso()
+            self._atualizar_barra_selecao()
+            return ok
+        if nome == "forro":
+            self._ocultar_barras_opcoes(exceto="forro")
+            ok = self._iniciar_forro()
             self._atualizar_barra_selecao()
             return ok
         if nome == "pilar":
@@ -635,7 +668,7 @@ class MainWindow(QMainWindow):
 
     def _sincronizar_nivel_baixo(self, lig) -> None:
         """Menu Vista > Mostrar nivel de baixo espelha a planta da frente; sem planta na frente fica desabilitado."""
-        self.acao_nivel_baixo.setEnabled(lig is not None)
+        self.acao_nivel_baixo.setEnabled(lig is not None and getattr(lig, "_tipo", None) != "FORRO")
         self.acao_nivel_baixo.setChecked(lig is None or lig.nivel_baixo_ligado())
 
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
@@ -663,6 +696,14 @@ class MainWindow(QMainWindow):
                 self.coluna_ferramentas.definir_ferramenta("selecionar")
             elif not armada:
                 self._iniciar_piso()
+        elif coluna == "forro":
+            if getattr(lig, "_tipo", None) != "FORRO":  # nunca redireciona na troca de aba: dava para nao sair
+                self._parar_ferramentas_planta()
+                self._barra_forro_visivel(False)
+                self._forro_pendente = None
+                self.coluna_ferramentas.definir_ferramenta("selecionar")
+            elif not armada:
+                self._iniciar_forro()
         elif coluna in ("porta", "janela"):
             if lig is None:
                 self._parar_ferramentas_planta()
@@ -690,6 +731,7 @@ class MainWindow(QMainWindow):
             self.coluna_ferramentas.definir_ferramenta("selecionar")
         self.barra_parede.travar_nivel(None if lig is None else lig.camada.nivel)
         self.barra_piso.travar_nivel(None if lig is None else lig.camada.nivel)
+        self.barra_forro.travar_nivel(None if lig is None else lig.camada.nivel)
         self._atualizar_barra_selecao()
 
     def _parede_da_planta(self, lig, b) -> None:
@@ -744,6 +786,9 @@ class MainWindow(QMainWindow):
         lig = self.ligacao_ativa()
         if lig is None:
             return sair(self.tr("Abra uma planta para desenhar piso."))
+        if getattr(lig, "_tipo", None) == "FORRO":  # o piso nasceria invisivel
+            self._parar_ferramentas_planta()  # antes do aviso: parar() limpa a barra de estado
+            return sair(self.tr("Abra uma planta comum para desenhar piso."))
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para desenhar pisos."))
         pr = self.projeto
@@ -757,6 +802,7 @@ class MainWindow(QMainWindow):
         self._parar_ferramentas_planta()
         self.viewport_3d.parar_parede()
         self._barra_parede_visivel(False)
+        self._barra_forro_visivel(False)
         self.barra_piso.recarregar(niveis, tipos, simbolo)
         self.barra_piso.travar_nivel(lig.camada.nivel)
         self.barra_piso.definir_pode_confirmar(False)
@@ -775,10 +821,94 @@ class MainWindow(QMainWindow):
             resumo = Resumo((guid,), (), (), (), (), ())
         self._aplicar_resumo(resumo)
 
-    def _barra_piso_mudou(self):
+    def _iniciar_forro(self) -> bool:
+        def sair(msg):
+            self._avisar_edicao(msg)
+            self._barra_forro_visivel(False)
+            self._barra_piso_visivel(False)
+            self._barra_parede_visivel(False)
+            self._forro_pendente = None
+            self.coluna_ferramentas.definir_ferramenta("selecionar")
+            return False
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para desenhar forro."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para desenhar forros."))
+        self.coluna_ferramentas.definir_ferramenta("forro")
+        if lig._tipo != "FORRO":
+            return self._ir_para_planta_de_forro(lig) or sair(self.tr("Não foi possível abrir a planta de forro."))
+        if lig.camada.nivel is None:  # a vista ainda nao sabe o nivel: arma no primeiro desenho
+            def armar():
+                lig.planta_atualizada.disconnect(armar)
+                if self.ligacao_ativa() is lig and self.coluna_ferramentas.ferramenta() == "forro" and lig.ferramenta is None:
+                    self._iniciar_forro()
+            lig.planta_atualizada.connect(armar)
+            return True
+        from openbim_app.planta2d import forro_opcoes as FO  # tardio: regra 9
+        from openbim_app.planta2d import piso_opcoes as PO
+        from openbim_app.planta2d.forro_ferramenta import FerramentaForro2D
+        pr = self.projeto
+        try:
+            niveis, tipos = PO.ler_niveis_validos(pr.sessao), FO.ler_tipos(pr.sessao)
+        except ModeloOcupado:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        if not niveis:
+            return sair(self.tr("O modelo não tem nível válido para desenhar forros."))
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._barra_parede_visivel(False)
+        self._barra_piso_visivel(False)
+        self.barra_forro.recarregar(niveis, tipos, simbolo)
+        self.barra_forro.travar_nivel(lig.camada.nivel)
+        self.barra_forro.definir_pode_confirmar(False)
+        f = FerramentaForro2D(lig, pr.sessao, pr.historico, self.barra_forro, on_criado=self._ao_criar_piso)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self._barra_forro_visivel(True)
+        self.coluna_ferramentas.definir_ferramenta("forro")  # parar a anterior pode ter marcado Selecionar
+        f.dica()
+        if self._forro_pendente is not None:
+            acao, guid = self._forro_pendente
+            self._forro_pendente = None
+            getattr(f, acao)(guid)
+        return True
+
+    def _ir_para_planta_de_forro(self, lig) -> bool:
+        """Abre (ou cria) a planta de forro do nivel da planta da frente; a troca de aba arma a ferramenta."""
+        from openbim_app.desenho.selecao import _resolver_pavimento
+        try:
+            with self.projeto.sessao.ler(espera=1.0) as a:
+                pav = _resolver_pavimento(a, a.by_guid(lig.gid), None)
+                if pav is None:
+                    return False
+                gid_pav, nome = pav.GlobalId, pav.Name or pav.GlobalId
+                vista = next((v for v in vistas_ifc.listar_vistas(a) if v.get("tipo") == "FORRO"
+                              and _resolver_pavimento(a, a.by_guid(v["gid"]), None) == pav), None)
+        except ModeloOcupado:
+            return False
+        if vista is None:
+            self._criar_planta_do_pavimento(gid_pav, nome, "FORRO")
+        else:
+            self.abrir_planta(vista)
+        atual = self.ligacao_ativa()
+        return atual is not None and atual._tipo == "FORRO"
+
+    def _pedir_no_forro(self, acao: str, guid: str) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and lig._tipo == "FORRO" and lig.ferramenta is not None and hasattr(lig.ferramenta, acao):
+            getattr(lig.ferramenta, acao)(guid)
+            return
+        self._forro_pendente = (acao, guid)
+        self._ocultar_barras_opcoes(exceto="forro")
+        self._iniciar_forro()
+
+    def _barra_piso_mudou(self, barra=None):
+        barra = barra or self.barra_piso
         lig = self.ligacao_ativa()
         if lig is not None and lig.ferramenta is not None:
-            if self.barra_piso.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho"):
+            if barra.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho"):
                 lig.ferramenta.limpar_rascunho()
             if hasattr(lig.ferramenta, "dica"):
                 lig.ferramenta.dica()
@@ -898,7 +1028,7 @@ class MainWindow(QMainWindow):
                             "IfcWall", "IfcWallStandardCase", "IfcSlab", "IfcSlabStandardCase",
                             "IfcColumn", "IfcColumnStandardCase", "IfcBeam", "IfcBeamStandardCase",
                             "IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase",
-                        ):
+                        ) or _eh_forro(a.by_guid(g)):
                             out.append(g)
                     except RuntimeError:
                         pass
@@ -929,18 +1059,33 @@ class MainWindow(QMainWindow):
     def _confirmar_destravar_pisos(self, guids) -> bool:
         from openbim_app import pisos
         try:
-            muros, lajes = self._separar_muros_lajes(guids)
+            muros, _lajes = self._separar_muros_lajes(guids)
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
             return False
-        afetados = precisa_confirmar_destravar_piso(self.projeto.historico, lajes, muros)
+        afetados = precisa_confirmar_destravar_piso(self.projeto.historico, guids, muros)  # só quem tem vínculo (piso, forro) conta
         if not afetados:
             return True
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                forro = [_eh_forro(a.by_guid(g)) for g in afetados]
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        if all(forro):
+            titulo = self.tr("Mover forro")
+            texto = self.tr("Este forro está vinculado às paredes. Movê-lo sozinho vai destravar o vínculo.")
+        elif any(forro):
+            titulo = self.tr("Mover piso e forro")
+            texto = self.tr("O piso e o forro estão vinculados às paredes. Movê-los sem elas vai destravar o vínculo.")
+        else:
+            titulo = self.tr("Mover piso")
+            texto = self.tr("Este piso está vinculado às paredes. Movê-lo sozinho vai destravar o vínculo.")
         from PySide6.QtWidgets import QMessageBox
         cx = QMessageBox(
             QMessageBox.Icon.Question,
-            self.tr("Mover piso"),
-            self.tr("Este piso está vinculado às paredes. Movê-lo sozinho vai destravar o vínculo."),
+            titulo,
+            texto,
             parent=self,
         )
         btn_ok = cx.addButton(self.tr("Destravar vínculo e mover"), QMessageBox.ButtonRole.AcceptRole)
@@ -1002,9 +1147,11 @@ class MainWindow(QMainWindow):
             return
         try:
             muros, lajes = self._separar_muros_lajes(guids)
-        except ModeloOcupado:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                forro = any(_eh_forro(a.by_guid(g)) for g in guids)
+        except (ModeloOcupado, RuntimeError):
             return
-        if not muros and not lajes:
+        if not muros and not lajes and not forro:
             return
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
@@ -1279,7 +1426,7 @@ class MainWindow(QMainWindow):
             else:
                 self.coluna_ferramentas.escolher_ferramenta("mover")
             return
-        if comando in ("parede", "piso", "pilar", "viga", "porta", "janela", "medir",
+        if comando in ("parede", "piso", "forro", "pilar", "viga", "porta", "janela", "medir",
                        "copiar", "girar", "espelhar", "alinhar", "aparar_estender"):
             if self.coluna_ferramentas.ferramenta() == comando:
                 self._ferramenta_escolhida(comando)
@@ -1595,7 +1742,10 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.painel_propriedades.toggleViewAction())
         view_menu.addAction(self.painel_modelo.toggleViewAction())
         self.menu_plantas = view_menu.addMenu(self.tr("Plantas"))
-        self.menu_plantas.aboutToShow.connect(self._atualizar_menu_plantas)
+        self.menu_plantas.aboutToShow.connect(lambda: self._atualizar_menu_plantas("PLANTA"))
+        self.menu_plantas_forro = view_menu.addMenu(self.tr("Plantas de forro"))
+        self.menu_plantas_forro.aboutToShow.connect(lambda: self._atualizar_menu_plantas("FORRO"))
+        view_menu.aboutToShow.connect(lambda: self._atualizar_menu_plantas())  # submenu cinza nunca se atualizaria sozinho
 
         help_menu = self.menuBar().addMenu(self.tr("A&juda"))
         self.action_about = QAction(self.tr("Sobre"), self)
@@ -1611,44 +1761,50 @@ class MainWindow(QMainWindow):
             help_menu.addAction(self.action_menu_linux)
             self._atualizar_acao_menu_linux()
 
-    def _atualizar_menu_plantas(self):
+    def _atualizar_menu_plantas(self, tipo=None):
+        if tipo is None:
+            for t in ("PLANTA", "FORRO"):
+                self._atualizar_menu_plantas(t)
+            return
+        menu = self.menu_plantas_forro if tipo == "FORRO" else self.menu_plantas
         try:
             pr = self.projeto
             if pr is None:
-                self.menu_plantas.clear()
-                self.menu_plantas.setEnabled(False)
+                menu.clear()
+                menu.setEnabled(False)
                 return
             try:
                 with pr.sessao.ler(espera=0.05) as arq:
-                    vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == "PLANTA"]
+                    vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == tipo]
                     sem = [] if not self._edicao_ligada() else [(p.GlobalId, p.Name or p.GlobalId)
-                                                         for p in vistas_ifc.pavimentos_sem_planta(arq)]
+                                                         for p in vistas_ifc.pavimentos_sem_planta(arq, tipo)]
             except ModeloOcupado as exc:
                 registro.log.warning("Menu de plantas adiado, sessão ocupada: %s", exc)
                 return
-            self.menu_plantas.clear()
+            menu.clear()
             for vista in vistas:
                 nome = vista.get("nome")
                 if not isinstance(nome, str) or not nome.strip():
                     nome = vista["gid"]
-                acao = self.menu_plantas.addAction(nome)
+                acao = menu.addAction(nome)
                 acao.triggered.connect(lambda _c=False, v=vista: self.abrir_planta(v))
             for gid, nome in sem:  # IFC de fora: a planta nasce no primeiro clique
-                acao = self.menu_plantas.addAction(nome)
-                acao.triggered.connect(lambda _c=False, g=gid, n=nome: self._criar_planta_do_pavimento(g, n))
-            self.menu_plantas.setEnabled(bool(vistas or sem))
+                acao = menu.addAction(nome)
+                acao.triggered.connect(lambda _c=False, g=gid, n=nome, t=tipo: self._criar_planta_do_pavimento(g, n, t))
+            menu.setEnabled(bool(vistas or sem))
         except Exception as exc:
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
 
-    def _criar_planta_do_pavimento(self, gid_pav, nome_pav):
+    def _criar_planta_do_pavimento(self, gid_pav, nome_pav, tipo="PLANTA"):
         if not self._edicao_ligada():
             return
         pr = self.projeto
         try:
             with pr.sessao.escrever(espera=1.0) as esc:
                 with pr.historico.transacao(esc, rotulo="Criar planta") as t:  # IFC so grava em passo desfazivel
+                    prefixo = self.tr("Planta de forro") if tipo == "FORRO" else self.tr("Planta")
                     gid = vistas_ifc.criar_planta_do_pavimento(
-                        esc.arquivo, esc.arquivo.by_guid(gid_pav), self.tr("Planta") + " " + nome_pav)
+                        esc.arquivo, esc.arquivo.by_guid(gid_pav), prefixo + " " + nome_pav, tipo=tipo)
             with pr.sessao.ler(espera=1.0) as arq:
                 vista = vistas_ifc.ler_vista(arq, gid)
         except ModeloOcupado:
@@ -1762,7 +1918,7 @@ class MainWindow(QMainWindow):
             if not refazer and self.viewport_3d.parede_ativa():
                 self.viewport_3d.encerrar_cadeia_parede()
             lig = None if refazer else self.ligacao_ativa()  # Ctrl+Z na cadeia da planta termina a cadeia (S04 §4.2)
-            if lig is not None and lig.ferramenta is not None:
+            if lig is not None and hasattr(lig.ferramenta, "encerrar_cadeia"):  # piso, forro e estrutura nao tem
                 lig.ferramenta.encerrar_cadeia()
             sp = self.painel_modelo.sessao_pastas
             self._aplicar_resumo((sp.refazer if refazer else sp.desfazer)())

@@ -37,7 +37,7 @@ class PranchaAmbigua(ValueError):
     """Duas ou mais pranchas com o mesmo número; o módulo não escolhe."""
 
 
-_TIPO = {"PLANTA": "PLAN_VIEW", "CORTE": "SECTION_VIEW"}
+_TIPO = {"PLANTA": "PLAN_VIEW", "CORTE": "SECTION_VIEW", "FORRO": "REFLECTED_PLAN_VIEW"}
 _VIEW = {v: k for k, v in _TIPO.items()}
 
 
@@ -275,19 +275,19 @@ def listar_vistas(ifc):
     return [_vista_dict(ifc, a) for a in ifc.by_type("IfcAnnotation") if a.ObjectType == "DRAWING"]
 
 
-def pavimentos_sem_planta(ifc):
-    """Pavimentos sem nenhuma vista PLANTA contida neles (IFC vindo de fora não traz vistas)."""
+def pavimentos_sem_planta(ifc, tipo="PLANTA"):
+    """Pavimentos sem nenhuma vista do `tipo` contida neles (IFC vindo de fora não traz vistas)."""
     com = {r.RelatingStructure.GlobalId for a in ifc.by_type("IfcAnnotation") if a.ObjectType == "DRAWING"
-           and _vista_dict(ifc, a)["tipo"] == "PLANTA" for r in a.ContainedInStructure}
+           and _vista_dict(ifc, a)["tipo"] == tipo for r in a.ContainedInStructure}
     return sorted((p for p in ifc.by_type("IfcBuildingStorey") if p.GlobalId not in com),
                   key=lambda p: p.Elevation or 0.0)
 
 
-def criar_planta_do_pavimento(ifc, pavimento, nome, escala="1:50"):
-    """Cria a vista PLANTA do pavimento e a põe dentro dele (o corte vem do pavimento, não da caixa da vista)."""
+def criar_planta_do_pavimento(ifc, pavimento, nome, escala="1:50", tipo="PLANTA"):
+    """Cria a vista PLANTA (ou FORRO) do pavimento e a põe dentro dele (o corte vem do pavimento, não da caixa da vista)."""
     import ifcopenshell.util.unit
     por_metro = 1 / float(ifcopenshell.util.unit.calculate_unit_scale(ifc))
-    gid = criar_vista(ifc, nome, "PLANTA", escala, (0.0, 0.0, float(pavimento.Elevation or 0.0)),
+    gid = criar_vista(ifc, nome, tipo, escala, (0.0, 0.0, float(pavimento.Elevation or 0.0)),
                       (10 * por_metro, 10 * por_metro, 3 * por_metro))
     ifc.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
                       RelatedElements=[ifc.by_guid(gid)], RelatingStructure=pavimento, **_kw(ifc))

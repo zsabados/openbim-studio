@@ -302,10 +302,10 @@ def previa(arquivo, plano, lateral=None):  # só níveis que já existem (chave 
     return r
 
 
-def _plantas(f, nivel):
+def _plantas(f, nivel, tipos=("PLANTA", "FORRO")):
     from openbim_app.desenho.selecao import _resolver_pavimento
     return [a for a in f.by_type("IfcAnnotation") if a.ObjectType == "DRAWING" and _resolver_pavimento(f, a, None) == nivel
-            and V.ler_vista(f, a.GlobalId)["tipo"] == "PLANTA"]
+            and V.ler_vista(f, a.GlobalId)["tipo"] in tipos]
 
 
 def seguir_nome(f, nivel, antigo, novo):  # planta cujo nome termina com o nome antigo do nível passa a terminar com o novo
@@ -327,7 +327,7 @@ def _inserir(f, op):
                         Elevation=float(op.cota), ObjectPlacement=f.create_entity("IfcLocalPlacement", PlacementRelTo=pl.PlacementRelTo, RelativePlacement=eixo), **kw)
     rel = viz.Decomposes[0]
     rel.RelatedObjects = (*rel.RelatedObjects, n)
-    if modelo := next(iter(_plantas(f, viz)), None):  # vizinho sem planta: sem planta
+    if modelo := next(iter(_plantas(f, viz, ("PLANTA",))), None):  # vizinho sem planta: sem planta
         v = V.ler_vista(f, modelo.GlobalId)
         nome = op.nome
         if viz.Name and (v["nome"] == viz.Name or v["nome"].endswith(" " + viz.Name)):
