@@ -52,7 +52,14 @@ Vinculo = namedtuple("Vinculo", "borda paredes sementes solto", defaults=(False,
 
 
 def _eh(e, fam):
-    return e is not None and e.is_a() in fam.classes and (fam.so_predef is None or e.PredefinedType == fam.so_predef)
+    if e is None or e.is_a() not in fam.classes:
+        return False
+    if fam.so_predef is None:
+        return True
+    pt = e.PredefinedType
+    if pt in (None, "NOTDEFINED"):  # IFC importado: o predefinido pode estar so no tipo
+        pt = ifcopenshell.util.element.get_predefined_type(e)
+    return pt == fam.so_predef
 
 
 def _tipos(f, fam):
@@ -767,7 +774,7 @@ def _remover_se_orfao(f, ent):
 
 
 def mudar(sessao, historico, guid, *, tipo=None, deslocamento=None, solo=None, furos=None, regioes=None, fam=PISO):
-    _checar(isinstance(guid, str), "piso inválido")
+    _checar(isinstance(guid, str), f"{fam.nome} inválido")
     _checar(not (furos is not None and regioes is not None), "use furos ou regioes, nunca ambos")
     if tipo is not None:
         _checar(isinstance(tipo, str), "tipo inválido")
@@ -803,7 +810,7 @@ def mudar(sessao, historico, guid, *, tipo=None, deslocamento=None, solo=None, f
         mud_regs = not _regs_iguais(novas_regs, g.regioes)
         if not (mud_tipo or mud_disl or mud_solo or mud_regs):
             return None
-        _checar(novo_tp_gid is not None, "piso sem tipo")
+        _checar(novo_tp_gid is not None, f"{fam.nome} sem tipo")
         tp = _ent_tipo(f, novo_tp_gid, fam)
         cs = _camadas_tp(f, tp, k)
         _checar(round(math.fsum(c.espessura for c in cs) * k, 6) > 0, "espessura some na unidade do arquivo")
