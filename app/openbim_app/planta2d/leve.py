@@ -31,7 +31,7 @@ def cortar_malha_no_plano(*args):
     from obim_geometria.corte_plano import cortar_malha_no_plano as f
     return f(*args)
 
-Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga", defaults=(None, False, False))
+Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga eh_forro", defaults=(None, False, False, False))
 
 
 def escala_denominador(texto) -> float:
@@ -254,7 +254,7 @@ class CamadaLeve:
         if not len(ar):
             raise ValueError("peca sem aresta de vista")
         return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
-                "hachura": None, "aneis_vista": _aneis_vista(ar) if getattr(m, "eh_piso", False) else ()}
+                "hachura": None, "aneis_vista": _aneis_vista(ar) if getattr(m, "eh_piso", False) or getattr(m, "eh_forro", False) else ()}
 
     def remover(self, guids) -> None:
         for g in guids:
@@ -436,7 +436,7 @@ def z_corte(ifc, gid_vista, desl_z) -> float:
     from openbim_app.desenho.planta import _altura_corte, _origem_pavimento
     from openbim_app.desenho.selecao import SelecaoInvalida, _resolver_pavimento
     tipo = vistas_ifc.ler_vista(ifc, gid_vista).get("tipo")
-    if tipo != "PLANTA":
+    if tipo not in ("PLANTA", "FORRO"):
         raise SelecaoInvalida(f"Vista {gid_vista} nao e do tipo PLANTA (tipo={tipo})")
     anot = ifc.by_guid(gid_vista)
     pav = _resolver_pavimento(ifc, anot, None)

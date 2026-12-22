@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from openbim_app import paredes, pisos, unidades
+from openbim_app import forros, paredes, pisos, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
 
 _FUNCOES = (("Acabamento", "acabamento"), ("Estrutura", "estrutura"))
@@ -24,14 +24,23 @@ _FUNCOES = (("Acabamento", "acabamento"), ("Estrutura", "estrutura"))
 class DialogoTipoPiso(QDialog):
     """tipo = GlobalId de IfcSlabType (editar) ou None (novo). Camadas na tela: cima -> baixo (IFC: baixo -> cima)."""
 
-    def __init__(self, sessao, historico, unidade=("m", 1.0, 2), *, tipo=None, parent=None, avisar=None, confirmar=None):
+    def __init__(self, sessao, historico, unidade=("m", 1.0, 2), *, tipo=None, parent=None, avisar=None, confirmar=None, modulo=pisos):
         super().__init__(parent)
         unidade = unidade or ("m", 1.0, 2)
+        self._m, forro = modulo, modulo is not pisos
+        classe = "IfcCoveringType" if forro else "IfcSlabType"
+        if forro:  # duas casas a mais: abrir e dar OK nao pode arredondar o gesso de 1,25 cm
+            unidade = (*unidade[:2], None if unidade[2] is None else unidade[2] + 2)
+        self._forro = forro
         self._s, self._h, self._u, self._tipo = sessao, historico, unidade, tipo
-        self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Tipo de piso"), t))
+        self._titulo = self.tr("Tipo de forro") if forro else self.tr("Tipo de piso")
+        self._avisar = avisar or (lambda t: QMessageBox.warning(self, self._titulo, t))
         self._conf = confirmar or self._caixa
         self.resumo = self.guid_tipo = None
-        self.setWindowTitle(self.tr("Editar tipo de piso") if tipo is not None else self.tr("Novo tipo de piso"))
+        if forro:
+            self.setWindowTitle(self.tr("Editar tipo de forro") if tipo is not None else self.tr("Novo tipo de forro"))
+        else:
+            self.setWindowTitle(self.tr("Editar tipo de piso") if tipo is not None else self.tr("Novo tipo de piso"))
         self.edt_nome = QLineEdit(self)
         self._materiais = []
         self._nomes = set()
@@ -51,7 +60,7 @@ class DialogoTipoPiso(QDialog):
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel(self.tr("Nome"), self))
         lay.addWidget(self.edt_nome)
-        lay.addWidget(QLabel(self.tr("Camadas (de cima para baixo)"), self))
+        lay.addWidget(QLabel(self.tr("Camadas (a primeira é a face visível, de baixo)") if forro else self.tr("Camadas (de cima para baixo)"), self))
         lay.addLayout(self._lay_camadas)
         hb_ctrl = QHBoxLayout()
         for b in (self.btn_add, self.btn_rem, self.btn_subir, self.btn_descer):
@@ -76,17 +85,18 @@ class DialogoTipoPiso(QDialog):
             with sessao.ler(espera=0.5) as f:
                 k = paredes._k(f)
                 self._materiais = sorted({m.Name for m in f.by_type("IfcMaterial") if m.Name})
-                self._nomes = {(t.Name or "").strip() for t in f.by_type("IfcSlabType")}
+                self._nomes = {(t.Name or "").strip() for t in f.by_type(classe)}
                 if tipo is None:
-                    camadas_tela = [("Cerâmica", 0.01, "acabamento"), ("Argamassa", 0.03, "acabamento"), ("Concreto", 0.10, "estrutura")]
+                    camadas_tela = (list(forros.TIPOS_FABRICA[0][1]) if forro else
+                                    [("Cerâmica", 0.01, "acabamento"), ("Argamassa", 0.03, "acabamento"), ("Concreto", 0.10, "estrutura")])
                 else:
                     t = f.by_guid(tipo)
-                    if not t.is_a("IfcSlabType"):
-                        raise pisos.PisoInvalido(self.tr("Este não é um tipo de piso."))
+                    if not t.is_a(classe):
+                        raise pisos.PisoInvalido(self.tr("Este não é um tipo de forro.") if forro else self.tr("Este não é um tipo de piso."))
                     cs = pisos._camadas_tp(f, t, k)
                     self.edt_nome.setText(t.Name or "")
                     self._nomes.discard((t.Name or "").strip())
-                    camadas_tela = [(c.material, c.espessura, c.funcao) for c in reversed(cs)]
+                    camadas_tela = [(c.material, c.espessura, c.funcao) for c in (cs if forro else reversed(cs))]
             for mat, esp, fn in camadas_tela:
                 self._add_camada(mat, esp, fn)
             self._atualizar_total()
@@ -166,8 +176,9 @@ class DialogoTipoPiso(QDialog):
         nomes = "\n".join(f"{a} ({b})" for a, b in lista)
         cx = QMessageBox(
             QMessageBox.Icon.Question,
-            self.tr("Tipo de piso"),
-            self.tr("Estes pisos não editam a forma e ficam com a espessura antiga:\n\nContinuar?"),
+            self._titulo,
+            self.tr("Estes forros não editam a forma e ficam com a espessura antiga:\n\nContinuar?") if self._forro
+            else self.tr("Estes pisos não editam a forma e ficam com a espessura antiga:\n\nContinuar?"),
             parent=self,
         )
         cx.setDetailedText(nomes)
@@ -200,19 +211,19 @@ class DialogoTipoPiso(QDialog):
         tot = math.fsum(e for _, e, _ in tela)
         if not 0.01 <= tot <= 3.0:
             return self._erro(self.tr("A espessura total deve ficar entre 1 cm e 3 m."))
-        camadas_ifc = list(reversed(tela))  # IFC: de baixo (estrutura) para cima (acabamento)
+        camadas_ifc = tela if self._forro else list(reversed(tela))  # IFC: de baixo para cima
         self._erro("")
         try:
             if self._tipo is None:
-                self.guid_tipo = pisos.criar_tipo(self._s, self._h, nome, camadas_ifc)
+                self.guid_tipo = self._m.criar_tipo(self._s, self._h, nome, camadas_ifc)
             else:
                 self.guid_tipo = self._tipo
                 try:
-                    self.resumo = pisos.editar_tipo(self._s, self._h, self._tipo, nome=nome, camadas=camadas_ifc)
+                    self.resumo = self._m.editar_tipo(self._s, self._h, self._tipo, nome=nome, camadas=camadas_ifc)
                 except pisos.TipoComTravadas as e:
                     if not self._conf(self._lista(e.travadas)):
                         return False
-                    self.resumo = pisos.editar_tipo(
+                    self.resumo = self._m.editar_tipo(
                         self._s, self._h, self._tipo, nome=nome, camadas=camadas_ifc, continuar_travadas=True
                     )
         except (ModeloOcupado, pisos.PisoInvalido) as e:
