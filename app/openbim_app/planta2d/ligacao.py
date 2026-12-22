@@ -14,7 +14,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from openbim_app import esquadrias as ES, paredes as P
+from openbim_app import esquadrias as ES, juncoes, paredes as P
 from openbim_app.planta2d import leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
@@ -26,7 +26,8 @@ ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desen
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais", defaults=(False, ({}, ()), None))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes",
+                     defaults=(False, ({}, ()), None, None))
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -411,6 +412,11 @@ class LigacaoPlanta(QObject):
             if gl != self._gl or (gp is not None and gp != self._gp):
                 return None  # velho: outro pedido chegou enquanto esperava o ler()
             itens, remover = obter(a)
+            try:
+                unioes = juncoes.pares_unidos(a)
+            except Exception:  # relação estragada de fora: a planta fica com as linhas
+                log.warning("erro ao ler junções", exc_info=True)
+                unioes = frozenset()
             niveis = niveis_das_pecas(a, list(itens))
             mats = {}
             guids_mat = [g for g in itens if g in niveis]
@@ -456,7 +462,7 @@ class LigacaoPlanta(QObject):
         mats_malhas = {g: mats.get(g) for g in malhas}
         rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
         calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
-            materiais=mats_malhas)  # sem malha a peca sai: sem material orfao
+            materiais=mats_malhas, unioes=unioes)  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
@@ -554,6 +560,8 @@ class LigacaoPlanta(QObject):
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
         self.widget.invalidar_cotas()
+        if calculo.unioes is not None:
+            self.widget.definir_unioes(calculo.unioes)
         for g in calculo.remover:
             if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
                 self.materiais.pop(g, None)
@@ -640,6 +648,7 @@ class LigacaoPlanta(QObject):
             self._mats_guarda.clear()
         self._definir_simplificada(True)
         self.camada.remover(self.camada.guids())
+        self.widget.definir_unioes(())
         self._trocar()
         self.planta_atualizada.emit()
 

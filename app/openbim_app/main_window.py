@@ -2,12 +2,14 @@
 """Janela principal: menus, barra de status, viewport 3D central e arrastar-e-soltar de .ifc."""
 
 import logging
+import math
 import dataclasses
 import os
 import tempfile
 import threading
 import time
 from datetime import datetime
+from functools import partial
 import sys
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -601,7 +603,8 @@ class MainWindow(QMainWindow):
         if lig is not None:
             return self._iniciar_parede_planta(lig, b, simbolo)
         if not self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=simbolo, encadear=b.encadear(),
-                                                topo_preso=b.topo_preso(), fabrica=b.fabrica()):
+                                                topo_preso=b.topo_preso(), fabrica=b.fabrica(),
+                                                criar=partial(paredes.criar, juntar=b.juntar())):
             return sair(self.tr("Desenhar parede precisa do 3D pronto."))
         self._simbolo_parede = simbolo
         self._barra_parede_visivel(True)
@@ -704,7 +707,7 @@ class MainWindow(QMainWindow):
         for a, c in pedidos:
             geo = molde._replace(p1=(a[0] + dx, a[1] + dy), p2=(c[0] + dx, c[1] + dy))
             try:
-                guid = paredes.criar(pr.sessao, pr.historico, geo, b.topo_preso(), fabrica=b.fabrica())
+                guid = paredes.criar(pr.sessao, pr.historico, geo, b.topo_preso(), fabrica=b.fabrica(), juntar=b.juntar())
             except paredes.ParedeInvalida as e:
                 self.viewport_3d.aviso_estado.emit(str(e), 4000)
                 continue
@@ -730,7 +733,8 @@ class MainWindow(QMainWindow):
         if self.viewport_3d.parede_ativa() and molde is not None:
             pr = self.projeto
             self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=self._simbolo_parede, encadear=b.encadear(),
-                                            topo_preso=b.topo_preso(), fabrica=b.fabrica())
+                                            topo_preso=b.topo_preso(), fabrica=b.fabrica(),
+                                            criar=partial(paredes.criar, juntar=b.juntar()))
 
     def _iniciar_piso(self) -> bool:
         from openbim_app.planta2d import piso_opcoes as PO  # tardio: regra 9
@@ -1010,7 +1014,49 @@ class MainWindow(QMainWindow):
             g = lajes[0]
             menu.addAction(self.tr("Dividir piso"), lambda: self._iniciar_dividir_piso(g))
         menu.addAction(self.tr("Mover"), lambda: self._iniciar_mover(tuple(guids)))
+        if (ponta := self._ponta_no_clique(pos_global, muros)) is not None:
+            guid, qual, bloqueada = ponta
+            menu.addAction(self.tr("Permitir juntar") if bloqueada else self.tr("Não juntar nesta ponta"),
+                           lambda: self._nao_juntar(guid, qual, not bloqueada))
         menu.exec(pos_global)
+
+    def _ponta_no_clique(self, pos_global, muros):
+        """(guid, "inicio" | "fim", bloqueada) da ponta de parede selecionada a até 12 px do clique, ou None."""
+        from openbim_app import juncoes
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return None
+        pos = lig.widget.mapFromGlobal(pos_global)
+        dx, dy = (float(v) for v in self.viewport_3d._eixos_desl[:2])
+        achados = []
+        try:
+            with self.projeto.sessao.ler(espera=0.2) as a:
+                for guid in muros:
+                    motivo, g = paredes._analisar(a, guid, permitir_abertura=True)
+                    if motivo:
+                        continue
+                    for qual, p in (("inicio", g.p1), ("fim", g.p2)):
+                        x, y = lig.widget.mundo_para_tela(p[0] - dx, p[1] - dy)
+                        achados.append((math.hypot(x - pos.x(), y - pos.y()), guid, qual))
+        except ModeloOcupado:
+            return None
+        achados = [x for x in achados if x[0] <= 12]
+        if not achados:
+            return None
+        _, guid, qual = min(achados)
+        return guid, qual, juncoes.bloqueios(self.projeto.historico._lat, guid)[qual]
+
+    def _nao_juntar(self, guid, ponta, bloquear) -> None:
+        from openbim_app import juncoes
+        pr = self.projeto
+        try:
+            resumo = juncoes.nao_juntar(pr.sessao, pr.historico, guid, ponta, bloquear)
+        except paredes.ParedeInvalida as e:
+            return self._avisar_edicao(str(e))
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        if resumo is not None:
+            self._aplicar_resumo(resumo)
 
     def acao_mover_arvore(self, guids):
         if not self._edicao_ligada() or not self._paredes_de(guids):
@@ -1791,7 +1837,15 @@ class MainWindow(QMainWindow):
 
     def _parede_criada(self, guid: str) -> None:
         from openbim_app.transacao import Resumo
-        self._aplicar_resumo(Resumo((guid,), (), (), (), (), ()))
+        vizinhas, pr = (), self.projeto
+        ultimo = pr.historico.ultimo_resumo if pr is not None else None
+        if ultimo is not None and guid in ultimo.criados:  # as vizinhas que a junção mudou se redesenham junto
+            try:
+                with pr.sessao.ler(espera=0.5) as a:
+                    vizinhas = tuple(g for g in ultimo.alterados if a.by_guid(g).is_a("IfcWall"))
+            except (ModeloOcupado, RuntimeError):
+                registro.log.warning("Vizinhas da parede nova não lidas", exc_info=True)
+        self._aplicar_resumo(Resumo((guid,), vizinhas, (), (), (), ()))
 
     def _pedir_parcial(self, pr, resumo) -> None:
         """Lote parcial das peças afetadas pelo passo: geometria numa thread sob ler(); passo novo descarta o resultado velho."""

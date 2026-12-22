@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import functools
 import math
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
 
@@ -13,8 +14,11 @@ import ifcopenshell
 import ifcopenshell.util.element
 import ifcopenshell.util.placement
 import ifcopenshell.util.unit
+import numpy as np
+from shapely.geometry import MultiLineString
+from shapely.ops import unary_union
 
-from openbim_app import registro, vistas_ifc
+from openbim_app import juncoes, registro, vistas_ifc
 from openbim_app.desenho import auxiliar, selecao
 from openbim_app.desenho.cache import (
     CacheCancelado,
@@ -23,6 +27,7 @@ from openbim_app.desenho.cache import (
     resolver_assinatura,
 )
 from openbim_app.desenho.selecao import Selecao, SelecaoInvalida
+from openbim_app.planta2d import completo
 
 if TYPE_CHECKING:
     from openbim_app.desenho.cache import CacheDesenho
@@ -92,6 +97,61 @@ def _origem_pavimento(ifc: ifcopenshell.file, pav) -> tuple[float, float, float]
         m = ifcopenshell.util.placement.get_local_placement(pav.ObjectPlacement)
         return float(m[0, 3]), float(m[1, 3]), float(m[2, 3])
     return 0.0, 0.0, float(getattr(pav, "Elevation", 0.0) or 0.0)
+
+
+_NS = "http://www.w3.org/2000/svg"
+_NS_GUID = "{http://www.ifcopenshell.org/ns}guid"
+ET.register_namespace("", _NS)
+ET.register_namespace("ifc", "http://www.ifcopenshell.org/ns")
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+
+
+def _d(segs) -> str:  # segmentos (m,4) já em coordenadas do SVG
+    return " ".join(f"M{a!r},{b!r} L{c!r},{e!r}" for a, b, c, e in segs.tolist())
+
+
+def _unir_svg(svg: str, pares, contornos) -> str:
+    """Paredes unidas sem linha de encontro (spec F2-S04c §8). Depois do cache: o SVG guardado fica cru.
+    Corte: o caminho fica (preenchimento) sem traço e o traço vai num caminho aberto. Projeção: tira o trecho interno."""
+    if not pares:
+        return svg
+    raiz = ET.fromstring(svg)
+    cortes, donos = {}, {}
+    for g in raiz.iter(f"{{{_NS}}}g"):
+        guid = g.get(_NS_GUID)
+        if guid not in contornos:
+            continue
+        for el in g.findall(f"{{{_NS}}}path"):
+            polis = [p for p in completo._subcaminhos(el.get("d"), [0]) if len(p) >= 4 and math.dist(p[0], p[-1]) < 1e-9]
+            if polis:
+                cortes.setdefault(guid, []).extend(p[:-1] for p in polis)
+                donos.setdefault(guid, []).append((g, el))
+    for guid, segs in juncoes.tracos_visiveis(cortes, pares).items():
+        for _g, el in donos[guid]:
+            el.set("class", f"{el.get('class', '')} obim-sem-traco".strip())
+            el.set("style", "stroke:none")
+        if len(segs):
+            ET.SubElement(donos[guid][0][0], f"{{{_NS}}}path", {"class": "obim-traco", "style": "fill:none", "d": _d(segs)})
+    grupos = {g: {g} for g in contornos}
+    for a, b in map(tuple, pares):
+        novo = grupos[a] | grupos[b]
+        grupos.update(dict.fromkeys(novo, novo))
+    dentro = unary_union([juncoes.linhas_escondidas([contornos[g] * (1, -1) for g in grupo])
+                          for grupo in {id(v): v for v in grupos.values()}.values()]).buffer(1e-4)
+    for g in raiz.iter(f"{{{_NS}}}g"):
+        if "projection" not in (g.get("class") or "").split():
+            continue
+        for el in list(g.findall(f"{{{_NS}}}path")):
+            linha = MultiLineString([p for p in completo._subcaminhos(el.get("d"), [0]) if len(p) >= 2])
+            if not linha.intersects(dentro):
+                continue
+            resto = linha.difference(dentro)
+            segs = [(*a, *b) for t in getattr(resto, "geoms", [resto]) if t.length > 5e-4 for a, b in zip(t.coords, t.coords[1:])]
+            if segs:
+                el.set("d", _d(np.array(segs, float)))
+            else:
+                g.remove(el)
+    return ET.tostring(raiz, encoding="unicode")
 
 
 def _com_pilha(fn):
@@ -188,6 +248,9 @@ def gerar_planta(
             caixas=(),
             em_cache=(),
         )
+
+    # lido já, com a janela aberta: depois do filho o modelo não está travado
+    unioes = juncoes.dados_planta(ifc, (ifc.by_id(i).GlobalId for i in sel.ids), altura_corte)
 
     cx_env = getattr(sel, "caixas_envolventes", None) or {}
     caixas_coords = {
@@ -312,7 +375,7 @@ def gerar_planta(
 
     _registrar_telemetria("planta", r)
     return Planta(
-        svg=r["svg"],
+        svg=_unir_svg(r["svg"], *unioes),
         n_paths=r["n_paths"],
         selecao=sel,
         tempos=dict(r["tempos"]),
