@@ -831,6 +831,7 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, camadas=None, continuar_t
                 raise TipoComTravadas(sorted(trav, key=lambda x: (x[0], x[1], x[2] or "", x[3])))
         [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
         ls = a.RelatingMaterial
+        ls_id = ls.id()
         dividido = (
             len(a.RelatedObjects) > 1
             or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
@@ -865,7 +866,10 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, camadas=None, continuar_t
                 for o, g in zip(eds, geos):
                     _regravar(f, o, g, tp)
                 if not trav and not dividido:
-                    _remover_se_orfao(f, ls)
+                    try:  # _regravar já apaga o set antigo com o último usage; apagar de novo quebra o desfazer
+                        _remover_se_orfao(f, f.by_id(ls_id))
+                    except RuntimeError:
+                        pass
                 if f.schema != "IFC4" and not (trav and not dividido):
                     for ps in psets_antigos:
                         _remover_se_orfao(f, ps)

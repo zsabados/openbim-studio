@@ -8,6 +8,7 @@ import s05_conteudo_aux as R
 from openbim_app import edicao as ED
 from openbim_app import esquadrias as ES
 from openbim_app import estrutura as ET
+from openbim_app import paredes as PA
 from openbim_app import pisos as PS
 from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401
 from test_f2_s04b_alcas import _eixo, _porta
@@ -147,11 +148,58 @@ def test_preso_a_outra_peca_segue_valido_e_parado(novo, esq, un, k, caso):  # no
     assert pl.PlacementRelTo.PlacesObject, "preso a um placement sem dono"
     _validar(x.f)
     _sem_orfaos(x.f, orfaos)
-    if caso == "piso_tipo":  # shortcut: desfazer já quebra em 1e61f28, mesmo sem peça presa; tirar ao corrigir
-        return
     with x.s.escrever() as e:
         x.h.desfazer(e)
     assert not R.diferencas(antes, x.foto())
     with x.s.escrever() as e:
         x.h.refazer(e)
     assert not R.diferencas(depois, x.foto())
+
+
+def _par(x):
+    a, tp = _parede(x, (0.0, 0.0), (4.0, 0.0))
+    return a, tp
+
+
+def _duas(cria):  # duas instâncias do mesmo tipo (parede, piso, pilar, viga)
+    def f(x):
+        a = cria(x)[0]
+        with_tipo = _tipo_de(x, a).GlobalId
+        if cria is _par:
+            _parede(x, (0.0, 5.0), (4.0, 5.0), tp=with_tipo)
+        elif cria is _laje:
+            reg = PS.Regiao(((5.0, 0.0), (9.0, 0.0), (9.0, 3.0), (5.0, 3.0)), ())
+            PS.criar(x.s, x.h, PS.GeoPiso(_n0(x.f), (reg,), 0.0, with_tipo, False))
+        return with_tipo
+    return f
+
+
+def _tipo_vazio(x):  # piso apagado: o tipo fica sem instância
+    g = _laje(x)[0]
+    tp = _tipo_de(x, g).GlobalId
+    ED.apagar(x.s, x.h, [g])
+    return tp
+
+
+TIPOS = {
+    "piso_esp": (_duas(_laje), lambda x, t: PS.editar_tipo(x.s, x.h, t, camadas=[("Concreto", 0.2, "estrutura")])),
+    "piso_mat": (_duas(_laje), lambda x, t: PS.editar_tipo(x.s, x.h, t, camadas=[("Aço", 0.1, "estrutura")])),
+    "parede_esp": (_duas(_par), lambda x, t: PA.editar_tipo(x.s, x.h, t, "Nova", 0.2, "Tijolo")),
+    "piso_vazio": (_tipo_vazio, lambda x, t: PS.editar_tipo(x.s, x.h, t, camadas=[("Concreto", 0.2, "estrutura")])),
+}
+
+
+@pytest.mark.parametrize("caso", TIPOS)
+@pytest.mark.parametrize("esq,un,k", [("IFC2X3", "METRE", 1.0), ("IFC4", "MILLIMETRE", 1000.0)])
+def test_editar_tipo_desfaz_e_refaz(novo, esq, un, k, caso):  # noqa: F811
+    cria, op = TIPOS[caso]
+    x = novo(casa(esq, un), k)
+    tp = cria(x)
+    antes = x.foto()
+    assert op(x, tp) is not None
+    depois = x.foto()
+    _validar(x.f)
+    for passo, esperado in ((x.h.desfazer, antes), (x.h.refazer, depois)):
+        with x.s.escrever() as e:
+            passo(e)
+        assert not R.diferencas(esperado, x.foto())
