@@ -91,7 +91,7 @@ class DialogoTipos(QDialog):
                 g.setFirstColumnSpanned(True)
                 g.setExpanded(True)
             item = QTreeWidgetItem(grupos[t.classe], [t.nome, str(t.usos)])
-            item.setData(0, _GUID, (t.classe, t.guid, t.nome))
+            item.setData(0, _GUID, (t.classe, t.guid, t.nome, t.usos))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
             item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             if t.guid == selecionado:
@@ -123,17 +123,16 @@ class DialogoTipos(QDialog):
         self.lbl_erro.setText("")
         try:
             novo = TP.duplicar(self._s, self._h, dado[1])
+            self._aplicar(None)
+            self._recarregar(novo)
         except (TP.TipoInvalido, ModeloOcupado) as e:
             self.lbl_erro.setText(self._frase(e))
-            return
-        self._aplicar(None)
-        self._recarregar(novo)
 
     def _renomear(self, item, coluna) -> None:
         dado = item.data(0, _GUID)
         if not dado:
             return
-        classe, guid, antigo = dado
+        classe, guid, antigo, usos = dado
         texto = item.text(0).strip()
         self.lbl_erro.setText("")
         resumo = None
@@ -143,12 +142,10 @@ class DialogoTipos(QDialog):
                 antigo = texto
         except (TP.TipoInvalido, ModeloOcupado) as e:
             self.lbl_erro.setText(self._frase(e))
-        with self._s.ler() as f:
-            usos = next((t.usos for t in TP.listar(f) if t.guid == guid), 0)
         self.arvore.blockSignals(True)  # sem refazer a lista: o editor da célula ainda está fechando
         item.setText(0, antigo)
         item.setText(1, str(usos))
-        item.setData(0, _GUID, (classe, guid, antigo))
+        item.setData(0, _GUID, (classe, guid, antigo, usos))
         self.arvore.blockSignals(False)
         if resumo is not None:
             self._aplicar(resumo)
