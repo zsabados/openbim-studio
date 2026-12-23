@@ -347,12 +347,17 @@ def _gravar(f, piso, geo, tp, fam=PISO):
            RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS3", "POSITIVE", z0))
 
 
-def _regravar(f, piso, geo, tp, fam=PISO):
+def _regravar(f, piso, geo, tp, fam=PISO, nome_tipo=None):  # nome_tipo: o de antes, se o tipo foi renomeado
+    nome = piso.Name
+    if nome_tipo is None:
+        nome_tipo = getattr(ifcopenshell.util.element.get_type(piso), "Name", None)
     P._vincular(f, piso, tp)
     mats = [r for r in piso.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
     pl = piso.ObjectPlacement
     velhos = [e for e in (pl, piso.Representation) if e is not None]
     _gravar(f, piso, geo, tp, fam)
+    if nome != nome_tipo:  # nome dado pelo usuário fica
+        piso.Name = nome
     P._religar_filhos(f, pl, piso.ObjectPlacement)
     for r in mats:
         if len(r.RelatedObjects) > 1:
@@ -893,9 +898,9 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, camadas=None, continuar_t
                 P._proprio(f, tp, a, nls)
                 if f.schema != "IFC4":
                     _definir_pset_funcoes(f, tp, c1)
-                tp.Name = nome1
+                nome0, tp.Name = tp.Name, nome1
                 for o, g in zip(eds, geos):
-                    _regravar(f, o, g, tp, fam)
+                    _regravar(f, o, g, tp, fam, nome0)
                 if not trav and not dividido:
                     try:  # _regravar já apaga o set antigo com o último usage; apagar de novo quebra o desfazer
                         _remover_se_orfao(f, f.by_id(ls_id))

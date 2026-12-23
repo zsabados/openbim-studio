@@ -779,11 +779,13 @@ def _vaos(abw):  # de esquadrias._analisar para o que edicao._regravar_parede pe
             for cat, el, op, _w, _b, s0, s1, peit, alt, ab, dob, _tp in abw]
 
 
-def _com_vaos(f, w):  # (geo, vãos) de parede editável; porta e janela legíveis não travam. None = travada
+def _com_vaos(f, w):  # (geo, vãos) de parede editável; porta e janela do programa não travam. None = travada
     from openbim_app import edicao, esquadrias
     try:
         geo, _tp, abw = edicao._ler_parede(f, w.GlobalId, esquadrias)
     except ParedeInvalida:
+        return None
+    if any(esquadrias.desenho_proprio(d[1]) for d in abw):
         return None
     return geo, _vaos(abw)
 
