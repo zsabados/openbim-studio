@@ -417,12 +417,12 @@ def _agrupar_faces(
     return tuple(faces)
 
 
-def _arestas_juntadas(pontos: np.ndarray, triangulos: np.ndarray):
+def _arestas_juntadas(pontos: np.ndarray, triangulos: np.ndarray, max_triangulos: int | None = None):
     """Parte comum de `analisar` e `arestas_de_malha`; None quando nao ha o que analisar."""
     pontos_arr = np.asarray(pontos, dtype=np.float64)
     tri_arr = np.asarray(triangulos, dtype=np.int64)
 
-    if len(tri_arr) > MAX_TRIANGULOS_CAPTURA:
+    if len(tri_arr) > (MAX_TRIANGULOS_CAPTURA if max_triangulos is None else max_triangulos):
         return None
     if len(pontos_arr) == 0 or len(tri_arr) == 0:
         return None
@@ -467,9 +467,9 @@ def _arestas_juntadas(pontos: np.ndarray, triangulos: np.ndarray):
     return pts, tri_validos, idx_orig, areas[mascara], normais, pares_nao_vivos, adj_juntada, arestas
 
 
-def arestas_de_malha(pontos: np.ndarray, triangulos: np.ndarray) -> np.ndarray:
+def arestas_de_malha(pontos: np.ndarray, triangulos: np.ndarray, max_triangulos: int | None = None) -> np.ndarray:
     """So as arestas de `analisar` (n, 2, 3), sem vertices, arcos e faces."""
-    r = _arestas_juntadas(pontos, triangulos)
+    r = _arestas_juntadas(pontos, triangulos, max_triangulos)
     return np.empty((0, 2, 3), dtype=np.float64) if r is None else r[-1]
 
 
