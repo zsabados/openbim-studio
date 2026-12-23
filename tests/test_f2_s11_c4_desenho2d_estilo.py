@@ -7,7 +7,9 @@ from PySide6.QtWidgets import QApplication
 
 from openbim_app.planta2d import desenho2d_estilo as estilo
 from openbim_app.planta2d import leve
-from openbim_app.planta2d.vista import VistaPlanta
+from openbim_app.planta2d.cotas_temp import CotaTemp
+from openbim_app.planta2d.vista import COR_REALCE, VistaPlanta
+from test_f2_desemp_pintura import _caixa
 
 L = ((0, 0), (4, 0), (4, 2), (2, 2), (2, 4), (0, 4))  # o quadrante de cima/direita fica fora
 Q = ((0, 0), (4, 0), (4, 4), (0, 4))
@@ -110,3 +112,17 @@ def test_solido_continua_preenchido_com_zoom_muito_perto(vista):
     assert _img(vista)[150, 150, 0] < 255
     vista.definir_vista((0.01, 0.01), 1e-4)
     assert _img(vista)[100, 200, 0] < 255
+
+
+def test_mascara_sem_contorno_esconde_parede_mas_nao_selecao_nem_cota(vista):
+    vista.camada.adicionar({"p": _caixa(1, 1, 2, 0.4, 0.0, 3.0)})
+    assert _cinza(_img(vista), vista, 2.0, 1.0) < 255  # face da parede
+    mascara = [_area("mascara", "sem")]
+    assert (_img(vista, mascara) == 255).all()  # parede coberta e nenhum contorno
+    vista.definir_selecao(("p",))
+    px, py = map(int, vista.mundo_para_tela(2.0, 1.0))
+    azul = [int(COR_REALCE[i:i + 2], 16) for i in (5, 3, 1)]  # BGR
+    assert np.abs(_img(vista)[py - 1:py + 2, px] - azul).sum(axis=1).min() < 40
+    vista._prover_cotas = lambda g: [CotaTemp("k", g, (0.5, 3.0), (3.5, 3.0), (0.5, 3.0), (3.5, 3.0), 3.0)]
+    vista.invalidar_cotas()
+    assert _cinza(_img(vista), vista, 0.8, 3.0) < 200
