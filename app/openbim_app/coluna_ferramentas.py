@@ -147,7 +147,7 @@ class ColunaFerramentas(QToolBar):
             a = QAction(icone(codigo), self.tr(rotulo), self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
-            a.setToolTip(dica)
+            a.setToolTip(self.tr(dica))
             a.setActionGroup(grupo)
             self.addAction(a)
             self._acoes[nome] = a

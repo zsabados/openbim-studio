@@ -3,6 +3,8 @@
 import json
 
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from test_f1_s08_c6a2_oraculo_a import _aguardar
 from test_f2_s03_c2_oraculo import novo  # noqa: F401  (fixture)
 from test_f2_s11_c6a_ferramenta import cliques, gravados
 from test_f2_v2d_c8c_oraculo import (  # noqa: F401  (fixtures)
@@ -80,3 +82,32 @@ def test_atalho_novo_nao_apaga_o_que_o_usuario_trocou(tmp_path, monkeypatch):
     a = carregar_preferencias().atalhos
     assert (a["voar"], a["medir"], a["area"]) == ("LI", "MD", "HA")
     assert a["linha"] != "LI" and len(set(a.values())) == len(a)
+
+
+def test_teclas_reais_li_ha_e_enter_depois_do_combo(janela8):  # noqa: F811
+    w = janela8.w
+    lig = abrir(janela8)
+    w.activateWindow()
+    lig.widget.setFocus()
+    QTest.keyClick(lig.widget, Qt.Key_L)
+    QTest.keyClick(lig.widget, Qt.Key_I)
+    assert lig.ferramenta is not None and lig.ferramenta._classe == "linha"
+    QTest.keyClick(lig.widget, Qt.Key_H)
+    QTest.keyClick(lig.widget, Qt.Key_A)
+    assert lig.ferramenta._classe == "area"
+    w.barra_desenho2d.escolher("preenchimento", "madeira")
+    assert lig.widget.hasFocus()
+    lig.widget.definir_vista((0.0, 0.0), 0.005)
+    cliques(lig.ferramenta, (0, 0), (1, 0), (1, 1))
+    QTest.keyClick(lig.widget, Qt.Key_Return)
+    [d] = gravados(janela8, lig)
+    assert d.tipo == "madeira"
+
+
+def test_planta_de_forro_arma_linha(janela8):  # noqa: F811
+    w = janela8.w
+    abrir(janela8)
+    w.coluna_ferramentas.escolher_ferramenta("forro")
+    assert _aguardar(lambda: getattr(w.ligacao_ativa(), "_tipo", None) == "FORRO", 10.0)
+    w.coluna_ferramentas.escolher_ferramenta("linha")
+    assert w.ligacao_ativa().ferramenta._classe == "linha" and w.barra_desenho2d_visivel()
