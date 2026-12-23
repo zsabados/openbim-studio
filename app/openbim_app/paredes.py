@@ -1032,7 +1032,7 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                     or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
                            for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
                     or any(x != ls and not x.is_a("IfcMaterialProperties") for ly in ls.MaterialLayers for x in f.get_inverse(ly)))
-        ls_id = ls.id()
+        ls_id, ly_ids = ls.id(), [ly.id() for ly in ls.MaterialLayers]
         with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
             psets = [] if f.schema == "IFC4" else [p for p in (tp.HasPropertySets or ()) if p.Name == "OBIM_Camadas"]
             if mud_geo and trav:  # as travadas ficam com as camadas antigas, num tipo cópia
@@ -1078,8 +1078,9 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                             pisos._repontar_usages(f, [w], velho, nls, dono)
                             _remover_sem_uso(f, velho)
             if novo:
-                try:  # o _regravar pode já ter apagado o conjunto antigo
-                    _remover_sem_uso(f, f.by_id(ls_id))
-                except RuntimeError:
-                    pass
+                for i in (ls_id, *ly_ids):  # o _regravar pode já ter apagado o conjunto e deixado camada com propriedade
+                    try:
+                        _remover_sem_uso(f, f.by_id(i))
+                    except RuntimeError:
+                        pass
     return t.resumo
