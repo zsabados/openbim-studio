@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S11-C6a: ferramenta de linha e área na planta, pela ligação real (cena com deslocamento DESL)."""
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -104,6 +105,23 @@ def test_shift_trava_e_comprimento_digitado(janela8):  # noqa: F811
     assert f._pontos[-1] == pytest.approx((1.0, 2.5)) and gravados(janela8, lig) == []
 
 
+@pytest.mark.parametrize("prefixo,k", [("MILLI", 1000), ("CENTI", 100), (None, 1)], ids=["mm", "cm", "m"])
+def test_2_50_digitado_grava_2_5_m(janela8, prefixo, k):  # noqa: F811
+    lig, f = armar(janela8)
+    with janela8.w.projeto.sessao.escrever() as e, janela8.w.projeto.historico.transacao(e):
+        next(u for u in e.arquivo.by_type("IfcSIUnit") if u.UnitType == "LENGTHUNIT").Prefix = prefixo
+    cliques(f, (0, 0))
+    f.mouse_mover(1.0, 0.0)
+    for c in "2,50":
+        f.tecla(Qt.Key_0, c)
+    f.tecla(ENTER)
+    f.tecla(ENTER)
+    [d] = gravados(janela8, lig)
+    with janela8.w.projeto.sessao.ler() as a:
+        p, q = (mundo(a, d.guid, i, k)[:2] for i in (0, 1))
+    assert math.dist(p, q) == pytest.approx(2.5)
+
+
 def test_ima_em_parede_e_em_desenho(janela8, monkeypatch):  # noqa: F811
     ligar_cena(janela8, monkeypatch)
     parede(janela8, (DESL[0] + 0.0, DESL[1] + 3.0), (DESL[0] + 4.0, DESL[1] + 3.0))
@@ -131,5 +149,6 @@ def test_trocar_de_aba_nao_grava(janela8):  # noqa: F811
     lig, f = armar(janela8)
     cliques(f, (0, 0), (1, 0))
     janela8.w.abrir_planta(janela8.vistas["Planta Cobertura"])
+    assert gravados(janela8, lig) == []
     janela8.w._parar_ferramentas_planta()
     assert gravados(janela8, lig) == [] and not f.ativa()
