@@ -292,16 +292,16 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
         n, tp = g, None
         if tipo is not None and tipo != g.tipo:
             tp = _ent(f, tipo, "IfcWallType", "tipo")
-            if not 0.01 <= _esp(f, tp) <= 2.0:  # antes da transação: tipo ruim não abre histórico
+            cam = _camadas(f, tp)[1]
+            esp = math.fsum(c[1] for c in cam)
+            if not 0.01 <= esp <= 2.0:  # antes da transação: tipo ruim não abre histórico
                 raise ParedeInvalida("espessura do tipo fora de 0,01 a 2,00 m")
-            n = n._replace(tipo=tipo, espessura=_esp(f, tp), invertida=False)
+            n = n._replace(tipo=tipo, espessura=esp, invertida=n.invertida and len(cam) > 1)
         camadas = _camadas_geo(f, n.tipo, n.espessura)
-        if len(camadas) > 1 and (inverter or linha not in (None, n.linha)):
-            raise ParedeInvalida("linha e inverter em parede com camadas ainda não disponíveis")  # cartão S04b-B
         if linha is not None and linha != n.linha:
             n = _deslocar(n, linha, camadas)
-        if inverter:
-            n = n._replace(linha=_espelho(n.linha))  # p1 e p2 ficam
+        if inverter:  # p1 e p2 ficam
+            n = _trocar_lado(n, camadas)
         if altura is not None and abs(altura - n.altura) > 1e-6:
             if not round(altura * _k(f), 6) > 0:
                 raise ParedeInvalida("altura some na unidade do arquivo")
@@ -383,6 +383,10 @@ def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lo
 
 def _espelho(linha):  # direita <-> esquerda, também no núcleo; os eixos ficam
     return linha.replace("direita", "#").replace("esquerda", "direita").replace("#", "esquerda")
+
+
+def _trocar_lado(g, camadas):  # inverter e espelhar: a linha troca de face e as camadas, de lado
+    return g._replace(linha=_espelho(g.linha), invertida=len(camadas) > 1 and not g.invertida)
 
 
 def _deslocar(g, linha, camadas):  # a linha muda de lado e o corpo fica no mundo: p1 e p2 andam para a esquerda
@@ -513,15 +517,21 @@ def criar_tipo(sessao, historico, nome, espessura, material):
             return _novo_tipo(f, nome, espessura, material).GlobalId
 
 
-def criar_tipo_camadas(sessao, historico, nome, camadas):
+def _validar_camadas(camadas):
     from openbim_app import pisos
-    nome = _txt(nome, "nome")
     try:
         cam = pisos._validar_camadas(camadas)
     except pisos.PisoInvalido as e:
         raise ParedeInvalida(str(e)) from e
     if math.fsum(c.espessura for c in cam) > 2.0:
         raise ParedeInvalida("espessura fora de 0,01 a 2,00 m")
+    return cam
+
+
+def criar_tipo_camadas(sessao, historico, nome, camadas):
+    from openbim_app import pisos
+    nome = _txt(nome, "nome")
+    cam = _validar_camadas(camadas)
     fam = SimpleNamespace(classe_tipo="IfcWallType", predef_tipo="NOTDEFINED")
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
@@ -728,9 +738,11 @@ def _analisar(f, guid, permitir_abertura=False, desenhado=False):  # (motivo, da
         if abs(uo - off) > tol:
             return "material", None
     vira = varias and us.DirectionSense == "NEGATIVE"
-    ln = next((x for x in LINHAS if abs(recuo(camadas, x, vira) * k - off) <= tol), None)
-    if ln is None:
+    erros = {x: abs(recuo(camadas, x, vira) * k - off) for x in LINHAS}
+    perto = min(erros.values())
+    if perto > tol:
         return "linha", None
+    ln = next(x for x, e in erros.items() if e <= perto + 1e-6 * k)  # a mais próxima; ordem só no empate
     n = cont[0]
     M = Mw @ Ms
     q1, q2 = M @ (x0, yr, 0.0, 1.0), M @ (x1, yr, 0.0, 1.0)
@@ -844,3 +856,89 @@ def _proprio(f, tp, a, nls):  # o tipo passa a um layer set e uma relação só 
         _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[tp], RelatingMaterial=nls)
     else:
         a.RelatingMaterial = nls
+
+
+def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, continuar_travadas=False):
+    """Como `pisos.editar_tipo`. Só mudança de espessura ou função regrava as paredes."""
+    from openbim_app import juncoes, pisos
+    if not isinstance(tipo, str) or not isinstance(continuar_travadas, bool):
+        raise ParedeInvalida("tipo ou continuar_travadas inválido")
+    nome = None if nome is None else _txt(nome, "nome")
+    novas = None if camadas is None else _validar_camadas(camadas)
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        tp = _ent(f, tipo, "IfcWallType", "tipo")
+        ls, c0 = _camadas(f, tp)
+        antigo = (tp.Name or "").strip()
+        nome = antigo if nome is None else nome
+        c1 = list(c0) if novas is None else [tuple(c) for c in novas]
+        if nome != antigo and nome in {(t.Name or "").strip() for t in f.by_type("IfcWallType") if t != tp}:
+            raise ParedeInvalida("nome repetido")
+        mud_geo = len(c0) != len(c1) or any(a[2] != b[2] or abs(a[1] - b[1]) > 1e-6 for a, b in zip(c0, c1))
+        mud_mat = not mud_geo and any(a[0] != b[0] for a, b in zip(c0, c1))
+        if not (mud_geo or mud_mat or nome != antigo):
+            return None
+        if mud_geo and not round(math.fsum(c[1] for c in c1) * _k(f), 6) > 0:
+            raise ParedeInvalida("espessura some na unidade do arquivo")
+        dono = {w for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp for w in r.RelatedObjects}
+        eds, trav = [], []  # classificar antes de mexer no tipo; só material: vão não trava nada
+        for w in sorted(dono, key=lambda w: w.GlobalId) if mud_geo or mud_mat else ():
+            (eds if _analisar(f, w.GlobalId, permitir_abertura=not mud_geo)[0] is None else trav).append(w)
+        if mud_geo and trav and not continuar_travadas:
+            raise TipoComTravadas([w.GlobalId for w in trav])
+        geos = [ler(f, w.GlobalId) for w in eds] if mud_geo else []
+        juntas = juncoes.afetar(f, [w.GlobalId for w in eds]) if mud_geo else []
+        [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+        dividido = (len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
+                    or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
+                           for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
+                    or any(x != ls for ly in ls.MaterialLayers for x in f.get_inverse(ly)))
+        ls_id = ls.id()
+        with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
+            psets = [] if f.schema == "IFC4" else [p for p in (tp.HasPropertySets or ()) if p.Name == "OBIM_Camadas"]
+            if mud_geo and trav:  # as travadas ficam com as camadas antigas, num tipo cópia
+                nomes = {(x.Name or "").strip() for x in f.by_type("IfcWallType")} | {nome}
+                cp = _rel(f, "IfcWallType", Name=pisos._nome_copia(antigo, nomes), PredefinedType="NOTDEFINED")
+                _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[cp], RelatingMaterial=ls)
+                if f.schema != "IFC4":
+                    cp.HasPropertySets = [pisos._criar_pset_funcoes(f, [pisos.Camada(*c) for c in c0])]
+                for w in trav:
+                    _vincular(f, w, cp)
+            novo = mud_geo or (mud_mat and dividido)
+            if novo:
+                nls = pisos._criar_layerset(f, nome, novas or [pisos.Camada(*c) for c in c0])
+                _proprio(f, tp, a, nls)
+            else:
+                nls = ls
+                for ly, c in zip(ls.MaterialLayers, c1) if mud_mat else ():
+                    ly.Material = next((m for m in f.by_type("IfcMaterial") if m.Name == c[0]), None) or f.createIfcMaterial(c[0])
+                    if f.schema == "IFC4":
+                        ly.Name = c[0]
+                if not dividido:
+                    ls.LayerSetName = nome
+            tp.Name = nome
+            if mud_geo:
+                if f.schema != "IFC4":  # antes de regravar: as funções saem daqui
+                    pisos._definir_pset_funcoes(f, tp, novas)
+                    for p in psets:
+                        pisos._remover_se_orfao(f, p)
+                for w, g in zip(eds, geos):
+                    _regravar(f, w, g._replace(espessura=math.fsum(c[1] for c in c1)), tp)
+                juncoes.resolver(f, t.lado, juntas)
+                pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
+            elif mud_mat:  # quem tinha o conjunto antigo, ou um próprio igual, passa ao do tipo (senão trava)
+                if dividido:  # as travadas do tipo também
+                    pisos._repontar_usages(f, dono, ls, nls, dono)
+                for w in eds:
+                    for r in w.HasAssociations:
+                        u = r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial
+                        if u and u.is_a("IfcMaterialLayerSetUsage") and u.ForLayerSet != nls:
+                            velho = u.ForLayerSet
+                            pisos._repontar_usages(f, [w], velho, nls, dono)
+                            pisos._remover_se_orfao(f, velho)
+            if novo:
+                try:  # o _regravar pode já ter apagado o conjunto antigo
+                    pisos._remover_se_orfao(f, f.by_id(ls_id))
+                except RuntimeError:
+                    pass
+    return t.resumo
