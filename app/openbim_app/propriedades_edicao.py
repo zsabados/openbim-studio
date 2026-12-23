@@ -3,6 +3,8 @@
 import math
 from collections import namedtuple
 
+import ifcopenshell.util.element as UE
+
 from openbim_app import edicao, esquadrias as ES, estrutura as ET, juncoes, niveis as N, paredes as PA, pisos as PI
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.transacao import HistoricoQuebrado
@@ -132,15 +134,19 @@ def _valor(nome, v):
     return x
 
 
+def _nome(e):  # peça sem nome é chamada pelo que é
+    return e.Name or _classe(e).capitalize()
+
+
 def _caber(e, peit, alt, h):
     """(peitoril, altura, Problema ou None) para o vão caber numa parede de altura `h`."""
     if peit + alt <= h + 1e-6:
         return peit, alt, None
     alt1 = min(alt, h)
     if alt1 < ES.ALTURA_LIM[0] - 1e-6:
-        raise PropriedadeInvalida(f"{e.Name}: a parede fica baixa demais para porta ou janela")
+        raise PropriedadeInvalida(f"{_nome(e)}: a parede fica baixa demais para porta ou janela")
     peit1 = max(0.0, min(peit, h - alt1))
-    texto = f"{e.Name} não cabe na altura da parede"
+    texto = f"{_nome(e)} não cabe na altura da parede"
     return peit1, alt1, Problema(e.GlobalId, e.Name or "", texto)
 
 
@@ -159,9 +165,22 @@ def _tipo_com_altura(f, cat, atual, largura, altura):
     return ES._novo_tipo(f, cat, nome, largura, altura, material)
 
 
+def _levar_dados(f, velho, novo):  # o que o usuário ou o fabricante pôs no tipo, em cópias
+    for a in ("Description", "OperationType", "PartitioningType", "UserDefinedOperationType",
+              "UserDefinedPartitioningType"):
+        if getattr(velho, a, None) is not None:
+            setattr(novo, a, getattr(velho, a))
+    fora = [*edicao._EXCLUIR_UNIDADES, "IfcOwnerHistory"]
+    extras = [UE.copy_deep(f, p, exclude=fora) for p in velho.HasPropertySets or () if p.Name != ES._PSET]
+    novo.HasPropertySets = [*novo.HasPropertySets, *extras]
+
+
 def _trocar_tipo_vao(f, e, op, largura, altura):
     cat, velho = ES._cat_de_ent(e), ES.UE.get_type(e)
+    existentes = {t.guid for t in ES.listar_tipos(f, cat)}
     tp = _tipo_com_altura(f, cat, velho, largura, altura)
+    if velho is not None and tp.GlobalId not in existentes:
+        _levar_dados(f, velho, tp)
     nome_velho = velho.Name if velho is not None else None
     PA._vincular(f, e, tp)
     if e.Name == nome_velho:  # nome dado pelo usuário fica
@@ -175,7 +194,7 @@ def _planejar_parede(f, dados, pedido, problemas):
     nova = geo._replace(altura=pedido.get("altura", geo.altura), base=pedido.get("deslocamento", geo.base))
     registro = None
     if topo and nova.base != geo.base:  # o topo fica no nível
-        nova = nova._replace(altura=ET._altura_presa(f, ET._niveis(f), geo.nivel, nova.base, topo, 0.0))
+        nova = nova._replace(altura=ET._altura_presa(f, ET._niveis(f), geo.nivel, nova.base, topo, 0.0, "da parede"))
         if r.get("invertida"):
             registro = (i, {**r, "invertida": False})
     if _iguais(nova.altura, geo.altura) and _iguais(nova.base, geo.base):
