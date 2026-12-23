@@ -68,6 +68,11 @@ class ControladorPropriedades(QObject):
         self._painel_parede(guids)
 
     def _painel_parede(self, guids) -> None:
+        varios = self.fonte_edicao() if self.fonte_edicao and guids else None  # o rodapé aceita várias peças
+        if varios is None:
+            self._painel.painel_rodape.limpar()
+        else:
+            self._painel.painel_rodape.mostrar(guids, *varios, self._unidade["comprimento"] if self._unidade else None)
         fonte = self.fonte_edicao() if self.fonte_edicao and len(guids) == 1 else None
         if fonte is None:
             self._painel.painel_parede.limpar()
