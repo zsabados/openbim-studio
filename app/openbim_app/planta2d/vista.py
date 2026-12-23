@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from openbim_app import unidades
-from openbim_app.planta2d import ferramentas, hachura, leve, selecao2d, snaps2d
+from openbim_app.planta2d import ferramentas, hachura, leve, lote, selecao2d, snaps2d
 
 MPP_INICIAL = 0.01
 MPP_MIN = 1e-4
@@ -138,6 +138,8 @@ class VistaPlanta(QWidget):
         super().__init__(parent)
         self.camada = camada
         self._unioes, self._uniao_cache = frozenset(), None
+        self._base = None  # (camada, versao, lote.montar(...), blocos): desenho sem os realces
+        self._blocos_de: dict = {}  # guid -> (origem, blocos): editar uma peca refaz so os dela
         self._sem_cache = None
         self._centro = (0.0, 0.0)
         self._mpp = MPP_INICIAL
@@ -214,7 +216,7 @@ class VistaPlanta(QWidget):
             self.update()
 
     def definir_escondidos(self, guids):
-        self._esc = tuple(guids)
+        self._esc, self._base = tuple(guids), None
         self._cotas_cache = None
         self.update()
 
@@ -252,7 +254,7 @@ class VistaPlanta(QWidget):
         """{frozenset({g1, g2})} das paredes que se desenham como um sólido só na camada leve."""
         pares = frozenset(pares)
         if pares != self._unioes:
-            self._unioes, self._uniao_cache = pares, None
+            self._unioes, self._uniao_cache, self._base = pares, None, None
             self.update()
 
     def _tracos_unidos(self) -> dict:
@@ -277,7 +279,7 @@ class VistaPlanta(QWidget):
 
     def definir_completo(self, grupos, materiais=None, pronto=None, calcular=True):
         """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui (se calcular)."""
-        self._completo, self._sem_cache = dict(grupos), None
+        self._completo, self._sem_cache, self._base = dict(grupos), None, None
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
         self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {}, calcular=calcular)
         if materiais and not calcular:  # ate a hachura chegar, a peca fica na camada leve (com a hachura dela)
@@ -320,13 +322,17 @@ class VistaPlanta(QWidget):
             return np.vstack([p.segmentos, p.arestas])
         return p.segmentos if len(p.segmentos) else p.arestas
 
-    def _cmds(self, tipo, guid, linhas, cor, largura, tracejado=False, opacidade=1.0, camada="leve"):
-        a = np.asarray(linhas, float).reshape(-1, 4)  # mundo_para_tela em bloco: ponto a ponto pesava no quadro
+    def _bloco(self, tipo, guid, linhas, cor, largura, tracejado=False, opacidade=1.0, camada="leve"):
+        """Linhas em metros, com o estilo (ver lote.py), numa lista para somar a outras."""
+        a = np.array(linhas, float).reshape(-1, 4)
+        return [(tipo, guid, a, cor, largura, tracejado, opacidade, camada)]
+
+    def _expandir(self, bloco):
+        tipo, guid, a, *estilo = bloco  # mundo_para_tela em bloco: ponto a ponto pesava
         meio, centro = (self.width() / 2, self.height() / 2), self._centro
         xs = (meio[0] + (a[:, 0::2] - centro[0]) / self._mpp).tolist()
         ys = (meio[1] - (a[:, 1::2] - centro[1]) / self._mpp).tolist()
-        return [Comando(tipo, guid, ((x0, y0), (x1, y1)), cor, largura, tracejado, opacidade, camada)
-                for (x0, x1), (y0, y1) in zip(xs, ys)]
+        return [Comando(tipo, guid, ((x0, y0), (x1, y1)), *estilo) for (x0, x1), (y0, y1) in zip(xs, ys)]
 
     def _tracos_sem_escondida(self) -> dict:
         """guid -> (cortada, segmentos) das peças do completo que perderam vizinha unida: só os pares vivos contam."""
@@ -359,9 +365,9 @@ class VistaPlanta(QWidget):
         saida = []
         if grupo.hachura:
             for a in grupo.hachura:
-                saida += self._cmds("hachura", g, np.hstack([a[:-1], a[1:]]), COR_HACHURA, LARGURA_HACHURA, camada="completo")
+                saida += self._bloco("hachura", g, np.hstack([a[:-1], a[1:]]), COR_HACHURA, LARGURA_HACHURA, camada="completo")
         elif (hc := self._hach_de_completo(g)) is not None:
-            saida += self._cmds("hachura", g, hc, COR_HACHURA, LARGURA_HACHURA, camada="completo")
+            saida += self._bloco("hachura", g, hc, COR_HACHURA, LARGURA_HACHURA, camada="completo")
         corte, vista = grupo.corte if grupo.tracos is None else grupo.tracos, grupo.vista
         if solta is not None:
             cortada, segs = solta
@@ -372,7 +378,7 @@ class VistaPlanta(QWidget):
         for tipo, polis, cor, larg in (("corte", corte, COR_CORTE, LARGURA_CORTE),
                                        ("vista", vista, COR_VISTA, LARGURA_VISTA)):
             for a in polis:
-                saida += self._cmds(tipo, g, np.hstack([a[:-1], a[1:]]), cor, larg, camada="completo")
+                saida += self._bloco(tipo, g, np.hstack([a[:-1], a[1:]]), cor, larg, camada="completo")
         return saida
 
     def _hach_de_completo(self, g):
@@ -389,32 +395,53 @@ class VistaPlanta(QWidget):
         p = self.camada.peca(g)
         return (None if p is None else p.hachura), "leve"
 
-    def comandos_desenho(self):
-        esc, cmds = set(self._esc), []
+    def _blocos_leve(self, g, unido):
+        p = self.camada.peca(g)
+        op = OPACIDADE_OUTRO_NIVEL if p.outro_nivel else 1.0
+        saida = []
+        if p.hachura is not None and len(p.hachura):
+            saida += self._bloco("hachura", g, p.hachura, COR_HACHURA, LARGURA_HACHURA, False, op)
+        if aneis_v := getattr(p, "aneis_vista", ()):
+            hl = hachura.linhas_hachura(aneis_v, hachura.PADROES["generica"], 100.0)
+            if len(hl):
+                saida += self._bloco("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
+        segs, arestas = p.segmentos, p.arestas
+        if unido is not None:
+            cortada, linhas = unido
+            segs, arestas = (linhas, ()) if cortada else ((), linhas)
+        saida += self._bloco("corte", g, segs, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
+        saida += self._bloco("vista", g, arestas, COR_VISTA, LARGURA_VISTA,
+                             p.provisoria or bool(getattr(p, "eh_viga", False)), op)
+        return saida
+
+    def _desenho_base(self):
+        """Completo + leve, sem realces; refeito so quando a camada, o completo, as unioes ou os escondidos mudam."""
+        b = self._base
+        if b is not None and b[0] is self.camada and b[1] == self.camada.versao:
+            return b
+        esc, antes, self._blocos_de, blocos = set(self._esc), self._blocos_de, {}, []
         unidos, soltas = self._tracos_unidos(), self._tracos_sem_escondida()
+
+        def reusar(g, origem, fazer):  # origem igual (os mesmos objetos) = blocos iguais
+            e = antes.get(g)
+            if e is None or any(x is not y for x, y in zip(e[0], origem)):
+                e = (origem, fazer())
+            self._blocos_de[g] = e
+            blocos.extend(e[1])
+
         for g, grupo in self._completo.items():
             if g not in esc:
-                cmds += self._cmds_completo(g, grupo, soltas.get(g))
+                origem = ("completo", grupo, self._hach_comp.get(g), soltas.get(g))
+                reusar(g, origem, lambda: self._cmds_completo(g, grupo, soltas.get(g)))
         for g in self.camada.guids():
-            if g in esc:
-                continue
-            p = self.camada.peca(g)
-            if g in self._completo:
-                continue  # trocada pelo completo; a camada leve segue dona de clique e realce
-            op = OPACIDADE_OUTRO_NIVEL if p.outro_nivel else 1.0
-            if p.hachura is not None and len(p.hachura):
-                cmds += self._cmds("hachura", g, p.hachura, COR_HACHURA, LARGURA_HACHURA, False, op)
-            aneis_v = getattr(p, "aneis_vista", ())
-            if aneis_v:
-                hl = hachura.linhas_hachura(aneis_v, hachura.PADROES["generica"], 100.0)
-                if len(hl):
-                    cmds += self._cmds("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
-            segs, arestas = p.segmentos, p.arestas
-            if g in unidos:
-                cortada, linhas = unidos[g]
-                segs, arestas = (linhas, ()) if cortada else ((), linhas)
-            cmds += self._cmds("corte", g, segs, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
-            cmds += self._cmds("vista", g, arestas, COR_VISTA, LARGURA_VISTA, p.provisoria or bool(getattr(p, "eh_viga", False)), op)
+            if g not in esc and g not in self._completo:  # a camada leve segue dona de clique e realce
+                reusar(g, ("leve", self.camada._p[g], unidos.get(g)), lambda: self._blocos_leve(g, unidos.get(g)))
+        self._base = self.camada, self.camada.versao, lote.montar(blocos), blocos
+        return self._base
+
+    def _blocos_realce(self):
+        """O que muda sem a planta mudar: preselecao, selecao, fantasma, ferramenta e previa."""
+        esc, saida = set(self._esc), []
         for tipo, guids in (("preselecao", (self._pre,) if self._pre else ()), ("selecao", self._sel)):
             for g in guids:
                 if g in esc or g not in self.camada.guids():
@@ -422,25 +449,29 @@ class VistaPlanta(QWidget):
                 if tipo == "selecao":
                     hl, cam = self._hachura_de(g)
                     if hl is not None and len(hl):
-                        cmds += self._cmds("hachura", g, hl, COR_REALCE, LARGURA_HACHURA, camada=cam)
-                cmds += self._cmds(tipo, g, self._contorno(self.camada.peca(g)), COR_REALCE, LARGURA_REALCE)
+                        saida += self._bloco("hachura", g, hl, COR_REALCE, LARGURA_HACHURA, camada=cam)
+                saida += self._bloco(tipo, g, self._contorno(self.camada.peca(g)), COR_REALCE, LARGURA_REALCE)
         if self._mv is not None and self._mv["ativo"]:  # fantasma do arrasto: contorno transladado pelo destino
             dx, dy = self._mv["delta"]
             for g in self._sel:
                 if g in esc or g not in self.camada.guids():
                     continue
                 linhas = [(x0 + dx, y0 + dy, x1 + dx, y1 + dy) for x0, y0, x1, y1 in lados_peca(self.camada.peca(g))]
-                cmds += self._cmds("fantasma", g, linhas, COR_FANTASMA, LARGURA_FANTASMA)
+                saida += self._bloco("fantasma", g, linhas, COR_FANTASMA, LARGURA_FANTASMA)
         f = self._ferramenta()
         desenhar = None if f is None else getattr(f, "comandos", None)
         if desenhar is not None:
             for tipo, linhas in desenhar():
-                cmds += self._cmds(tipo, None, linhas, COR_FANTASMA, LARGURA_FANTASMA)
+                saida += self._bloco(tipo, None, linhas, COR_FANTASMA, LARGURA_FANTASMA)
         previa = None if f is None else getattr(f, "previa", None)
         if previa is not None:  # estado final: tracejado = como vai ficar; cheio = realce do que fica
             for tipo, linhas in previa():
                 cheio = tipo == "previa_fica"
-                cmds += self._cmds(tipo, None, linhas, COR_REALCE, LARGURA_REALCE if cheio else LARGURA_FANTASMA, not cheio)
+                saida += self._bloco(tipo, None, linhas, COR_REALCE, LARGURA_REALCE if cheio else LARGURA_FANTASMA, not cheio)
+        return saida
+
+    def comandos_desenho(self):
+        cmds = [c for b in (*self._desenho_base()[3], *self._blocos_realce()) for c in self._expandir(b)]
         if self._caixa:
             x0, y0, x1, y1 = self._caixa
             cmds.append(Comando("caixa", None, ((x0, y0), (x1, y1)), COR_REALCE, 1.0, tracejado=x1 < x0))
@@ -450,23 +481,12 @@ class VistaPlanta(QWidget):
         pt = QPainter(self)
         pt.setRenderHint(QPainter.Antialiasing)
         pt.fillRect(self.rect(), Qt.white)
-        estilo = None  # criar QPen a cada linha era o maior custo do quadro
-        for c in self.comandos_desenho():
-            pt.setOpacity(c.opacidade)
-            (ax, ay), (bx, by) = c.pontos
-            ponto = c.tipo == "hachura" and ax == bx and ay == by
-            novo = (c.cor, max(c.largura, 1.5) if ponto else c.largura, c.tracejado, ponto)
-            if novo != estilo:
-                estilo = novo
-                pt.setPen(QPen(QColor(c.cor), novo[1], Qt.DashLine if c.tracejado else Qt.SolidLine,
-                               Qt.RoundCap if ponto else Qt.SquareCap))
-            if c.tipo == "caixa":
-                pt.drawRect(QRectF(QPointF(ax, ay), QPointF(bx, by)).normalized())
-            elif ponto:
-                pt.drawPoint(QPointF(ax, ay))
-            else:
-                pt.drawLine(QPointF(ax, ay), QPointF(bx, by))
-        pt.setOpacity(1.0)
+        for montado in (self._desenho_base()[2], lote.montar(self._blocos_realce())):
+            lote.pintar(pt, montado, self.width(), self.height(), self._centro, self._mpp)
+        if self._caixa:
+            x0, y0, x1, y1 = self._caixa
+            pt.setPen(QPen(QColor(COR_REALCE), 1.0, Qt.DashLine if x1 < x0 else Qt.SolidLine, Qt.SquareCap))
+            pt.drawRect(QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized())
         self._pintar_ferramenta(pt)
         self._pintar_rotulos(pt)
         self._pintar_cotas_temporarias(pt)

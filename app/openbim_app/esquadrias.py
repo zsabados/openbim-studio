@@ -534,6 +534,11 @@ def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob
     _limpar_velhos(f, velhos)
 
 
+def _seguir_rodapes(f, lado):
+    from openbim_app import rodapes  # rodapes importa este módulo
+    rodapes.seguir(f, lado)
+
+
 def criar(sessao, historico, geo, *, fabrica=None) -> str:
     _checar(isinstance(geo, GeoEsquadria), "geo inválido")
     cat = _cat_ok(geo.categoria)
@@ -575,7 +580,7 @@ def criar(sessao, historico, geo, *, fabrica=None) -> str:
                             "nome da fábrica já usado por outro tipo")
                     tp = existente
         rot = "Criar porta" if cat == "porta" else "Criar janela"
-        with historico.transacao(esc, rotulo=rot):
+        with historico.transacao(esc, rotulo=rot) as t:
             tp = tp or _novo_tipo(f, cat, fab[0], l, a, fab[1])
             op = f.create_entity("IfcOpeningElement", GlobalId=ifcopenshell.guid.new(), Name=f"Vão {tp.Name}", **V._kw(f))
             _gravar_vao(f, op, w, base, pos_m, l, a, peit)
@@ -589,6 +594,7 @@ def criar(sessao, historico, geo, *, fabrica=None) -> str:
                 n.ContainsElements[0].RelatedElements = (*n.ContainsElements[0].RelatedElements, elem)
             else:
                 P._rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[elem], RelatingStructure=n)
+            _seguir_rodapes(f, t.lado)
         return elem.GlobalId
 
 
@@ -638,6 +644,7 @@ def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abri
                 e.Name = tp_novo.Name
                 op.Name = f"Vão {tp_novo.Name}"
             _regravar_par(f, e, op, w, base, cat, pos1, larg1, alt1, peit1, ab1, dob1)
+            _seguir_rodapes(f, t.lado)
         return t.resumo
 
 
@@ -663,6 +670,7 @@ def deslizar(sessao, historico, guid, pos_m):
         ux, uy = _eixo_mundo_parede(base)
         with historico.transacao(esc, rotulo="Mover") as t:
             N._mover(f, [op.GlobalId], (ux * ds * k, uy * ds * k, 0.0))
+            _seguir_rodapes(f, t.lado)
         return t.resumo
 
 
@@ -772,4 +780,5 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, largura=None, altura=None
             for d in eds:
                 c_i, e_i, op_i, w_i, base_i, s0, s1, peit_i, _alt_i, ab_i, dob_i, _ = d
                 _regravar_par(f, e_i, op_i, w_i, base_i, c_i, (s0 + s1) / 2.0, l1, a1, peit_i, ab_i, dob_i)
+            _seguir_rodapes(f, t.lado)
         return t.resumo

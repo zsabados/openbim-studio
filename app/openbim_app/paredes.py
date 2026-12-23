@@ -245,6 +245,8 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None
                 juncoes.resolver(f, t.lado, [w.GlobalId])
             elif juntar is False:
                 t.lado.criar("juncoes", _cod(w.GlobalId), {"versao": 1, "inicio": True, "fim": True, "meio": True})
+            from openbim_app import rodapes
+            rodapes.seguir(f, t.lado)  # parede nova corta o rodapé
         return w.GlobalId
 
 

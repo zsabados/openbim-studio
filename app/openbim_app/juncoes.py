@@ -142,6 +142,8 @@ def nao_juntar(sessao, historico, guid, ponta, bloquear=True):
             else:
                 (t.lado.criar if t.lado.obter("juncoes", i) is None else t.lado.alterar)("juncoes", i, {"versao": 1, **novo})
             resolver(f, t.lado, mexidas)
+            from openbim_app import rodapes
+            rodapes.seguir(f, t.lado)
     return t.resumo
 
 
