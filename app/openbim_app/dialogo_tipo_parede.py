@@ -5,7 +5,7 @@ import math
 import ifcopenshell.util.element as E
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout,
                                QWidget)
 
 from openbim_app import esquadrias, paredes, unidades
@@ -107,10 +107,12 @@ class DialogoTipoParede(QDialog):
         self.btn_novo.clicked.connect(self.salvar_como_novo)
         self.btn_cancelar.clicked.connect(self.reject)
         self.btn_add.clicked.connect(self.adicionar_camada)
-        self.btn_rem.clicked.connect(lambda: self.remover_camada(self._sel()))
-        self.btn_subir.clicked.connect(lambda: self.mover_camada(self._sel(), -1))
-        self.btn_descer.clicked.connect(lambda: self.mover_camada(self._sel(), 1))
+        self.btn_rem.clicked.connect(lambda: self.remover_camada(self._sel_idx))
+        self.btn_subir.clicked.connect(lambda: self.mover_camada(self._sel_idx, -1))
+        self.btn_descer.clicked.connect(lambda: self.mover_camada(self._sel_idx, 1))
         self.edt_espessura.textChanged.connect(self._atualizar_total)
+        QApplication.instance().focusChanged.connect(self._foco)
+        self._nome_atual = None
         self.valido, self._txt, self._esp, self._nomes = True, None, 0.15, set()
         try:
             with sessao.ler(espera=0.5) as f:
@@ -135,7 +137,8 @@ class DialogoTipoParede(QDialog):
                                                  self.tr("Para não mexer nelas, use Salvar como novo."))
                         self.lbl_alcance.show()
                     self.edt_nome.setText(t.Name or "")
-                    self._nomes.discard((t.Name or "").strip())
+                    self._nome_atual = (t.Name or "").strip()
+                    self._nomes.discard(self._nome_atual)
                     if len(cs) > 1:
                         varias = cs[::-1]
                     else:
@@ -145,6 +148,7 @@ class DialogoTipoParede(QDialog):
             self.edt_espessura.setText(self._txt)
             for mat, esp, fn in varias:
                 self._add_camada(mat or "", esp, fn)
+            self._marcar(0)
         except Exception as e:  # noqa: BLE001  (tipo ruim, modelo ocupado: janela travada, sem levantar)
             self.valido = False
             self.lbl_erro.setText(str(e) or self.tr("Não foi possível abrir este tipo."))
@@ -152,15 +156,25 @@ class DialogoTipoParede(QDialog):
             self.btn_add.setEnabled(False)
             self.btn_novo.setEnabled(False)
 
-    def _sel(self):
-        w = self.focusWidget()
-        return next((i for i, x in enumerate(self._linhas) if w in x[1:4]), self._sel_idx)
+    def _marcar(self, i):  # a linha onde Subir, Descer e Tirar agem fica azul
+        if not self._linhas:
+            return
+        self._sel_idx = max(0, min(i, len(self._linhas) - 1))
+        for j, x in enumerate(self._linhas):
+            x[0].setStyleSheet("QWidget#camada{background:#cfe8ff}" if j == self._sel_idx else "")
+
+    def _foco(self, _antes, agora):
+        for i, x in enumerate(self._linhas):
+            if agora is not None and x[0].isAncestorOf(agora):
+                return self._marcar(i)
 
     def _add_camada(self, material="", espessura=0.02, funcao="acabamento"):
         if len(self._linhas) >= 10:
             return
         simbolo, mpu, casas = self._u
         linha, mat, fn = QWidget(), QComboBox(), QComboBox()
+        linha.setObjectName("camada")
+        linha.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         mat.setEditable(True)
         mat.addItems(self._materiais)
         mat.setCurrentText(material)
@@ -175,17 +189,17 @@ class DialogoTipoParede(QDialog):
         fn.setFixedWidth(120)
         edt.setFixedWidth(110)
         hb = QHBoxLayout(linha)
-        hb.setContentsMargins(0, 0, 0, 0)
+        hb.setContentsMargins(0, 2, 0, 2)
         for w, peso in ((num, 0), (mat, 1), (fn, 0), (edt, 0)):
             hb.addWidget(w, peso)
         self._linhas.append((linha, mat, edt, fn, num))
         self._lay_camadas.addWidget(linha)
-        self._sel_idx = len(self._linhas) - 1
         for w in (mat.currentTextChanged, edt.textChanged, fn.currentIndexChanged):
             w.connect(self._atualizar_total)
         self.simples.hide()
         for w in (self.camadas, self.btn_subir, self.btn_descer, self.btn_rem):
             w.show()
+        self._marcar(len(self._linhas) - 1)
         self._atualizar_total()
 
     def adicionar_camada(self):
@@ -196,6 +210,7 @@ class DialogoTipoParede(QDialog):
                 return self._erro(self.edt_espessura, self.tr("Espessura inválida."))
             self._add_camada(self.cmb_material.currentText().strip(), esp, "estrutura")
         self._add_camada()
+        self._linhas[self._sel_idx][1].setFocus()
 
     def remover_camada(self, i):
         if len(self._linhas) <= 1 or not 0 <= i < len(self._linhas):
@@ -204,7 +219,8 @@ class DialogoTipoParede(QDialog):
         self._lay_camadas.removeWidget(linha)
         linha.hide()
         linha.deleteLater()
-        self._sel_idx = min(i, len(self._linhas) - 1)
+        self._marcar(i)
+        self._linhas[self._sel_idx][1].setFocus()
         self._atualizar_total()
 
     def mover_camada(self, i, delta):
@@ -216,7 +232,9 @@ class DialogoTipoParede(QDialog):
         linha = self._linhas[j][0]
         self._lay_camadas.removeWidget(linha)
         self._lay_camadas.insertWidget(base + j, linha)
-        self._sel_idx = j
+        self._marcar(j)
+        linha.show()
+        self._linhas[j][1].setFocus()
         self._atualizar_total()
 
     def camadas_tela(self):
@@ -280,11 +298,8 @@ class DialogoTipoParede(QDialog):
         nome, mat = self.edt_nome.text().strip(), self.cmb_material.currentText().strip()
         if not nome or len(nome) > 255:
             return self._erro(self.edt_nome, self.tr("Dê um nome ao tipo (até 255 letras)."))
-        if novo and self._tipo is not None:
-            with self._s.ler(espera=0.5) as f:
-                atual = (f.by_guid(self._tipo).Name or "").strip()
-            if nome == atual:
-                return self._erro(self.edt_nome, self.tr("Dê um nome novo para salvar como novo."))
+        if novo and nome == self._nome_atual:
+            return self._erro(self.edt_nome, self.tr("Dê um nome novo para salvar como novo."))
         if nome in self._nomes:
             return self._erro(self.edt_nome, self.tr("Já existe um tipo com este nome."))
         if self._linhas:
