@@ -57,3 +57,33 @@ def test_ifc2x3_so_a_funcao_regrava_e_desfaz(novo):  # noqa: F811
     with x.s.escrever() as esc:
         assert x.h.desfazer(esc)
     assert R.diferencas(x.foto(), antes) == []
+
+
+def test_conjunto_dividido_leva_as_travadas_junto_no_material(novo):  # noqa: F811
+    x = _abrir(novo)
+    tp = _tipo(x)
+    a, b = _wc(x, A, tp), _wc(x, ((0.0, 5.0), (4.0, 5.0)), tp)
+    with x.s.escrever() as esc, x.h.transacao(esc, rotulo="de fora"):
+        ls = _uso(x, b).ForLayerSet
+        _uso(x, b).LayerSetDirection = "AXIS3"
+        outro = PA._rel(esc.arquivo, "IfcWallType", Name="Outro", PredefinedType="NOTDEFINED")
+        PA._rel(esc.arquivo, "IfcRelAssociatesMaterial", RelatedObjects=[outro], RelatingMaterial=ls)
+    antes = x.foto()
+    PA.editar_tipo_camadas(x.s, x.h, tp, camadas=(M[0], ("Concreto", 0.14, "estrutura"), M[2]))
+    assert [_uso(x, g).ForLayerSet.MaterialLayers[1].Material.Name for g in (a, b)] == ["Concreto"] * 2
+    assert PA.camadas_do_tipo(x.f, outro.GlobalId)[1][0] == "Bloco"
+    with x.s.escrever() as esc:
+        assert x.h.desfazer(esc)
+    assert R.diferencas(x.foto(), antes) == []
+
+
+@pytest.mark.parametrize("campo", ["Material", "Category"])
+def test_material_ou_funcao_diferente_do_tipo_trava(novo, campo):  # noqa: F811
+    x = _abrir(novo)
+    g = _wc(x, A, _tipo(x))
+    with x.s.escrever() as esc, x.h.transacao(esc, rotulo="de fora"):
+        f, u = esc.arquivo, _uso(x, g)
+        lys = [f.createIfcMaterialLayer(ly.Material, ly.LayerThickness, Category=ly.Category) for ly in u.ForLayerSet.MaterialLayers]
+        setattr(lys[1], campo, f.createIfcMaterial("Outro") if campo == "Material" else "Finish")
+        u.ForLayerSet = f.createIfcMaterialLayerSet(lys, "Próprio")
+    assert PA.reconhecer_editavel(x.f, g) == ("travada", "camadas")
