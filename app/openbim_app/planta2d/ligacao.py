@@ -169,7 +169,7 @@ class LigacaoPlanta(QObject):
         self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
         self._params = None  # (nivel, z_c, faixa, desl, ref); ref = (gid, faixa) do nivel de baixo ou None; so a tela grava
         self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
-        self._cam, self._cam_grupos, self._cam_params, self._cam_rev = {}, {}, None, None  # linhas de camada (so o fundo e _ao_limpar, sob _tr)
+        self._cam, self._cam_grupos, self._cam_params = {}, {}, None  # linhas de camada (so o fundo e _ao_limpar, sob _tr)
         self._ligado, self._guarda, self._mats_guarda = True, {}, {}  # nivel de baixo ligado; malhas/materiais do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
         self.materiais = {}
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
@@ -504,10 +504,8 @@ class LigacaoPlanta(QObject):
     def _camadas_leves(self, a, mexidas, params, gl) -> dict:
         """guid -> linhas de camada (locais). Refaz so os grupos das pecas mexidas e das antigas vizinhas delas."""
         z_c, desl = params[1], params[3]
-        chave, rev = (params[0], z_c, *desl), self._pr.historico.revisao
+        chave = (params[0], z_c, *desl)
         with self._tr:
-            if (rev, chave) == (self._cam_rev, self._cam_params):  # mesmo modelo: outro lote do mesmo passo
-                return dict(self._cam)
             cam, grupos = (dict(self._cam), dict(self._cam_grupos)) if chave == self._cam_params else ({}, {})
             tudo = chave != self._cam_params
         refazer = set(mexidas).union(*(grupos.get(g, ()) for g in mexidas))
@@ -529,7 +527,7 @@ class LigacaoPlanta(QObject):
             cam, grupos, chave = {}, {}, None
         with self._tr:
             if gl == self._gl:
-                self._cam, self._cam_grupos, self._cam_params, self._cam_rev = cam, grupos, chave, rev
+                self._cam, self._cam_grupos, self._cam_params = cam, grupos, chave
         return cam
 
     def _calcular(self, malhas, remover, params, gl, gp, materiais=None, esq_info=None) -> Calculo:
