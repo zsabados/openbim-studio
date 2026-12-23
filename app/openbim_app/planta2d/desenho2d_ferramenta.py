@@ -34,6 +34,8 @@ class FerramentaDesenho2D(FerramentaPiso2D):
     """`classe`: "linha" ou "area". `opcoes`: `tipo()` (tipo de linha, ou preenchimento na área), `contorno()` (só área)
     e `_simbolo` (unidade do comprimento digitado). `on_criado(guid)` avisa a janela do passo gravado."""
 
+    desenho2d = True  # a janela desarma esta ferramenta ao trocar de ferramenta na coluna
+
     def __init__(self, ligacao, sessao, historico, opcoes, classe, on_criado=None, parent=None):
         if classe not in ("linha", "area"):
             raise ValueError(f"classe de desenho desconhecida: {classe!r}")

@@ -214,6 +214,15 @@ class MainWindow(QMainWindow):
         self.barra_forro.confirmar.connect(self._confirmar_piso_contorno)  # valem para a ferramenta ativa
         self.barra_forro.cancelar.connect(self._cancelar_piso_contorno)
         self._forro_pendente = None  # furo/contorno pedido no painel antes de a planta de forro armar
+        from openbim_app.planta2d.desenho2d_opcoes import BarraOpcoesDesenho2D
+        self.barra_desenho2d = BarraOpcoesDesenho2D()
+        self._tb_desenho2d = QToolBar(self)
+        self._acao_barra_desenho2d = self._tb_desenho2d.addWidget(self.barra_desenho2d)
+        self._acao_barra_desenho2d.setVisible(False)
+        self._tb_desenho2d.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_desenho2d)
+        self._tb_desenho2d.setVisible(False)
+        self.barra_desenho2d.mudou.connect(self._barra_desenho2d_mudou)
         from openbim_app.planta2d.rodape_opcoes import BarraOpcoesRodape
         self.barra_rodape = BarraOpcoesRodape()
         self._tb_rodape = QToolBar(self)
@@ -439,6 +448,7 @@ class MainWindow(QMainWindow):
             menu.removeAction(self._tb_esquadria.toggleViewAction())
             menu.removeAction(self._tb_mover.toggleViewAction())
             menu.removeAction(self._tb_espelhar.toggleViewAction())
+            menu.removeAction(self._tb_desenho2d.toggleViewAction())
         return menu
 
     def _criar_barra_contextual_selecao(self):
@@ -505,6 +515,13 @@ class MainWindow(QMainWindow):
         self._acao_barra_viga.setVisible(ligado)
         self._tb_viga.setVisible(ligado)
 
+    def barra_desenho2d_visivel(self) -> bool:
+        return self._acao_barra_desenho2d.isVisible()
+
+    def _barra_desenho2d_visivel(self, ligado):
+        self._acao_barra_desenho2d.setVisible(ligado)
+        self._tb_desenho2d.setVisible(ligado)
+
     def barra_esquadria_visivel(self) -> bool:
         return self._acao_barra_esquadria.isVisible()
 
@@ -537,13 +554,14 @@ class MainWindow(QMainWindow):
             ("esquadria", self._barra_esquadria_visivel),
             ("mover", self._barra_mover_visivel),
             ("espelhar", self._barra_espelhar_visivel),
+            ("desenho2d", self._barra_desenho2d_visivel),
         ):
             if nome != exceto:
                 fn(False)
 
     def _ao_mudar_ferramenta_3d(self, nome: str) -> None:
         self.coluna_ferramentas.definir_ferramenta(nome)
-        self._ocultar_barras_opcoes(exceto={"porta": "esquadria", "janela": "esquadria"}.get(nome, nome))
+        self._ocultar_barras_opcoes(exceto={"porta": "esquadria", "janela": "esquadria", "linha": "desenho2d", "area": "desenho2d"}.get(nome, nome))
         self._atualizar_barra_selecao()
 
     def _desligar_parede(self):
@@ -557,6 +575,13 @@ class MainWindow(QMainWindow):
 
     def _ferramenta_escolhida(self, nome):
         self._forro_pendente = None  # trocou de ferramenta: o furo/contorno pedido no painel morre
+        self._parar_desenho2d()  # quem recusa a seguir não pode deixar Linha/Área armada
+        if nome in ("linha", "area"):
+            self._parar_ferramentas_planta()  # antes dos avisos: parar() limpa a barra de estado
+            self._ocultar_barras_opcoes()
+            ok = self._iniciar_desenho2d(nome)
+            self._atualizar_barra_selecao()
+            return ok
         if nome == "parede":
             self._ocultar_barras_opcoes(exceto="parede")
             ok = self._iniciar_parede()
@@ -736,6 +761,14 @@ class MainWindow(QMainWindow):
                 self.coluna_ferramentas.definir_ferramenta("selecionar")
             elif not armada:
                 self._iniciar_rodape()
+        elif coluna in ("linha", "area"):
+            if lig is None:
+                self._parar_ferramentas_planta()
+                self._barra_desenho2d_visivel(False)
+                self.coluna_ferramentas.definir_ferramenta("selecionar")
+                self._avisar_edicao(self.tr("Abra uma planta para desenhar linha ou área."))
+            elif not armada:
+                self._iniciar_desenho2d(coluna)
         elif coluna in ("porta", "janela"):
             if lig is None:
                 self._parar_ferramentas_planta()
@@ -886,6 +919,42 @@ class MainWindow(QMainWindow):
         self.coluna_ferramentas.definir_ferramenta("rodape")  # parar a anterior pode ter marcado Selecionar
         f.dica()
         return True
+
+    def _iniciar_desenho2d(self, classe: str) -> bool:
+        from openbim_app.planta2d.desenho2d_ferramenta import FerramentaDesenho2D
+        lig = self.ligacao_ativa()  # planta comum ou de forro
+        msg = None
+        if lig is None:
+            msg = self.tr("Abra uma planta para desenhar linha ou área.")
+        elif not self._edicao_ligada():
+            msg = self.tr("Ligue a edição para desenhar linhas e áreas.")
+        if msg:
+            self._avisar_edicao(msg)
+            self._barra_desenho2d_visivel(False)
+            self.coluna_ferramentas.definir_ferramenta("selecionar")
+            return False
+        pr = self.projeto
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self.barra_desenho2d.definir_classe(classe)
+        self.barra_desenho2d._simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        f = FerramentaDesenho2D(lig, pr.sessao, pr.historico, self.barra_desenho2d, classe, on_criado=self._ao_criar_piso)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self._barra_desenho2d_visivel(True)
+        self.coluna_ferramentas.definir_ferramenta(classe)  # parar a anterior pode ter marcado Selecionar
+        f.dica()
+        return True
+
+    def _parar_desenho2d(self) -> None:
+        for lig in list(self._ligacoes.values()):
+            if getattr(lig.ferramenta, "desenho2d", False):
+                lig.ferramenta.parar()
+
+    def _barra_desenho2d_mudou(self) -> None:
+        lig = self.ligacao_ativa()
+        if lig is not None and getattr(lig.ferramenta, "desenho2d", False):
+            lig.widget.setFocus()  # Enter, Esc e digitos voltam para a ferramenta, nao ficam no combo
 
     def _ao_criar_piso(self, guid) -> None:
         from openbim_app.transacao import Resumo
@@ -1511,7 +1580,7 @@ class MainWindow(QMainWindow):
             else:
                 self.coluna_ferramentas.escolher_ferramenta("mover")
             return
-        if comando in ("parede", "piso", "forro", "rodape", "pilar", "viga", "porta", "janela", "medir",
+        if comando in ("parede", "piso", "forro", "rodape", "pilar", "viga", "porta", "janela", "medir", "linha", "area",
                        "copiar", "girar", "espelhar", "alinhar", "aparar_estender"):
             if self.coluna_ferramentas.ferramenta() == comando:
                 self._ferramenta_escolhida(comando)
