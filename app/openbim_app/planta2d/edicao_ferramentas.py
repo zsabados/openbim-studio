@@ -827,7 +827,8 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
         for _g, antes, depois in pecas:
             a, b, a0, b0 = local(depois.p1), local(depois.p2), local(antes.p1), local(antes.p2)
             if hasattr(depois, "linha"):  # parede: o corpo que fica; viga: o eixo
-                fica += [tuple(float(v) for v in lado) for lado in leve.retangulo_parede(a, b, depois.espessura, depois.linha)]
+                fica += [tuple(float(v) for v in lado) for lado in leve.retangulo_parede(
+                    a, b, depois.espessura, depois.linha, PA.camadas_previa(self._sessao, depois), depois.invertida)]
             else:
                 fica.append((*a, *b))
             ux, uy = b0[0] - a0[0], b0[1] - a0[1]
@@ -1017,7 +1018,8 @@ class FerramentaAlca2D(FerramentaPontos2D):
                   for _g, n in ED.eixos_alca(self._guid, self._geo, self._viz, *self._mundo_de(e)).values()
                   if math.dist(n.p1, n.p2) > 1e-6
                   for lado in leve.retangulo_parede((n.p1[0] - dx, n.p1[1] - dy), (n.p2[0] - dx, n.p2[1] - dy),
-                                                    n.espessura, n.linha)]
+                                                    n.espessura, n.linha, PA.camadas_previa(self._sessao, n),
+                                                    n.invertida)]
         return [("previa", linhas)] if linhas else []
 
     def comandos(self):
