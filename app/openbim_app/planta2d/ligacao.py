@@ -26,8 +26,8 @@ ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desen
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes",
-                     defaults=(False, ({}, ()), None, None))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas",
+                     defaults=(False, ({}, ()), None, None, None))
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -169,6 +169,7 @@ class LigacaoPlanta(QObject):
         self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
         self._params = None  # (nivel, z_c, faixa, desl, ref); ref = (gid, faixa) do nivel de baixo ou None; so a tela grava
         self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
+        self._cam, self._cam_grupos, self._cam_params = {}, {}, None  # linhas de camada (so o fundo e _ao_limpar, sob _tr)
         self._ligado, self._guarda, self._mats_guarda = True, {}, {}  # nivel de baixo ligado; malhas/materiais do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
         self.materiais = {}
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
@@ -476,6 +477,7 @@ class LigacaoPlanta(QObject):
                             esq_info[g] = esquadria_da_entidade(a, ent, desl, v_it, cx_it)
                         else:
                             esq_info[g] = None
+            camadas = self._camadas_leves(a, {*itens, *remover}, params, gl)
         malhas = {}
         for g, it in itens.items():
             if g in esq_g:
@@ -488,7 +490,7 @@ class LigacaoPlanta(QObject):
         mats_malhas = {g: mats.get(g) for g in malhas}
         rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
         calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
-            materiais=mats_malhas, unioes=unioes)  # sem malha a peca sai: sem material orfao
+            materiais=mats_malhas, unioes=unioes, camadas=camadas)  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
@@ -498,6 +500,35 @@ class LigacaoPlanta(QObject):
                 for g in calc.guarda[0]:
                     self._mats_guarda[g] = mats_malhas.get(g)
         return calc
+
+    def _camadas_leves(self, a, mexidas, params, gl) -> dict:
+        """guid -> linhas de camada (locais). Refaz so os grupos das pecas mexidas e das antigas vizinhas delas."""
+        z_c, desl = params[1], params[3]
+        chave = (params[0], z_c, *desl)
+        with self._tr:
+            cam, grupos = (dict(self._cam), dict(self._cam_grupos)) if chave == self._cam_params else ({}, {})
+            tudo = chave != self._cam_params
+        refazer = set(mexidas).union(*(grupos.get(g, ()) for g in mexidas))
+        for g in refazer:
+            cam.pop(g, None)
+            grupos.pop(g, None)
+        try:
+            from openbim_app import camadas_parede  # tardio: puxa a geometria (regra 9)
+            if camadas_parede.tem_camadas(a):
+                novos = {}
+                _, tracos = camadas_parede.planta(a, {w.GlobalId for w in a.by_type("IfcWall")}, z_c + desl[2],
+                                                  so_camadas=True, mexidas=None if tudo else refazer, grupos=novos)
+                grupos.update(novos)
+                cam.update({g: s - (desl[0], desl[1], desl[0], desl[1]) for g, s in tracos.items()})
+            else:
+                cam, grupos = {}, {}
+        except Exception:  # noqa: BLE001  camada estragada de fora: a planta fica sem as linhas
+            log.warning("erro ao ler camadas", exc_info=True)
+            cam, grupos, chave = {}, {}, None
+        with self._tr:
+            if gl == self._gl:
+                self._cam, self._cam_grupos, self._cam_params = cam, grupos, chave
+        return cam
 
     def _calcular(self, malhas, remover, params, gl, gp, materiais=None, esq_info=None) -> Calculo:
         nivel, z_c, faixa, _ = params[:4]
@@ -593,12 +624,13 @@ class LigacaoPlanta(QObject):
         self.widget.invalidar_cotas()
         if calculo.unioes is not None:
             self.widget.definir_unioes(calculo.unioes)
+        mudaram = set() if calculo.camadas is None else self.widget.definir_camadas(calculo.camadas)
         for g in calculo.remover:
             if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
                 self.materiais.pop(g, None)
         self.materiais.update(calculo.materiais or {})
         rev = self._pr.historico.revisao
-        self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado), rev))
+        self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado, *mudaram), rev))  # vizinha: completo velho
         self._trocar()
         if self._refazer_pendente:
             self._refazer_pendente = False
@@ -677,9 +709,11 @@ class LigacaoPlanta(QObject):
         with self._tr:
             self._guarda.clear()
             self._mats_guarda.clear()
+            self._cam, self._cam_grupos, self._cam_params = {}, {}, None
         self._definir_simplificada(True)
         self.camada.remover(self.camada.guids())
         self.widget.definir_unioes(())
+        self.widget.definir_camadas({})
         self._trocar()
         self.planta_atualizada.emit()
 
