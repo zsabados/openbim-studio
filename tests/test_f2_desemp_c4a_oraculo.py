@@ -113,6 +113,7 @@ class _Lig:
     """Metodos reais da ligacao sobre um 3D e um modelo falsos; os calculos ficam em `fila`, na ordem do pedido."""
     _calcular, _trabalho = L.LigacaoPlanta._calcular, L.LigacaoPlanta._trabalho
     _carga_inicial, _fora_da_faixa = L.LigacaoPlanta._carga_inicial, L.LigacaoPlanta._fora_da_faixa
+    _camadas_leves = L.LigacaoPlanta._camadas_leves
 
     def __init__(self, monkeypatch, pecas, topo, tipo="PLANTA"):
         """pecas: guid -> (malha, nivel, classe)."""
@@ -124,6 +125,7 @@ class _Lig:
         self._params = (NV, Z_C, (0.0, topo), (0.0, 0.0, 0.0), (BAIXO, (-3.0, 0.0)))
         self._gl, self._gp, self._tipo, self._ligado, self._escala = 0, 0, tipo, True, 100.0
         self._tr, self._guarda, self._mats_guarda = threading.Lock(), {}, {}
+        self._cam, self._cam_grupos, self._cam_params = {}, {}, None
         self.pecas, self.fila, self.pedidos = pecas, [], {}
         self._v = N(_caixas={g: (p[0][0].min(axis=0), p[0][0].max(axis=0)) for g, p in pecas.items()},
                     geometria_peca=self._geometria)
