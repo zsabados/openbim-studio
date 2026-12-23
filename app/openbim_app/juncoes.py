@@ -88,27 +88,32 @@ def mesmo_plano(a, b):
     return (a[0] and b[0]) or (not a[0] and not b[0] and abs(a[1] - b[1]) < 1e-3)
 
 
+def contorno_corpo(f, guid):
+    """(z0, z1, anel (n,2)) do Body no mundo, em m."""
+    k, w = PA._k(f), f.by_guid(guid)
+    ex = PA._corpo(f, guid)
+    m = U.get_local_placement(w.ObjectPlacement)
+    if ex.Position:
+        m = m @ U.get_axis2placement(ex.Position)
+    if ex.SweptArea.is_a("IfcArbitraryClosedProfileDef"):
+        c = ex.SweptArea.OuterCurve
+        pts = [q.Coordinates for q in c.Points] if c.is_a("IfcPolyline") else c.Points.CoordList
+    else:
+        x0, y0, x1, y1, _ = PA._desenhado(f, w)
+        m, pts = U.get_local_placement(w.ObjectPlacement), [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    anel = np.array([(m @ (q[0], q[1], 0.0, 1.0))[:2] for q in pts]) / k
+    z0 = float(m[2, 3]) / k
+    return z0, z0 + float(ex.Depth) / k, anel
+
+
 def dados_planta(f, guids, altura_corte):
     """(pares que se desenham unidos, {guid: contorno (n,2) do Body no mundo, m}) das paredes `guids` de uma planta."""
-    k, guids = PA._k(f), set(guids)
+    guids = set(guids)
     info = {}
     pares = [p for p in pares_unidos(f) if p <= guids]
     for g in {g for p in pares for g in p}:
         try:
-            w = f.by_guid(g)
-            ex = PA._corpo(f, g)
-            m = U.get_local_placement(w.ObjectPlacement)
-            if ex.Position:
-                m = m @ U.get_axis2placement(ex.Position)
-            if ex.SweptArea.is_a("IfcArbitraryClosedProfileDef"):
-                c = ex.SweptArea.OuterCurve
-                pts = [q.Coordinates for q in c.Points] if c.is_a("IfcPolyline") else c.Points.CoordList
-            else:
-                x0, y0, x1, y1, _ = PA._desenhado(f, w)
-                m, pts = U.get_local_placement(w.ObjectPlacement), [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-            anel = np.array([(m @ (q[0], q[1], 0.0, 1.0))[:2] for q in pts]) / k
-            z0 = float(m[2, 3]) / k
-            z1 = z0 + float(ex.Depth) / k
+            z0, z1, anel = contorno_corpo(f, g)
             info[g] = (z0 < altura_corte < z1, z1), anel
         except Exception:  # noqa: BLE001  corpo estragado de fora: a linha fica
             continue
@@ -178,7 +183,7 @@ def _ler(f, w, desenhado):
     cam = PA._camadas_geo(f, g.tipo, g.espessura)
     c = a + n * (PA.recuo(cam, g.linha, g.invertida) + g.espessura / 2)
     p = SimpleNamespace(w=w, guid=w.GlobalId, nivel=g.nivel, base=g.base, topo=g.base + g.altura, t=g.espessura,
-                        h=g.espessura / 2, u=u, n=n, comp=comp, fim=(c, c + u * comp), fora=(-u, u))
+                        h=g.espessura / 2, u=u, n=n, comp=comp, geo=g, fim=(c, c + u * comp), fora=(-u, u))
     p.ret = [c - n * p.h, c + u * comp - n * p.h, c + u * comp + n * p.h, c + n * p.h]
     p.poli = Polygon(p.ret)
     return p
@@ -341,11 +346,13 @@ def _no(membros, pares):  # 3 ou mais pontas: membros = [(parede, ponta)], pares
     return metades, rels
 
 
-def _juncoes(f, paredes, lado, afetadas):
-    """(metades {(guid, ponta): metade}, relações [(quem passa, ponta, quem cede, ponta)])."""
+def _juncoes(f, paredes, lado, afetadas, vista=lambda p: p):
+    """(metades {(guid, ponta): metade}, relações [(quem passa, ponta, quem cede, ponta)]).
+    Quem junta com quem sai de `paredes`; os cortes, de `vista(p)` (o núcleo, nas camadas)."""
     bl = {p.guid: bloqueios(lado, p.guid) for p in paredes}
     livre = lambda p, i: not bl[p.guid]["fim" if i else "inicio"]  # noqa: E731
     pontas, tes, xis = [], {}, []
+    v = {p.guid: vista(p) for p in paredes}
     for n, a in enumerate(paredes):
         for b in paredes[n + 1:]:
             # par sem relação só nasce se os dois corpos vão ser regravados
@@ -355,13 +362,14 @@ def _juncoes(f, paredes, lado, afetadas):
                 continue
             if r[0] == "X":
                 if not (bl[a.guid]["meio"] or bl[b.guid]["meio"]):
-                    xis.append(tuple(sorted((a, b), key=_ordem)))
+                    xis.append(tuple(sorted((v[a.guid], v[b.guid]), key=_ordem)))
             elif r[0] == "T":
                 _, chega, i, cont, dist = r
+                chega, cont = v[chega.guid], v[cont.guid]
                 if livre(chega, i):
                     tes.setdefault((chega.guid, i), []).append((dist, cont.w.id(), chega, cont))
             elif livre(a, r[1]) and livre(b, r[2]):
-                pontas.append((r[0], a, r[1], b, r[2]))
+                pontas.append((r[0], v[a.guid], r[1], v[b.guid], r[2]))
     conts = {k: {c.guid for *_, c in v} for k, v in tes.items()}
     pontas = [x for x in pontas  # duas pontas em T na mesma contínua ligam-se só a ela
               if not conts.get((x[1].guid, x[2]), set()) & conts.get((x[3].guid, x[4]), set())]
@@ -374,7 +382,7 @@ def _juncoes(f, paredes, lado, afetadas):
         grupos.append(novo)
     metades, rels = {}, [(a, "ATPATH", b, "ATPATH") for a, b in xis]
 
-    por_guid = {p.guid: p for p in paredes}
+    por_guid = v
 
     def aceitar(m, r):  # shortcut: corte que não cabe na parede (ângulo muito fechado) não junta
         novas = {**metades, **{k: x for k, x in m.items() if x is not None}}
