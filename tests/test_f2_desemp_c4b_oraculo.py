@@ -263,6 +263,11 @@ def test_mesa_fora_do_esquadro(folga):
     assert _trechos(_endireita(p.arestas)) == _ret(0.0, 0.0, 1.6, 0.8) and len(p.arestas) <= 8
 
 
+def test_superficie_vertical_fora_do_esquadro_sai_sem_linha_repetida():
+    p = _vista(_torta(_folhas([(0.0, 0.0), (0.0, 2.0), (3.0, 2.0)], 0.0, 0.8)))
+    assert _trechos(_endireita(p.arestas)) == {("x", 0.0): [(0.0, 2.0)], ("y", 2.0): [(0.0, 3.0)]} and len(p.arestas) == 2
+
+
 def test_piso_fora_do_esquadro_mantem_os_dois_aneis():
     p = _vista(leve.Malha(*_torta(_moldura(-0.2, 0.0)), NV, eh_piso=True))
     assert _trechos(_endireita(p.arestas)) == {**_ret(0.0, 0.0, 3.0, 3.0), **_ret(1.0, 1.0, 2.0, 2.0)}
