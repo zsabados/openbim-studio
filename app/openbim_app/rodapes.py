@@ -407,8 +407,10 @@ def mudar(sessao, historico, guids, *, tipo):
         with historico.transacao(esc, rotulo="Editar rodapé") as t:
             for g in gs:
                 cov = f.by_guid(g)
+                velho = getattr(UE.get_type(cov), "Name", None)
                 P._vincular(f, cov, tp)
-                cov.Name = tp.Name
+                if cov.Name == velho:
+                    cov.Name = tp.Name
                 _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
 

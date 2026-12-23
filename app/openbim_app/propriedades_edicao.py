@@ -5,7 +5,7 @@ from collections import namedtuple
 
 import ifcopenshell.util.element as UE
 
-from openbim_app import edicao, esquadrias as ES, estrutura as ET, juncoes, niveis as N, paredes as PA, pisos as PI
+from openbim_app import edicao, esquadrias as ES, estrutura as ET, juncoes, niveis as N, paredes as PA, pisos as PI, rodapes as RO
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.transacao import HistoricoQuebrado
 
@@ -26,18 +26,21 @@ class PrecisaContinuar(PropriedadeInvalida):
         self.problemas = tuple(problemas)
 
 
-_ERROS = (PA.ParedeInvalida, PI.PisoInvalido, ES.EsquadriaInvalida, ET.EstruturaInvalida)
+_ERROS = (PA.ParedeInvalida, PI.PisoInvalido, ES.EsquadriaInvalida, ET.EstruturaInvalida, RO.RodapeInvalido)
 _CLASSES = (("IfcWall", "parede"), ("IfcColumn", "pilar"), ("IfcBeam", "viga"), ("IfcSlab", "piso"),
             ("IfcDoor", "porta"), ("IfcWindow", "janela"))
 _SO_LEITURA = {"parede": ("espessura",), "piso": ("espessura",), "forro": ("espessura",), "pilar": ("secao",),
-               "viga": ("secao",), "porta": ("largura", "altura"), "janela": ("largura", "altura")}
-_EDITA = {"parede": ("altura", "deslocamento"), "pilar": ("altura", "deslocamento"), "viga": ("deslocamento",),
-          "piso": ("deslocamento",), "forro": ("deslocamento",), "porta": ("peitoril",), "janela": ("peitoril",)}
+               "viga": ("secao",), "porta": ("largura", "altura"), "janela": ("largura", "altura"), "rodape": ()}
+_EDITA = {"parede": ("altura", "deslocamento", "tipo"), "pilar": ("altura", "deslocamento", "tipo"),
+          "viga": ("deslocamento", "tipo"), "piso": ("deslocamento", "tipo"), "forro": ("deslocamento", "tipo"),
+          "porta": ("peitoril", "tipo"), "janela": ("peitoril", "tipo"), "rodape": ("tipo",)}
 
 
 def _classe(e):
     if PI._eh(e, PI.FORRO):
         return "forro"
+    if RO._eh(e):
+        return "rodape"
     return next((n for c, n in _CLASSES if e.is_a(c)), None)
 
 
@@ -104,7 +107,7 @@ def _ler_medidas(f, lat, guid):
                 and f.by_guid(r["topo_nivel"]).is_a("IfcBuildingStorey") else None
             presa = "topo preso ao nível de cima" if topo else ""
             dados = (geo, tp, abw, i, r, topo)
-            v = {"altura": geo.altura, "deslocamento": geo.base, "espessura": geo.espessura}
+            v = {"altura": geo.altura, "deslocamento": geo.base, "espessura": geo.espessura, "tipo": geo.tipo}
         elif cl in ("pilar", "viga"):
             g = (ET.ler_viga if cl == "viga" else ET.ler_pilar)(f, guid)
             i, r = _registro(lat, "estrutura", guid)
@@ -112,25 +115,32 @@ def _ler_medidas(f, lat, guid):
             presa = "topo preso ao nível de cima" if topo else ""
             dados = (g, i, r, topo)
             if cl == "pilar":
-                v = {"altura": g.altura, "deslocamento": g.base, "secao": (g.forma, g.largura, g.profundidade, g.diametro)}
+                v = {"altura": g.altura, "deslocamento": g.base, "secao": (g.forma, g.largura, g.profundidade, g.diametro),
+                     "tipo": g.tipo}
             else:
-                v = {"deslocamento": g.deslocamento, "secao": (g.largura, g.altura)}
+                v = {"deslocamento": g.deslocamento, "secao": (g.largura, g.altura), "tipo": g.tipo}
         elif cl in ("piso", "forro"):
             fam = PI.FORRO if cl == "forro" else PI.PISO
             g = PI.ler(f, guid, fam)
             tp = PI._ent_tipo(f, g.tipo, fam)
             camadas = PI._camadas_tp(f, tp, PA._k(f))
             dados = (g, tp, fam)
-            v = {"deslocamento": g.deslocamento, "espessura": math.fsum(c.espessura for c in camadas)}
+            v = {"deslocamento": g.deslocamento, "espessura": math.fsum(c.espessura for c in camadas), "tipo": g.tipo}
+        elif cl == "rodape":
+            g = RO.ler(f, guid)
+            dados = (guid, *RO._com_registro(lat, [guid])[guid])
+            v = {"tipo": g.tipo}
         else:
             mot, d = ES._analisar(f, guid)
             if mot is not None:
                 raise ES.EsquadriaInvalida(f"esquadria travada: {mot}")
             dados = d
-            v = {"peitoril": d[7], "largura": d[6] - d[5], "altura": d[8]}
+            v = {"peitoril": d[7], "largura": d[6] - d[5], "altura": d[8], "tipo": d[11]}
     except _ERROS as err:
         return cl, None, {c: Campo(None, False, str(err)) for c in (*_EDITA[cl], *ro)}
     campos = {c: Campo(x, c not in ro, "do tipo" if c in ro else "") for c, x in v.items()}
+    if cl == "parede" and any(ES.desenho_proprio(d[1]) for d in abw):  # trocar o tipo redesenharia
+        campos["tipo"] = Campo(v["tipo"], False, "porta ou janela com desenho próprio")
     if presa:
         campos["altura"] = Campo(v["altura"], False, presa)
     return cl, dados, campos
@@ -154,6 +164,13 @@ def _combinar(todos):
     return saida
 
 
+def _comum(pecas):  # pecas = [(classe, campos)]; tipo só entre peças da mesma classe
+    comum = _combinar([campos for _cl, campos in pecas])
+    if len({cl for cl, _campos in pecas}) > 1:
+        comum.pop("tipo", None)
+    return comum
+
+
 def _guids(guids):
     return edicao._guids_lista(guids, PropriedadeInvalida)
 
@@ -161,10 +178,14 @@ def _guids(guids):
 def ler(arquivo, lateral, guids):
     """{campo: Campo} só dos campos que todas as peças têm. `lateral`: Historico ou Lateral."""
     lat = getattr(lateral, "_lat", lateral)
-    return _combinar([_ler_peca(arquivo, lat, g)[2] for g in _guids(guids)])
+    return _comum([_ler_peca(arquivo, lat, g)[::2] for g in _guids(guids)])
 
 
 def _valor(nome, v):
+    if nome == "tipo":
+        if isinstance(v, str) and v:
+            return v
+        raise PropriedadeInvalida("tipo inválido")
     x = edicao._num(v, nome, PropriedadeInvalida)
     if not {"altura": 0 < x <= 100, "deslocamento": abs(x) <= 1000, "peitoril": 0 <= x <= 1000}.get(nome, False):
         raise PropriedadeInvalida(f"{nome} fora da faixa")
@@ -201,6 +222,51 @@ def _dados_tipo(tp):  # o que _levar_dados copia
             sorted(_sem_ids(p) for p in tp.HasPropertySets or () if p.Name != ES._PSET))
 
 
+def _tipo_novo(f, cl, guid):
+    """(tipo, medidas que a peça passa a ter). Recusa tipo de outra classe ou sem medida."""
+    if cl == "parede":
+        tp = PA._ent(f, guid, "IfcWallType", "tipo")
+        cam = PA._camadas(f, tp)[1]
+        esp = math.fsum(c[1] for c in cam)
+        if not 0.01 <= esp <= 2.0:
+            raise PropriedadeInvalida("espessura do tipo fora de 0,01 a 2,00 m")
+        return tp, (esp, len(cam))
+    if cl in ("piso", "forro"):
+        tp = PI._ent_tipo(f, guid, PI.FORRO if cl == "forro" else PI.PISO)
+        if not round(math.fsum(c.espessura for c in PI._camadas_tp(f, tp, PA._k(f))) * PA._k(f), 6) > 0:
+            raise PropriedadeInvalida("espessura some na unidade do arquivo")
+        return tp, ()
+    if cl in ("pilar", "viga"):
+        tp = ET._ent(f, guid, "IfcBeamType" if cl == "viga" else "IfcColumnType", "tipo")
+        try:
+            sec = ET._ler_secao_tipo(f, tp)
+            if cl == "viga" and sec[0] != "retangular":
+                raise PropriedadeInvalida("tipo de viga circular")
+            ET._validar_forma_pilar(*sec[:4])
+            ET._tipo_legivel(f, tp)
+        except (KeyError, TypeError, AttributeError, StopIteration) as err:
+            raise PropriedadeInvalida("tipo sem seção legível") from err
+        return tp, sec
+    if cl == "rodape":
+        tp = RO._ent_tipo(f, guid)
+        if not RO._ler_tipo(f, tp).editavel:
+            raise PropriedadeInvalida("tipo sem medida")
+        return tp, ()
+    tp = ES._ent(f, guid, (ES._cls_tipo(f, cl),), "tipo")
+    info = ES._ler_tipo_info(f, tp)
+    if info is None or not info.editavel:
+        raise PropriedadeInvalida("tipo sem medida")
+    return tp, (info.largura, info.altura)
+
+
+def _rebatizar(e, velho, tp):  # nome dado pelo usuário fica; `velho` = nome do tipo antes
+    e.Name = tp.Name if e.Name == velho else e.Name
+
+
+def _nome_tipo(e):
+    return getattr(UE.get_type(e), "Name", None)
+
+
 def _tipo_com_altura(f, cat, atual, largura, altura):
     material = ES._mat_tipo(atual) if atual is not None else None
     usados = set()
@@ -233,23 +299,21 @@ def _trocar_tipo_vao(f, e, op, largura, altura):
     tp = _tipo_com_altura(f, cat, velho, largura, altura)
     if velho is not None and tp.GlobalId not in existentes:
         _levar_dados(f, velho, tp)
-    nome_velho = velho.Name if velho is not None else None
-    PA._vincular(f, e, tp)
-    if e.Name == nome_velho:  # nome dado pelo usuário fica
-        e.Name = tp.Name
-    if op.Name == f"Vão {nome_velho}":
-        op.Name = f"Vão {tp.Name}"
+    ES._ligar_tipo(f, e, op, tp)
 
 
 def _planejar_parede(f, dados, pedido, problemas):
     geo, tp, abw, i, r, topo = dados
     nova = geo._replace(altura=pedido.get("altura", geo.altura), base=pedido.get("deslocamento", geo.base))
+    if pedido.get("tipo", geo.tipo) != geo.tipo:
+        tp, (esp, n) = _tipo_novo(f, "parede", pedido["tipo"])
+        nova = nova._replace(tipo=tp.GlobalId, espessura=esp, invertida=geo.invertida and n > 1)
     registro = None
     if topo and nova.base != geo.base:  # o topo fica no nível
         nova = nova._replace(altura=ET._altura_presa(f, ET._niveis(f), geo.nivel, nova.base, topo, 0.0, "da parede"))
         if r.get("invertida"):
             registro = (i, {**r, "invertida": False})
-    if _iguais(nova.altura, geo.altura) and _iguais(nova.base, geo.base):
+    if _iguais(nova.altura, geo.altura) and _iguais(nova.base, geo.base) and nova.tipo == geo.tipo:
         return None
     if round(nova.altura * PA._k(f), 6) <= 0:
         raise PropriedadeInvalida("altura some na unidade do arquivo")
@@ -264,23 +328,101 @@ def _planejar_parede(f, dados, pedido, problemas):
     return nova, tp, vaos, trocas, registro
 
 
-def _planejar_vao(f, d, pedido, problemas):
-    cat, e, op, w, base, s0, s1, peit, alt, ab_esq, dob_ini, _tp = d
-    if _iguais(pedido["peitoril"], peit):
-        return None
-    peit1, alt1, prob = _caber(e, pedido["peitoril"], alt, float(base[4].Depth) / base[0])
-    if prob:
-        problemas.append(prob)
-    if _iguais(peit1, peit) and _iguais(alt1, alt):
-        return None
-    troca = None if _iguais(alt1, alt) else (e, op, s1 - s0, alt1)
-    return (e, op, w, base, cat, (s0 + s1) / 2.0, s1 - s0, alt1, peit1, ab_esq, dob_ini), troca
+def _planejar_vaos(f, lista, pedido, problemas):
+    """[(dados, tipo novo, rebaixar, posição, largura, altura, peitoril)] do que muda."""
+    paredes = {}
+    for d in lista:
+        cat, e, _op, w, base, s0, s1, peit, alt, _ab, _dob, tp_g = d
+        tp, larg1, alt1 = None, s1 - s0, alt
+        if pedido.get("tipo", tp_g) != tp_g:
+            tp, (larg1, alt1) = _tipo_novo(f, cat, pedido["tipo"])
+        quer = pedido.get("peitoril", peit)
+        if tp is None and _iguais(quer, peit):
+            continue
+        peit1, cabe, prob = _caber(e, quer, alt1, float(base[4].Depth) / base[0])
+        if tp is None and _iguais(peit1, peit) and _iguais(cabe, alt):
+            continue
+        if larg1 > s1 - s0 + 1e-6 or peit1 + cabe > peit + alt + 1e-6:
+            _sem_vao_sobreposto(f, w, base)
+        rebaixar = not _iguais(cabe, alt1)
+        paredes.setdefault(w.GlobalId, {})[e.GlobalId] = (d, tp, rebaixar, (s0 + s1) / 2.0, larg1, cabe, peit1)
+        if prob:
+            problemas.append(prob)
+    for itens in paredes.values():
+        if any(larg > d[6] - d[5] + 1e-6 for d, _tp, _r, _p, larg, _a, _pe in itens.values()):
+            _abrir_espaco(f, itens, problemas)
+    return [item for itens in paredes.values() for item in itens.values()]
+
+
+def _sem_vao_sobreposto(f, w, base):
+    """Vãos um acima do outro (arquivo importado): as contas são só ao longo da parede, então nenhum cresce."""
+    ivs = [ES._intervalo_vao_na_parede(f, w, base, r.RelatedOpeningElement) for r in w.HasOpenings]
+    if any(iv is None for iv in ivs):
+        raise PropriedadeInvalida("há um vão na parede que não se consegue ler")
+    ivs.sort(key=lambda iv: iv[0])
+    fim = -math.inf
+    for s0, s1, *_ in ivs:
+        if s0 < fim - 1e-6:
+            raise PropriedadeInvalida("há vãos um acima do outro na parede")
+        fim = max(fim, s1)
+
+
+def _abrir_espaco(f, itens, problemas):
+    """Desliza os vãos da parede (1 cm das pontas e entre eles) sem trocar a ordem; muda `itens`."""
+    w, base = next(iter(itens.values()))[0][3:5]
+    k, x0, x1 = base[0], base[7], base[9]
+    comp = (x1 - x0) / k
+    vaos = []  # [início desejado, largura, centro, vão]
+    for rel in w.HasOpenings:
+        op = rel.RelatedOpeningElement
+        fill = op.HasFillings[0].RelatedBuildingElement if op.HasFillings else None
+        if fill is not None and fill.GlobalId in itens:
+            centro, larg = itens[fill.GlobalId][3:5]
+        else:
+            iv = ES._intervalo_vao_na_parede(f, w, base, op)
+            if iv is None:
+                raise PropriedadeInvalida("há um vão na parede que não se consegue ler")
+            centro, larg = (iv[0] + iv[1]) / 2.0, iv[1] - iv[0]
+        vaos.append([centro - larg / 2.0, larg, centro, fill])
+    vaos.sort(key=lambda v: v[2])
+    fim = 0.0
+    for v in vaos:  # empurra para o fim...
+        v[0] = max(v[0], fim + ES.GAP_VAOS if fim else ES.MARGEM_MIN)
+        fim = v[0] + v[1]
+    limite = comp - ES.MARGEM_MIN
+    for v in reversed(vaos):  # ...e devolve o que passou da ponta
+        v[0] = min(v[0], limite - v[1])
+        limite = v[0] - ES.GAP_VAOS
+    if vaos[0][0] < ES.MARGEM_MIN - 1e-6:
+        raise PropriedadeInvalida("as portas e janelas não cabem lado a lado na parede")
+    for inicio, larg, centro, fill in vaos:
+        if _iguais(inicio, centro - larg / 2.0):
+            continue
+        g = fill.GlobalId if fill is not None else None
+        if g not in itens:
+            mot, d = ES._analisar(f, g)
+            if mot is not None:  # shortcut: vão vazio ou travado não anda, mesmo que outro arranjo servisse
+                raise PropriedadeInvalida("um vão que precisaria andar está travado")
+            itens[g] = (d, None, False, centro, larg, d[8], d[7])
+        d, tp, rebaixar, _pos, larg1, alt1, peit1 = itens[g]
+        itens[g] = (d, tp, rebaixar, inicio + larg / 2.0, larg1, alt1, peit1)
+        if all(p.guid != g for p in problemas):
+            problemas.append(Problema(g, fill.Name or "", f"{_nome(fill)} precisa mudar de lugar na parede"))
 
 
 def _planejar_estrutura(f, cl, dados, pedido):
     g, i, r, topo = dados
     campo = "deslocamento" if cl == "viga" else "base"
-    novo, op = {}, None
+    novo, op, tp = {}, None, None
+    if pedido.get("tipo", g.tipo) != g.tipo:
+        tp, sec = _tipo_novo(f, cl, pedido["tipo"])
+        novo["tipo"] = tp.GlobalId
+        if cl == "viga":
+            novo.update(largura=sec[1], altura=sec[2])
+        else:
+            novo.update(zip(("forma", "largura", "profundidade", "diametro"), sec[:4]))
+            if sec[0] == "circular":
+                novo["rotacao"] = 0.0
     if "deslocamento" in pedido:
         novo[campo] = pedido["deslocamento"]
     if "altura" in pedido:
@@ -296,15 +438,20 @@ def _planejar_estrutura(f, cl, dados, pedido):
         raise PropriedadeInvalida("altura some na unidade do arquivo")
     if cl == "viga" and ET._reg_ok(r, "viga"):
         op = (i, {**r, "ref_nivel": g1.nivel, "deslocamento_topo": g1.deslocamento})
-    return g1, op
+    return g1, op, tp
 
 
-def _planejar_laje(cl, dados, pedido):
+def _planejar_laje(f, cl, dados, pedido):
     g, tp, fam = dados
-    desl = pedido["deslocamento"]
-    if cl == "forro" and not 0 < desl:
+    desl = pedido.get("deslocamento", g.deslocamento)
+    if cl == "forro" and "deslocamento" in pedido and not 0 < desl:
         raise PropriedadeInvalida("o forro precisa ficar acima do piso do nível")
-    return None if _iguais(desl, g.deslocamento) else (g._replace(deslocamento=desl), tp, fam)
+    guid = pedido.get("tipo", g.tipo)
+    if guid != g.tipo:
+        tp = _tipo_novo(f, cl, guid)[0]
+    elif _iguais(desl, g.deslocamento):
+        return None
+    return g._replace(deslocamento=desl, tipo=tp.GlobalId), tp, fam
 
 
 def mudar(sessao, historico, guids, *, continuar=False, **campos):
@@ -318,11 +465,11 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
         f = esc.arquivo
         try:
             pecas = [(g, *_ler_peca(f, historico._lat, g)) for g in gs]
-            comum = _combinar([p[3] for p in pecas])
+            comum = _comum([(p[1], p[3]) for p in pecas])
             for c in pedido:
                 if c not in comum or not comum[c].editavel:
                     raise PropriedadeInvalida(f"{c} não edita: {comum[c].motivo if c in comum else 'nem toda peça tem'}")
-            paredes, lajes, estrutura, vaos, problemas = [], [], [], [], []
+            paredes, lajes, estrutura, portas, rodapes, problemas = [], [], [], [], [], []
             textos = [(g, novos) for g, _cl, _dados, lido in pecas
                       if (novos := {c: v for c, v in pedido.items() if c in _TEXTOS and lido[c].valor != v})]
             for g, cl, dados, _campos in pecas if medidas else ():
@@ -330,16 +477,21 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
                     if plano := _planejar_parede(f, dados, pedido, problemas):
                         paredes.append((g, *plano))
                 elif cl in ("piso", "forro"):
-                    if plano := _planejar_laje(cl, dados, pedido):
+                    if plano := _planejar_laje(f, cl, dados, pedido):
                         lajes.append((g, *plano))
                 elif cl in ("pilar", "viga"):
                     if plano := _planejar_estrutura(f, cl, dados, pedido):
                         estrutura.append((g, cl == "viga", *plano))
-                elif plano := _planejar_vao(f, dados, pedido, problemas):
-                    vaos.append(plano)
+                elif cl == "rodape":
+                    tp = _tipo_novo(f, cl, pedido["tipo"])[0]
+                    if UE.get_type(f.by_guid(g)) != tp:
+                        rodapes.append((*dados, tp))
+                else:
+                    portas.append(dados)
+            vaos = _planejar_vaos(f, portas, pedido, problemas)
             if problemas and not continuar:
                 raise PrecisaContinuar(problemas)
-            if not (paredes or lajes or estrutura or vaos or textos):
+            if not (paredes or lajes or estrutura or vaos or rodapes or textos):
                 return None
             muros = [p[0] for p in paredes]
             juntas = juncoes.afetar(f, muros) if muros else set()
@@ -347,19 +499,34 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
                 for g, nova, tp, abw, trocas, registro in paredes:
                     for el, op, largura, altura in trocas:
                         _trocar_tipo_vao(f, el, op, largura, altura)
-                    edicao._regravar_parede(f, f.by_guid(g), nova, tp, abw, ES)
+                    w = f.by_guid(g)
+                    velho = _nome_tipo(w)
+                    PA._vincular(f, w, tp)
+                    edicao._regravar_parede(f, w, nova, tp, abw, ES)
+                    _rebatizar(w, velho, tp)
                     if registro:
                         t.lado.alterar("paredes", *registro)
                 for g, nova, tp, fam in lajes:
                     PI._regravar(f, f.by_guid(g), nova, tp, fam)
-                for g, viga, g1, registro in estrutura:
+                for g, viga, g1, registro, tp in estrutura:
+                    if tp:
+                        ET._trocar_tipo(f, f.by_guid(g), tp, 8 if viga else 5)
                     ET._regravar(f, f.by_guid(g), g1, viga, f.by_guid(g1.nivel))
                     if registro:
                         t.lado.alterar("estrutura", *registro)
-                for par, troca in vaos:
-                    if troca:
-                        _trocar_tipo_vao(f, *troca)
-                    ES._regravar_par(f, *par)
+                for d, tp, rebaixar, pos, larg, alt, peit in vaos:
+                    cat, e, op, w, base = d[:5]
+                    if tp:  # primeiro o tipo pedido: o rebaixado copia os dados dele
+                        ES._ligar_tipo(f, e, op, tp)
+                    if rebaixar:
+                        _trocar_tipo_vao(f, e, op, larg, alt)
+                    ES._regravar_par(f, e, op, w, base, cat, pos, larg, alt, peit, d[9], d[10])
+                for g, i, r, tp in rodapes:
+                    cov = f.by_guid(g)
+                    velho = _nome_tipo(cov)
+                    PA._vincular(f, cov, tp)
+                    _rebatizar(cov, velho, tp)
+                    RO._atualizar(f, t.lado, i, g, r, forcar=True)
                 if muros:
                     juncoes.resolver(f, t.lado, juntas)
                     PI.seguir_paredes(f, t.lado, muros)
