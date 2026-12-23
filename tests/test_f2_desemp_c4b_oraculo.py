@@ -243,6 +243,33 @@ def test_piso_com_furo_mantem_os_dois_aneis():
     assert sorted(round(float(np.ptp(a[:, 0])), 3) for a in p.aneis_vista) == [1.0, 3.0]
 
 
+# ---------- fora do esquadro (30 graus, a 80 m da origem) ----------
+
+COS, SEN, LONGE = np.cos(np.pi / 6), np.sin(np.pi / 6), (80.0, -65.0)
+
+
+def _torta(malha):
+    v, t = malha
+    return np.c_[v[:, :2] @ np.array([(COS, SEN), (-SEN, COS)]) + LONGE, v[:, 2]], t
+
+
+def _endireita(ar):
+    return ((np.asarray(ar, float).reshape(-1, 2) - LONGE) @ np.array([(COS, -SEN), (SEN, COS)])).reshape(-1, 4)
+
+
+@pytest.mark.parametrize("folga", [0.1, 0.0], ids=["pes_recuados", "pes_rentes"])
+def test_mesa_fora_do_esquadro(folga):
+    p = _vista(_torta(_mesa(folga)))
+    assert _trechos(_endireita(p.arestas)) == _ret(0.0, 0.0, 1.6, 0.8) and len(p.arestas) <= 8
+
+
+def test_piso_fora_do_esquadro_mantem_os_dois_aneis():
+    p = _vista(leve.Malha(*_torta(_moldura(-0.2, 0.0)), NV, eh_piso=True))
+    assert _trechos(_endireita(p.arestas)) == {**_ret(0.0, 0.0, 3.0, 3.0), **_ret(1.0, 1.0, 2.0, 2.0)}
+    assert sorted(len(a) for a in p.aneis_vista) == [4, 4]
+    assert sorted(leve._area_anel(a) for a in p.aneis_vista) == [pytest.approx(1.0, abs=1e-3), pytest.approx(9.0, abs=1e-3)]
+
+
 # ---------- conferencia com o desenho completo ----------
 
 def test_movel_isolado_sai_igual_ao_desenho_completo():
