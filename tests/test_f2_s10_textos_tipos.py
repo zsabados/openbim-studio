@@ -4,9 +4,9 @@ import ifcopenshell.util.element as UE
 import pytest
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 
-from openbim_app import paredes as PA, propriedades_edicao as PE, rodapes as RO, tipos_projeto as TP
+from openbim_app import esquadrias as ES, paredes as PA, propriedades_edicao as PE, rodapes as RO, tipos_projeto as TP
 from test_f2_s03_c2_oraculo import novo  # noqa: F401  (fixture)
-from test_f2_s04c_oraculo import A, B, _abrir, _w
+from test_f2_s04c_oraculo import A, B, _abrir, _orfaos, _w
 
 
 @pytest.mark.parametrize("linha,volta", [("eixo", "nucleo_eixo"), ("direita", "nucleo_direita"), ("esquerda", "nucleo_esquerda")])
@@ -63,3 +63,27 @@ def test_copia_de_tipo_multicamada_e_nome_do_conjunto(novo, esq, un, k):  # noqa
     assert PA.camadas_do_tipo(x.f, t) == antes
     TP.renomear(x.s, x.h, c, "Externa")
     assert nome(c) == "Externa"
+
+
+@pytest.mark.parametrize("esq,cat", [(e, c) for e in ("IFC4", "IFC2X3") for c in ("porta", "janela")])
+def test_material_de_tipo_sem_pecas_nao_apaga_o_tipo(novo, esq, cat):  # noqa: F811
+    x = _abrir(novo, esq)
+    base = ES.criar_tipo(x.s, x.h, cat, "Base", 0.8, 1.2, "Madeira")
+    c = TP.duplicar(x.s, x.h, base)
+
+    def mats():
+        return {t.guid: t.material for t in ES.listar_tipos(x.f) if t.guid in (base, c)}
+
+    antes = mats()
+    for guid, novo_mat in ((c, "Aço"), (c, ""), (base, "PVC")):  # "" tira o material; base é só dela
+        ES.editar_tipo(x.s, x.h, guid, material=novo_mat)
+    depois = mats()
+    assert depois == {base: "PVC", c: None}
+    for _ in range(3):
+        with x.s.escrever() as esc:
+            x.h.desfazer(esc)
+    assert mats() == antes
+    for _ in range(3):
+        with x.s.escrever() as esc:
+            x.h.refazer(esc)
+    assert mats() == depois and _orfaos(x.f) <= x.orf  # nenhum órfão novo

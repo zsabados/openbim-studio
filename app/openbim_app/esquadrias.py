@@ -182,8 +182,10 @@ def _set_material_tipo(f, tp, material):
         if rel.is_a("IfcRelAssociatesMaterial"):
             if len(rel.RelatedObjects) > 1:
                 rel.RelatedObjects = [x for x in rel.RelatedObjects if x != tp]
-            else:
-                UE.remove_deep2(f, rel)
+            else:  # remove_deep2(rel) levaria junto o tipo sem peças
+                m = rel.RelatingMaterial
+                f.remove(rel)
+                _limpar_velhos(f, [m])
     if material:
         mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None)
         if mat is None:
