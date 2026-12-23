@@ -49,7 +49,44 @@ def _registro(lat, colecao, guid):
     return i, lat.obter(colecao, i)
 
 
+_TEXTOS, _OBS = ("nome", "descricao", "observacoes"), "OBIM_Observacoes"
+
+
 def _ler_peca(f, lat, guid):
+    cl, dados, campos = _ler_medidas(f, lat, guid)
+    e = f.by_guid(guid)
+    if not e.is_a("IfcFeatureElement"):  # textos valem em qualquer peça, até travada
+        obs = UE.get_psets(e, psets_only=True, should_inherit=False).get(_OBS, {}).get("Observacoes")
+        campos = {**campos, **{c: Campo(v or "", True, "") for c, v in zip(_TEXTOS, (e.Name, e.Description, obs))}}
+    return cl, dados, campos
+
+
+def _texto(nome, v):
+    if isinstance(v, str):
+        v = v.strip()
+        if nome != "nome" or v.isprintable() and 1 <= len(v) <= 255:
+            return v
+    raise PropriedadeInvalida(f"{nome} vazio, longo ou inválido")
+
+
+def _observar(f, e, texto):
+    for r in list(e.IsDefinedBy):
+        if not r.is_a("IfcRelDefinesByProperties") or getattr(r.RelatingPropertyDefinition, "Name", None) != _OBS:
+            continue
+        if len(r.RelatedObjects) > 1:  # dividido com outra peça: só esta sai
+            r.RelatedObjects = [x for x in r.RelatedObjects if x != e]
+            continue
+        ps = r.RelatingPropertyDefinition
+        f.remove(r)
+        if not f.get_total_inverses(ps):
+            UE.remove_deep2(f, ps)
+    if texto:
+        valor = f.createIfcPropertySingleValue("Observacoes", None, f.createIfcText(texto), None)
+        ps = PA._rel(f, "IfcPropertySet", Name=_OBS, HasProperties=[valor])
+        PA._rel(f, "IfcRelDefinesByProperties", RelatedObjects=[e], RelatingPropertyDefinition=ps)
+
+
+def _ler_medidas(f, lat, guid):
     """(classe, dados para gravar, {campo: Campo}). Peça travada: campos sem valor, com o motivo."""
     e = edicao._por_guid(f, guid)
     if e is None or not e.is_a("IfcElement") and not e.is_a("IfcBuildingElement"):
@@ -273,7 +310,8 @@ def _planejar_laje(cl, dados, pedido):
 def mudar(sessao, historico, guids, *, continuar=False, **campos):
     """Tudo num passo só; None se nada mudou. Planeja e valida antes de abrir a transação."""
     gs = _guids(guids)
-    pedido = {c: _valor(c, v) for c, v in campos.items() if v is not None}
+    pedido = {c: _texto(c, v) if c in _TEXTOS else _valor(c, v) for c, v in campos.items() if v is not None}
+    medidas = {c: v for c, v in pedido.items() if c not in _TEXTOS}
     if not gs or not pedido:
         return None
     with sessao.escrever(espera=0.2) as esc:
@@ -285,7 +323,9 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
                 if c not in comum or not comum[c].editavel:
                     raise PropriedadeInvalida(f"{c} não edita: {comum[c].motivo if c in comum else 'nem toda peça tem'}")
             paredes, lajes, estrutura, vaos, problemas = [], [], [], [], []
-            for g, cl, dados, _campos in pecas:
+            textos = [(g, novos) for g, _cl, _dados, lido in pecas
+                      if (novos := {c: v for c, v in pedido.items() if c in _TEXTOS and lido[c].valor != v})]
+            for g, cl, dados, _campos in pecas if medidas else ():
                 if cl == "parede":
                     if plano := _planejar_parede(f, dados, pedido, problemas):
                         paredes.append((g, *plano))
@@ -299,7 +339,7 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
                     vaos.append(plano)
             if problemas and not continuar:
                 raise PrecisaContinuar(problemas)
-            if not (paredes or lajes or estrutura or vaos):
+            if not (paredes or lajes or estrutura or vaos or textos):
                 return None
             muros = [p[0] for p in paredes]
             juntas = juncoes.afetar(f, muros) if muros else set()
@@ -325,6 +365,14 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
                     PI.seguir_paredes(f, t.lado, muros)
                 elif vaos:
                     ES._seguir_rodapes(f, t.lado)
+                for g, novos in textos:  # por último: a troca de tipo pode mexer no nome
+                    e = f.by_guid(g)
+                    if "nome" in novos:
+                        e.Name = novos["nome"]
+                    if "descricao" in novos:
+                        e.Description = novos["descricao"] or None
+                    if "observacoes" in novos:
+                        _observar(f, e, novos["observacoes"])
         except (PropriedadeInvalida, HistoricoQuebrado):
             raise
         except _ERROS as err:
