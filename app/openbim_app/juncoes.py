@@ -175,7 +175,8 @@ def _ler(f, w, desenhado):
     comp = float(np.linalg.norm(b - a))
     u = (b - a) / comp
     n = _perp(u)
-    c = a + n * (PA.LINHAS[g.linha] + 0.5) * g.espessura
+    cam = PA._camadas_geo(f, g.tipo, g.espessura)
+    c = a + n * (PA.recuo(cam, g.linha, g.invertida) + g.espessura / 2)
     p = SimpleNamespace(w=w, guid=w.GlobalId, nivel=g.nivel, base=g.base, topo=g.base + g.altura, t=g.espessura,
                         h=g.espessura / 2, u=u, n=n, comp=comp, fim=(c, c + u * comp), fora=(-u, u))
     p.ret = [c - n * p.h, c + u * comp - n * p.h, c + u * comp + n * p.h, c + n * p.h]

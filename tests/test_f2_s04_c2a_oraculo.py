@@ -189,11 +189,11 @@ def test_recusas_e_sem_mudanca(novo, esquema, unidade):
     w, wt = parede(m, linha="direita"), parede(m, p1=(0.0, 0.0), p2=(3.0, 0.0))
     _travada(m, wt)
     tb = P.criar_tipo(m.s, m.h, "Parede 25 cm", 0.25, "Alvenaria")
-    dupla, n = _duas_camadas(m), nivel(m.f, "Térreo").GlobalId
+    n = nivel(m.f, "Térreo").GlobalId  # tipo com camadas passou a valer na S04b
     pedidos = [(w, dict(altura=x)) for x in (NAN, INF, -INF, 0, 0.0, -1.0, 100.5, True, "3")]
     pedidos += [(w, dict(linha=x)) for x in ("meio", "", "Eixo", 1, ("eixo",))]
     pedidos += [(w, dict(inverter=x)) for x in ("sim", 1, 1.0)]
-    pedidos += [(w, dict(tipo=x)) for x in ("0" * 22, n, w.GlobalId, dupla, 5, "")]
+    pedidos += [(w, dict(tipo=x)) for x in ("0" * 22, n, w.GlobalId, 5, "")]
     pedidos += [(wt, dict(altura=3.0)), (wt, dict(linha="eixo")), (wt, dict(inverter=True)), (wt, dict(tipo=tb))]
     pedidos += [(g, dict(altura=3.0)) for g in ("0" * 22, n, None, 5, tb)]
     antes, passos = m.foto(), len(m.h._lh)

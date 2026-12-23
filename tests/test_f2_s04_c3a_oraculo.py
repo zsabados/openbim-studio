@@ -5,7 +5,7 @@ API fixada (nome da spec §3.2, não "reconhecer"):
   Reconhecimento = namedtuple("Reconhecimento", "estado motivo")  em `openbim_app.paredes`.
   reconhecer_editavel(arquivo, guid) -> Reconhecimento  estado "editavel" (motivo None) ou "travada" (motivo, código exato):
       partes corpo perfil camadas material abertura inclinada orientacao eixo linha sem_nivel grade.
-      R7 fixado aqui: 2+ camadas = "camadas"; usage fora de AXIS2, camada (no usage OU no tipo) ≠ largura do perfil
+      R7 fixado aqui: 2+ camadas iguais às do tipo = editável (S04b); sem tipo ou diferentes do tipo = "camadas"; usage fora de AXIS2, camada (no usage OU no tipo) ≠ largura do perfil
       (> 0,5 mm), IfcMaterialLayerSet ou IfcMaterialList direto na parede, ou 2 materiais = "material".
       guid inexistente ou que não é parede (IfcWall e subtipos, IfcCurtainWall): ParedeInvalida. IfcCurtainWall e
       IfcWallElementedCase: travada/partes. Não muda o arquivo. Tolerâncias: 0,5 mm (na unidade do arquivo) e 1e-3 rad.
@@ -220,7 +220,7 @@ CASOS = {
     "R6_com_furo": (c(_r6, "furo"), "perfil", "eixo", False),
     "R6_circulo": (c(_r6, "circulo"), "perfil", "eixo", False),
     "R6_arco": (c(_r6, "arco"), "perfil", "eixo", S4),
-    "R7_duas_camadas": (_r7(2, T), "camadas", "eixo", False),
+    "R7_duas_camadas": (_r7(2, T), None, "eixo", False),
     "R7_duas_camadas_sem_tipo": (_r7(2, T, sem_tipo=True), "camadas", "eixo", False),
     "R7_axis3": (_r7(1, T, "AXIS3"), "material", "eixo", False),
     "R7_camada_1mm_maior": (_r7(1, T + 0.001), "material", "eixo", False),
