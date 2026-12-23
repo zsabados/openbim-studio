@@ -562,11 +562,34 @@ def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob
 
 
 def desenho_proprio(e):
-    """O corpo não é o do programa (1 extrusão de retângulo): regravar apagaria o desenho."""
-    corpos = [r for r in getattr(e.Representation, "Representations", ()) if r.RepresentationIdentifier == "Body"]
-    itens = corpos[0].Items if len(corpos) == 1 else ()
-    return not (len(itens) == 1 and itens[0].is_a() == "IfcExtrudedAreaSolid"
-                and itens[0].SweptArea.is_a() == "IfcRectangleProfileDef")
+    """A peça não é igual à que `_gravar_esquadria` grava: regravar apagaria o desenho."""
+    try:
+        [r] = e.Representation.Representations
+        [sol] = r.Items
+        prof = sol.SweptArea
+        if (r.RepresentationIdentifier != "Body" or sol.StyledByItem or sol.is_a() != "IfcExtrudedAreaSolid"
+                or prof.is_a() != "IfcRectangleProfileDef"):
+            return True
+        op = e.FillsVoids[0].RelatingOpeningElement
+        vao = op.Representation.Representations[0].Items[0]
+        k = P._k(e.file)
+        fu, lu, au = FOLGA_VAO * k, vao.SweptArea.XDim, vao.Depth
+        t = vao.SweptArea.YDim - 2.0 * fu  # espessura que valia quando o vão foi gravado
+        na_face = numpy.eye(4)
+        na_face[1, 3] = fu
+        centro = numpy.eye(3)
+        centro[:2, 2] = lu / 2.0, t / 2.0
+        pos2d = U.get_axis2placement(prof.Position) if prof.Position else numpy.eye(4)
+        pares = (
+            (numpy.linalg.inv(U.get_local_placement(op.ObjectPlacement)) @ U.get_local_placement(e.ObjectPlacement), na_face),
+            (U.get_axis2placement(sol.Position) if sol.Position else numpy.eye(4), numpy.eye(4)),
+            (pos2d[:2][:, [0, 1, 3]], centro[:2]),
+            (sol.ExtrudedDirection.DirectionRatios, (0.0, 0.0, 1.0)),
+            ((prof.XDim, prof.YDim, sol.Depth), (lu, min(ESP_FOLHA[_cat_de_ent(e)] * k, t), au)),
+        )
+        return not all(numpy.allclose(x, y, rtol=0.0, atol=1e-4) for x, y in pares)
+    except (AttributeError, TypeError, ValueError, IndexError, KeyError):  # o que não se lê não se redesenha
+        return True
 
 
 def _ligar_tipo(f, e, op, tp):  # nome dado pelo usuário fica
