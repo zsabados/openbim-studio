@@ -330,6 +330,7 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
+        self.painel_propriedades.painel_campos.editou.connect(lambda r: self._aplicar_resumo(r))
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         ppi = self.painel_propriedades.painel_piso
         ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
