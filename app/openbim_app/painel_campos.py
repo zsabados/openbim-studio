@@ -205,7 +205,7 @@ class PainelCampos(QWidget):
             nota.setText("" if do_tipo or not c.motivo else self._motivo(c.motivo))
             nota.setVisible(bool(nota.text()))
         for b in self.botoes_tipo:
-            b.setEnabled(self.combos["tipo"].currentData() is not None)
+            b.setEnabled("tipo" in lido and self.combos["tipo"].currentData() is not None)
         nomes = set(lido) & set(self._linhas)
         self.topo.setVisible("tipo" in nomes)
         self.setVisible(bool(nomes - {"tipo"}))
