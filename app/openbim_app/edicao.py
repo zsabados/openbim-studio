@@ -839,9 +839,7 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
             geo, tp_w, abs_w = _ler_parede(f, wg, esquadrias)
             np1, np2 = refl(geo.p1), refl(geo.p2)
             _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
-            if len(paredes._camadas_geo(f, geo.tipo, geo.espessura)) > 1:  # cartão S04b-B
-                raise paredes.ParedeInvalida("espelhar parede com camadas ainda não disponível")
-            geo_nova = geo._replace(p1=np1, p2=np2, linha=paredes._espelho(geo.linha))
+            geo_nova = paredes._trocar_lado(geo._replace(p1=np1, p2=np2), paredes._camadas_geo(f, geo.tipo, geo.espessura))
             muros_prep.append((f.by_guid(wg), geo_nova, tp_w, abs_w))
         for g in pilares:
             geo = estrutura.ler_pilar(f, g)
