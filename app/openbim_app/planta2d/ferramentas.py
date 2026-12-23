@@ -74,6 +74,7 @@ class FerramentaPontos2D(QObject):
         self.desenho = desenho
         self._despachar = despachar
         self._molde = molde  # callable -> Geo do molde (contorno do fantasma), ou None
+        self.camadas = lambda m: None  # parede: camadas do tipo, para a linha do núcleo
         ativos = getattr(ligacao.widget, "snaps_ativos", lambda: None)()
         self.snaps = snaps2d.SnapsPlanta(PecasDaCamada(ligacao.camada), ativos=ativos)
         self._ativa = True
@@ -142,7 +143,7 @@ class FerramentaPontos2D(QObject):
         m = self._molde() if self._molde is not None else None
         if m is None or math.hypot(b[0] - a[0], b[1] - a[1]) < _EPS:
             return []
-        return [tuple(float(v) for v in lado) for lado in leve.retangulo_parede(a, b, m.espessura, m.linha)]
+        return [tuple(float(v) for v in lado) for lado in leve.retangulo_parede(a, b, m.espessura, m.linha, self.camadas(m))]
 
     @staticmethod
     def _seta(a, b):
