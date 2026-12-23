@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, box
 from shapely.ops import unary_union
 
 from test_f2_s03_c2_oraculo import novo  # noqa: F401  (fixture)
@@ -55,6 +55,31 @@ def test_camadas_ladrilham_os_corpos(novo, nome):  # noqa: F811
     tipos = [_tipo(x, D), _tipo(x, M, "M19"), _tipo(x, D[1:], "D18")]
     segs = VARRE[nome]
     gs = [_wc(x, s, tipos[n % 3], inv=n % 2 == 1) for n, s in enumerate(segs[:-1])] + [_w(x, segs[-1])]
+    regioes, _ = _planta(x, gs)
+    u = unary_union([_corpo(x, g) for g in gs])
+    ps = _polis(regioes, gs)
+    assert sum(p.area for p in ps) == pytest.approx(u.area, abs=1e-4), "sobreposição ou fresta"
+    assert _junto(ps).symmetric_difference(u).area < 1e-4
+
+
+def test_vizinha_nao_puxa_a_camada_de_dentro_para_a_face(novo):  # noqa: F811  T: cada pedaço fica na faixa dele
+    x = _abrir(novo)
+    a, b = _wc(x, ((0.0, 0.0), (6.0, 0.0)), _tipo(x, D)), _w(x, ((3.0, -3.0), (3.0, 0.0)))
+    regioes, _ = _planta(x, (a, b))
+    for i, (y0, y1) in enumerate(((-0.10, -0.08), (-0.08, -0.05))):
+        _igual(_junto(_polis(regioes, [a], indice=i)), unary_union([box(0, y0, 2.925, y1), box(3.075, y0, 6, y1)]), f"camada {i}")
+
+
+GROSSA = {"L": (A, B), "no": (((0.0, 0.0), (4.0, 0.0)), ((4.0, 0.0), (4.0, -3.0)), ((4.0, 0.0), (7.0, 0.0)))}
+
+
+@pytest.mark.parametrize("camadas", (D, M), ids=("D", "M"))
+@pytest.mark.parametrize("nome", GROSSA)
+def test_parede_simples_grossa_passa_sem_fresta(novo, nome, camadas):  # noqa: F811
+    x = _abrir(novo)
+    tp = _tipo(x, camadas)
+    segs = GROSSA[nome]
+    gs = [_w(x, segs[0], 0.25)] + [_wc(x, s, tp) for s in segs[1:]]
     regioes, _ = _planta(x, gs)
     u = unary_union([_corpo(x, g) for g in gs])
     ps = _polis(regioes, gs)
