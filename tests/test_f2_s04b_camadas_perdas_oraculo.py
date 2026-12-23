@@ -197,3 +197,30 @@ def test_mais_camada_mantem_a_funcao_da_unica(novo, esq, un, copia, funcao):
     w._linhas[1][1].setCurrentText("Reboco")
     tp2 = _salvar(w, copia)
     assert [(c[0], c[2]) for c in paredes.camadas_do_tipo(m.f, tp2)] == [("Reboco", "acabamento"), ("Gesso", funcao)]
+
+
+# ---- 4. propriedade so na camada, ou so no conjunto: vai junto, sem sobra e sem dobro
+
+@pytest.mark.parametrize("copia", [False, True])
+@pytest.mark.parametrize("op", OPS)
+@pytest.mark.parametrize("onde", ["PCam", "PConj"])
+@pytest.mark.parametrize("esq,un", IFC4)
+def test_propriedade_num_lugar_so(novo, esq, un, onde, op, copia):
+    m = abrir(novo, esq, un)
+    tp = _tipo(m, TRES, lambda f, ls: _props(f, ls.MaterialLayers[1] if onde == "PCam" else ls, onde))
+    antes = m.foto()
+    camadas, origem, i = OPS[op]
+    if copia:
+        alvos = [(tp, 1), (paredes.salvar_tipo_como(m.s, m.h, tp, "Copia", camadas, origem), i)]
+    else:
+        paredes.editar_tipo_camadas(m.s, m.h, tp, camadas=camadas, origem=origem)
+        alvos = [(tp, i)]
+    esperado = [(onde, [("k", "v")])]
+    for t, j in alvos:
+        ls = _ls(m, t)
+        assert _valores(ls) == (esperado if onde == "PConj" else [])
+        assert [_valores(x) for x in ls.MaterialLayers] == [esperado if onde == "PCam" and n == j else []
+                                                           for n in range(len(ls.MaterialLayers))]
+    _nada_solto(m)
+    assert [p.Name for p in m.f.by_type("IfcMaterialProperties")] == [onde] * len(alvos), "propriedade em dobro"
+    ida_e_volta(m, antes, m.foto())
