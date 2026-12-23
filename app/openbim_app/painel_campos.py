@@ -3,7 +3,7 @@
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout, QWidget
 
-from openbim_app import propriedades_edicao as PE, unidades
+from openbim_app import esquadrias as ES, propriedades_edicao as PE, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
 
@@ -125,13 +125,36 @@ class PainelCampos(QWidget):
             do_tipo = c.motivo == "do tipo"
             ed.setPlaceholderText(self.tr("vários") if c.valor is PE.VARIOS else "")
             ed.setReadOnly(not c.editavel)
-            ed.setToolTip(c.motivo)
+            ed.setToolTip(c.motivo if do_tipo or not c.motivo else self._motivo(c.motivo))
             uni.setText(" ".join(filter(None, (simbolo if nome == "altura" else "", self.tr("do tipo") if do_tipo else ""))))
-            nota.setText("" if do_tipo else c.motivo)
+            nota.setText("" if do_tipo or not c.motivo else self._motivo(c.motivo))
             nota.setVisible(bool(nota.text()))
         self.setVisible(bool(set(lido) & set(self.campos)))
         self._ocupado = antes
         return bool(set(lido) & set(self.campos))
+
+    def _motivo(self, motivo) -> str:
+        if motivo.startswith("topo preso"):
+            return self.tr("Topo preso ao nível de cima: solte o topo para editar a altura.")
+        return self.tr("Esta peça está travada: a medida não edita aqui.")
+
+    def _frase(self, nome, valor, erro) -> str:
+        """Erro do motor em frase para a tela; o texto cru não aparece."""
+        simbolo, mpu, casas = self._ctx[3] or ("m", 1.0, 2)
+        def medida(metros):
+            return f"{unidades.numero(metros / mpu, simbolo, casas)} {simbolo}"
+        if nome == "nome":
+            return self.tr("O nome precisa ter de 1 a 255 caracteres, sem quebra de linha.")
+        if nome == "altura" and not 0 < valor <= 100:  # mesma faixa de PE._valor
+            return self.tr("A altura precisa ser maior que zero e no máximo {0}.").format(medida(100))
+        if "baixa demais" in erro:
+            return self.tr("Com essa altura a parede fica baixa demais para porta ou janela (mínimo {0}).").format(
+                medida(ES.ALTURA_LIM[0]))
+        if "some na unidade" in erro:
+            return self.tr("A altura é pequena demais para a unidade deste arquivo.")
+        if "não encontrado" in erro:
+            return self.tr("A peça não existe mais.")
+        return self.tr("Não foi possível aplicar este valor nas peças selecionadas.")
 
     def _perguntar(self, problemas) -> bool:
         return DialogoAjuste(problemas, self).exec() == QDialog.DialogCode.Accepted
@@ -153,7 +176,7 @@ class PainelCampos(QWidget):
             try:
                 valor = unidades.ler_comprimento(texto, simbolo) * mpu
             except ValueError:
-                self._erro(nome, self.tr("Número inválido."))
+                self._erro(nome, self.tr("Digite um número, por exemplo {0}.").format(unidades.numero(2.8 / mpu, simbolo, 2 if simbolo == "m" else 0)))
                 return
         self._ocupado = True  # a janela de pergunta rouba o foco: não gravar de novo
         try:
@@ -165,7 +188,7 @@ class PainelCampos(QWidget):
                     return
                 r = PE.mudar(sessao, historico, guids, continuar=True, **{nome: valor})
         except PE.PropriedadeInvalida as e:
-            self._erro(nome, str(e))
+            self._erro(nome, self._frase(nome, valor, str(e)))
             return
         except ModeloOcupado:
             self._erro(nome, self.tr("Modelo ocupado, tente de novo."))
