@@ -17,6 +17,7 @@ FOLGA_PLANO = 1e-6  # o plano de corte fica em z_c + FOLGA_PLANO (face horizonta
 ESCALA_PADRAO = 100.0
 MAX_TRIANGULOS_PLANTA = 2_000_000  # teto da planta (o maior movel medido tem 1,6 milhao); o 3D segue no da captura
 _CELULA = 5.0  # m, lado da celula da grade
+_MAX_CELULAS = 4096  # por peca; acima disso (terreno, vertice perdido a km) fica fora da grade: lista a parte
 _GRADE_SOLDA = 1e-5  # mesma grade da captura; o corte exige malha soldada
 
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
@@ -151,17 +152,25 @@ class CamadaLeve:
             raise ValueError("escala_denominador deve ser finito e > 0")
         self._p: dict[str, dict] = {}
         self._grade: dict[tuple, set] = {}
+        self._grandes: set = set()
         self.versao = 0
         self._segs_cache = None
         self._centros_cache = None
 
     # --- indice em grade ---
     def _celulas(self, cx):
+        """None quando a caixa cobre celulas demais (a memoria cresceria com a area, sem limite)."""
         i0, j0, i1, j1 = (int(np.floor(c / _CELULA)) for c in cx)
+        if (i1 - i0 + 1) * (j1 - j0 + 1) > _MAX_CELULAS:
+            return None
         return [(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
 
     def _indexar(self, g, ligar):
-        for c in self._celulas(self._p[g]["caixa"]):
+        celulas = self._celulas(self._p[g]["caixa"])
+        if celulas is None:
+            (self._grandes.add if ligar else self._grandes.discard)(g)
+            return
+        for c in celulas:
             if ligar:
                 self._grade.setdefault(c, set()).add(g)
             elif c in self._grade:
@@ -302,7 +311,7 @@ class CamadaLeve:
 
     def consultar_caixa(self, xmin, ymin, xmax, ymax):
         i0, j0, i1, j1 = (int(np.floor(c / _CELULA)) for c in (xmin, ymin, xmax, ymax))
-        cand = set().union(*(g for (i, j), g in self._grade.items() if i0 <= i <= i1 and j0 <= j <= j1))
+        cand = self._grandes.union(*(g for (i, j), g in self._grade.items() if i0 <= i <= i1 and j0 <= j <= j1))
         return [g for g in cand if (c := self._p[g]["caixa"])[0] <= xmax and c[2] >= xmin and c[1] <= ymax and c[3] >= ymin]
 
     def eixos(self, guid, linha) -> None:
