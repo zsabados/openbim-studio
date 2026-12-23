@@ -927,6 +927,8 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                 juncoes.resolver(f, t.lado, juntas)
                 pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
             elif mud_mat:  # quem tinha o conjunto antigo, ou um próprio igual, passa ao do tipo (senão trava)
+                if dividido:  # as travadas do tipo também
+                    pisos._repontar_usages(f, dono, ls, nls, dono)
                 for w in eds:
                     for r in w.HasAssociations:
                         u = r.is_a("IfcRelAssociatesMaterial") and r.RelatingMaterial
