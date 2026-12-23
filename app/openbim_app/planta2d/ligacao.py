@@ -510,7 +510,7 @@ class LigacaoPlanta(QObject):
             z0, z1 = (m.verts[:, 2].min(), m.verts[:, 2].max()) if m.verts is not None else (m.caixa[2], m.caixa[5])
             eh_viga = bool(getattr(m, "eh_viga", False))
             meu = (na_faixa(z0, z1, faixa)
-                   or (m.nivel == nivel and z0 < faixa[1])
+                   or (m.nivel == nivel and z0 < max(faixa[1], z_c))  # nivel seguinte pode ficar abaixo do corte
                    or (eh_viga and z1 > z_c and z0 <= faixa[1] + 0.5))
             baixo = ref is not None and na_faixa(z0, z1, ref[1])
             if bool(getattr(m, "eh_forro", False)):
@@ -525,7 +525,7 @@ class LigacaoPlanta(QObject):
                 fora.append(g)
         refs = (ref[0],) if ligado and ref is not None else ()
         prep = leve.CamadaLeve(
-            nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=escala
+            nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA
         ).preparar(dentro, materiais)  # rascunho: o corte nao toca a real
         for g, info in (esq_info or {}).items():
             d_esq = None if info is None else leve.preparar_esquadria(nivel, *info, z_c)
@@ -624,16 +624,16 @@ class LigacaoPlanta(QObject):
 
     def _fora_da_faixa(self, bases) -> set:
         """Fora das faixas (guid -> z da base), mas que a planta desenha (ver _calcular): peca do nivel da vista
-        abaixo do topo e viga ate 0,5 m acima dele. Modelo ocupado: pede todas, sobra e filtrada no corte."""
+        abaixo do topo ou do corte e viga ate 0,5 m acima dele. Modelo ocupado: pede todas, sobra e filtrada no corte."""
         if not bases:
             return set()
         from openbim_app.sessao_modelo import ModeloOcupado
-        nivel, topo = self._params[0], self._params[2][1]
+        (nivel, z_c, faixa), topo = self._params[:3], self._params[2][1]
         try:
             with self._pr.sessao.ler(espera=0.5) as a:
                 niveis = niveis_das_pecas(a, list(bases))
                 return {g for g, z0 in bases.items()
-                        if (niveis.get(g) == nivel and z0 < topo) or (z0 >= topo and g in niveis and a.by_guid(g).is_a("IfcBeam"))}
+                        if (niveis.get(g) == nivel and z0 < max(topo, z_c)) or (z0 >= topo and g in niveis and a.by_guid(g).is_a("IfcBeam"))}
         except ModeloOcupado:
             return set(bases)
 
@@ -647,13 +647,18 @@ class LigacaoPlanta(QObject):
         pedir = {g for g, (mn, mx) in caixas.items()
                  if na_faixa(mn[2], mx[2], faixa) or na_faixa(mn[2], mx[2], abaixo)}
         pedir |= self._fora_da_faixa({g: mn[2] for g, (mn, _) in caixas.items()
-                                      if g not in pedir and mn[2] < faixa[1] + 0.5})
+                                      if g not in pedir and mn[2] < max(faixa[1] + 0.5, self._params[1])})
+        pesadas = {}  # acima do teto da captura: calculo a parte, para nao segurar o primeiro desenho
         for g, (mn, mx) in caixas.items():
             if g in pedir:
                 geo = v.geometria_peca(g, MAX_TRIANGULOS_CAPTURA)
                 itens[g] = (*(geo if geo is not None else (None, None)), (*mn, *mx))
+                if geo is None and (grande := v.geometria_peca(g, leve.MAX_TRIANGULOS_PLANTA)) is not None:
+                    pesadas[g] = (*grande, (*mn, *mx))
         gl, desl = self._gl, self._params[3]
         self._submeter(lambda: self._trabalho(lambda a: (itens, ()), gl, None, desl))
+        if pesadas:
+            self._submeter(lambda: self._trabalho(lambda a: (pesadas, ()), gl, None, desl))
 
     @Slot(object, tuple)
     def _ao_lote(self, lote, remover) -> None:
