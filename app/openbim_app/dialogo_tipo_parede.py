@@ -216,7 +216,8 @@ class DialogoTipoParede(QDialog):
                 esp = self._espessura()
             except ValueError:
                 return self._erro(self.edt_espessura, self.tr("Espessura inválida."))
-            self._add_camada(self.cmb_material.currentText().strip(), esp, "estrutura", None if self._cs0 is None else 0)
+            fn, origem = ("estrutura", None) if self._cs0 is None else (self._cs0[0][2], 0)
+            self._add_camada(self.cmb_material.currentText().strip(), esp, fn, origem)
         self._add_camada()
         self._linhas[self._sel_idx][1].setFocus()
 
@@ -341,7 +342,7 @@ class DialogoTipoParede(QDialog):
             criar = lambda: paredes.criar_tipo(self._s, self._h, nome, esp, mat)  # noqa: E731
             editar = lambda **kw: paredes.editar_tipo(self._s, self._h, self._tipo, nome, esp, mat, **kw)  # noqa: E731
             novas = None
-            if self._cs0 and (self.edt_espessura.text() != self._txt or mat != self._cs0[0][0]):
+            if self._cs0 and (self.edt_espessura.text() != self._txt or mat != (self._cs0[0][0] or "").strip()):
                 novas, origem = [(mat, esp, self._cs0[0][2])], [0]
         if novo:  # copia o original inteiro (psets, classificacao, atributos das camadas)
             criar = lambda: paredes.salvar_tipo_como(self._s, self._h, self._tipo, nome, novas, origem)  # noqa: E731
