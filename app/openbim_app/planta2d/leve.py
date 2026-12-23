@@ -401,7 +401,7 @@ def centros_de(aneis) -> list:
     return out
 
 
-def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:
+def retangulo_parede(p1, p2, espessura, linha, camadas=None, invertida=False) -> np.ndarray:
     """4 lados do corpo da parede; mesmo lado e deslocamento de paredes._gravar."""
     from openbim_app.paredes import recuo
     a, b = np.asarray(p1, float), np.asarray(p2, float)
@@ -410,8 +410,7 @@ def retangulo_parede(p1, p2, espessura, linha) -> np.ndarray:
         raise ValueError("parede de comprimento zero")
     u = (b - a) / comp
     n = np.array((-u[1], u[0]))  # normal a esquerda de p1->p2
-    # shortcut: prévia trata a parede como 1 camada; linha do núcleo com camadas sai no S04b-E
-    off = recuo((("", espessura, "estrutura"),), linha)
+    off = recuo(camadas or (("", espessura, "estrutura"),), linha, invertida)
     c = [a + n * off, b + n * off, b + n * (off + espessura), a + n * (off + espessura)]
     return np.array([(*c[i], *c[(i + 1) % 4]) for i in range(4)], float)
 
