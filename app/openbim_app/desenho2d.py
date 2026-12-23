@@ -10,7 +10,6 @@ from collections import namedtuple
 import ifcopenshell.guid
 import ifcopenshell.util.element as UE
 import ifcopenshell.util.unit as UU
-from shapely.geometry import Polygon
 
 from openbim_app import vistas_ifc as V
 
@@ -19,7 +18,7 @@ PSET = "OBIM_Drawing2D"
 # tipo: (espessura no papel em mm, traço e vão em mm)
 LINHAS = {"fina": (.13, None), "media": (.25, None), "grossa": (.50, None), "tracejada": (.25, (3.0, 1.5))}
 # hachura: (ângulos em graus, espaçamento no papel em mm)
-_HACHURAS = {"linhas_45": ((45,), 4.0), "alvenaria": ((45,), 2.5), "concreto": ((60,), 3.0),
+_HACHURAS = {"linhas_45": ((45,), 4.0), "alvenaria": ((45,), 2.5), "concreto": ((45,), 3.0),
              "madeira": ((0,), 4.0), "isolante": ((135,), 3.0), "solo": ((45, 135), 4.0)}
 _CORES = {"solido": .6, "mascara": 1.0}  # tom de cinza
 PREENCHIMENTOS = ("solido", *_HACHURAS, "mascara")
@@ -41,6 +40,7 @@ def _pontos(pontos, area):
     if any(math.dist(p, q) < 1e-6 for p, q in pares):
         raise DesenhoInvalido("ponto repetido")
     if area:
+        from shapely.geometry import Polygon  # como em pisos.py: só quando precisa
         anel = Polygon(pts)
         if not anel.is_valid or anel.area < 1e-8:
             raise DesenhoInvalido("contorno cruzado ou área zero")
@@ -63,7 +63,7 @@ def _criar(sessao, historico, vista, pts, classe, tipo, contorno):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         a = V._anotacao(f, vista)
-        # ponytail: vista importada sem grupo DRAWING é recusada; criar o grupo se algum arquivo real precisar
+        # shortcut: vista importada sem grupo DRAWING é recusada; criar o grupo se algum arquivo real precisar
         rel = next((r for r in a.HasAssignments if r.is_a("IfcRelAssignsToGroup")
                     and r.RelatingGroup.ObjectType == "DRAWING"), None)
         if rel is None:
