@@ -5,7 +5,9 @@ A. Só muda de lugar (também com a parede, ou empurrada pela vizinha): a repres
    vão, no mundo. A posição dela no vão importado é qualquer uma, e a origem do vão também: não supor as do programa.
 B. Exigiria redesenhar (tipo, medida, lado de abrir, espelhar a parede): recusa, também com continuar=True, sem mudar nada, e a
    mensagem diz "desenho próprio". Em `propriedades_edicao` é PropriedadeInvalida e nunca PrecisaContinuar.
-C. `esquadrias.editar_tipo` com medida nova: conta como travada (TipoComTravadas); continuando, fica com o desenho num tipo cópia."""
+C. `esquadrias.editar_tipo` com medida nova: conta como travada (TipoComTravadas); continuando, fica com o desenho num tipo cópia.
+D. É do programa só a peça igual à que `esquadrias._gravar_esquadria` grava: uma representação (Body, 1 extrusão de retângulo), sem cor,
+   na posição, no centro e nas medidas dele. Corpo simples que difira em qualquer um desses pontos também é desenho próprio."""
 import math
 
 import numpy as np
@@ -148,3 +150,88 @@ def test_medida_do_tipo_trava_a_do_desenho_proprio(novo, esq, un, k, forma, medi
     np.testing.assert_allclose(_mundo(x, p), mundo, atol=1e-6)
     assert (c.largura, c.altura, c.tipo) == (pytest.approx(medida.get("largura", 0.8)), pytest.approx(medida.get("altura", 2.1)), t)
     um_passo(x, antes)
+
+
+# --- corpo simples (1 extrusão de retângulo) que não é o que `_gravar_esquadria` grava ---
+def _recuo(f, e, r, k):
+    e.ObjectPlacement.RelativePlacement.Location.Coordinates = (0.0, 0.06 * k, 0.0)
+
+
+def _virada(f, e, r, k):  # 180 graus em torno do centro do vão: ocupa o mesmo lugar
+    pl, larg = e.ObjectPlacement.RelativePlacement, r.Items[0].SweptArea.XDim
+    y = pl.Location.Coordinates[1] + 2 * r.Items[0].SweptArea.Position.Location.Coordinates[1]
+    pl.Location.Coordinates, pl.RefDirection.DirectionRatios = (larg, y, 0.0), (-1.0, 0.0, 0.0)
+
+
+def _folha(f, e, r, k):  # 70 x 3,5 cm, no mesmo centro
+    r.Items[0].SweptArea.XDim, r.Items[0].SweptArea.YDim = 0.7 * k, 0.035 * k
+
+
+def _planta(f, e, r, k):
+    linha = f.createIfcPolyline([f.createIfcCartesianPoint((0.0, 0.0)), f.createIfcCartesianPoint((0.8 * k, 0.0))])
+    e.Representation.Representations = [r, f.createIfcShapeRepresentation(r.ContextOfItems, "FootPrint", "Curve2D", [linha])]
+
+
+def _cor(f, e, r, k):
+    azul = f.createIfcSurfaceStyleRendering(f.createIfcColourRgb(None, 0.0, 0.0, 1.0), ReflectanceMethod="NOTDEFINED")
+    estilo = f.createIfcSurfaceStyle("Azul", "BOTH", [azul])
+    if f.schema == "IFC2X3":
+        estilo = f.createIfcPresentationStyleAssignment([estilo])
+    f.createIfcStyledItem(r.Items[0], [estilo], None)
+
+
+SIMPLES = {"recuo": _recuo, "virada": _virada, "folha": _folha, "planta": _planta, "cor": _cor}
+ESQUEMAS = pytest.mark.parametrize("esq,un,k", [("IFC4", "MILLIMETRE", 1000.0), ("IFC2X3", "METRE", 1.0)])
+JANELA = pytest.mark.parametrize("janela", [False, True], ids=["porta", "janela"])
+
+
+def _simples(x, w, pos, modo, janela):
+    p = esquadria(x, w, pos, *((J120, 1.0) if janela else (P80,)))
+    with x.s.escrever() as esc, x.h.transacao(esc, rotulo="importada"):
+        e = esc.arquivo.by_guid(p)
+        SIMPLES[modo](esc.arquivo, e, e.Representation.Representations[0], x.k)
+    _sao(x)
+    return p
+
+
+def _cores(x, p):
+    return [repr([s.get_info(include_identifier=False, recursive=True) for s in i.StyledByItem])
+            for r in x.f.by_guid(p).Representation.Representations for i in r.Items]
+
+
+@ESQUEMAS
+@JANELA
+@pytest.mark.parametrize("modo", SIMPLES)
+def test_corpo_simples_importado_leva_o_desenho(novo, esq, un, k, janela, modo):  # noqa: F811
+    x = _abrir(novo, esq, un, k)
+    p = _simples(x, a := _w(x, A), 2.0, modo, janela)
+    cores = _cores(x, p)
+    _confere(x, p, lambda: mudar(x, a, altura=3.2))
+    _confere(x, p, lambda: ES.mudar(x.s, x.h, p, pos_m=2.5), dx=0.5)
+    assert _cores(x, p) == cores, "a cor importada sumiu"
+
+
+@pytest.mark.parametrize("modo", SIMPLES)
+def test_corpo_simples_importado_recusa_redesenhar(novo, modo):  # noqa: F811
+    x = _abrir(novo)
+    p, t = _simples(x, _w(x, A), 2.0, modo, False), tipo_esq(x, P90)
+    antes = x.foto()
+    with pytest.raises(ValueError, match="desenho próprio"):
+        ES.mudar(x.s, x.h, p, tipo=t)
+    assert diferencas(x.foto(), antes) == []
+
+
+@ESQUEMAS
+@JANELA
+@pytest.mark.parametrize("esp", [0.15, 0.03], ids=["parede15", "parede3"])  # 3 cm: a folha afina com a parede
+def test_peca_intacta_do_programa_continua_redesenhada(novo, esq, un, k, janela, esp):  # noqa: F811
+    x = _abrir(novo, esq, un, k)
+    p = esquadria(x, a := _w(x, A, esp=esp), 2.0, *((J120, 1.0) if janela else (P80,)))
+    assert ED.girar(x.s, x.h, [a], (0.0, 0.0), math.radians(37)) is not None
+    assert ES.deslizar(x.s, x.h, p, 1.8) is not None
+    larg, antes = ES.ler(x.f, p).largura + 0.1, x.foto()
+    ES.editar_tipo(x.s, x.h, ES.ler(x.f, p).tipo, largura=larg)  # sem TipoComTravadas
+    [r] = x.f.by_guid(p).Representation.Representations
+    assert r.Items[0].SweptArea.XDim == pytest.approx(larg * k) and ES.ler(x.f, p).largura == pytest.approx(larg)
+    um_passo(x, antes)
+    assert ES.mudar(x.s, x.h, p, abrir_esquerda=False) is not None and ES.ler(x.f, p).abrir_esquerda is False
