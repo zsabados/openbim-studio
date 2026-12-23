@@ -12,5 +12,8 @@ def test_copia_tipo_desconhecido(novo):  # noqa: F811
     with c.m.s.escrever() as e, c.m.h.transacao(e):
         next(p for p in c.f.by_type("IfcPropertySingleValue") if p.Name == "Type" and p.NominalValue.wrappedValue == "solido"
              ).NominalValue = c.f.createIfcLabel("xadrez")
+        ps = next(p for p in c.f.by_type("IfcPropertySet") if p.Name == D.PSET)
+        ps.HasProperties = (*ps.HasProperties, c.f.create_entity("IfcPropertySingleValue", Name="Versao", NominalValue=c.f.createIfcInteger(2)))
     [n] = D.copiar_desenhos(c.m.s, c.m.h, [g], (1.0, 0.0))
-    assert D.UE.get_psets(c.f.by_guid(n))[D.PSET]["Type"] == "xadrez"
+    ps = D.UE.get_psets(c.f.by_guid(n))[D.PSET]
+    assert (ps["Type"], ps["Versao"]) == ("xadrez", 2)
