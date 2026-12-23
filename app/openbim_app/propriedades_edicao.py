@@ -139,6 +139,8 @@ def _ler_medidas(f, lat, guid):
     except _ERROS as err:
         return cl, None, {c: Campo(None, False, str(err)) for c in (*_EDITA[cl], *ro)}
     campos = {c: Campo(x, c not in ro, "do tipo" if c in ro else "") for c, x in v.items()}
+    if cl == "parede" and any(ES.desenho_proprio(d[1]) for d in abw):  # trocar o tipo redesenharia
+        campos["tipo"] = Campo(v["tipo"], False, "porta ou janela com desenho próprio")
     if presa:
         campos["altura"] = Campo(v["altura"], False, presa)
     return cl, dados, campos
@@ -340,6 +342,8 @@ def _planejar_vaos(f, lista, pedido, problemas):
         peit1, cabe, prob = _caber(e, quer, alt1, float(base[4].Depth) / base[0])
         if tp is None and _iguais(peit1, peit) and _iguais(cabe, alt):
             continue
+        if larg1 > s1 - s0 + 1e-6 or peit1 + cabe > peit + alt + 1e-6:
+            _sem_vao_sobreposto(f, w, base)
         rebaixar = not _iguais(cabe, alt1)
         paredes.setdefault(w.GlobalId, {})[e.GlobalId] = (d, tp, rebaixar, (s0 + s1) / 2.0, larg1, cabe, peit1)
         if prob:
@@ -348,6 +352,19 @@ def _planejar_vaos(f, lista, pedido, problemas):
         if any(larg > d[6] - d[5] + 1e-6 for d, _tp, _r, _p, larg, _a, _pe in itens.values()):
             _abrir_espaco(f, itens, problemas)
     return [item for itens in paredes.values() for item in itens.values()]
+
+
+def _sem_vao_sobreposto(f, w, base):
+    """Vãos um acima do outro (arquivo importado): as contas são só ao longo da parede, então nenhum cresce."""
+    ivs = [ES._intervalo_vao_na_parede(f, w, base, r.RelatedOpeningElement) for r in w.HasOpenings]
+    if any(iv is None for iv in ivs):
+        raise PropriedadeInvalida("há um vão na parede que não se consegue ler")
+    ivs.sort(key=lambda iv: iv[0])
+    fim = -math.inf
+    for s0, s1, *_ in ivs:
+        if s0 < fim - 1e-6:
+            raise PropriedadeInvalida("há vãos um acima do outro na parede")
+        fim = max(fim, s1)
 
 
 def _abrir_espaco(f, itens, problemas):
@@ -490,11 +507,7 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
                     if registro:
                         t.lado.alterar("paredes", *registro)
                 for g, nova, tp, fam in lajes:
-                    s = f.by_guid(g)
-                    nome, velho = s.Name, _nome_tipo(s)
-                    PI._regravar(f, s, nova, tp, fam)  # sempre põe o nome do tipo
-                    s.Name = nome
-                    _rebatizar(s, velho, tp)
+                    PI._regravar(f, f.by_guid(g), nova, tp, fam)
                 for g, viga, g1, registro, tp in estrutura:
                     if tp:
                         ET._trocar_tipo(f, f.by_guid(g), tp, 8 if viga else 5)
