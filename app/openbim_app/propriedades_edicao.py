@@ -150,13 +150,29 @@ def _caber(e, peit, alt, h):
     return peit1, alt1, Problema(e.GlobalId, e.Name or "", texto)
 
 
+_DADOS = ("Description", "OperationType", "PartitioningType", "ConstructionType",
+          "UserDefinedOperationType", "UserDefinedPartitioningType")
+
+
+def _sem_ids(ent):  # conteúdo de um pset, para comparar entre tipos
+    d = ent.get_info(include_identifier=False, recursive=True)
+    return repr([(c, v) for c, v in d.items() if c not in ("GlobalId", "OwnerHistory")])
+
+
+def _dados_tipo(tp):  # o que _levar_dados copia
+    return ([getattr(tp, a, None) for a in _DADOS],
+            sorted(_sem_ids(p) for p in tp.HasPropertySets or () if p.Name != ES._PSET))
+
+
 def _tipo_com_altura(f, cat, atual, largura, altura):
     material = ES._mat_tipo(atual) if atual is not None else None
     usados = set()
     for t in ES.listar_tipos(f, cat):
         usados.add(t.nome.strip())
         if t.editavel and t.material == material and _iguais(t.largura, largura) and _iguais(t.altura, altura):
-            return f.by_guid(t.guid)
+            tp = f.by_guid(t.guid)
+            if atual is None or _dados_tipo(tp) == _dados_tipo(atual):
+                return tp
     base = f"{cat.capitalize()} {round(largura * 100)}x{round(altura * 100)}"
     nome, n = base, 1
     while nome in usados:
@@ -166,8 +182,7 @@ def _tipo_com_altura(f, cat, atual, largura, altura):
 
 
 def _levar_dados(f, velho, novo):  # o que o usuário ou o fabricante pôs no tipo, em cópias
-    for a in ("Description", "OperationType", "PartitioningType", "UserDefinedOperationType",
-              "UserDefinedPartitioningType"):
+    for a in _DADOS:
         if getattr(velho, a, None) is not None:
             setattr(novo, a, getattr(velho, a))
     fora = [*edicao._EXCLUIR_UNIDADES, "IfcOwnerHistory"]
