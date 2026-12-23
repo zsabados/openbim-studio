@@ -8,7 +8,7 @@ from test_f2_s04_c1_oraculo import _pa, criar
 
 @pytest.mark.parametrize("caso", ["comprimento_0", "comprimento_5mm", "espessura_0", "espessura_neg", "espessura_2m5", "altura_0",
                                   "altura_neg", "altura_101", "nivel_inexistente", "nivel_edificio", "linha_centro", "tipo_inexistente", "tipo_nivel",
-                                  "tipo_2_camadas", "sem_fabrica"])
+                                  "tipo_2_camadas_outra_espessura", "sem_fabrica"])
 def test_recusas_nada_muda(novo, caso):  # num arquivo sem tipo ainda: criar o tipo e só depois validar deixa restos
     import ifcopenshell.guid
     P, f = _pa(), casa()  # o tipo de 2 camadas não é reusável: o arquivo continua sem tipo usável
@@ -20,7 +20,7 @@ def test_recusas_nada_muda(novo, caso):  # num arquivo sem tipo ainda: criar o t
           "espessura_neg": dict(espessura=-0.15), "espessura_2m5": dict(espessura=2.5), "altura_0": dict(altura=0.0),
           "altura_neg": dict(altura=-1.0), "altura_101": dict(altura=101.0), "nivel_inexistente": dict(nivel="0" * 22),
           "nivel_edificio": dict(nivel=ed), "linha_centro": dict(linha="centro"), "tipo_inexistente": dict(tipo="0" * 22),
-          "tipo_nivel": dict(tipo=t), "tipo_2_camadas": dict(tipo=t2.GlobalId), "sem_fabrica": dict(fabrica=None)}[caso]
+          "tipo_nivel": dict(tipo=t), "tipo_2_camadas_outra_espessura": dict(tipo=t2.GlobalId, espessura=0.2), "sem_fabrica": dict(fabrica=None)}[caso]
     antes = m.foto()
     with pytest.raises(P.ParedeInvalida):
         criar(m, **kw)
