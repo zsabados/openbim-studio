@@ -4,7 +4,7 @@ from openbim_app import esquadrias as ES, niveis as N, paredes as PA
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401  (fixture)
 from test_f2_s04c_oraculo import _w
-from test_f2_s10_f_painel import _cena, app  # noqa: F401  (fixture)
+from test_f2_s10_f_painel import _cena, _janela, app  # noqa: F401  (fixture)
 from test_f2_s10_props_oraculo import esquadria, geo
 
 
@@ -58,3 +58,19 @@ def test_porta_nivel_so_leitura_fabrica_e_classes_misturadas(app, novo):  # noqa
     assert x.p.topo.isHidden()
     x.c.selecao_mudou([])
     assert x.p.topo.isHidden() and x.p.isHidden()
+
+
+def test_na_janela_editar_tipo_segue_o_tipo_escolhido_na_lista(app, tmp_path, monkeypatch):  # noqa: F811
+    x = _janela(tmp_path, monkeypatch, "2,80")  # texto igual: nada a gravar
+    pr = x.w.projeto
+    with pr.sessao.ler() as f:
+        n0 = f.by_type("IfcBuildingStorey")[0].GlobalId
+    PA.criar(pr.sessao, pr.historico, PA.Geo(n0, (0, 5), (4, 5), 0.0, 2.8, 0.2, "eixo", None),
+             fabrica=("Parede 20 cm", "Alvenaria"))
+    x.w._ctrl_propriedades.refrescar()
+    _escolher(x, "tipo", "Parede 20 cm")
+    assert not x.w._produtos_3d and x.w.painel_modelo._raiz_original is None  # sem 3D a janela não recarrega sozinha
+    x.w._ctrl_propriedades.refrescar()  # o que `_aplicar_resumo` faz com o projeto aberto
+    pp = x.w.painel_propriedades.painel_parede
+    assert pp.cmb_tipo.currentData() == x.p.combos["tipo"].currentData() and pp.btn_editar_tipo.isEnabled()
+    x.w.close()
