@@ -674,6 +674,7 @@ class MainWindow(QMainWindow):
         from openbim_app.viewport import parede_desenho as PD
         d = PD.DesenhoParede(b.cota(), simbolo, b.encadear())
         f = FerramentaPontos2D(lig, d, lambda: self._parede_da_planta(lig, b), molde=b.molde)
+        f.camadas = partial(paredes.camadas_previa, self.projeto.sessao)
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
         self.viewport_3d.parar_parede()  # uma parede por vez: o 3D nao fica armado atras da planta
@@ -788,7 +789,8 @@ class MainWindow(QMainWindow):
                 self.viewport_3d.aviso_estado.emit(self.tr("Modelo ocupado, tente de novo."), 4000)
                 continue
             try:  # forma provisoria na hora; o lote parcial do 3D troca pela malha real
-                lig.camada.trocar_provisoria(guid, leve.retangulo_parede(a[:2], c[:2], geo.espessura, geo.linha))
+                lig.camada.trocar_provisoria(guid, leve.retangulo_parede(a[:2], c[:2], geo.espessura, geo.linha,
+                                                                        paredes.camadas_previa(pr.sessao, geo)))
             except ValueError:
                 pass
             self.viewport_3d.parede_criada.emit(guid)

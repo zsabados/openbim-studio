@@ -18,6 +18,7 @@ from openbim_app import vistas_ifc as V
 from openbim_app.estado_projeto import codificar_guid_id as _cod
 from openbim_app.estado_projeto import EstadoProjetoInvalido
 from openbim_app.estado_projeto import decodificar_guid_id as _decod
+from openbim_app.sessao_modelo import ModeloOcupado
 
 Geo = namedtuple("Geo", "nivel p1 p2 base altura espessura linha tipo invertida", defaults=(False,))
 # nome -> offset / espessura numa parede de 1 camada (§2.3); a ordem é o desempate da leitura
@@ -106,6 +107,16 @@ def _camadas_geo(f, tipo, esp):  # camadas que valem para a linha; sem tipo de 2
     if tp is not None and (ls := _layerset(tp)) is not None and len(ls.MaterialLayers) > 1:
         return _ler_ls(f, ls, tp)
     return (("", esp, "estrutura"),)
+
+
+def camadas_previa(sessao, g):  # só as linhas do núcleo dependem das camadas; None = sai da espessura
+    if not g or not g.tipo or not g.linha.startswith("nucleo"):
+        return None
+    try:
+        with sessao.ler(espera=0.2) as f:
+            return _camadas_geo(f, g.tipo, g.espessura)
+    except (ParedeInvalida, ModeloOcupado):
+        return None
 
 
 def _num(v, o):
