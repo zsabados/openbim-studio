@@ -306,9 +306,10 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, perfil=None, altura=None,
         pecas = [c.GlobalId for c in f.by_type("IfcCovering") if UE.get_type(c) == tp]
         regs = _com_registro(historico, pecas)
         with historico.transacao(esc, rotulo="Editar tipo de rodapé") as t:
+            velho = tp.Name
             _regravar_tipo(f, tp, *t1)
+            P.seguir_nome_do_tipo(f, tp, velho)
             for g in pecas:
-                f.by_guid(g).Name = t1[0]
                 _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
 
