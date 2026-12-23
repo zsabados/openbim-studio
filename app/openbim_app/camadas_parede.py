@@ -5,6 +5,7 @@ from collections import namedtuple
 from types import SimpleNamespace
 
 import numpy as np
+import shapely
 from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
@@ -15,10 +16,31 @@ from openbim_app import paredes as PA
 Regiao = namedtuple("Regiao", "indice funcao material poligonos")
 _G = 1000.0
 _Q = dict(join_style=2, mitre_limit=1000)
+_GRADE = 1e-7  # m; sem grade fixa o arredondamento some com área ou levanta exceção
 
 
-def planta(f, guids, altura_corte):
-    """(regioes {guid: [Regiao]}, tracos {guid: (m,4)}) das paredes legíveis de `guids` cortadas pelo plano."""
+def _areas(g):  # recorte que só encosta devolve linha ou ponto junto, e a conta seguinte não aceita a mistura
+    if g.geom_type in ("Polygon", "MultiPolygon"):
+        return g
+    return shapely.union_all([x for x in getattr(g, "geoms", [g]) if x.geom_type.endswith("Polygon")], grid_size=_GRADE)
+
+
+def _corta(a, b):
+    return _areas(shapely.intersection(a, b, grid_size=_GRADE))
+
+
+def _tira(a, b):
+    return _areas(shapely.difference(a, b, grid_size=_GRADE))
+
+
+def _soma(polis):
+    return _areas(shapely.union_all(list(polis), grid_size=_GRADE))
+
+
+def planta(f, guids, altura_corte, so_camadas=False, mexidas=None, grupos=None):
+    """(regioes {guid: [Regiao]}, tracos {guid: (m,4)}) das paredes legíveis de `guids` cortadas pelo plano.
+    so_camadas: pula grupo só de paredes simples. mexidas: só os grupos que têm alguma delas.
+    grupos (dict): recebe guid -> grupo calculado, para o chamador saber quem refazer depois."""
     paredes, corpos, z = {}, {}, {}
     for w in f.by_type("IfcWall"):
         if w.GlobalId not in guids or (p := J._ler(f, w, False)) is None:
@@ -41,8 +63,18 @@ def planta(f, guids, altura_corte):
             novas = {x.GlobalId for x in J._ligadas(paredes[g].w)} & resta
             resta -= novas
             fila += novas
+        if so_camadas and all(len(paredes[g].camadas) < 2 for g in grupo):
+            continue
+        if mexidas is not None and not grupo & mexidas:
+            continue
+        if grupos is not None:
+            grupos.update(dict.fromkeys(grupo, frozenset(grupo)))
         _grupo(f, sorted((paredes[g] for g in grupo), key=lambda p: p.w.id()), corpos, z, altura_corte, regioes, tracos)
     return regioes, tracos
+
+
+def tem_camadas(f):
+    return any(len(s.MaterialLayers or ()) > 1 for s in f.by_type("IfcMaterialLayerSet"))
 
 
 def _ordem_camadas(p):  # índices do tipo, da face direita para a esquerda; 1º e último do núcleo nessa ordem
@@ -109,15 +141,39 @@ def _lados(p):  # direita e esquerda: (índices do núcleo para fora, profundida
     return [(ordem[:a][::-1], ys[a] - ys[:a][::-1]), (ordem[b + 1:], ys[b + 2:] - ys[b + 1])]
 
 
+def _lado(q, s, desde):  # semiplano do lado `s` (-1 direita, 1 esquerda) do eixo de `q`, a partir de `desde`
+    return next(_faixas(q, q.fim[0] + q.n * s * (desde + _G), [0], None))[1]
+
+
+def _ao_lado(q, parte, nucleo):  # `parte` encosta nas duas faces laterais do núcleo (a dobra além da ponta não conta)
+    if nucleo.is_empty:
+        return False
+    pts = shapely.get_coordinates(nucleo) - q.fim[0]
+    faces = [pts[np.abs(pts @ q.n - s * q.h) < 1e-4] @ q.u for s in (-1, 1)]
+    if not all(len(x) for x in faces):
+        return False
+    ini, fim = max(x.min() for x in faces) + 1e-3, min(x.max() for x in faces) - 1e-3  # onde o núcleo tem as duas faces
+    perto = parte.buffer(1e-5, **_Q)
+    return ini < fim and all(
+        LineString([q.fim[0] + q.u * t + q.n * s * q.h for t in (ini, fim)]).intersection(perto).length > 1e-3
+        for s in (-1, 1))
+
+
 def _acabar(p, q, parte, nucleo, pedacos):  # reparte `parte` pelas camadas de um lado de `p`, à volta de `nucleo`
     lados = _lados(p)
-    fora = [parte.intersection(next(_faixas(q, q.fim[0] + q.n * s * (q.h + _G), [0], None))[1]).area for s in (-1, 1)]
-    esq = fora[1] > fora[0] if lados[0][0] and lados[1][0] else bool(lados[1][0])
+    dois = bool(lados[0][0] and lados[1][0])
+    if dois and _ao_lado(q, parte, nucleo):  # os dois acabamentos ligados pela ponta: separa no eixo
+        for s in (-1, 1):
+            for x in _partes(_corta(parte, _lado(q, s, 0.0))):
+                _acabar(p, q, x, nucleo, pedacos)
+        return
+    fora = [_corta(parte, _lado(q, s, q.h)).area for s in (-1, 1)]
+    esq = fora[1] > fora[0] if dois else bool(lados[1][0])
     idx, fundo = lados[esq]
     dentro = Polygon()
     for n, i in enumerate(idx):  # à volta da ponta do núcleo: no canto, a camada de fora dobra a esquina
-        ate = parte if n == len(idx) - 1 else parte.intersection(nucleo.buffer(float(fundo[n]), **_Q))
-        pedacos.setdefault((p.guid, i), []).append(ate.difference(dentro))
+        ate = parte if n == len(idx) - 1 else _corta(parte, nucleo.buffer(float(fundo[n]), **_Q))
+        pedacos.setdefault((p.guid, i), []).append(_tira(ate, dentro))
         dentro = ate
 
 
@@ -125,42 +181,49 @@ def _grupo(f, ps, corpos, z, altura_corte, regioes, tracos):
     sem_bloqueio = SimpleNamespace(obter=lambda *_: None)  # o que não junta já está sem relação
     nuc = {p.guid: _nucleo(p) for p in ps}
     metades, _ = J._juncoes(f, ps, sem_bloqueio, set(), lambda p: nuc[p.guid])
-    uniao = J._uniao([np.asarray(corpos[p.guid].exterior.coords[:-1]) for p in ps])
-    usado, pedacos, nucleos = Polygon(), {}, {}
+    # recorte e união só entre ligadas direto: o canto que não junta continua reto mesmo se o grupo dá a volta
+    viz = {p.guid: {x.GlobalId for x in J._ligadas(p.w)} & set(nuc) for p in ps}
+    perto = lambda g: [g, *sorted(viz[g])]  # noqa: E731
+    nucleos, pedacos = {}, {}
+    local = lambda g: _soma(nucleos[h] for h in perto(g) if h in nucleos)  # noqa: E731
     for q in sorted(nuc.values(), key=J._ordem):  # no X o cruzamento é de quem passa
         s = [float(np.dot(c - q.fim[0], q.u)) for c in np.asarray(corpos[q.guid].exterior.coords)]
         fim = tuple(q.fim[i] if (q.guid, i) in metades else q.fim[0] + q.u * (max(s) if i else min(s)) for i in (0, 1))
         r = _retangulo(q, fim, q.h)  # ponta sem junção vai até onde o corpo dela vai
-        core = Polygon(J._contorno(r, metades) or r.ret).intersection(uniao).difference(usado)
-        usado = usado.union(core)
+        uniao = _soma(corpos[h].buffer(5e-5, **_Q) for h in perto(q.guid)).buffer(-5e-5, **_Q)  # fecha frestas
+        core = _tira(_corta(Polygon(J._contorno(r, metades) or r.ret), uniao), local(q.guid))
         nucleos[q.guid] = core
         ordem, a, b, ys = _ordem_camadas(q)
         for i, faixa in _faixas(q, q.fim[0], ordem[a:b + 1], ys[a:b + 2] - (ys[a] + ys[b + 1]) / 2):
-            pedacos.setdefault((q.guid, i), []).append(core.intersection(faixa))
-    com = [p for p in sorted(ps, key=J._ordem) if len(_lados(p)[0][0]) + len(_lados(p)[1][0])]
-    for resto in _partes(uniao.difference(usado)):
-        feito = Polygon()
-        for p in com:
-            parte = resto.intersection(corpos[p.guid]).difference(feito)
-            if parte.area < 1e-8:
-                continue
-            feito = feito.union(parte)
-            _acabar(p, nuc[p.guid], parte, nucleos[p.guid], pedacos)
-        for sobra in _partes(resto.difference(feito)) if com else ():
-            # ponta de uma parede simples que passa além do núcleo de quem cede: é o acabamento deste que dobra
-            p = min(com, key=lambda p: corpos[p.guid].distance(sobra))
-            _acabar(p, nuc[p.guid], sobra, usado, pedacos)
+            pedacos.setdefault((q.guid, i), []).append(_corta(core, faixa))
+    com = {p.guid: p for p in sorted(ps, key=J._ordem) if len(_lados(p)[0][0]) + len(_lados(p)[1][0])}
+    feitos = {}
+    for g, p in com.items():
+        parte = _tira(_tira(corpos[g], local(g)), _soma(feitos[h] for h in viz[g] if h in feitos))
+        feitos[g] = parte
+        for x in _partes(parte):
+            _acabar(p, nuc[g], x, nucleos[g], pedacos)
+    for p in sorted(ps, key=J._ordem):
+        donas = [h for h in com if h in viz[p.guid] or viz[h] & viz[p.guid]]  # no nó de 3, também a do vizinho comum
+        if p.guid in com or not donas:
+            continue
+        # ponta de uma parede simples que passa além do núcleo de quem cede: é o acabamento deste que dobra
+        resto = _tira(_tira(corpos[p.guid], local(p.guid)), _soma(feitos[h] for h in {*perto(p.guid), *donas} if h in feitos))
+        for sobra in _partes(resto):
+            g = min(donas, key=lambda h: corpos[h].distance(sobra))
+            _acabar(com[g], nuc[g], sobra, local(g), pedacos)
+            feitos[g] = _soma((feitos[g], sobra))
     cortes = [v for p in ps for v in _vaos(f, p, z[p.guid], altura_corte)]
-    vao = unary_union(cortes) if cortes else Polygon()
+    vao = _soma(cortes)
     aneis, chave = {}, {}
     for p in ps:
         regioes[p.guid] = []
         for i, (material, _, funcao) in enumerate(p.camadas):
-            polis = _partes(unary_union(pedacos.get((p.guid, i), [])).difference(vao))
+            polis = _partes(_tira(_soma(pedacos.get((p.guid, i), [])), vao))
             regioes[p.guid].append(Regiao(i, funcao, material, [np.asarray(x.exterior.coords[:-1]) for x in polis]))
             aneis[p.guid, i] = [np.asarray(r.coords[:-1]) for x in polis for r in (x.exterior, *x.interiors)]
             chave[p.guid, i] = funcao, material
-    pares = {frozenset((a, b)) for a in chave for b in chave if a[0] != b[0] and chave[a] == chave[b]}
+    pares = {frozenset((a, b)) for a in chave for b in chave if b[0] in viz[a[0]] and chave[a] == chave[b]}
     segs = J.tracos_visiveis(aneis, pares)
     for p in ps:
         juntas = [_divisa(aneis[p.guid, i], aneis[p.guid, i + 1]) for i in range(len(p.camadas) - 1)
