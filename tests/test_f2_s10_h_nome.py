@@ -2,7 +2,7 @@
 """F2-S10-H: renomear o tipo leva as peças que ainda têm o nome do tipo (revisao-opus-b)."""
 import pytest
 
-from openbim_app import esquadrias as ES, estrutura as ET, paredes as PA, tipos_projeto as TP
+from openbim_app import esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI, rodapes as RO, tipos_projeto as TP
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_s03_c2_oraculo import novo  # noqa: F401  (fixture)
 from test_f2_s04c_oraculo import A, _abrir, _w
@@ -42,3 +42,26 @@ def test_nome_dado_fica_e_editores_de_tipo_tambem_levam(novo):  # noqa: F811
     c = pilar(x)
     ET.editar_tipo_pilar(x.s, x.h, ET.ler_pilar(x.f, c).tipo, nome="P1")
     assert x.f.by_guid(c).Name == "P1"
+
+
+def test_rodape_e_piso_guardam_o_nome_dado(novo):  # noqa: F811
+    x = _abrir(novo)
+    a = _w(x, A)
+    RO.criar(x.s, x.h, [RO.face_da_parede(x.f, a, (2.0, 1.0))], fabrica=RO.TIPOS_FABRICA[1])
+    [r] = x.f.by_type("IfcCovering")
+    r = r.GlobalId
+    mudar(x, r, nome="Rodapé da sala")
+    [tr] = [t for t in TP.listar(x.f) if t.classe == "rodape"]
+    RO.editar_tipo(x.s, x.h, tr.guid, nome="Reto alto")
+    assert x.f.by_guid(r).Name == "Rodapé da sala"
+    mudar(x, r, nome="Reto alto")
+    RO.editar_tipo(x.s, x.h, tr.guid, nome="Reto baixo")
+    assert x.f.by_guid(r).Name == "Reto baixo"
+    c = piso(x)
+    t0 = next(t.RelatingType for t in x.f.by_type("IfcRelDefinesByType") if x.f.by_guid(c) in t.RelatedObjects)
+    d = PI.criar(x.s, x.h, PI.GeoPiso(PI.ler(x.f, c).nivel, (PI.Regiao(((30.0, 0.0), (34.0, 0.0), (34.0, 3.0), (30.0, 3.0)), ()),),
+                                      0.0, t0.GlobalId, False))
+    mudar(x, d, nome="Deck")
+    t = next(r.RelatingType for r in x.f.by_type("IfcRelDefinesByType") if x.f.by_guid(c) in r.RelatedObjects)
+    PI.editar_tipo(x.s, x.h, t.GlobalId, nome="Porcelanato")
+    assert [x.f.by_guid(g).Name for g in (c, d)] == ["Porcelanato", "Deck"]
