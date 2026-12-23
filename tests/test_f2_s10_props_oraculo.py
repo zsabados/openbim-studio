@@ -11,7 +11,7 @@ API nova, `openbim_app.propriedades_edicao` (sem Qt, metros):
 Campos deste cartão: altura (parede, pilar), deslocamento (parede e pilar: base; piso e viga: topo; forro: face de baixo), peitoril.
 Só leitura: espessura (parede, piso, forro), secao (pilar, viga), largura e altura de porta e janela (motivo "do tipo").
 Ajuste com continuar=True: baixa o peitoril até caber (nunca < 0); se ainda não cabe, só aquela peça passa a um tipo com a altura
-que cabe (reaproveita tipo igual em largura, altura e material; senão cria), o tipo original não muda; altura < 0,20 m: PropriedadeInvalida."""
+que cabe (reaproveita tipo igual em largura, altura, material e dados; senão cria), o tipo original não muda; altura < 0,20 m: PropriedadeInvalida."""
 import pytest
 import s05_conteudo_aux as R
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
