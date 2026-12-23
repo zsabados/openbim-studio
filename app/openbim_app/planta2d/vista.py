@@ -138,6 +138,7 @@ class VistaPlanta(QWidget):
         super().__init__(parent)
         self.camada = camada
         self._unioes, self._uniao_cache = frozenset(), None
+        self._camadas: dict = {}  # guid -> ((True, linhas), dados da peca quando chegaram)
         self._base = None  # (camada, versao, lote.montar(...), blocos): desenho sem os realces
         self._blocos_de: dict = {}  # guid -> (origem, blocos): editar uma peca refaz so os dela
         self._sem_cache = None
@@ -257,6 +258,17 @@ class VistaPlanta(QWidget):
             self._unioes, self._uniao_cache, self._base = pares, None, None
             self.update()
 
+    def definir_camadas(self, tracos):
+        """{guid: (m,4) locais} das linhas de camada na camada leve. Peca mexida depois disto perde as linhas."""
+        self._camadas = {g: ((True, s), self.camada._p.get(g)) for g, s in tracos.items()}
+        self._base = None
+        self.update()
+
+    def _camadas_de(self, g):
+        e = self._camadas.get(g)
+        p = self.camada._p.get(g)
+        return e[0] if e is not None and e[1] is p and p is not None and len(p["segs"]) else None
+
     def _tracos_unidos(self) -> dict:
         """guid -> (cortada, segmentos) das peças unidas; refeito só quando a camada, os pares ou os escondidos mudam."""
         chave = (self.camada.versao, self._esc)
@@ -340,7 +352,8 @@ class VistaPlanta(QWidget):
         perto, antes = set(esc), set()
         while perto != antes:  # o grupo inteiro: a linha some pela união de todos, não só do par
             antes, perto = perto, perto.union(*(p for p in self._unioes if p & perto))
-        soltas = {g for g in perto - esc if g in self._completo}
+        # shortcut: com camadas os tracos do completo ficam como estao (vizinha escondida deixa a ponta aberta)
+        soltas = {g for g in perto - esc if g in self._completo and g not in self._camadas}
         if not soltas:
             return {}
         chave = (self.camada.versao, self._esc, self._unioes)
@@ -435,7 +448,8 @@ class VistaPlanta(QWidget):
                 reusar(g, origem, lambda: self._cmds_completo(g, grupo, soltas.get(g)))
         for g in self.camada.guids():
             if g not in esc and g not in self._completo:  # a camada leve segue dona de clique e realce
-                reusar(g, ("leve", self.camada._p[g], unidos.get(g)), lambda: self._blocos_leve(g, unidos.get(g)))
+                linhas = self._camadas_de(g) or unidos.get(g)
+                reusar(g, ("leve", self.camada._p[g], linhas), lambda: self._blocos_leve(g, linhas))
         self._base = self.camada, self.camada.versao, lote.montar(blocos), blocos
         return self._base
 
