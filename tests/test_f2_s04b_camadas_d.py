@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S04b cartão D: linhas das camadas na planta (SVG e camada leve). Testes do implementador, não são oráculo."""
+import threading
+
 import numpy as np
 from PySide6.QtWidgets import QApplication
 
@@ -81,4 +83,27 @@ def test_vizinha_com_completo_velho_e_escondida(janela7, monkeypatch, erros):  #
     antes = len([c for c in lig.widget.comandos_desenho() if c.guid == a and c.tipo == "corte"])
     lig.widget.definir_escondidos((b,))
     assert len([c for c in lig.widget.comandos_desenho() if c.guid == a and c.tipo == "corte"]) > antes
+    assert erros == []
+
+
+def test_fundo_ocupado_dois_passos_em_grupos_separados(janela7, monkeypatch, erros):  # noqa: F811
+    t = janela7
+    ligar_cena(t, monkeypatch)
+    pr = t.w.projeto
+    tipo = PA.criar_tipo_camadas(pr.sessao, pr.historico, "Externa 19", M)
+    a = camadas(t, (0.0, 0.0), (4.0, 0.0), tipo)
+    c = camadas(t, (0.0, 3.0), (4.0, 3.0), tipo)
+    assert t.w.aguardar_3d(15.0)
+    lig = abrir(t)
+    solta = threading.Event()
+    lig._submeter(lambda: solta.wait(30) and None)  # os dois lotes leem o modelo já na última revisão
+    mover(t, [a], 1.0)
+    assert t.w.aguardar_3d(15.0)  # um lote por passo: sem isto o 3D junta os dois
+    mover(t, [c], 2.0)
+    assert t.w.aguardar_3d(15.0)
+    solta.set()
+    assert lig.aguardar(15.0)
+    QApplication.processEvents()
+    for g, x1 in ((a, 5.0), (c, 6.0)):
+        assert round(float(lig.widget._camadas_de(g)[1][:, 0::2].max()) + DESL[0], 3) == x1
     assert erros == []
