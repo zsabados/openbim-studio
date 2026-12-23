@@ -74,6 +74,8 @@ class PainelPropriedades(QDockWidget):
         self.lbl_tipo.hide()
         layout.addWidget(self.lbl_tipo)
 
+        self.painel_campos = PainelCampos(conteudo)
+        layout.addWidget(self.painel_campos.topo)
         self.painel_parede = PainelParede(conteudo)
         layout.addWidget(self.painel_parede)
         self.painel_piso = PainelPiso(conteudo)
@@ -86,9 +88,12 @@ class PainelPropriedades(QDockWidget):
         layout.addWidget(self.painel_estrutura)
         self.painel_esquadria = PainelEsquadria(conteudo)
         layout.addWidget(self.painel_esquadria)
-        self.painel_campos = PainelCampos(conteudo)
         layout.addWidget(self.painel_campos)
-        # a altura é dos campos comuns; os widgets antigos seguem existindo, só escondidos
+        # tipo e altura são dos campos comuns; os widgets antigos seguem existindo, só escondidos
+        for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
+                  self.painel_estrutura, self.painel_esquadria):
+            p.cmb_tipo.hide()
+            p.cont_tipo.layout().addStretch(1)  # sem a lista, "Editar tipo…" fica à esquerda
         self.painel_parede.edt_altura.hide()
         self.painel_estrutura.sem_altura = True
 
