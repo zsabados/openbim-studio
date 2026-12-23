@@ -95,7 +95,8 @@ def test_parede_escondida_nao_abre_o_contorno_da_vizinha(novo, qapp, nome, alt):
     w = V.VistaPlanta(cam)
     w.resize(800, 600)
     w.definir_vista((3.0, -1.5), 0.01)
-    w.definir_completo(completo.ler(svg).grupos)
+    grupos_completo = completo.ler(svg).grupos
+    w.definir_completo(grupos_completo)
     w.definir_unioes(pares)
 
     def conferir(escondidas, oque):
@@ -115,3 +116,7 @@ def test_parede_escondida_nao_abre_o_contorno_da_vizinha(novo, qapp, nome, alt):
     for i, g in enumerate(gs):
         conferir((g,), f"escondida {i}")
     conferir((), "reexibidas")
+    for leve_ in gs:  # parede recém-editada: está na camada leve, as vizinhas ainda no completo
+        w.definir_completo({g: v for g, v in grupos_completo.items() if g != leve_})
+        for i, g in enumerate(gs):
+            conferir((g,), f"leve {gs.index(leve_)}, escondida {i}")
