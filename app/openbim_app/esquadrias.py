@@ -550,6 +550,9 @@ def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob
         P._religar_filhos(f, velhos[2], elem.ObjectPlacement)
     P._religar_filhos(f, velhos[0], op.ObjectPlacement)  # leva junto o antigo da esquadria, que sai a seguir
     if proprio:
+        pl = elem.ObjectPlacement
+        if len(pl.PlacesObject) > 1 or velhos[0].PlacementRelTo == pl:  # posição dividida (ou era a da parede): só a peça sai
+            elem.ObjectPlacement = f.createIfcLocalPlacement(pl.PlacementRelTo, pl.RelativePlacement)
         velhos[2] = elem.ObjectPlacement.RelativePlacement
         elem.ObjectPlacement.PlacementRelTo = op.ObjectPlacement
         elem.ObjectPlacement.RelativePlacement = f.createIfcAxis2Placement3D(
