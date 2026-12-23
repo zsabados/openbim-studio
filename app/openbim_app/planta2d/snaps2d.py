@@ -35,7 +35,7 @@ def _segmentos_das_pecas(pecas: Mapping, ocultos) -> np.ndarray:
     """Todos os segmentos (n, 4) das pecas visiveis: lados dos aneis, arestas e eixo."""
     partes = []
     for guid, p in pecas.items():
-        if guid in ocultos:
+        if guid in ocultos or getattr(p, "eh_rodape", False):
             continue
         for anel in p.aneis:
             a = np.asarray(anel, float).reshape(-1, 2)

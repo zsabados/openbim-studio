@@ -214,6 +214,15 @@ class MainWindow(QMainWindow):
         self.barra_forro.confirmar.connect(self._confirmar_piso_contorno)  # valem para a ferramenta ativa
         self.barra_forro.cancelar.connect(self._cancelar_piso_contorno)
         self._forro_pendente = None  # furo/contorno pedido no painel antes de a planta de forro armar
+        from openbim_app.planta2d.rodape_opcoes import BarraOpcoesRodape
+        self.barra_rodape = BarraOpcoesRodape()
+        self._tb_rodape = QToolBar(self)
+        self._acao_barra_rodape = self._tb_rodape.addWidget(self.barra_rodape)
+        self._acao_barra_rodape.setVisible(False)
+        self._tb_rodape.setMovable(False)
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_rodape)
+        self._tb_rodape.setVisible(False)
+        self.barra_rodape.mudou.connect(lambda: self._barra_piso_mudou(self.barra_rodape))
         from openbim_app.planta2d.estrutura_opcoes import BarraOpcoesPilar, BarraOpcoesViga
         self.barra_pilar = BarraOpcoesPilar()
         self._tb_pilar = QToolBar(self)
@@ -421,6 +430,7 @@ class MainWindow(QMainWindow):
             menu.removeAction(self._tb_parede.toggleViewAction())
             menu.removeAction(self._tb_piso.toggleViewAction())
             menu.removeAction(self._tb_forro.toggleViewAction())
+            menu.removeAction(self._tb_rodape.toggleViewAction())
             menu.removeAction(self._tb_pilar.toggleViewAction())
             menu.removeAction(self._tb_viga.toggleViewAction())
             menu.removeAction(self._tb_esquadria.toggleViewAction())
@@ -480,6 +490,10 @@ class MainWindow(QMainWindow):
         self._acao_barra_forro.setVisible(ligado)
         self._tb_forro.setVisible(ligado)
 
+    def _barra_rodape_visivel(self, ligado):
+        self._acao_barra_rodape.setVisible(ligado)
+        self._tb_rodape.setVisible(ligado)
+
     def _barra_pilar_visivel(self, ligado):
         self._acao_barra_pilar.setVisible(ligado)
         self._tb_pilar.setVisible(ligado)
@@ -514,6 +528,7 @@ class MainWindow(QMainWindow):
             ("parede", self._barra_parede_visivel),
             ("piso", self._barra_piso_visivel),
             ("forro", self._barra_forro_visivel),
+            ("rodape", self._barra_rodape_visivel),
             ("pilar", self._barra_pilar_visivel),
             ("viga", self._barra_viga_visivel),
             ("esquadria", self._barra_esquadria_visivel),
@@ -552,6 +567,12 @@ class MainWindow(QMainWindow):
         if nome == "forro":
             self._ocultar_barras_opcoes(exceto="forro")
             ok = self._iniciar_forro()
+            self._atualizar_barra_selecao()
+            return ok
+        if nome == "rodape":
+            self._ocultar_barras_opcoes(exceto="rodape")
+            self._parar_ferramentas_planta()  # sem isto a anterior fica armada quando o rodapé recusa (planta de forro)
+            ok = self._iniciar_rodape()
             self._atualizar_barra_selecao()
             return ok
         if nome == "pilar":
@@ -704,6 +725,13 @@ class MainWindow(QMainWindow):
                 self.coluna_ferramentas.definir_ferramenta("selecionar")
             elif not armada:
                 self._iniciar_forro()
+        elif coluna == "rodape":
+            if lig is None or getattr(lig, "_tipo", None) == "FORRO":
+                self._parar_ferramentas_planta()
+                self._barra_rodape_visivel(False)
+                self.coluna_ferramentas.definir_ferramenta("selecionar")
+            elif not armada:
+                self._iniciar_rodape()
         elif coluna in ("porta", "janela"):
             if lig is None:
                 self._parar_ferramentas_planta()
@@ -814,11 +842,51 @@ class MainWindow(QMainWindow):
         f.dica()
         return True
 
+    def _iniciar_rodape(self) -> bool:
+        def sair(msg):
+            self._avisar_edicao(msg)
+            self._barra_rodape_visivel(False)
+            self.coluna_ferramentas.definir_ferramenta("selecionar")
+            return False
+        lig = self.ligacao_ativa()
+        if lig is None:
+            return sair(self.tr("Abra uma planta para desenhar rodapé."))
+        if getattr(lig, "_tipo", None) == "FORRO":
+            return sair(self.tr("Abra uma planta comum para desenhar rodapé."))
+        if not self._edicao_ligada():
+            return sair(self.tr("Ligue a edição para desenhar rodapés."))
+        self.coluna_ferramentas.definir_ferramenta("rodape")
+        if lig.camada.nivel is None:  # a vista ainda nao sabe o nivel: arma no primeiro desenho
+            def armar():
+                lig.planta_atualizada.disconnect(armar)
+                if self.ligacao_ativa() is lig and self.coluna_ferramentas.ferramenta() == "rodape" and lig.ferramenta is None:
+                    self._iniciar_rodape()
+            lig.planta_atualizada.connect(armar)
+            return True
+        from openbim_app.planta2d import rodape_opcoes as RO  # tardio: regra 9
+        from openbim_app.planta2d.rodape_ferramenta import FerramentaRodape2D
+        pr = self.projeto
+        try:
+            tipos = RO.ler_tipos(pr.sessao)
+        except ModeloOcupado:
+            return sair(self.tr("Modelo ocupado, tente novamente"))
+        simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self.barra_rodape.recarregar(tipos, simbolo)
+        f = FerramentaRodape2D(lig, pr.sessao, pr.historico, self.barra_rodape, on_criado=self._ao_criar_piso)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self._barra_rodape_visivel(True)
+        self.coluna_ferramentas.definir_ferramenta("rodape")  # parar a anterior pode ter marcado Selecionar
+        f.dica()
+        return True
+
     def _ao_criar_piso(self, guid) -> None:
         from openbim_app.transacao import Resumo
         resumo = getattr(self.projeto.historico, "ultimo_resumo", None) if self.projeto is not None else None
         if resumo is None and guid:
-            resumo = Resumo((guid,), (), (), (), (), ())
+            resumo = Resumo(guid if isinstance(guid, tuple) else (guid,), (), (), (), (), ())  # rodapé manda vários
         self._aplicar_resumo(resumo)
 
     def _iniciar_forro(self) -> bool:
@@ -1019,6 +1087,7 @@ class MainWindow(QMainWindow):
             lig.widget.update()
 
     def _paredes_de(self, guids):
+        from openbim_app import rodapes
         try:
             with self.projeto.sessao.ler(espera=0) as a:
                 out = []
@@ -1028,7 +1097,7 @@ class MainWindow(QMainWindow):
                             "IfcWall", "IfcWallStandardCase", "IfcSlab", "IfcSlabStandardCase",
                             "IfcColumn", "IfcColumnStandardCase", "IfcBeam", "IfcBeamStandardCase",
                             "IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase",
-                        ) or _eh_forro(a.by_guid(g)):
+                        ) or _eh_forro(a.by_guid(g)) or rodapes._eh(a.by_guid(g)):
                             out.append(g)
                     except RuntimeError:
                         pass
@@ -1430,7 +1499,7 @@ class MainWindow(QMainWindow):
             else:
                 self.coluna_ferramentas.escolher_ferramenta("mover")
             return
-        if comando in ("parede", "piso", "forro", "pilar", "viga", "porta", "janela", "medir",
+        if comando in ("parede", "piso", "forro", "rodape", "pilar", "viga", "porta", "janela", "medir",
                        "copiar", "girar", "espelhar", "alinhar", "aparar_estender"):
             if self.coluna_ferramentas.ferramenta() == comando:
                 self._ferramenta_escolhida(comando)
