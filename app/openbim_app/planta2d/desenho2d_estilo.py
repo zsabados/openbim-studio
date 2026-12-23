@@ -60,12 +60,15 @@ def hachura_area(pontos, preenchimento, escala):
     return np.concatenate(partes)
 
 
-def preparar(desenhos, escala):
-    """Parte cara, uma vez por lista e escala: areas antes de linhas, na ordem recebida (o mais novo por cima)."""
+def preparar(desenhos, escala, antes=()):
+    """Parte cara, uma vez por lista e escala: areas antes de linhas, na ordem recebida (o mais novo por cima).
+    antes: saida anterior na mesma escala; area igual nao e recalculada."""
+    # shortcut: a 1a vez roda na tela (500 areas "solo": ~140 ms); preparar no fundo se algum projeto passar disso
+    feitos = {des: montado for des, montado in antes if montado is not None}
     saida = []
     for des in sorted(desenhos, key=lambda x: x.classe != "area"):
-        montado = None
-        if des.classe == "area":
+        montado = feitos.get(des)
+        if montado is None and des.classe == "area":
             h = hachura_area(des.pontos, des.preenchimento, escala)
             if h is not None:
                 montado = lote.montar([("hachura", des.guid, h, COR_TRACO, LARGURA_HACHURA, False, 1.0, "leve")])

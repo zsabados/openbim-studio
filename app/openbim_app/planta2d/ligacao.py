@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from openbim_app import esquadrias as ES, juncoes, paredes as P, pisos, rodapes
-from openbim_app.planta2d import leve, materiais
+from openbim_app.planta2d import desenho2d_camada, leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
 
@@ -197,10 +197,56 @@ class LigacaoPlanta(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(ATRASO_COMPLETO_MS)
         self._timer.timeout.connect(self.pedir_completo)
+        # desenho 2D (S11-C5): lido (mundo), entregue a tela, guids que ja foram desenho (os apagados nao estao no arquivo)
+        self._des_lidos, self._des_na_tela, self._des_guids = (), (), set()
+        self._timer_des = QTimer(self)  # modelo ocupado: tenta de novo
+        self._timer_des.setSingleShot(True)
+        self._timer_des.setInterval(150)
+        self._timer_des.timeout.connect(self._pedir_desenhos)
         threading.Thread(target=self._laco, daemon=True).start()
+        self._pedir_desenhos()
         desl = self._desl_3d()
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl))
         self.pedir_completo()
+
+    # --- desenho 2D (S11-C5) ---
+    def _pedir_desenhos(self, resumo=None) -> None:
+        """Le no fundo. Com `resumo`, pede o completo depois, a menos que o passo so tenha mexido em desenho 2D."""
+        gl = self._gl
+
+        def fn():
+            from openbim_app.sessao_modelo import ModeloOcupado
+            try:
+                with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                    self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
+                    lidos = desenho2d_camada.ler(a, self.gid)
+            except ModeloOcupado:
+                return gl, resumo, None
+            except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
+                log.warning("planta %s: leitura do desenho 2D falhou", self.gid, exc_info=True)
+                return gl, resumo, ()
+            guids = set() if resumo is None else {*resumo.criados, *resumo.alterados, *resumo.apagados}
+            so_desenho = bool(guids) and not any(resumo[3:]) and guids <= self._des_guids
+            return gl, None if so_desenho else resumo, (lidos,)
+        if self._aberta:
+            self._submeter(fn, self._desenhos_lidos, sempre=True)  # nao depende da cena: a limpeza nao descarta
+
+    def _desenhos_lidos(self, r) -> None:
+        gl, de_peca, lidos = r
+        if de_peca is not None and gl == self._gl:  # limpeza nao pede desenho sozinha
+            self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
+        if lidos is None:
+            self._timer_des.start()
+        elif lidos:
+            self._des_lidos = lidos[0]
+            self._entregar_desenhos()
+
+    def _entregar_desenhos(self) -> None:
+        desl = self._params[3] if self._params is not None else self._desl_3d()
+        novos = desenho2d_camada.na_cena(self._des_lidos, desl)
+        if novos != self._des_na_tela:  # aba sem mudanca nao e refeita
+            self._des_na_tela = novos
+            self.widget.definir_desenhos(novos)
 
     # --- desenho completo (C8c) ---
     def simplificada(self) -> bool:
@@ -347,6 +393,7 @@ class LigacaoPlanta(QObject):
             return
         self._aberta, self._gl = False, self._gl + 1
         self._timer.stop()
+        self._timer_des.stop()
         self._cancelar_pedido()
         for sinal, slot in ((self._ger.pronto, self._ao_pronto), (self._ger.falhou, self._ao_falhou)):
             try:
@@ -371,17 +418,17 @@ class LigacaoPlanta(QObject):
         return tuple(float(x) for x in self._v._adaptador.deslocamento)
 
     # --- fundo ---
-    def _submeter(self, fn, depois=None) -> None:
+    def _submeter(self, fn, depois=None, sempre=False) -> None:
         with self._tr:
             self._fundo += 1
-        self._fila.put((self._gl, fn, depois or self._depois_calculo))
+        self._fila.put((None if sempre else self._gl, fn, depois or self._depois_calculo))
 
     def _laco(self) -> None:
         while (item := self._fila.get()) is not None:
             gl, fn, depois = item
             r = None
             try:
-                r = fn() if gl == self._gl else None
+                r = fn() if gl is None or gl == self._gl else None
             except Exception:  # ModeloOcupado, vista sem nivel...: sem resultado, a camada fica como esta
                 log.warning("planta %s: calculo no fundo falhou", self.gid, exc_info=True)
             if r is not None:
@@ -615,6 +662,7 @@ class LigacaoPlanta(QObject):
         if calculo.params != self._params:
             self._params = calculo.params
             self.camada.nivel, self.camada.z_c, self.camada.faixa = calculo.params[:3]
+            self._entregar_desenhos()  # deslocamento novo reposiciona
         ref = calculo.params[4]
         self.camada.niveis_referencia = frozenset((ref[0],)) if calculo.ligado and ref is not None else frozenset()
         if calculo.gp is not None:
@@ -726,7 +774,7 @@ class LigacaoPlanta(QObject):
         """Sem cena (reserva): parcial proprio. Com cena o lote vem pelo pecas_mudaram e aqui nao se faz nada."""
         if not self._aberta or resumo is None:
             return
-        self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
+        self._pedir_desenhos(resumo)  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
         if self._v._cena is not None:
             return
         self._pend.append(resumo)

@@ -150,7 +150,7 @@ class VistaPlanta(QWidget):
         self._completo: dict = {}  # guid -> completo.Grupo ja filtrado pela ligacao (C8c)
         self._hach_comp: dict = {}  # guid -> (grupo, material, escala, linhas ou None): cache do C7d
         self._desenhos: tuple = ()  # desenho2d_estilo.Desenho, na ordem de criacao (F2-S11)
-        self._desenhos_prontos = None  # (escala, desenho2d_estilo.preparar(...))
+        self._desenhos_prontos = None  # (escala, desenhos, desenho2d_estilo.preparar(...))
         self._ciclo = selecao2d.Ciclo()
         self._caixa = None  # (x0, y0, x1, y1) em px
         self._press = None  # (pos QPointF, ctrl, candidato) do botao esquerdo
@@ -309,7 +309,7 @@ class VistaPlanta(QWidget):
         self.update()
 
     def definir_desenhos(self, desenhos):
-        self._desenhos, self._desenhos_prontos = tuple(desenhos), None
+        self._desenhos = tuple(desenhos)
         self.update()
 
     # --- vista ---
@@ -539,9 +539,11 @@ class VistaPlanta(QWidget):
         if not self._desenhos:
             return
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
-        if self._desenhos_prontos is None or self._desenhos_prontos[0] != esc:
-            self._desenhos_prontos = esc, desenho2d_estilo.preparar(self._desenhos, esc)
-        desenho2d_estilo.pintar(pt, self._desenhos_prontos[1], esc, self.width(), self.height(), self._centro, self._mpp)
+        ant = self._desenhos_prontos
+        if ant is None or ant[0] != esc or ant[1] is not self._desenhos:
+            antes = ant[2] if ant is not None and ant[0] == esc else ()
+            self._desenhos_prontos = esc, self._desenhos, desenho2d_estilo.preparar(self._desenhos, esc, antes)
+        desenho2d_estilo.pintar(pt, self._desenhos_prontos[2], esc, self.width(), self.height(), self._centro, self._mpp)
 
     def _pintar_ferramenta(self, pt):
         f = self._ferramenta()
