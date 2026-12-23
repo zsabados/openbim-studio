@@ -890,10 +890,12 @@ def _limpar(f, *velhos):  # só o que ficou sem dono (peça que divide a entidad
 
 
 def _trocar_tipo(f, elem, tp, cardinal):
+    velho = getattr(UE.get_type(elem), "Name", None)
     for r in [r for r in f.by_type("IfcRelDefinesByType") if elem in r.RelatedObjects]:
         _sair(f, r, "RelatedObjects", elem)
     _vincular_tipo(f, elem, tp)
-    elem.Name = tp.Name
+    if elem.Name == velho:  # nome dado pelo usuário fica
+        elem.Name = tp.Name
     for r in [r for r in elem.HasAssociations if r.is_a("IfcRelAssociatesMaterial") and (f.schema == "IFC4" or (r.RelatingMaterial is not None and r.RelatingMaterial.is_a("IfcMaterial")))]:
         mt = r.RelatingMaterial
         _sair(f, r, "RelatedObjects", elem)
