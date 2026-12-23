@@ -321,16 +321,20 @@ def _clonar(f, d, classe):  # copia o que está gravado (inclusive tipo que não
     for velho, novo in zip(_itens(d, classe), _itens(n, classe)):
         for s in [i for i in f.get_inverse(velho) if i.is_a("IfcStyledItem")] if velho is not None else ():
             f.create_entity(s.is_a(), Item=novo, Styles=s.Styles)
-    _dar_pset(f, n, [_prop(f, q.Name, q.NominalValue.wrappedValue) for q in _rel_pset(d).RelatingPropertyDefinition.HasProperties])
+    _dar_pset(f, n, [UE.copy(f, q) for q in _rel_pset(d).RelatingPropertyDefinition.HasProperties])
     return n
 
 
 def _despir(f, item):  # tira o estilo IFC do item; o que outro desenho usa fica
     for s in [i for i in f.get_inverse(item) if i.is_a("IfcStyledItem")]:
-        estilos = s.Styles
-        f.remove(s)
-        for e in estilos:
-            UE.remove_deep2(f, e)
+        _tirar_estilo(f, s)
+
+
+def _tirar_estilo(f, s):
+    estilos = s.Styles
+    f.remove(s)
+    for e in estilos:
+        UE.remove_deep2(f, e)
 
 
 def apagar_desenhos(sessao, historico, guids):
@@ -363,9 +367,11 @@ def remover(f, desenhos):
     for d in desenhos:
         for rep in d.Representation.Representations if d.Representation else ():
             for item in rep.Items or ():
-                for e in f.traverse(item):
-                    if len([i for i in f.get_inverse(e) if not i.is_a("IfcStyledItem")]) <= 1:  # item dividido mantém o estilo
-                        _despir(f, e)
+                dentro = f.traverse(item)  # estilo que já está dentro do item sai com o remove_deep2
+                soltos = {s for e in dentro if len([i for i in f.get_inverse(e) if not i.is_a("IfcStyledItem")]) <= 1  # item dividido mantém o estilo
+                          for s in f.get_inverse(e) if s.is_a("IfcStyledItem") and s not in dentro}
+                for s in soltos:
+                    _tirar_estilo(f, s)
         UE.remove_deep2(f, d)
 
 
