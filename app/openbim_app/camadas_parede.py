@@ -37,8 +37,10 @@ def _soma(polis):
     return _areas(shapely.union_all(list(polis), grid_size=_GRADE))
 
 
-def planta(f, guids, altura_corte):
-    """(regioes {guid: [Regiao]}, tracos {guid: (m,4)}) das paredes legíveis de `guids` cortadas pelo plano."""
+def planta(f, guids, altura_corte, so_camadas=False, mexidas=None, grupos=None):
+    """(regioes {guid: [Regiao]}, tracos {guid: (m,4)}) das paredes legíveis de `guids` cortadas pelo plano.
+    so_camadas: pula grupo só de paredes simples. mexidas: só os grupos que têm alguma delas.
+    grupos (dict): recebe guid -> grupo calculado, para o chamador saber quem refazer depois."""
     paredes, corpos, z = {}, {}, {}
     for w in f.by_type("IfcWall"):
         if w.GlobalId not in guids or (p := J._ler(f, w, False)) is None:
@@ -61,8 +63,18 @@ def planta(f, guids, altura_corte):
             novas = {x.GlobalId for x in J._ligadas(paredes[g].w)} & resta
             resta -= novas
             fila += novas
+        if so_camadas and all(len(paredes[g].camadas) < 2 for g in grupo):
+            continue
+        if mexidas is not None and not grupo & mexidas:
+            continue
+        if grupos is not None:
+            grupos.update(dict.fromkeys(grupo, frozenset(grupo)))
         _grupo(f, sorted((paredes[g] for g in grupo), key=lambda p: p.w.id()), corpos, z, altura_corte, regioes, tracos)
     return regioes, tracos
+
+
+def tem_camadas(f):
+    return any(len(s.MaterialLayers or ()) > 1 for s in f.by_type("IfcMaterialLayerSet"))
 
 
 def _ordem_camadas(p):  # índices do tipo, da face direita para a esquerda; 1º e último do núcleo nessa ordem
