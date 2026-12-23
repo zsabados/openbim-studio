@@ -139,8 +139,9 @@ def _ler_medidas(f, lat, guid):
     except _ERROS as err:
         return cl, None, {c: Campo(None, False, str(err)) for c in (*_EDITA[cl], *ro)}
     campos = {c: Campo(x, c not in ro, "do tipo" if c in ro else "") for c, x in v.items()}
-    if cl == "parede" and any(ES.desenho_proprio(d[1]) for d in abw):  # trocar o tipo redesenharia
-        campos["tipo"] = Campo(v["tipo"], False, "porta ou janela com desenho próprio")
+    pecas = [d[1] for d in abw] if cl == "parede" else [e] if cl in ("porta", "janela") else []
+    if any(ES.desenho_proprio(x) for x in pecas):  # trocar o tipo redesenharia
+        campos["tipo"] = Campo(v["tipo"], False, ES.PROPRIO)
     if presa:
         campos["altura"] = Campo(v["altura"], False, presa)
     return cl, dados, campos
@@ -201,6 +202,8 @@ def _caber(e, peit, alt, h):
     if peit + alt <= h + 1e-6:
         return peit, alt, None
     alt1 = min(alt, h)
+    if alt1 < alt - 1e-6 and ES.desenho_proprio(e):
+        raise PropriedadeInvalida(f"{_nome(e)}: não dá para encurtar {ES.PROPRIO}")
     if alt1 < ES.ALTURA_LIM[0] - 1e-6:
         raise PropriedadeInvalida(f"{_nome(e)}: a parede fica baixa demais para porta ou janela")
     peit1 = max(0.0, min(peit, h - alt1))
