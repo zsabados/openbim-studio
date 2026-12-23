@@ -785,6 +785,43 @@ class TipoComTravadas(ParedeInvalida):
         self.lista = tuple(lista)
 
 
+def _sem(nome):  # a tela corta as pontas: "B " e "B" são o mesmo material
+    return (nome or "").strip()
+
+
+def _material(f, nome):  # o de nome exato; senão o que só difere nas pontas; senão novo
+    ms = f.by_type("IfcMaterial")
+    return (next((m for m in ms if m.Name == nome), None) or next((m for m in ms if _sem(m.Name) == _sem(nome)), None)
+            or f.createIfcMaterial(nome))
+
+
+def _copiar_props(f, velho, novo):  # IfcMaterialProperties presas à camada ou ao conjunto (IFC4) vão junto
+    for p in getattr(velho, "HasProperties", None) or ():
+        np = ifcopenshell.util.element.copy_deep(f, p, exclude=["IfcMaterialDefinition", "IfcNamedUnit", "IfcDerivedUnit"])
+        np.Material = novo
+    return novo
+
+
+def _copiar_camada(f, ly):
+    return _copiar_props(f, ly, ifcopenshell.util.element.copy(f, ly))
+
+
+def _remover_sem_uso(f, ent):  # conjunto ou camada que só as próprias propriedades citam: sai com elas
+    inv = f.get_inverse(ent)
+    if any(not x.is_a("IfcMaterialProperties") for x in inv):
+        return
+    camadas = ent.MaterialLayers if ent.is_a("IfcMaterialLayerSet") else ()
+    for p in list(inv):
+        valores = p.Properties
+        f.remove(p)
+        for v in valores:
+            if not f.get_inverse(v):
+                ifcopenshell.util.element.remove_deep2(f, v)
+    f.remove(ent)
+    for ly in camadas:
+        _remover_sem_uso(f, ly)
+
+
 def _copiar_tipo(f, tp, nome):  # o mesmo tipo, com psets próprios, classificação e demais vínculos; sem o material
     cp = ifcopenshell.util.element.copy(f, tp)
     cp.Name = nome
@@ -803,7 +840,7 @@ def _casar(c0, c1, origem):  # camada antiga de cada nova (índice no IFC) ou No
             return list(range(len(c0)))
         livres, origem = list(range(len(c0))), []
         for c in c1:
-            origem.append(next((i for i in livres if (c0[i][0], c0[i][2]) == (c[0], c[2])), None))
+            origem.append(next((i for i in livres if (_sem(c0[i][0]), c0[i][2]) == (_sem(c[0]), c[2])), None))
             if origem[-1] is not None:
                 livres.remove(origem[-1])
         return origem
@@ -821,9 +858,9 @@ def _ajustar_camadas(f, ls, c0, c1, origem, copiar):  # muda a própria camada: 
         if i is None:
             ly = f.createIfcMaterialLayer(None, 1.0)
         else:
-            ly = ifcopenshell.util.element.copy(f, ls.MaterialLayers[i]) if copiar else ls.MaterialLayers[i]
-        if c[0] != v[0]:
-            ly.Material = next((m for m in f.by_type("IfcMaterial") if m.Name == c[0]), None) or f.createIfcMaterial(c[0])
+            ly = _copiar_camada(f, ls.MaterialLayers[i]) if copiar else ls.MaterialLayers[i]
+        if _sem(c[0]) != _sem(v[0]):
+            ly.Material = _material(f, c[0])
             if f.schema == "IFC4" and ly.Name in (None, v[0]):
                 ly.Name = c[0]
         if v[1] is None or abs(c[1] - v[1]) > 1e-9:
@@ -837,7 +874,7 @@ def _ajustar_camadas(f, ls, c0, c1, origem, copiar):  # muda a própria camada: 
 def _copiar_ls(f, ls, camadas, nome):
     nls = ifcopenshell.util.element.copy(f, ls)
     nls.MaterialLayers, nls.LayerSetName = camadas, nome
-    return nls
+    return _copiar_props(f, ls, nls)
 
 
 def salvar_tipo_como(sessao, historico, tipo, nome, camadas=None, origem=None):
@@ -866,7 +903,7 @@ def salvar_tipo_como(sessao, historico, tipo, nome, camadas=None, origem=None):
 
 
 def _trocar_camada(f, ly, mat, espessura):  # cópia da camada (atributos extras ficam); espessura na unidade do arquivo
-    nly = ifcopenshell.util.element.copy(f, ly)
+    nly = _copiar_camada(f, ly)
     if f.schema == "IFC4" and ly.Name is not None and ly.Name == getattr(ly.Material, "Name", None):
         nly.Name = mat.Name
     nly.Material, nly.LayerThickness = mat, espessura
@@ -903,7 +940,7 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
             raise ParedeInvalida("espessura fora de 0,01 a 2,00 m")
         if nome != (tp.Name or "").strip() and nome in {(t.Name or "").strip() for t in f.by_type("IfcWallType") if t != tp}:
             raise ParedeInvalida("nome repetido")
-        if not mud and nome == (tp.Name or "").strip() and material == getattr(ly.Material, "Name", None):
+        if not mud and nome == (tp.Name or "").strip() and material == _sem(getattr(ly.Material, "Name", None)):
             return None
         rels = [r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp]
         eds, trav = [], []  # classificar antes de mexer na camada
@@ -918,11 +955,11 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
         dividido = (len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
                     or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
                            for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
-                    or any(x != ls for x in f.get_inverse(ly)))
+                    or any(x != ls and not x.is_a("IfcMaterialProperties") for x in f.get_inverse(ly)))
         from openbim_app import edicao, esquadrias, juncoes
         juntas = juncoes.afetar(f, [w.GlobalId for w in eds])
         with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
-            mat = next((m for m in f.by_type("IfcMaterial") if m.Name == material), None) or f.createIfcMaterial(material)
+            mat = ly.Material if material == _sem(getattr(ly.Material, "Name", None)) else _material(f, material)
             antigo = (tp.Name or "").strip()
             if trav:  # as travadas ficam com o layer set antigo, num tipo cópia
                 nome_c = f"{antigo} (espessura antiga)"
@@ -953,6 +990,7 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                                 _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[w], RelatingMaterial=nu)
                             else:
                                 x.RelatingMaterial = nu
+                _remover_sem_uso(f, ls)
             else:
                 ly.Material, ls.LayerSetName = mat, nome
                 if mud:
@@ -993,7 +1031,7 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
         if nome != antigo and nome in {(t.Name or "").strip() for t in f.by_type("IfcWallType") if t != tp}:
             raise ParedeInvalida("nome repetido")
         mud_geo = len(c0) != len(c1) or any(a[2] != b[2] or abs(a[1] - b[1]) > 1e-6 for a, b in zip(c0, c1))
-        mud_mat = not mud_geo and any(a[0] != b[0] for a, b in zip(c0, c1))
+        mud_mat = not mud_geo and any(_sem(a[0]) != _sem(b[0]) for a, b in zip(c0, c1))
         origem = _casar(c0, c1, origem)
         if not (mud_geo or mud_mat or nome != antigo):
             return None
@@ -1014,8 +1052,8 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
         dividido = (len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
                     or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
                            for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
-                    or any(x != ls for ly in ls.MaterialLayers for x in f.get_inverse(ly)))
-        ls_id = ls.id()
+                    or any(x != ls and not x.is_a("IfcMaterialProperties") for ly in ls.MaterialLayers for x in f.get_inverse(ly)))
+        ls_id, ly_ids = ls.id(), [ly.id() for ly in ls.MaterialLayers]
         with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
             psets = [] if f.schema == "IFC4" else [p for p in (tp.HasPropertySets or ()) if p.Name == "OBIM_Camadas"]
             if mud_geo and trav:  # as travadas ficam com as camadas antigas, num tipo cópia
@@ -1036,8 +1074,8 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                     velhas = ls.MaterialLayers
                     ls.MaterialLayers = _ajustar_camadas(f, ls, c0, c1, origem, False)
                     for ly in velhas:
-                        if not f.get_inverse(ly):
-                            f.remove(ly)
+                        if ly not in ls.MaterialLayers:
+                            _remover_sem_uso(f, ly)
                 if not dividido:
                     ls.LayerSetName = nome
             tp.Name = nome
@@ -1061,10 +1099,11 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                         if u and u.is_a("IfcMaterialLayerSetUsage") and u.ForLayerSet != nls:
                             velho = u.ForLayerSet
                             pisos._repontar_usages(f, [w], velho, nls, dono)
-                            pisos._remover_se_orfao(f, velho)
+                            _remover_sem_uso(f, velho)
             if novo:
-                try:  # o _regravar pode já ter apagado o conjunto antigo
-                    pisos._remover_se_orfao(f, f.by_id(ls_id))
-                except RuntimeError:
-                    pass
+                for i in (ls_id, *ly_ids):  # o _regravar pode já ter apagado o conjunto e deixado camada com propriedade
+                    try:
+                        _remover_sem_uso(f, f.by_id(i))
+                    except RuntimeError:
+                        pass
     return t.resumo
