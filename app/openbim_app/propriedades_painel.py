@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from openbim_app.tema import TOKENS, qss_painel, titulo_painel
+from openbim_app.painel_campos import PainelCampos
 from openbim_app.painel_esquadria import PainelEsquadria
 from openbim_app.painel_estrutura import PainelEstrutura
 from openbim_app.painel_parede import PainelParede
@@ -85,6 +86,11 @@ class PainelPropriedades(QDockWidget):
         layout.addWidget(self.painel_estrutura)
         self.painel_esquadria = PainelEsquadria(conteudo)
         layout.addWidget(self.painel_esquadria)
+        self.painel_campos = PainelCampos(conteudo)
+        layout.addWidget(self.painel_campos)
+        # a altura é dos campos comuns; os widgets antigos seguem existindo, só escondidos
+        self.painel_parede.edt_altura.hide()
+        self.painel_estrutura.sem_altura = True
 
         self.campo_busca = QLineEdit(conteudo)
         self.campo_busca.setPlaceholderText(self.tr("Buscar propriedade..."))
@@ -201,6 +207,7 @@ class PainelPropriedades(QDockWidget):
         self.painel_rodape.limpar()
         self.painel_estrutura.limpar()
         self.painel_esquadria.limpar()
+        self.painel_campos.limpar()
         self._ficha = None
         self.lbl_titulo.setText("")
         self.lbl_subtitulo.setText("")
