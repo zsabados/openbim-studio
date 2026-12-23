@@ -298,7 +298,8 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
                 raise ParedeInvalida("espessura do tipo fora de 0,01 a 2,00 m")
             n = n._replace(tipo=tipo, espessura=esp, invertida=n.invertida and len(cam) > 1)
         camadas = _camadas_geo(f, n.tipo, n.espessura)
-        if linha is not None and linha != n.linha:
+        # nome de linha que cai no mesmo lugar (parede simples: núcleo = face) não é mudança
+        if linha is not None and abs(recuo(camadas, linha, n.invertida) - recuo(camadas, n.linha, n.invertida)) > 1e-6:
             n = _deslocar(n, linha, camadas)
         if inverter:  # p1 e p2 ficam
             n = _trocar_lado(n, camadas)
