@@ -259,10 +259,17 @@ class VistaPlanta(QWidget):
             self.update()
 
     def definir_camadas(self, tracos):
-        """{guid: (m,4) locais} das linhas de camada na camada leve. Peca mexida depois disto perde as linhas."""
-        self._camadas = {g: ((True, s), self.camada._p.get(g)) for g, s in tracos.items()}
+        """{guid: (m,4) locais} das linhas de camada na camada leve. Peca mexida depois disto perde as linhas.
+        Devolve os guids cujas linhas mudaram."""
+        antes, self._camadas = self._camadas, {}
+        for g, s in tracos.items():
+            p, e = self.camada._p.get(g), antes.get(g)
+            self._camadas[g] = e if e is not None and e[0][1] is s and e[1] is p else ((True, s), p)
         self._base = None
         self.update()
+        vazio = np.zeros((0, 4))
+        return {g for g in {*antes, *tracos}
+                if not np.array_equal(antes[g][0][1] if g in antes else vazio, tracos.get(g, vazio))}
 
     def _camadas_de(self, g):
         e = self._camadas.get(g)
@@ -346,14 +353,18 @@ class VistaPlanta(QWidget):
         ys = (meio[1] - (a[:, 1::2] - centro[1]) / self._mpp).tolist()
         return [Comando(tipo, guid, ((x0, y0), (x1, y1)), *estilo) for (x0, x1), (y0, y1) in zip(xs, ys)]
 
+    def _perto_de_escondida(self) -> set:
+        """Peças vivas do grupo de alguma escondida: a linha some pela união de todos, não só do par."""
+        esc = set(self._esc)
+        perto, antes = set(esc), set()
+        while perto != antes:
+            antes, perto = perto, perto.union(*(p for p in self._unioes if p & perto))
+        return perto - esc
+
     def _tracos_sem_escondida(self) -> dict:
         """guid -> (cortada, segmentos) das peças do completo que perderam vizinha unida: só os pares vivos contam."""
         esc = set(self._esc)
-        perto, antes = set(esc), set()
-        while perto != antes:  # o grupo inteiro: a linha some pela união de todos, não só do par
-            antes, perto = perto, perto.union(*(p for p in self._unioes if p & perto))
-        # shortcut: com camadas os tracos do completo ficam como estao (vizinha escondida deixa a ponta aberta)
-        soltas = {g for g in perto - esc if g in self._completo and g not in self._camadas}
+        soltas = {g for g in self._perto_de_escondida() if g in self._completo}
         if not soltas:
             return {}
         chave = (self.camada.versao, self._esc, self._unioes)
@@ -385,7 +396,8 @@ class VistaPlanta(QWidget):
         if solta is not None:
             cortada, segs = solta
             if cortada:
-                corte = segs.reshape(-1, 2, 2)
+                # com camadas, o contorno das vivas vai por cima das linhas (preto sobre preto)
+                corte = (*(corte if grupo.tracos is not None and g in self._camadas else ()), *segs.reshape(-1, 2, 2))
             else:
                 corte, vista = (), (*vista, *segs.reshape(-1, 2, 2))
         for tipo, polis, cor, larg in (("corte", corte, COR_CORTE, LARGURA_CORTE),
@@ -433,7 +445,7 @@ class VistaPlanta(QWidget):
         if b is not None and b[0] is self.camada and b[1] == self.camada.versao:
             return b
         esc, antes, self._blocos_de, blocos = set(self._esc), self._blocos_de, {}, []
-        unidos, soltas = self._tracos_unidos(), self._tracos_sem_escondida()
+        unidos, soltas, perto = self._tracos_unidos(), self._tracos_sem_escondida(), self._perto_de_escondida()
 
         def reusar(g, origem, fazer):  # origem igual (os mesmos objetos) = blocos iguais
             e = antes.get(g)
@@ -448,7 +460,12 @@ class VistaPlanta(QWidget):
                 reusar(g, origem, lambda: self._cmds_completo(g, grupo, soltas.get(g)))
         for g in self.camada.guids():
             if g not in esc and g not in self._completo:  # a camada leve segue dona de clique e realce
-                linhas = self._camadas_de(g) or unidos.get(g)
+                linhas, cam = unidos.get(g), self._camadas_de(g)
+                if cam is not None and g in perto:  # vizinha escondida: fecha o contorno
+                    fecha = linhas[1] if linhas else self._contorno(self.camada.peca(g))
+                    linhas = True, np.vstack([cam[1], fecha])
+                else:
+                    linhas = cam or linhas
                 reusar(g, ("leve", self.camada._p[g], linhas), lambda: self._blocos_leve(g, linhas))
         self._base = self.camada, self.camada.versao, lote.montar(blocos), blocos
         return self._base

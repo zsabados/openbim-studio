@@ -63,3 +63,22 @@ def test_svg_e_camada_leve(janela7, monkeypatch, erros):  # noqa: F811
     xs = w._camadas_de(a)[1][:, 0::2] + DESL[0]
     assert round(float(xs.max()), 3) == 7.095
     assert erros == []
+
+
+def test_vizinha_com_completo_velho_e_escondida(janela7, monkeypatch, erros):  # noqa: F811
+    t = janela7
+    ligar_cena(t, monkeypatch)
+    pr = t.w.projeto
+    tipo = PA.criar_tipo_camadas(pr.sessao, pr.historico, "Externa 19", M)
+    a = camadas(t, (0.0, 0.0), (4.0, 0.0), tipo)
+    assert t.w.aguardar_3d(15.0)
+    lig = abrir(t)
+    rev = pr.historico.revisao  # revisão de um completo desenhado agora
+    b = camadas(t, (2.0, 2.0), (2.0, 0.0), tipo)  # T: a contínua não muda de corpo
+    assert t.w.aguardar_3d(15.0) and lig.aguardar(15.0)
+    QApplication.processEvents()
+    assert lig._rev_leve[a] > rev, "o completo velho da vizinha sai e as linhas novas aparecem"
+    antes = len([c for c in lig.widget.comandos_desenho() if c.guid == a and c.tipo == "corte"])
+    lig.widget.definir_escondidos((b,))
+    assert len([c for c in lig.widget.comandos_desenho() if c.guid == a and c.tipo == "corte"]) > antes
+    assert erros == []
