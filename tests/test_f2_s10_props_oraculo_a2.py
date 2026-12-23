@@ -205,3 +205,35 @@ def test_defeito_parede_presa_nao_fala_de_pilar(novo):  # noqa: F811
     PA.mudar(x.s, x.h, a, topo_preso=True)
     texto = str(recusa(x, pe().PropriedadeInvalida, a, deslocamento=50.0)).lower()
     assert "parede" in texto and "pilar" not in texto, texto
+
+
+# --- reaproveitar tipo exige os mesmos dados ---
+def dar(x, tp, op, fr):
+    def fn(_):
+        tp.OperationType = op
+        if fr:
+            p = x.f.createIfcPropertySingleValue("FireRating", None, x.f.createIfcLabel(fr), None)
+            tp.HasPropertySets = [*tp.HasPropertySets, PA._rel(x.f, "IfcPropertySet", Name="Pset_DoorCommon", HasProperties=[p])]
+    editar(x, fn)
+def le(x, d):
+    tp = ES.UE.get_type(x.f.by_guid(d)); return tp.Name, tp.OperationType, [p.Name for p in tp.HasPropertySets], getattr(x.f.by_guid(d), "OperationType", "-")
+
+@ESQ
+@pytest.mark.parametrize("lote", [True, False])
+def test_dois_tipos(novo, esq, un, k, lote):
+    x = _abrir(novo, esq, un, k)
+    a, b = _w(x, A), _w(x, B)
+    t2 = ES.criar_tipo(x.s, x.h, "porta", "Comum", 0.8, 2.1, "Madeira")
+    d1 = esquadria(x, a, 2.0)
+    from openbim_app.esquadrias import GeoEsquadria
+    d2 = esquadria(x, b, 1.5)
+    editar(x, lambda t: PA._vincular(x.f, x.f.by_guid(d2), x.f.by_guid(t2)))
+    dar(x, ES.UE.get_type(x.f.by_guid(d1)), "SINGLE_SWING_LEFT", "P90")
+    dar(x, x.f.by_guid(t2), "SINGLE_SWING_RIGHT", None)
+    A0 = le(x, d1), le(x, d2)
+    if lote: mudar(x, [a, b], altura=2.0, continuar=True)
+    else:
+        mudar(x, a, altura=2.0, continuar=True); mudar(x, b, altura=2.0, continuar=True)
+    print("\nANTES", A0, "\nDEPOIS", le(x, d1), le(x, d2))
+    assert le(x, d1)[1:] [0] == "SINGLE_SWING_LEFT" and "Pset_DoorCommon" in le(x, d1)[2]
+    assert le(x, d2)[1] == "SINGLE_SWING_RIGHT" and "Pset_DoorCommon" not in le(x, d2)[2]
