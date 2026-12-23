@@ -401,8 +401,9 @@ class VistaPlanta(QWidget):
         saida = []
         if p.hachura is not None and len(p.hachura):
             saida += self._bloco("hachura", g, p.hachura, COR_HACHURA, LARGURA_HACHURA, False, op)
-        if aneis_v := getattr(p, "aneis_vista", ()):
-            hl = hachura.linhas_hachura(aneis_v, hachura.PADROES["generica"], 100.0)
+        aneis_v, padrao = getattr(p, "aneis_vista", ()), hachura.PADROES["generica"]
+        if aneis_v and leve._estimar_hachura(aneis_v, padrao, 100.0) <= leve.MAX_SEGMENTOS_HACHURA:
+            hl = hachura.linhas_hachura(aneis_v, padrao, 100.0)
             if len(hl):
                 saida += self._bloco("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
         segs, arestas = p.segmentos, p.arestas
