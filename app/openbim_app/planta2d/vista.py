@@ -349,10 +349,10 @@ class VistaPlanta(QWidget):
             info, polis = {}, {}
             for g in {g for p in self._unioes for g in p} - esc:
                 p = self.camada.peca(g)
-                if g not in self._completo or p is None:
+                if p is None:
                     continue
-                # mureta não tem `corte` no completo (e as linhas de vista vêm aparadas): contorno da camada leve
-                aneis = self._completo[g].corte or leve._aneis(self._contorno(p))
+                # vizinha só na camada leve também conta; mureta não tem `corte` no completo (linhas de vista aparadas)
+                aneis = (g in self._completo and self._completo[g].corte) or leve._aneis(self._contorno(p))
                 if aneis:
                     info[g], polis[g] = (len(p.segmentos) > 0, p.z_topo), aneis
             pares = [p for p in self._unioes if p <= set(info) and juncoes.mesmo_plano(*(info[g] for g in p))]
