@@ -339,6 +339,9 @@ class MainWindow(QMainWindow):
         pfo.alterado.connect(lambda r: self._aplicar_resumo(r))
         pfo.furo_pedido.connect(lambda g: self._pedir_no_forro("iniciar_furo", g))
         pfo.contorno_pedido.connect(lambda g: self._pedir_no_forro("iniciar_contorno", g))
+        pro = self.painel_propriedades.painel_rodape
+        pro.alterado.connect(lambda r: self._aplicar_resumo(r))
+        pro.dividir_pedido.connect(self._iniciar_dividir_rodape)
         pe = self.painel_propriedades.painel_estrutura
         pe.alterado.connect(lambda r: self._aplicar_resumo(r))
         pesq = self.painel_propriedades.painel_esquadria
@@ -1196,6 +1199,13 @@ class MainWindow(QMainWindow):
 
     def _iniciar_dividir_piso(self, guid: str) -> None:
         if not self._iniciar_piso():
+            return
+        lig = self.ligacao_ativa()
+        if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "iniciar_dividir"):
+            lig.ferramenta.iniciar_dividir(guid)
+
+    def _iniciar_dividir_rodape(self, guid: str) -> None:
+        if not self._ferramenta_escolhida("rodape"):
             return
         lig = self.ligacao_ativa()
         if lig is not None and lig.ferramenta is not None and hasattr(lig.ferramenta, "iniciar_dividir"):
