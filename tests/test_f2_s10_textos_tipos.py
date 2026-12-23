@@ -47,3 +47,19 @@ def test_texto_em_rodape_e_copia_independente(novo):  # noqa: F811
     original = [y for y in RO.listar_tipos(x.f) if y.guid == t.guid]
     RO.editar_tipo(x.s, x.h, copia, altura=0.12, raio=0.012)
     assert [y for y in RO.listar_tipos(x.f) if y.guid == t.guid] == original
+
+
+@pytest.mark.parametrize("esq,un,k", [("IFC4", "MILLIMETRE", 1000.0), ("IFC2X3", "METRE", 1.0)])
+def test_copia_de_tipo_multicamada_e_nome_do_conjunto(novo, esq, un, k):  # noqa: F811
+    x = _abrir(novo, esq, un, k)
+    a = _w(x, A)
+    t = PA.ler(x.f, a).tipo
+    PA.editar_tipo_camadas(x.s, x.h, t, camadas=(("Reboco", 0.02, "acabamento"), ("Tijolo", 0.13, "estrutura")))
+    antes = PA.camadas_do_tipo(x.f, t)
+    c = TP.duplicar(x.s, x.h, t)
+    nome = lambda g: PA._layerset(x.f.by_guid(g)).LayerSetName  # noqa: E731
+    assert nome(c) == x.f.by_guid(c).Name and PA.camadas_do_tipo(x.f, c) == antes
+    PA.editar_tipo_camadas(x.s, x.h, c, camadas=(("Gesso", 0.01, "acabamento"), ("Bloco", 0.19, "estrutura")))
+    assert PA.camadas_do_tipo(x.f, t) == antes
+    TP.renomear(x.s, x.h, c, "Externa")
+    assert nome(c) == "Externa"

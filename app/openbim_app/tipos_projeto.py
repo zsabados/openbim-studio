@@ -52,6 +52,20 @@ def _copiar_material(f, m):  # os editores de tipo regravam conjunto e perfil no
     return novo
 
 
+def _nomear(m, velho, novo):  # conjunto e perfis com o nome do tipo acompanham
+    if m.is_a("IfcMaterialLayerSet"):
+        if m.LayerSetName == velho:
+            m.LayerSetName = novo
+    elif m.is_a("IfcMaterialProfileSet"):
+        for x in (m, *m.MaterialProfiles):
+            if x.Name == velho:
+                x.Name = novo
+
+
+def _materiais(tp):
+    return [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+
+
 def duplicar(sessao, historico, guid):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
@@ -68,9 +82,10 @@ def duplicar(sessao, historico, guid):
             novo.Name = nome
             if tp.HasPropertySets:
                 novo.HasPropertySets = [UE.copy_deep(f, p, exclude=fora) for p in tp.HasPropertySets]
-            for r in [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]:
-                PA._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[novo],
-                        RelatingMaterial=_copiar_material(f, r.RelatingMaterial))
+            for r in _materiais(tp):
+                m = _copiar_material(f, r.RelatingMaterial)
+                _nomear(m, tp.Name, nome)
+                PA._rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[novo], RelatingMaterial=m)
             return novo.GlobalId
 
 
@@ -86,5 +101,9 @@ def renomear(sessao, historico, guid, nome):
         if nome in outros:
             raise TipoInvalido("nome repetido")
         with historico.transacao(esc, rotulo="Renomear tipo") as t:
+            for r in _materiais(tp):
+                m = r.RelatingMaterial  # conjunto dividido com outro tipo não muda de nome
+                if len(r.RelatedObjects) == 1 and sum(x.is_a("IfcRelAssociatesMaterial") for x in esc.arquivo.get_inverse(m)) == 1:
+                    _nomear(m, tp.Name, nome)
             tp.Name = nome
     return t.resumo
