@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Barra de opcoes da ferramenta Parede (F2-S04-C7c, spec §4.1): nivel, tipo, topo, altura, linha e encadear."""
+import math
 from collections import namedtuple
 
 from PySide6.QtCore import QT_TR_NOOP, Signal
@@ -14,7 +15,10 @@ ALTURA_PADRAO = 2.80
 ESPESSURA_FABRICA = 0.15
 FABRICA = (QT_TR_NOOP("Parede 15 cm"), QT_TR_NOOP("Alvenaria"))
 LINHAS = ("eixo", "esquerda", "direita")
-_ROT = {"eixo": QT_TR_NOOP("Eixo"), "esquerda": QT_TR_NOOP("Face esquerda"), "direita": QT_TR_NOOP("Face direita")}
+_ROT = {"eixo": QT_TR_NOOP("Eixo"), "esquerda": QT_TR_NOOP("Face esquerda"), "direita": QT_TR_NOOP("Face direita"),
+        "nucleo_eixo": QT_TR_NOOP("Eixo do núcleo"), "nucleo_esquerda": QT_TR_NOOP("Núcleo, face esquerda"),
+        "nucleo_direita": QT_TR_NOOP("Núcleo, face direita")}
+_TODAS = tuple(_ROT)  # as 6 da barra e do painel; LINHAS = as 3 que valem sem camadas
 
 
 def nivel_padrao(niveis):
@@ -34,15 +38,19 @@ def ler_niveis_validos(sessao):
     return sorted(ns, key=lambda n: n.cota)
 
 
-def ler_tipos(sessao):
+def tipos_do_arquivo(f):
     saida = []
-    with sessao.ler() as f:
-        for t in f.by_type("IfcWallType"):
-            try:
-                saida.append(TipoParede(t.GlobalId, t.Name or "", float(paredes._esp(f, t))))
-            except paredes.ParedeInvalida:
-                pass
+    for t in f.by_type("IfcWallType"):
+        try:
+            saida.append(TipoParede(t.GlobalId, t.Name or "", math.fsum(c[1] for c in paredes._camadas(f, t)[1])))
+        except paredes.ParedeInvalida:
+            pass
     return sorted(saida, key=lambda t: t.nome)
+
+
+def ler_tipos(sessao):
+    with sessao.ler() as f:
+        return tipos_do_arquivo(f)
 
 
 class BarraOpcoesParede(QWidget):
@@ -67,11 +75,11 @@ class BarraOpcoesParede(QWidget):
                 lay.addWidget(QLabel(rot))
             lay.addWidget(w)
         self._cb_topo.addItems([self.tr("Altura fixa"), self.tr("Até o nível de cima")])
-        self._cb_l.addItems([self.tr(_ROT[k]) for k in LINHAS])
+        self._cb_l.addItems([self.tr(_ROT[k]) for k in _TODAS])
         self._ck.setChecked(True)
         self._cb_n.activated.connect(lambda i: self.definir_nivel(self._niveis[i].guid))
         self._cb_t.activated.connect(lambda i: self.definir_tipo(self._tipos[i].guid))
-        self._cb_l.activated.connect(lambda i: self.definir_linha(LINHAS[i]))
+        self._cb_l.activated.connect(lambda i: self.definir_linha(_TODAS[i]))
         self._cb_topo.activated.connect(lambda i: self.definir_topo_preso(i == 1))
         self._ck.clicked.connect(self.definir_encadear)
         self._ck_j.clicked.connect(self.definir_juntar)
@@ -96,7 +104,7 @@ class BarraOpcoesParede(QWidget):
         self._cb_n.setCurrentIndex(next((i for i, n in enumerate(self._niveis) if n.guid == (self._travado or self._nivel)), -1))
         self._cb_n.setEnabled(self._travado is None)
         self._cb_t.setCurrentIndex(next((i for i, t in enumerate(self._tipos) if t.guid == self._tipo), -1))
-        self._cb_l.setCurrentIndex(LINHAS.index(self._linha))
+        self._cb_l.setCurrentIndex(_TODAS.index(self._linha))
         self._cb_topo.setCurrentIndex(int(self.topo_preso()))
         self._ck.setChecked(self._enc)
         self._ck_j.setChecked(self._juntar)
