@@ -199,6 +199,7 @@ class LigacaoPlanta(QObject):
         self._timer.timeout.connect(self.pedir_completo)
         # desenho 2D (S11-C5): lido (mundo), entregue a tela, guids que ja foram desenho (os apagados nao estao no arquivo)
         self._des_lidos, self._des_na_tela, self._des_guids = (), (), set()
+        self._des_passos = []  # passos ainda sem classificar (so a tela mexe)
         self._timer_des = QTimer(self)  # modelo ocupado: tenta de novo
         self._timer_des.setSingleShot(True)
         self._timer_des.setInterval(150)
@@ -213,6 +214,13 @@ class LigacaoPlanta(QObject):
     def _pedir_desenhos(self, resumo=None) -> None:
         """Le no fundo. Com `resumo`, pede o completo depois, a menos que o passo so tenha mexido em desenho 2D."""
         gl = self._gl
+        if resumo is not None:
+            self._des_passos.append(resumo)
+        passos, self._des_passos = self._des_passos, []
+
+        def de_peca(r):
+            guids = {*r.criados, *r.alterados, *r.apagados}
+            return not guids or any(r[3:]) or not guids <= self._des_guids
 
         def fn():
             from openbim_app.sessao_modelo import ModeloOcupado
@@ -221,21 +229,21 @@ class LigacaoPlanta(QObject):
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
                     lidos = desenho2d_camada.ler(a, self.gid)
             except ModeloOcupado:
-                return gl, resumo, None
+                return gl, passos, False, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
                 log.warning("planta %s: leitura do desenho 2D falhou", self.gid, exc_info=True)
-                return gl, resumo, ()
-            guids = set() if resumo is None else {*resumo.criados, *resumo.alterados, *resumo.apagados}
-            so_desenho = bool(guids) and not any(resumo[3:]) and guids <= self._des_guids
-            return gl, None if so_desenho else resumo, (lidos,)
+                return gl, passos, bool(passos), ()
+            return gl, passos, any(map(de_peca, passos)), (lidos,)
         if self._aberta:
             self._submeter(fn, self._desenhos_lidos, sempre=True)  # nao depende da cena: a limpeza nao descarta
 
     def _desenhos_lidos(self, r) -> None:
-        gl, de_peca, lidos = r
-        if de_peca is not None and gl == self._gl:  # limpeza nao pede desenho sozinha
+        gl, passos, completo, lidos = r
+        if completo and gl == self._gl:  # limpeza nao pede desenho sozinha
             self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
         if lidos is None:
+            if gl == self._gl:
+                self._des_passos[:0] = passos  # classifica quando conseguir ler
             self._timer_des.start()
         elif lidos:
             self._des_lidos = lidos[0]
@@ -754,7 +762,7 @@ class LigacaoPlanta(QObject):
 
     @Slot()
     def _ao_limpar(self) -> None:
-        self._gl, self._pend = self._gl + 1, []
+        self._gl, self._pend, self._des_passos = self._gl + 1, [], []
         self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
         self._completo, self._rev_leve, self._hach = None, {}, {}
