@@ -13,13 +13,23 @@ def guids(a) -> set:
     return {o.GlobalId for o in a.by_type("IfcAnnotation") if desenho2d.eh_desenho(o)}
 
 
+def _eixos(a, vista):
+    M = UP.get_local_placement(a.by_guid(vista).ObjectPlacement)
+    return M[:2, 3] * UU.calculate_unit_scale(a), M[:2, :2]
+
+
+def para_vista(a, vista, mundo) -> list:
+    """Inverso de `ler`: pontos do mundo (m) nos eixos (u, v) da vista."""
+    origem, giro = _eixos(a, vista)
+    return [tuple(p) for p in ((np.asarray(mundo, float) - origem) @ giro).tolist()]
+
+
 def ler(a, vista) -> tuple:
     """Desenhos da vista na ordem de criação, ainda no mundo (m): ((guid, classe, xy, tipo, preenchimento), ...)."""
     lidos = desenho2d.ler_desenhos(a, vista)
     if not lidos:
         return ()
-    M = UP.get_local_placement(a.by_guid(vista).ObjectPlacement)
-    origem, giro = M[:2, 3] * UU.calculate_unit_scale(a), M[:2, :2]
+    origem, giro = _eixos(a, vista)
     saida = []
     for d in lidos:
         tipo, preenchimento = d.tipo, None
