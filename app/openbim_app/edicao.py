@@ -388,6 +388,7 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
     pl_id = w.ObjectPlacement.id()
     velhos_w = [x.id() for x in (w.ObjectPlacement, w.Representation) if x is not None]
     mats_w = [r for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    base_velha = paredes._base_parede(f, w)[1]
     paredes._gravar(f, w, geo_nova, tp)
     for r in mats_w:
         if len(r.RelatedObjects) > 1:
@@ -398,7 +399,7 @@ def _regravar_parede(f, w, geo_nova, tp, aberturas, esquadrias):
     if mot_nova is not None:
         raise paredes.ParedeInvalida(f"parede inválida após edição: {mot_nova}")
     for cat, el, op, pos_m, larg, alt, peit, ab_esq, dob_ini in aberturas:
-        esquadrias._regravar_par(f, el, op, w, base_nova, cat, pos_m, larg, alt, peit, ab_esq, dob_ini)
+        esquadrias._regravar_par(f, el, op, w, base_nova, cat, pos_m, larg, alt, peit, ab_esq, dob_ini, base_velha)
     try:  # depois dos vãos: só sobram filhos de fora
         velho = f.by_id(pl_id)
     except RuntimeError:  # saiu junto com o último vão: não há filho preso
@@ -837,6 +838,8 @@ def espelhar(sessao, historico, guids, p1_m, p2_m, *, copiar=False):
         lim_coord = 1e6 if copiar else 1e6 + 1e-6
         for wg in muros:
             geo, tp_w, abs_w = _ler_parede(f, wg, esquadrias)
+            if any(esquadrias.desenho_proprio(d[1]) for d in abs_w):  # espelhar redesenha
+                raise esquadrias.EsquadriaInvalida(esquadrias.PROPRIO)
             np1, np2 = refl(geo.p1), refl(geo.p2)
             _checar_coords_lim((np1, np2), 1e6, paredes.ParedeInvalida)
             geo_nova = paredes._trocar_lado(geo._replace(p1=np1, p2=np2), paredes._camadas_geo(f, geo.tipo, geo.espessura))
