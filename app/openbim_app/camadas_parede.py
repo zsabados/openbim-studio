@@ -5,7 +5,7 @@ from collections import namedtuple
 from types import SimpleNamespace
 
 import numpy as np
-from shapely.geometry import Polygon
+from shapely.geometry import LineString, Polygon
 from shapely.ops import unary_union
 
 from openbim_app import esquadrias as ES
@@ -79,6 +79,14 @@ def _partes(g):  # polígonos de verdade: sem lascas de arredondamento
     return [x for x in getattr(g, "geoms", [g]) if x.geom_type == "Polygon" and x.area > 1e-7]
 
 
+def _divisa(a, b):  # trecho (m,4) do contorno comum a duas camadas
+    if not a or not b:
+        return np.zeros((0, 4))
+    comum = unary_union([LineString([*r, r[0]]) for r in a]).intersection(unary_union([Polygon(r) for r in b]).buffer(1e-4))
+    return np.array([(*q, *r) for t in getattr(comum, "geoms", [comum]) if t.length > 5e-4
+                     for q, r in zip(t.coords, t.coords[1:])], float).reshape(-1, 4)
+
+
 def _vaos(f, p, z, altura_corte):  # retângulos (mundo) dos vãos que o plano corta, na espessura toda
     k = PA._k(f)
     if not p.w.HasOpenings:
@@ -96,39 +104,52 @@ def _vaos(f, p, z, altura_corte):  # retângulos (mundo) dos vãos que o plano c
         yield Polygon([a - lado, b - lado, b + lado, a + lado])
 
 
+def _lados(p):  # direita e esquerda: (índices do núcleo para fora, profundidade onde cada camada acaba)
+    ordem, a, b, ys = _ordem_camadas(p)
+    return [(ordem[:a][::-1], ys[a] - ys[:a][::-1]), (ordem[b + 1:], ys[b + 2:] - ys[b + 1])]
+
+
+def _acabar(p, q, parte, nucleo, pedacos):  # reparte `parte` pelas camadas de um lado de `p`, à volta de `nucleo`
+    lados = _lados(p)
+    fora = [parte.intersection(next(_faixas(q, q.fim[0] + q.n * s * (q.h + _G), [0], None))[1]).area for s in (-1, 1)]
+    esq = fora[1] > fora[0] if lados[0][0] and lados[1][0] else bool(lados[1][0])
+    idx, fundo = lados[esq]
+    dentro = Polygon()
+    for n, i in enumerate(idx):  # à volta da ponta do núcleo: no canto, a camada de fora dobra a esquina
+        ate = parte if n == len(idx) - 1 else parte.intersection(nucleo.buffer(float(fundo[n]), **_Q))
+        pedacos.setdefault((p.guid, i), []).append(ate.difference(dentro))
+        dentro = ate
+
+
 def _grupo(f, ps, corpos, z, altura_corte, regioes, tracos):
     sem_bloqueio = SimpleNamespace(obter=lambda *_: None)  # o que não junta já está sem relação
     nuc = {p.guid: _nucleo(p) for p in ps}
     metades, _ = J._juncoes(f, ps, sem_bloqueio, set(), lambda p: nuc[p.guid])
     uniao = J._uniao([np.asarray(corpos[p.guid].exterior.coords[:-1]) for p in ps])
-    usado, pedacos = Polygon(), {}
+    usado, pedacos, nucleos = Polygon(), {}, {}
     for q in sorted(nuc.values(), key=J._ordem):  # no X o cruzamento é de quem passa
         s = [float(np.dot(c - q.fim[0], q.u)) for c in np.asarray(corpos[q.guid].exterior.coords)]
         fim = tuple(q.fim[i] if (q.guid, i) in metades else q.fim[0] + q.u * (max(s) if i else min(s)) for i in (0, 1))
         r = _retangulo(q, fim, q.h)  # ponta sem junção vai até onde o corpo dela vai
         core = Polygon(J._contorno(r, metades) or r.ret).intersection(uniao).difference(usado)
         usado = usado.union(core)
+        nucleos[q.guid] = core
         ordem, a, b, ys = _ordem_camadas(q)
         for i, faixa in _faixas(q, q.fim[0], ordem[a:b + 1], ys[a:b + 2] - (ys[a] + ys[b + 1]) / 2):
             pedacos.setdefault((q.guid, i), []).append(core.intersection(faixa))
+    com = [p for p in sorted(ps, key=J._ordem) if len(_lados(p)[0][0]) + len(_lados(p)[1][0])]
     for resto in _partes(uniao.difference(usado)):
         feito = Polygon()
-        for p in sorted(ps, key=J._ordem):
-            ordem, a, b, ys = _ordem_camadas(p)
-            lados = [(ordem[:a], ys[:a + 1]), (ordem[b + 1:], ys[b + 1:])]  # direita, esquerda
-            if not any(idx for idx, _ in lados):
-                continue
+        for p in com:
             parte = resto.intersection(corpos[p.guid]).difference(feito)
             if parte.area < 1e-8:
                 continue
             feito = feito.union(parte)
-            q = nuc[p.guid]
-            meio = (ys[a] + ys[b + 1]) / 2
-            fora = [parte.intersection(next(_faixas(q, q.fim[0] + q.n * s * (q.h + _G), [0], None))[1]).area for s in (-1, 1)]
-            esq = fora[1] > fora[0] if lados[0][0] and lados[1][0] else bool(lados[1][0])
-            idx, y = lados[esq]
-            for i, faixa in _faixas(q, q.fim[0], idx, y - meio):
-                pedacos.setdefault((p.guid, i), []).append(parte.intersection(faixa))
+            _acabar(p, nuc[p.guid], parte, nucleos[p.guid], pedacos)
+        for sobra in _partes(resto.difference(feito)) if com else ():
+            # ponta de uma parede simples que passa além do núcleo de quem cede: é o acabamento deste que dobra
+            p = min(com, key=lambda p: corpos[p.guid].distance(sobra))
+            _acabar(p, nuc[p.guid], sobra, usado, pedacos)
     cortes = [v for p in ps for v in _vaos(f, p, z[p.guid], altura_corte)]
     vao = unary_union(cortes) if cortes else Polygon()
     aneis, chave = {}, {}
@@ -142,4 +163,6 @@ def _grupo(f, ps, corpos, z, altura_corte, regioes, tracos):
     pares = {frozenset((a, b)) for a in chave for b in chave if a[0] != b[0] and chave[a] == chave[b]}
     segs = J.tracos_visiveis(aneis, pares)
     for p in ps:
-        tracos[p.guid] = np.concatenate([segs[p.guid, i] for i in range(len(p.camadas))])
+        juntas = [_divisa(aneis[p.guid, i], aneis[p.guid, i + 1]) for i in range(len(p.camadas) - 1)
+                  if chave[p.guid, i] == chave[p.guid, i + 1]]  # o grupo pode tê-las juntado através da vizinha
+        tracos[p.guid] = np.concatenate([segs[p.guid, i] for i in range(len(p.camadas))] + juntas)
