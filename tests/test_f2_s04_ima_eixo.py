@@ -74,3 +74,13 @@ def test_religar_o_nivel_de_baixo_mantem_o_eixo(cena, erros):
         lig.definir_nivel_baixo(ligado)
         esperar(t, lig)
     assert _eixo(lig, t.A) == antes
+
+
+def test_primeiro_clique_encaixa_no_eixo(cena, erros):
+    t = cena
+    _ferramenta(t)
+    criadas = []
+    t.v.parede_criada.connect(criadas.append)
+    clicar_mundo(t.lig, *local((1.0, 0.01)))
+    clicar_mundo(t.lig, *local((1.0, 1.5)))
+    assert _eixo(t.lig, criadas[0])[1] == pytest.approx(local((1.0, 0.0))[1], abs=1e-6)
