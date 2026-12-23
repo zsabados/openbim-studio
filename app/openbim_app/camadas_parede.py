@@ -104,42 +104,52 @@ def _vaos(f, p, z, altura_corte):  # retângulos (mundo) dos vãos que o plano c
         yield Polygon([a - lado, b - lado, b + lado, a + lado])
 
 
+def _lados(p):  # direita e esquerda: (índices do núcleo para fora, profundidade onde cada camada acaba)
+    ordem, a, b, ys = _ordem_camadas(p)
+    return [(ordem[:a][::-1], ys[a] - ys[:a][::-1]), (ordem[b + 1:], ys[b + 2:] - ys[b + 1])]
+
+
+def _acabar(p, q, parte, nucleo, pedacos):  # reparte `parte` pelas camadas de um lado de `p`, à volta de `nucleo`
+    lados = _lados(p)
+    fora = [parte.intersection(next(_faixas(q, q.fim[0] + q.n * s * (q.h + _G), [0], None))[1]).area for s in (-1, 1)]
+    esq = fora[1] > fora[0] if lados[0][0] and lados[1][0] else bool(lados[1][0])
+    idx, fundo = lados[esq]
+    dentro = Polygon()
+    for n, i in enumerate(idx):  # à volta da ponta do núcleo: no canto, a camada de fora dobra a esquina
+        ate = parte if n == len(idx) - 1 else parte.intersection(nucleo.buffer(float(fundo[n]), **_Q))
+        pedacos.setdefault((p.guid, i), []).append(ate.difference(dentro))
+        dentro = ate
+
+
 def _grupo(f, ps, corpos, z, altura_corte, regioes, tracos):
     sem_bloqueio = SimpleNamespace(obter=lambda *_: None)  # o que não junta já está sem relação
     nuc = {p.guid: _nucleo(p) for p in ps}
     metades, _ = J._juncoes(f, ps, sem_bloqueio, set(), lambda p: nuc[p.guid])
     uniao = J._uniao([np.asarray(corpos[p.guid].exterior.coords[:-1]) for p in ps])
-    usado, pedacos = Polygon(), {}
+    usado, pedacos, nucleos = Polygon(), {}, {}
     for q in sorted(nuc.values(), key=J._ordem):  # no X o cruzamento é de quem passa
         s = [float(np.dot(c - q.fim[0], q.u)) for c in np.asarray(corpos[q.guid].exterior.coords)]
         fim = tuple(q.fim[i] if (q.guid, i) in metades else q.fim[0] + q.u * (max(s) if i else min(s)) for i in (0, 1))
         r = _retangulo(q, fim, q.h)  # ponta sem junção vai até onde o corpo dela vai
         core = Polygon(J._contorno(r, metades) or r.ret).intersection(uniao).difference(usado)
         usado = usado.union(core)
+        nucleos[q.guid] = core
         ordem, a, b, ys = _ordem_camadas(q)
         for i, faixa in _faixas(q, q.fim[0], ordem[a:b + 1], ys[a:b + 2] - (ys[a] + ys[b + 1]) / 2):
             pedacos.setdefault((q.guid, i), []).append(core.intersection(faixa))
+    com = [p for p in sorted(ps, key=J._ordem) if len(_lados(p)[0][0]) + len(_lados(p)[1][0])]
     for resto in _partes(uniao.difference(usado)):
         feito = Polygon()
-        for p in sorted(ps, key=J._ordem):
-            ordem, a, b, ys = _ordem_camadas(p)
-            lados = [(ordem[:a][::-1], ys[a] - ys[:a][::-1]),  # direita, esquerda: do núcleo para fora,
-                     (ordem[b + 1:], ys[b + 2:] - ys[b + 1])]      # com a profundidade onde cada camada acaba
-            if not any(idx for idx, _ in lados):
-                continue
+        for p in com:
             parte = resto.intersection(corpos[p.guid]).difference(feito)
             if parte.area < 1e-8:
                 continue
             feito = feito.union(parte)
-            q = nuc[p.guid]
-            fora = [parte.intersection(next(_faixas(q, q.fim[0] + q.n * s * (q.h + _G), [0], None))[1]).area for s in (-1, 1)]
-            esq = fora[1] > fora[0] if lados[0][0] and lados[1][0] else bool(lados[1][0])
-            idx, fundo = lados[esq]
-            dentro = Polygon()
-            for n, i in enumerate(idx):  # à volta do núcleo todo: no canto, a camada de fora dobra a esquina
-                ate = parte if n == len(idx) - 1 else parte.intersection(usado.buffer(float(fundo[n]), **_Q))
-                pedacos.setdefault((p.guid, i), []).append(ate.difference(dentro))
-                dentro = ate
+            _acabar(p, nuc[p.guid], parte, nucleos[p.guid], pedacos)
+        for sobra in _partes(resto.difference(feito)) if com else ():
+            # ponta de uma parede simples que passa além do núcleo de quem cede: é o acabamento deste que dobra
+            p = min(com, key=lambda p: corpos[p.guid].distance(sobra))
+            _acabar(p, nuc[p.guid], sobra, usado, pedacos)
     cortes = [v for p in ps for v in _vaos(f, p, z[p.guid], altura_corte)]
     vao = unary_union(cortes) if cortes else Polygon()
     aneis, chave = {}, {}
