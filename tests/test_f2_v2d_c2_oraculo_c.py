@@ -125,6 +125,11 @@ def _confere_ruim(nome, p, r):
         _anel_eh(p.aneis[0], _rect(*r))
         assert np.allclose(p.caixa, r, atol=1e-6, rtol=0), nome
         return
+    if nome == "esfera" and not p.provisoria:  # F2-DESEMP-C4b: o contorno redondo tambem vale (e e o que o oraculo do C4b exige)
+        raios = np.hypot(p.arestas[:, [0, 2]] - 0.5, p.arestas[:, [1, 3]] - 0.5)
+        assert len(p.arestas) >= 8 and not len(p.segmentos) and not len(p.aneis) and np.abs(raios - 0.4).max() < 1e-3, nome
+        assert np.allclose(p.caixa, r, atol=1e-3, rtol=0), nome
+        return
     _eh_retangulo_provisorio(p, r, nome)
 
 
