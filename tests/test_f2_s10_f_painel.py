@@ -93,8 +93,11 @@ def _janela(tmp_path, monkeypatch, altura):
     w = MW.MainWindow()
     w.show_error_dialogs = False
     w.abrir_projeto_ui(str(ifc), ja_confirmado=True)
-    while w.projeto is None:
+    for _ in range(500):
+        if w.projeto is not None:
+            break
         QTest.qWait(20)
+    assert w.projeto
     pr = w.projeto
     with pr.sessao.ler() as f:
         n0 = f.by_type("IfcBuildingStorey")[0].GlobalId
