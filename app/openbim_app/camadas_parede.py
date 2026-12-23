@@ -192,11 +192,11 @@ def _grupo(f, ps, corpos, z, altura_corte, regioes, tracos):
         for x in _partes(parte):
             _acabar(p, nuc[g], x, nucleos[g], pedacos)
     for p in sorted(ps, key=J._ordem):
-        donas = [h for h in com if h in viz[p.guid]]
+        donas = [h for h in com if h in viz[p.guid] or viz[h] & viz[p.guid]]  # no nó de 3, também a do vizinho comum
         if p.guid in com or not donas:
             continue
         # ponta de uma parede simples que passa além do núcleo de quem cede: é o acabamento deste que dobra
-        resto = _tira(_tira(corpos[p.guid], local(p.guid)), _soma(feitos[h] for h in perto(p.guid) if h in feitos))
+        resto = _tira(_tira(corpos[p.guid], local(p.guid)), _soma(feitos[h] for h in {*perto(p.guid), *donas} if h in feitos))
         for sobra in _partes(resto):
             g = min(donas, key=lambda h: corpos[h].distance(sobra))
             _acabar(com[g], nuc[g], sobra, local(g), pedacos)
