@@ -4,6 +4,7 @@
 1 desenho = 1 `IfcAnnotation` (LINEWORK ou FILL_AREA), posicionado em relação à vista, no grupo DRAWING e no
 pavimento dela. Pontos (u, v) em metros na API e na unidade do arquivo no IFC. O pset `OBIM_Drawing2D` diz que o
 desenho é nosso e guarda o tipo; o estilo IFC gravado é só para os outros programas."""
+import logging
 import math
 from collections import namedtuple
 
@@ -13,6 +14,7 @@ import ifcopenshell.util.unit as UU
 
 from openbim_app import vistas_ifc as V
 
+log = logging.getLogger("openbim.desenho2d")
 Desenho = namedtuple("Desenho", "guid classe pontos tipo contorno")
 PSET = "OBIM_Drawing2D"
 # tipo: (espessura no papel em mm, traço e vão em mm)
@@ -97,11 +99,19 @@ def _gravar(f, vista, pts, classe, tipo, contorno):
                             RepresentationType="Curve2D" if classe == "linha" else "Annotation2D", Items=[item])
     d.Representation = f.create_entity("IfcProductDefinitionShape", Representations=[forma])
     valores = {"Type": tipo} if classe == "linha" else {"Type": tipo, "Outline": contorno}
-    props = [f.create_entity("IfcPropertySingleValue", Name=n, NominalValue=f.createIfcLabel(v)) for n, v in valores.items()]
+    _dar_pset(f, d, [_prop(f, n, v) for n, v in valores.items()])
+    return d
+
+
+def _prop(f, nome, valor):
+    return f.create_entity("IfcPropertySingleValue", Name=nome, NominalValue=f.createIfcLabel(valor))
+
+
+def _dar_pset(f, d, props):
+    kw = V._kw(f)
     ps = f.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), Name=PSET, HasProperties=props, **kw)
     f.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(), RelatedObjects=[d],
                     RelatingPropertyDefinition=ps, **kw)
-    return d
 
 
 def _cor(f, tom):
@@ -139,15 +149,42 @@ def _estilizar(f, item, estilo, area=False):
         f.create_entity("IfcStyledItem", Item=item, Styles=[estilo])
 
 
+def _rel_pset(d):
+    return next((r for r in d.IsDefinedBy if r.is_a("IfcRelDefinesByProperties")
+                 and getattr(r.RelatingPropertyDefinition, "Name", None) == PSET), None)
+
+
+def eh_desenho(o):
+    """É nosso (tem o pset), mesmo que a geometria não se leia."""
+    return o.is_a("IfcAnnotation") and _rel_pset(o) is not None
+
+
+def desenhos_da_vista(a):
+    """Anotações nossas do grupo DRAWING da vista `a` (entidade), na ordem de criação."""
+    membros = {o for r in a.HasAssignments if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup.ObjectType == "DRAWING"
+               for g in r.RelatingGroup.IsGroupedBy for o in g.RelatedObjects if eh_desenho(o)}
+    return sorted(membros, key=lambda o: o.id())
+
+
+def _itens(d, classe):  # (IfcAnnotationFillArea ou None, IfcPolyline); ValueError se não se lê
+    reps = d.Representation.Representations if d.Representation else ()
+    itens = reps[0].Items if reps else ()
+    item, area = itens[0] if itens else None, None
+    if classe == "area" and item is not None and item.is_a("IfcAnnotationFillArea"):
+        area, item = item, item.OuterBoundary
+    if item is None or not item.is_a("IfcPolyline") or (classe == "area") != (area is not None):
+        raise ValueError("geometria do desenho 2D não se lê")
+    return area, item
+
+
 def _ler(d, k):
-    ps = UE.get_psets(d).get(PSET)
-    classe = next((c for c, n in _CLASSE.items() if n == d.ObjectType), None)
-    if ps is None or classe is None or d.Representation is None:
+    """Desenho nosso lido; None se não é nosso; ValueError se é nosso e não se lê."""
+    rel = _rel_pset(d) if d.is_a("IfcAnnotation") else None
+    classe = next((c for c, n in _CLASSE.items() if rel is not None and n == d.ObjectType), None)
+    if classe is None:
         return None
-    item = d.Representation.Representations[0].Items[0]
-    if classe == "area":
-        item = item.OuterBoundary
-    pts = tuple((float(p.Coordinates[0]) / k, float(p.Coordinates[1]) / k) for p in item.Points)
+    ps = UE.get_psets(d)[PSET]
+    pts = tuple((float(p.Coordinates[0]) / k, float(p.Coordinates[1]) / k) for p in _itens(d, classe)[1].Points)
     tipo = ps.get("Type")
     if classe == "linha":
         return Desenho(d.GlobalId, classe, pts, tipo if tipo in LINHAS else "media", None)
@@ -160,8 +197,235 @@ def _ler(d, k):
 
 
 def ler_desenhos(arquivo, vista):
-    """Desenhos nossos da vista, na ordem de criação."""
+    """Desenhos nossos da vista, na ordem de criação. O que não se lê é pulado, com aviso."""
     a, k = V._anotacao(arquivo, vista), 1.0 / UU.calculate_unit_scale(arquivo)
-    membros = {o for r in a.HasAssignments if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup.ObjectType == "DRAWING"
-               for g in r.RelatingGroup.IsGroupedBy for o in g.RelatedObjects if o.is_a("IfcAnnotation")}
-    return [x for x in (_ler(o, k) for o in sorted(membros, key=lambda o: o.id())) if x is not None]
+    saida = []
+    for o in desenhos_da_vista(a):
+        try:
+            x = _ler(o, k)
+        except ValueError:
+            log.warning("Desenho 2D pulado, geometria não se lê: %s", o.GlobalId)
+            continue
+        if x is not None:
+            saida.append(x)
+    return saida
+
+
+# ---- edição ----
+def _abrir(f, guids):
+    """[(anotação, Desenho)] sem repetir; recusa tudo se algum id não é desenho nosso legível."""
+    k, saida = 1.0 / UU.calculate_unit_scale(f), []
+    for g in dict.fromkeys(guids):
+        try:
+            d = f.by_guid(g)
+            x = _ler(d, k)
+        except (RuntimeError, ValueError):
+            x = None
+        if x is None:
+            raise DesenhoInvalido(f"não é um desenho 2D: {g!r}")
+        saida.append((d, x))
+    return saida
+
+
+def _somar(x, vetor):
+    """(vetor, pontos deslocados) validados; (None, pontos) se o vetor é nulo."""
+    try:
+        du, dv = (float(c) for c in vetor)
+    except (TypeError, ValueError):
+        raise DesenhoInvalido("vetor inválido") from None
+    pts = _pontos([(u + du, v + dv) for u, v in x.pontos], x.classe == "area")
+    return ((du, dv) if math.hypot(du, dv) > 1e-9 else None), pts
+
+
+def _repontar(f, d, classe, mudar):
+    """`mudar(lista de nós sem o fecho)` devolve a nova; nunca altera um ponto no lugar (pode ser dividido)."""
+    # shortcut: a polilinha em si dividida entre desenhos mudaria os dois; duplicá-la se algum arquivo real fizer isso
+    linha = _itens(d, classe)[1]
+    velhos = {p.id(): p for p in linha.Points}
+    nos = list(linha.Points)
+    if classe == "area":
+        nos = mudar(nos[:-1])
+        nos.append(nos[0])
+    else:
+        nos = mudar(nos)
+    linha.Points = nos
+    for i, p in velhos.items():
+        if i not in {n.id() for n in nos} and not f.get_total_inverses(p):
+            f.remove(p)
+
+
+def _ponto(f, no, du, dv):
+    return f.createIfcCartesianPoint((float(no.Coordinates[0]) + du, float(no.Coordinates[1]) + dv))
+
+
+def mover_desenhos(sessao, historico, guids, vetor):
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        alvos = _abrir(f, guids)
+        passos = [(d, x, _somar(x, vetor)[0]) for d, x in alvos]
+        if not passos or passos[0][2] is None:
+            return None
+        k = 1.0 / UU.calculate_unit_scale(f)
+        with historico.transacao(esc, rotulo="Mover desenho") as t:
+            for d, x, (du, dv) in passos:
+                _repontar(f, d, x.classe, lambda nos: [_ponto(f, n, du * k, dv * k) for n in nos])
+    return t.resumo
+
+
+def mover_vertice(sessao, historico, guid, indice, ponto):
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        [(d, x)] = _abrir(f, [guid])
+        if type(indice) is not int or not 0 <= indice < len(x.pontos):
+            raise DesenhoInvalido(f"vértice inexistente: {indice!r}")
+        pts = list(x.pontos)
+        pts[indice] = ponto
+        pts = _pontos(pts, x.classe == "area")
+        if math.dist(pts[indice], x.pontos[indice]) <= 1e-9:
+            return None
+        k = 1.0 / UU.calculate_unit_scale(f)
+        novo = (pts[indice][0] * k, pts[indice][1] * k)
+        with historico.transacao(esc, rotulo="Mover vértice") as t:
+            _repontar(f, d, x.classe, lambda nos: [*nos[:indice], f.createIfcCartesianPoint(novo), *nos[indice + 1:]])
+    return t.resumo
+
+
+def copiar_desenhos(sessao, historico, guids, vetor):
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        passos = [(d, x, _somar(x, vetor)[0]) for d, x in _abrir(f, guids)]
+        if not passos or passos[0][2] is None:
+            return ()
+        k, novos = 1.0 / UU.calculate_unit_scale(f), []
+        with historico.transacao(esc, rotulo="Copiar desenho"):
+            for d, x, (du, dv) in passos:
+                n = _clonar(f, d, x.classe)
+                _repontar(f, n, x.classe, lambda nos: [_ponto(f, p, du * k, dv * k) for p in nos])
+                novos.append(n)
+            for rel, attr in {(r, a) for d, *_ in passos for r, a in _relacoes(d)}:
+                antes = getattr(rel, attr)
+                setattr(rel, attr, (*antes, *(n for (d, *_), n in zip(passos, novos) if d in antes)))
+        return tuple(n.GlobalId for n in novos)
+
+
+def _relacoes(d):  # grupo e pavimento do desenho
+    yield from ((r, "RelatedObjects") for r in d.HasAssignments if r.is_a("IfcRelAssignsToGroup"))
+    yield from ((r, "RelatedElements") for r in d.ContainedInStructure)
+
+
+def _clonar(f, d, classe):  # copia o que está gravado (inclusive tipo que não conhecemos); estilos IFC são divididos, nunca editados
+    n = UE.copy(f, d)
+    p = d.ObjectPlacement
+    n.ObjectPlacement = f.createIfcLocalPlacement(p.PlacementRelTo, p.RelativePlacement)
+    n.Representation = UE.copy_deep(f, d.Representation, exclude=["IfcGeometricRepresentationContext"])
+    for velho, novo in zip(_itens(d, classe), _itens(n, classe)):
+        for s in [i for i in f.get_inverse(velho) if i.is_a("IfcStyledItem")] if velho is not None else ():
+            f.create_entity(s.is_a(), Item=novo, Styles=s.Styles)
+    _dar_pset(f, n, [_prop(f, q.Name, q.NominalValue.wrappedValue) for q in _rel_pset(d).RelatingPropertyDefinition.HasProperties])
+    return n
+
+
+def _despir(f, item):  # tira o estilo IFC do item; o que outro desenho usa fica
+    for s in [i for i in f.get_inverse(item) if i.is_a("IfcStyledItem")]:
+        estilos = s.Styles
+        f.remove(s)
+        for e in estilos:
+            UE.remove_deep2(f, e)
+
+
+def apagar_desenhos(sessao, historico, guids):
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        alvos = _abrir(f, guids)
+        if not alvos:
+            return None
+        with historico.transacao(esc, rotulo="Apagar desenho") as t:
+            remover(f, [d for d, _ in alvos])
+    return t.resumo
+
+
+def remover(f, desenhos):
+    """Apaga as anotações (mesmo ilegíveis) sem deixar ponto, estilo ou pset solto. Só dentro de transação."""
+    fora = set(desenhos)
+    rels = {r for d in desenhos for r in f.get_inverse(d) if r.is_a("IfcRelationship")}
+    for r in rels:  # uma edição por relação, não por desenho: o histórico guarda a lista inteira a cada uma
+        for i, v in enumerate(r):
+            if isinstance(v, tuple) and fora.intersection(v):
+                resto = [o for o in v if o not in fora]
+                if resto:
+                    r[i] = resto
+                else:
+                    ps = r.RelatingPropertyDefinition if r.is_a("IfcRelDefinesByProperties") else None
+                    f.remove(r)
+                    if ps is not None:
+                        UE.remove_deep2(f, ps)
+                break
+    for d in desenhos:
+        for rep in d.Representation.Representations if d.Representation else ():
+            for item in rep.Items or ():
+                for e in f.traverse(item):
+                    if len([i for i in f.get_inverse(e) if not i.is_a("IfcStyledItem")]) <= 1:  # item dividido mantém o estilo
+                        _despir(f, e)
+        UE.remove_deep2(f, d)
+
+
+def trocar_linha(sessao, historico, guids, tipo):
+    if tipo not in LINHAS:
+        raise DesenhoInvalido(f"tipo de linha desconhecido: {tipo!r}")
+    return _trocar(sessao, historico, guids, "linha", tipo, None)
+
+
+def trocar_area(sessao, historico, guids, preenchimento=None, contorno=None):
+    if (preenchimento is not None and preenchimento not in PREENCHIMENTOS) \
+            or (contorno is not None and contorno != "sem" and contorno not in LINHAS):
+        raise DesenhoInvalido(f"preenchimento ou contorno desconhecido: {preenchimento!r}, {contorno!r}")
+    return _trocar(sessao, historico, guids, "area", preenchimento, contorno)
+
+
+def _trocar(sessao, historico, guids, classe, tipo, contorno):
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        passos = []
+        for d, x in _abrir(f, guids):
+            if x.classe != classe:
+                raise DesenhoInvalido(f"não é {classe}: {x.guid}")
+            muda = {n: v for n, v, atual in (("Type", tipo, x.tipo), ("Outline", contorno, x.contorno))
+                    if v is not None and v != atual}
+            if muda:
+                passos.append((d, muda))
+        if not passos:
+            return None
+        k = 1.0 / UU.calculate_unit_scale(f)
+        with historico.transacao(esc, rotulo="Trocar tipo") as t:
+            for d, muda in passos:
+                area, linha = _itens(d, classe)
+                if classe == "area" and "Type" in muda:
+                    _despir(f, area)
+                    _estilizar(f, area, _preenchimento(f, muda["Type"], k), area=True)
+                estilo = muda.get("Type" if classe == "linha" else "Outline")
+                if estilo is not None:
+                    _despir(f, linha)
+                    if estilo != "sem":
+                        _estilizar(f, linha, _curva(f, estilo, k))
+                _definir(f, d, muda)
+    return t.resumo
+
+
+def _definir(f, d, valores):  # edita o pset no lugar; dividido com outro desenho, este ganha o seu
+    rel = _rel_pset(d)
+    ps = rel.RelatingPropertyDefinition
+    velhas = list(ps.HasProperties)
+    novas = [_prop(f, p.Name, valores[p.Name]) if p.Name in valores else p for p in velhas]
+    novas += [_prop(f, n, v) for n, v in valores.items() if n not in {p.Name for p in velhas}]
+    if len(rel.RelatedObjects) > 1 or len([i for i in f.get_inverse(ps) if i.is_a("IfcRelDefinesByProperties")]) > 1:
+        resto = [o for o in rel.RelatedObjects if o != d]
+        if resto:
+            rel.RelatedObjects = resto
+        else:
+            f.remove(rel)
+        _dar_pset(f, d, novas)
+        return
+    ps.HasProperties = novas
+    for p in velhas:
+        if not f.get_total_inverses(p):
+            f.remove(p)
