@@ -58,6 +58,7 @@ ESP_FOLHA = {"porta": 0.04, "janela": 0.06}
 TOL_MM, TOL_ANG = P.TOL_MM, P.TOL_ANG
 _PSET = "OBIM_Esquadria"
 _MANTER = object()
+PROPRIO = "porta ou janela com desenho próprio"
 
 
 def _checar(ok, msg):
@@ -525,23 +526,70 @@ def _limpar_velhos(f, velhos):
             UE.remove_deep2(f, e)
 
 
-def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob_ini):
+def _no_vao(f, elem, op, w, base):
+    """Esquadria vista do canto do vão, nos eixos da parede: não depende da origem do vão nem da rotação da peça."""
+    k, *_, Ms_w, x0, y0, _, _, _ = base
+    s0, _s1, peit, _alt = _intervalo_vao_na_parede(f, w, base, op)
+    canto = numpy.eye(4)
+    canto[:3, 3] = x0 + s0 * k, y0, float(Ms_w[2, 3]) + peit * k
+    return numpy.linalg.inv(base[5] @ canto) @ U.get_local_placement(elem.ObjectPlacement)
+
+
+def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob_ini, base_velha=None):
+    """`base_velha`: a da parede antes de regravada."""
+    proprio = desenho_proprio(elem)
     velhos = [op.ObjectPlacement, op.Representation, elem.ObjectPlacement, elem.Representation]
+    if proprio:  # só muda de lugar: corpo, medidas e psets ficam
+        rel = _no_vao(f, elem, op, w, base_velha or base)
+        rel[1, 3] += FOLGA_VAO * base[0]  # o vão começa uma folga antes da face
     _gravar_vao(f, op, w, base, pos_m, larg, alt, peit)
-    _gravar_esquadria(f, elem, op, cat, base, larg, alt, ab_esq, dob_ini)
-    if ab_esq is not None or dob_ini is not None:
-        _set_pset_inst(f, elem, ab_esq, dob_ini)
-    P._religar_filhos(f, velhos[2], elem.ObjectPlacement)
+    if not proprio:
+        _gravar_esquadria(f, elem, op, cat, base, larg, alt, ab_esq, dob_ini)
+        if ab_esq is not None or dob_ini is not None:
+            _set_pset_inst(f, elem, ab_esq, dob_ini)
+        P._religar_filhos(f, velhos[2], elem.ObjectPlacement)
     P._religar_filhos(f, velhos[0], op.ObjectPlacement)  # leva junto o antigo da esquadria, que sai a seguir
+    if proprio:
+        pl = elem.ObjectPlacement
+        if len(pl.PlacesObject) > 1 or velhos[0].PlacementRelTo == pl:  # posição dividida (ou era a da parede): só a peça sai
+            elem.ObjectPlacement = f.createIfcLocalPlacement(pl.PlacementRelTo, pl.RelativePlacement)
+        velhos[2] = elem.ObjectPlacement.RelativePlacement
+        elem.ObjectPlacement.PlacementRelTo = op.ObjectPlacement
+        elem.ObjectPlacement.RelativePlacement = f.createIfcAxis2Placement3D(
+            f.createIfcCartesianPoint(rel[:3, 3].tolist()), f.createIfcDirection(rel[:3, 2].tolist()),
+            f.createIfcDirection(rel[:3, 0].tolist()))
     _limpar_velhos(f, velhos)
 
 
 def desenho_proprio(e):
-    """O corpo não é o do programa (1 extrusão de retângulo): regravar apagaria o desenho."""
-    corpos = [r for r in getattr(e.Representation, "Representations", ()) if r.RepresentationIdentifier == "Body"]
-    itens = corpos[0].Items if len(corpos) == 1 else ()
-    return not (len(itens) == 1 and itens[0].is_a() == "IfcExtrudedAreaSolid"
-                and itens[0].SweptArea.is_a() == "IfcRectangleProfileDef")
+    """A peça não é igual à que `_gravar_esquadria` grava: regravar apagaria o desenho."""
+    try:
+        [r] = e.Representation.Representations
+        [sol] = r.Items
+        prof = sol.SweptArea
+        if (r.RepresentationIdentifier != "Body" or sol.StyledByItem or sol.is_a() != "IfcExtrudedAreaSolid"
+                or prof.is_a() != "IfcRectangleProfileDef"):
+            return True
+        op = e.FillsVoids[0].RelatingOpeningElement
+        vao = op.Representation.Representations[0].Items[0]
+        k = P._k(e.file)
+        fu, lu, au = FOLGA_VAO * k, vao.SweptArea.XDim, vao.Depth
+        t = vao.SweptArea.YDim - 2.0 * fu  # espessura que valia quando o vão foi gravado
+        na_face = numpy.eye(4)
+        na_face[1, 3] = fu
+        centro = numpy.eye(3)
+        centro[:2, 2] = lu / 2.0, t / 2.0
+        pos2d = U.get_axis2placement(prof.Position) if prof.Position else numpy.eye(4)
+        pares = (
+            (numpy.linalg.inv(U.get_local_placement(op.ObjectPlacement)) @ U.get_local_placement(e.ObjectPlacement), na_face),
+            (U.get_axis2placement(sol.Position) if sol.Position else numpy.eye(4), numpy.eye(4)),
+            (pos2d[:2][:, [0, 1, 3]], centro[:2]),
+            (sol.ExtrudedDirection.DirectionRatios, (0.0, 0.0, 1.0)),
+            ((prof.XDim, prof.YDim, sol.Depth), (lu, min(ESP_FOLHA[_cat_de_ent(e)] * k, t), au)),
+        )
+        return not all(numpy.allclose(x, y, rtol=0.0, atol=1e-4) for x, y in pares)
+    except (AttributeError, TypeError, ValueError, IndexError, KeyError):  # o que não se lê não se redesenha
+        return True
 
 
 def _ligar_tipo(f, e, op, tp):  # nome dado pelo usuário fica
@@ -653,6 +701,9 @@ def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abri
         )
         if sem_mud:
             return None
+        if desenho_proprio(e):  # redesenhar apagaria o desenho importado
+            _checar((tipo is None or tipo == tp_g0) and fabrica is None and abs(larg1 - larg0) <= 1e-6
+                    and abs(alt1 - alt0) <= 1e-6 and ab1 == ab0 and dob1 == dob0, PROPRIO)
         _checar_limites_e_vaos(f, w, base, pos1, larg1, alt1, peit1, ignorar_ops=(op.GlobalId,))
         rot = "Editar porta" if cat == "porta" else "Editar janela"
         with historico.transacao(esc, rotulo=rot) as t:
@@ -740,7 +791,7 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, largura=None, altura=None
             por_parede = {}
             for o in donos:
                 mot, d = _analisar(f, o.GlobalId)
-                if mot is not None:
+                if mot is not None or desenho_proprio(o):
                     trav.append(o)
                 else:
                     eds.append(d)
