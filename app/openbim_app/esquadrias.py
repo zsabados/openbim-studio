@@ -536,6 +536,23 @@ def _regravar_par(f, elem, op, w, base, cat, pos_m, larg, alt, peit, ab_esq, dob
     _limpar_velhos(f, velhos)
 
 
+def desenho_proprio(e):
+    """O corpo não é o do programa (1 extrusão de retângulo): regravar apagaria o desenho."""
+    corpos = [r for r in getattr(e.Representation, "Representations", ()) if r.RepresentationIdentifier == "Body"]
+    itens = corpos[0].Items if len(corpos) == 1 else ()
+    return not (len(itens) == 1 and itens[0].is_a() == "IfcExtrudedAreaSolid"
+                and itens[0].SweptArea.is_a() == "IfcRectangleProfileDef")
+
+
+def _ligar_tipo(f, e, op, tp):  # nome dado pelo usuário fica
+    velho = getattr(UE.get_type(e), "Name", None)
+    P._vincular(f, e, tp)
+    if e.Name == velho:
+        e.Name = tp.Name
+    if op.Name == f"Vão {velho}":
+        op.Name = f"Vão {tp.Name}"
+
+
 def _seguir_rodapes(f, lado):
     from openbim_app import rodapes  # rodapes importa este módulo
     rodapes.seguir(f, lado)
@@ -642,9 +659,7 @@ def mudar(sessao, historico, guid, *, tipo=None, peitoril=None, pos_m=None, abri
             if tipo is None and fabrica is not None:
                 tp_novo = _novo_tipo(f, cat, fabrica[0], larg1, alt1, fabrica[3])
             if tp_novo is not None and tp_novo.GlobalId != tp_g0:
-                P._vincular(f, e, tp_novo)
-                e.Name = tp_novo.Name
-                op.Name = f"Vão {tp_novo.Name}"
+                _ligar_tipo(f, e, op, tp_novo)
             _regravar_par(f, e, op, w, base, cat, pos1, larg1, alt1, peit1, ab1, dob1)
             _seguir_rodapes(f, t.lado)
         return t.resumo
