@@ -30,9 +30,11 @@ _ERROS = (PA.ParedeInvalida, PI.PisoInvalido, ES.EsquadriaInvalida, ET.Estrutura
 _CLASSES = (("IfcWall", "parede"), ("IfcColumn", "pilar"), ("IfcBeam", "viga"), ("IfcSlab", "piso"),
             ("IfcDoor", "porta"), ("IfcWindow", "janela"))
 _SO_LEITURA = {"parede": ("espessura",), "piso": ("espessura",), "forro": ("espessura",), "pilar": ("secao",),
-               "viga": ("secao",), "porta": ("largura", "altura"), "janela": ("largura", "altura"), "rodape": ()}
-_EDITA = {"parede": ("altura", "deslocamento", "tipo"), "pilar": ("altura", "deslocamento", "tipo"),
-          "viga": ("deslocamento", "tipo"), "piso": ("deslocamento", "tipo"), "forro": ("deslocamento", "tipo"),
+               "viga": ("secao",), "porta": ("largura", "altura", "nivel"), "janela": ("largura", "altura", "nivel"),
+               "rodape": ("nivel",)}
+_EDITA = {"parede": ("altura", "deslocamento", "tipo", "nivel"), "pilar": ("altura", "deslocamento", "tipo", "nivel"),
+          "viga": ("deslocamento", "tipo", "nivel"), "piso": ("deslocamento", "tipo", "nivel"),
+          "forro": ("deslocamento", "tipo", "nivel"),
           "porta": ("peitoril", "tipo"), "janela": ("peitoril", "tipo"), "rodape": ("tipo",)}
 
 
@@ -107,7 +109,7 @@ def _ler_medidas(f, lat, guid):
                 and f.by_guid(r["topo_nivel"]).is_a("IfcBuildingStorey") else None
             presa = "topo preso ao nível de cima" if topo else ""
             dados = (geo, tp, abw, i, r, topo)
-            v = {"altura": geo.altura, "deslocamento": geo.base, "espessura": geo.espessura, "tipo": geo.tipo}
+            v = {"altura": geo.altura, "deslocamento": geo.base, "espessura": geo.espessura, "tipo": geo.tipo, "nivel": geo.nivel}
         elif cl in ("pilar", "viga"):
             g = (ET.ler_viga if cl == "viga" else ET.ler_pilar)(f, guid)
             i, r = _registro(lat, "estrutura", guid)
@@ -119,26 +121,30 @@ def _ler_medidas(f, lat, guid):
                      "tipo": g.tipo}
             else:
                 v = {"deslocamento": g.deslocamento, "secao": (g.largura, g.altura), "tipo": g.tipo}
+            v["nivel"] = g.nivel
         elif cl in ("piso", "forro"):
             fam = PI.FORRO if cl == "forro" else PI.PISO
             g = PI.ler(f, guid, fam)
             tp = PI._ent_tipo(f, g.tipo, fam)
             camadas = PI._camadas_tp(f, tp, PA._k(f))
             dados = (g, tp, fam)
-            v = {"deslocamento": g.deslocamento, "espessura": math.fsum(c.espessura for c in camadas), "tipo": g.tipo}
+            v = {"deslocamento": g.deslocamento, "espessura": math.fsum(c.espessura for c in camadas), "tipo": g.tipo,
+                 "nivel": g.nivel}
         elif cl == "rodape":
             g = RO.ler(f, guid)
             dados = (guid, *RO._com_registro(lat, [guid])[guid])
-            v = {"tipo": g.tipo}
+            v = {"tipo": g.tipo, "nivel": g.nivel}
         else:
             mot, d = ES._analisar(f, guid)
             if mot is not None:
                 raise ES.EsquadriaInvalida(f"esquadria travada: {mot}")
             dados = d
-            v = {"peitoril": d[7], "largura": d[6] - d[5], "altura": d[8], "tipo": d[11]}
+            v = {"peitoril": d[7], "largura": d[6] - d[5], "altura": d[8], "tipo": d[11],
+                 "nivel": d[3].ContainedInStructure[0].RelatingStructure.GlobalId}
     except _ERROS as err:
         return cl, None, {c: Campo(None, False, str(err)) for c in (*_EDITA[cl], *ro)}
-    campos = {c: Campo(x, c not in ro, "do tipo" if c in ro else "") for c, x in v.items()}
+    campos = {c: Campo(x, c not in ro, ("é o da parede" if c == "nivel" else "do tipo") if c in ro else "")
+              for c, x in v.items()}
     pecas = [d[1] for d in abw] if cl == "parede" else [e] if cl in ("porta", "janela") else []
     if any(ES.desenho_proprio(x) for x in pecas):  # trocar o tipo redesenharia
         campos["tipo"] = Campo(v["tipo"], False, ES.PROPRIO)
@@ -172,6 +178,27 @@ def _comum(pecas):  # pecas = [(classe, campos)]; tipo só entre peças da mesma
     return comum
 
 
+def _parede_de(e, cl):  # GlobalId da parede da porta, janela ou rodapé
+    if cl == "rodape":
+        rels = getattr(e, "CoversElements", None) or getattr(e, "Covers", None) or ()
+    elif cl in ("porta", "janela"):
+        rels = [v for r in e.FillsVoids if r.RelatingOpeningElement for v in r.RelatingOpeningElement.VoidsElements]
+    else:
+        rels = ()
+    return getattr(rels[0].RelatingBuildingElement, "GlobalId", None) if rels else None
+
+
+def _ler_pecas(f, lat, guids):
+    """[(guid, classe, dados, campos)]. Parede selecionada leva o que é dela: o nível dessas peças é o campo dela."""
+    pecas = [(g, *_ler_peca(f, lat, g)) for g in guids]
+    muros = {g: campos["nivel"] for g, cl, _dados, campos in pecas if cl == "parede"}
+    for i, (g, cl, dados, campos) in enumerate(pecas if muros else ()):
+        w = _parede_de(f.by_guid(g), cl)
+        if w in muros:
+            pecas[i] = (g, cl, dados, {**campos, "nivel": muros[w]})
+    return pecas
+
+
 def _guids(guids):
     return edicao._guids_lista(guids, PropriedadeInvalida)
 
@@ -179,14 +206,14 @@ def _guids(guids):
 def ler(arquivo, lateral, guids):
     """{campo: Campo} só dos campos que todas as peças têm. `lateral`: Historico ou Lateral."""
     lat = getattr(lateral, "_lat", lateral)
-    return _comum([_ler_peca(arquivo, lat, g)[::2] for g in _guids(guids)])
+    return _comum([(p[1], p[3]) for p in _ler_pecas(arquivo, lat, _guids(guids))])
 
 
 def _valor(nome, v):
-    if nome == "tipo":
+    if nome in ("tipo", "nivel"):
         if isinstance(v, str) and v:
             return v
-        raise PropriedadeInvalida("tipo inválido")
+        raise PropriedadeInvalida(f"{nome} inválido")
     x = edicao._num(v, nome, PropriedadeInvalida)
     if not {"altura": 0 < x <= 100, "deslocamento": abs(x) <= 1000, "peitoril": 0 <= x <= 1000}.get(nome, False):
         raise PropriedadeInvalida(f"{nome} fora da faixa")
@@ -305,18 +332,29 @@ def _trocar_tipo_vao(f, e, op, largura, altura):
     ES._ligar_tipo(f, e, op, tp)
 
 
+def _acima(cotas, nivel):
+    return min(((c, g) for g, c in cotas.items() if c > cotas[nivel]), default=(None, None))[1]
+
+
 def _planejar_parede(f, dados, pedido, problemas):
     geo, tp, abw, i, r, topo = dados
-    nova = geo._replace(altura=pedido.get("altura", geo.altura), base=pedido.get("deslocamento", geo.base))
+    nova = geo._replace(altura=pedido.get("altura", geo.altura), base=pedido.get("deslocamento", geo.base),
+                        nivel=pedido.get("nivel", geo.nivel))
     if pedido.get("tipo", geo.tipo) != geo.tipo:
         tp, (esp, n) = _tipo_novo(f, "parede", pedido["tipo"])
         nova = nova._replace(tipo=tp.GlobalId, espessura=esp, invertida=geo.invertida and n > 1)
     registro = None
-    if topo and nova.base != geo.base:  # o topo fica no nível
-        nova = nova._replace(altura=ET._altura_presa(f, ET._niveis(f), geo.nivel, nova.base, topo, 0.0, "da parede"))
-        if r.get("invertida"):
-            registro = (i, {**r, "invertida": False})
-    if _iguais(nova.altura, geo.altura) and _iguais(nova.base, geo.base) and nova.tipo == geo.tipo:
+    if topo and (nova.base != geo.base or nova.nivel != geo.nivel):  # o topo fica no nível
+        cotas = ET._niveis(f)
+        alvo = topo if nova.nivel == geo.nivel else _acima(cotas, nova.nivel)
+        if alvo is None:  # sem nível acima: solta e a altura fica
+            registro = (i, None)
+        else:
+            nova = nova._replace(altura=ET._altura_presa(f, cotas, nova.nivel, nova.base, alvo, 0.0, "da parede"))
+            if r.get("invertida") or alvo != topo:
+                registro = (i, {**r, "topo_nivel": alvo, "invertida": False})
+    if (_iguais(nova.altura, geo.altura) and _iguais(nova.base, geo.base) and nova.tipo == geo.tipo
+            and nova.nivel == geo.nivel):
         return None
     if round(nova.altura * PA._k(f), 6) <= 0:
         raise PropriedadeInvalida("altura some na unidade do arquivo")
@@ -430,11 +468,18 @@ def _planejar_estrutura(f, cl, dados, pedido):
         novo[campo] = pedido["deslocamento"]
     if "altura" in pedido:
         novo["altura"] = pedido["altura"]
+    if "nivel" in pedido:
+        novo["nivel"] = pedido["nivel"]
     g1 = g._replace(**novo)
-    if topo and g1.base != g.base:
-        g1 = g1._replace(altura=ET._altura_presa(f, ET._niveis(f), g.nivel, g1.base, topo, r["deslocamento_topo"]))
-        if r["invertida"]:
-            op = (i, {**r, "invertida": False})
+    if topo and (g1.base != g.base or g1.nivel != g.nivel):
+        cotas = ET._niveis(f)
+        alvo = topo if g1.nivel == g.nivel else _acima(cotas, g1.nivel)
+        if alvo is None:
+            op = (i, None)
+        else:
+            g1 = g1._replace(altura=ET._altura_presa(f, cotas, g1.nivel, g1.base, alvo, r["deslocamento_topo"]))
+            if r["invertida"] or alvo != topo:
+                op = (i, {**r, "topo_nivel": alvo, "invertida": False})
     if all(_iguais(a, b) for a, b in zip(g, g1)):
         return None
     if cl == "pilar" and round(g1.altura * PA._k(f), 6) <= 0:
@@ -452,9 +497,41 @@ def _planejar_laje(f, cl, dados, pedido):
     guid = pedido.get("tipo", g.tipo)
     if guid != g.tipo:
         tp = _tipo_novo(f, cl, guid)[0]
-    elif _iguais(desl, g.deslocamento):
+    nivel = pedido.get("nivel", g.nivel)
+    if guid == g.tipo and nivel == g.nivel and _iguais(desl, g.deslocamento):
         return None
-    return g._replace(deslocamento=desl, tipo=tp.GlobalId), tp, fam
+    return g._replace(deslocamento=desl, tipo=tp.GlobalId, nivel=nivel), tp, fam
+
+
+def _planejar_vinculos(f, lat, muros, lajes, nivel, problemas):
+    """Pisos e forros ligados que ficam num nível diferente de alguma parede deles: [(coleção, id, registro solto)]."""
+    def fim(g, vao):
+        return nivel if g in vao else getattr(UE.get_container(edicao._por_guid(f, g)), "GlobalId", None) \
+            if edicao._por_guid(f, g) is not None else None
+
+    soltar = []
+    for fam in (PI.PISO, PI.FORRO):
+        for i, g, r in PI.registros(lat, fam.colecao):
+            if edicao._por_guid(f, g) is None or not PI._reg_ok(r) or r["solto"]:
+                continue
+            if g not in lajes and not muros & set(r["paredes"]):
+                continue
+            meu = fim(g, lajes)
+            if all(fim(w, muros) == meu for w in r["paredes"]):
+                continue
+            soltar.append((fam.colecao, i, {**r, "solto": True}))
+            if g not in lajes:  # o escolhido pelo usuário solta sem perguntar
+                e = f.by_guid(g)
+                problemas.append(Problema(g, e.Name or "", f"{_nome(e)} fica no nível e se solta das paredes"))
+    return soltar
+
+
+def _z(w):  # z da base no mundo, unidade do arquivo
+    return float(PA.U.get_local_placement(w.ObjectPlacement)[2, 3])
+
+
+def _gravar_registro(lado, colecao, i, reg):  # None apaga
+    lado.apagar(colecao, i) if reg is None else lado.alterar(colecao, i, reg)
 
 
 def mudar(sessao, historico, guids, *, continuar=False, **campos):
@@ -467,7 +544,11 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         try:
-            pecas = [(g, *_ler_peca(f, historico._lat, g)) for g in gs]
+            if "nivel" in pedido:
+                n = edicao._por_guid(f, pedido["nivel"])
+                if n is None or not n.is_a("IfcBuildingStorey") or not N.nivel_ok(n):
+                    raise PropriedadeInvalida("nível inexistente, sem posição ou inclinado")
+            pecas = _ler_pecas(f, historico._lat, gs)
             comum = _comum([(p[1], p[3]) for p in pecas])
             for c in pedido:
                 if c not in comum or not comum[c].editavel:
@@ -486,12 +567,20 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
                     if plano := _planejar_estrutura(f, cl, dados, pedido):
                         estrutura.append((g, cl == "viga", *plano))
                 elif cl == "rodape":
+                    if "tipo" not in pedido:
+                        continue
                     tp = _tipo_novo(f, cl, pedido["tipo"])[0]
                     if UE.get_type(f.by_guid(g)) != tp:
                         rodapes.append((*dados, tp))
                 else:
                     portas.append(dados)
             vaos = _planejar_vaos(f, portas, pedido, problemas)
+            soltar = []
+            if "nivel" in pedido:
+                mudam = [{p[0] for p in ps if p[1].nivel != dados[p[0]].nivel}
+                         for dados, ps in (({g: d[0] for g, cl, d, _c in pecas if cl == "parede"}, paredes),
+                                           ({g: d[0] for g, cl, d, _c in pecas if cl in ("piso", "forro")}, lajes))]
+                soltar = _planejar_vinculos(f, historico._lat, *mudam, pedido["nivel"], problemas)
             if problemas and not continuar:
                 raise PrecisaContinuar(problemas)
             if not (paredes or lajes or estrutura or vaos or rodapes or textos):
@@ -499,24 +588,33 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
             muros = [p[0] for p in paredes]
             juntas = juncoes.afetar(f, muros) if muros else set()
             with historico.transacao(esc, rotulo="Editar propriedades") as t:
+                for colecao, i, reg in soltar:  # antes de `seguir_paredes`
+                    t.lado.alterar(colecao, i, reg)
                 for g, nova, tp, abw, trocas, registro in paredes:
+                    w = f.by_guid(g)
+                    n0, z0 = UE.get_container(w), _z(w)
+                    if nova.nivel != n0.GlobalId:  # antes de regravar, junções e pisos
+                        for e in (w, *(d[1] for d in abw)):
+                            PI.trocar_nivel(f, e, f.by_guid(nova.nivel))
                     for el, op, largura, altura in trocas:
                         _trocar_tipo_vao(f, el, op, largura, altura)
-                    w = f.by_guid(g)
                     velho = _nome_tipo(w)
                     PA._vincular(f, w, tp)
                     edicao._regravar_parede(f, w, nova, tp, abw, ES)
                     _rebatizar(w, velho, tp)
+                    RO.acompanhar(f, w, z0, _z(w), n0, f.by_guid(nova.nivel))
                     if registro:
-                        t.lado.alterar("paredes", *registro)
+                        _gravar_registro(t.lado, "paredes", *registro)
                 for g, nova, tp, fam in lajes:
+                    PI.trocar_nivel(f, f.by_guid(g), f.by_guid(nova.nivel))
                     PI._regravar(f, f.by_guid(g), nova, tp, fam)
                 for g, viga, g1, registro, tp in estrutura:
                     if tp:
                         ET._trocar_tipo(f, f.by_guid(g), tp, 8 if viga else 5)
+                    PI.trocar_nivel(f, f.by_guid(g), f.by_guid(g1.nivel))
                     ET._regravar(f, f.by_guid(g), g1, viga, f.by_guid(g1.nivel))
                     if registro:
-                        t.lado.alterar("estrutura", *registro)
+                        _gravar_registro(t.lado, "estrutura", *registro)
                 for d, tp, rebaixar, pos, larg, alt, peit in vaos:
                     cat, e, op, w, base = d[:5]
                     if tp:  # primeiro o tipo pedido: o rebaixado copia os dados dele
