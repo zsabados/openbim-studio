@@ -20,7 +20,7 @@ class Desenho:
     guid: str
     classe: str  # "linha" ou "area"
     pontos: tuple  # ((x, y), ...) em metros da cena; o contorno da area nao repete o 1o ponto
-    tipo: str | None  # linha: chave de LINHAS; area: tipo do contorno (None = sem contorno)
+    tipo: str | None  # linha: chave de LINHAS; area: tipo do contorno (None ou "sem" = sem contorno)
     preenchimento: str | None = None  # so area: chave de PREENCHIMENTOS
 
 
@@ -79,7 +79,8 @@ def pintar(pt, preparado, escala, largura_px, altura_px, centro, mpp):
         a = np.asarray(des.pontos, float)
         poli = QPolygonF([QPointF(x, y) for x, y in np.column_stack(
             (largura_px / 2 + (a[:, 0] - centro[0]) / mpp, altura_px / 2 - (a[:, 1] - centro[1]) / mpp)).tolist()])
-        chave, area = des.tipo, des.classe == "area"
+        area = des.classe == "area"
+        chave = None if area and des.tipo == "sem" else des.tipo
         if area:
             cheio = PREENCHIMENTOS.get(des.preenchimento)
             if isinstance(cheio, str):
