@@ -22,8 +22,7 @@ class DialogoAjuste(QDialog):
         self.btn_cancelar.clicked.connect(self.reject)
         self.btn_continuar.clicked.connect(self.accept)
         v = QVBoxLayout(self)
-        aviso = QLabel(self.tr("Para aplicar, o programa precisa ajustar estas peças:"), self)
-        v.addWidget(aviso)
+        v.addWidget(QLabel(self.tr("Para aplicar, o programa precisa ajustar estas peças:"), self))
         v.addWidget(self.lista)
         h = QHBoxLayout()
         h.addStretch(1)
@@ -84,11 +83,17 @@ class PainelCampos(QWidget):
         self._ctx = None
         self.hide()
 
-    def gravar_pendente(self) -> None:
+    def gravar_pendente(self, reverter=True) -> bool:
+        """False se o motor recusou. Sem `reverter`, o texto recusado fica no campo, com a frase do erro."""
+        ok = all([self._gravar(n) for n in self.campos])
+        if reverter:
+            self.reverter()
+        return ok
+
+    def reverter(self) -> None:
         for nome, ed in self.campos.items():
-            self._gravar(nome)
-            if ed.text() != self._base.get(nome, ""):  # recusado: não tenta de novo mais tarde
-                ed.setText(self._base.get(nome, ""))
+            if ed.text() != self._base.get(nome, ""):
+                ed.setText(self._base[nome])
 
     def eventFilter(self, obj, ev):
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_Escape:
@@ -164,11 +169,11 @@ class PainelCampos(QWidget):
         self.lbl_erro.setText(texto)
         self.lbl_erro.show()
 
-    def _gravar(self, nome) -> None:
+    def _gravar(self, nome) -> bool:
         ed = self.campos[nome]
         texto = ed.text()
         if self._ocupado or self._ctx is None or ed.isReadOnly() or texto == self._base.get(nome, ""):
-            return
+            return True
         guids, sessao, historico, unidade = self._ctx
         simbolo, mpu, _ = unidade or ("m", 1.0, 2)
         valor = texto
@@ -177,7 +182,7 @@ class PainelCampos(QWidget):
                 valor = unidades.ler_comprimento(texto, simbolo) * mpu
             except ValueError:
                 self._erro(nome, self.tr("Digite um número, por exemplo {0}.").format(unidades.numero(2.8 / mpu, simbolo, 2 if simbolo == "m" else 0)))
-                return
+                return False
         self._ocupado = True  # a janela de pergunta rouba o foco: não gravar de novo
         try:
             try:
@@ -185,16 +190,17 @@ class PainelCampos(QWidget):
             except PE.PrecisaContinuar as e:
                 if not self.confirmar(e.problemas):
                     ed.setText(self._base[nome])
-                    return
+                    return True
                 r = PE.mudar(sessao, historico, guids, continuar=True, **{nome: valor})
         except PE.PropriedadeInvalida as e:
             self._erro(nome, self._frase(nome, valor, str(e)))
-            return
+            return False
         except ModeloOcupado:
             self._erro(nome, self.tr("Modelo ocupado, tente de novo."))
-            return
+            return False
         finally:
             self._ocupado = False
         self._carregar()
         if r is not None:
             self.editou.emit(r)  # por último: a janela recarrega o painel
+        return True
