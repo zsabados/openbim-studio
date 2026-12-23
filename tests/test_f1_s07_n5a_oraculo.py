@@ -254,7 +254,7 @@ def test_esc_na_vista_devolve_selecionar_na_coluna(nova, chamadas):
 def test_tabela_fabrica_tem_medir_me_e_15_sem_duplicata():
     assert ATALHOS_FABRICA["medir"] == "ME"
     # 19: os 15 mais pilar (PL), viga (VG), porta (PO) e janela (JA), decisoes do PO na F2-S06b e F2-S07
-    assert len(ATALHOS_FABRICA) == 19 and len(set(ATALHOS_FABRICA.values())) == 19
+    assert len(ATALHOS_FABRICA) == 21 and len(set(ATALHOS_FABRICA.values())) == 21
     assert Preferencias().atalhos["medir"] == "ME"
 
 
@@ -277,12 +277,12 @@ def test_preferencia_salva_sem_medir_ganha_me(cfg):
     arquivo_preferencias().write_text(json.dumps({"atalhos": {"voar": "VA"}}), "utf-8")
     p = carregar_preferencias()
     assert p.atalhos["medir"] == "ME" and p.atalhos["voar"] == "VA"
-    assert len(p.atalhos) == 19 and len(set(p.atalhos.values())) == 19
+    assert len(p.atalhos) == 21 and len(set(p.atalhos.values())) == 21
 
 
 def test_preferencia_antiga_de_14_atalhos_ganha_me(cfg):
     antigos = {k: v for k, v in ATALHOS_FABRICA.items() if k != "medir"}
-    assert len(antigos) == 18
+    assert len(antigos) == 20
     cfg.mkdir(parents=True, exist_ok=True)
     arquivo_preferencias().write_text(json.dumps({"modo_mouse": "B", "atalhos": antigos}), "utf-8")
     p = carregar_preferencias()
