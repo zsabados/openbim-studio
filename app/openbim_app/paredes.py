@@ -910,6 +910,22 @@ def _trocar_camada(f, ly, mat, espessura):  # cópia da camada (atributos extras
     return nly
 
 
+def _vaos(abw):  # de esquadrias._analisar para o que edicao._regravar_parede pede
+    return [(cat, el, op, (s0 + s1) / 2.0, s1 - s0, alt, peit, ab, dob)
+            for cat, el, op, _w, _b, s0, s1, peit, alt, ab, dob, _tp in abw]
+
+
+def _com_vaos(f, w):  # (geo, vãos) de parede editável; porta e janela do programa não travam. None = travada
+    from openbim_app import edicao, esquadrias
+    try:
+        geo, _tp, abw = edicao._ler_parede(f, w.GlobalId, esquadrias)
+    except ParedeInvalida:
+        return None
+    if any(esquadrias.desenho_proprio(d[1]) for d in abw):
+        return None
+    return geo, _vaos(abw)
+
+
 def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar_travadas=False):
     if not isinstance(tipo, str):
         raise ParedeInvalida("tipo inválido")
@@ -928,18 +944,19 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
             return None
         rels = [r for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp]
         eds, trav = [], []  # classificar antes de mexer na camada
+        lidas = {}
         for w in (w for r in rels if mud for w in r.RelatedObjects):
-            (eds if _analisar(f, w.GlobalId)[0] is None else trav).append(w)
+            lidas[w] = _com_vaos(f, w)
+            (eds if lidas[w] else trav).append(w)
         if trav and not continuar_travadas:
             raise TipoComTravadas(sorted(w.GlobalId for w in trav))
-        geos = [ler(f, w.GlobalId) for w in eds]
         [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
         dono = {w for r in rels for w in r.RelatedObjects}  # paredes do tipo (editáveis e travadas)
         dividido = (len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
                     or any(o not in dono for u in f.get_inverse(ls) if u.is_a("IfcMaterialLayerSetUsage")
                            for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
                     or any(x != ls and not x.is_a("IfcMaterialProperties") for x in f.get_inverse(ly)))
-        from openbim_app import juncoes
+        from openbim_app import edicao, esquadrias, juncoes
         juntas = juncoes.afetar(f, [w.GlobalId for w in eds])
         with historico.transacao(esc, rotulo="Editar tipo de parede") as t:
             mat = ly.Material if material == _sem(getattr(ly.Material, "Name", None)) else _material(f, material)
@@ -979,8 +996,9 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                 if mud:
                     ly.LayerThickness = esp * _k(f)
             tp.Name = nome
-            for w, g in zip(eds, geos):
-                _regravar(f, w, g._replace(espessura=esp), tp)
+            for w in eds:
+                geo, abw = lidas[w]
+                edicao._regravar_parede(f, w, geo._replace(espessura=esp), tp, abw, esquadrias)
             if mud and eds:
                 juncoes.resolver(f, t.lado, juntas)
                 from openbim_app import pisos
@@ -1020,12 +1038,15 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
         if mud_geo and not round(math.fsum(c[1] for c in c1) * _k(f), 6) > 0:
             raise ParedeInvalida("espessura some na unidade do arquivo")
         dono = {w for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp for w in r.RelatedObjects}
-        eds, trav = [], []  # classificar antes de mexer no tipo; só material: vão não trava nada
+        eds, trav, lidas = [], [], {}  # classificar antes de mexer no tipo; só material: vão não trava nada
         for w in sorted(dono, key=lambda w: w.GlobalId) if mud_geo or mud_mat else ():
-            (eds if _analisar(f, w.GlobalId, permitir_abertura=not mud_geo)[0] is None else trav).append(w)
+            if mud_geo:
+                lidas[w] = _com_vaos(f, w)
+                (eds if lidas[w] else trav).append(w)
+            else:
+                (eds if _analisar(f, w.GlobalId, permitir_abertura=True)[0] is None else trav).append(w)
         if mud_geo and trav and not continuar_travadas:
             raise TipoComTravadas([w.GlobalId for w in trav])
-        geos = [ler(f, w.GlobalId) for w in eds] if mud_geo else []
         juntas = juncoes.afetar(f, [w.GlobalId for w in eds]) if mud_geo else []
         [a] = [r for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
         dividido = (len(a.RelatedObjects) > 1 or any(r != a for r in f.get_inverse(ls) if r.is_a("IfcRelAssociatesMaterial"))
@@ -1063,8 +1084,10 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                     pisos._definir_pset_funcoes(f, tp, novas)
                     for p in psets:
                         pisos._remover_se_orfao(f, p)
-                for w, g in zip(eds, geos):
-                    _regravar(f, w, g._replace(espessura=math.fsum(c[1] for c in c1)), tp)
+                from openbim_app import edicao, esquadrias
+                for w in eds:
+                    geo, abw = lidas[w]
+                    edicao._regravar_parede(f, w, geo._replace(espessura=math.fsum(c[1] for c in c1)), tp, abw, esquadrias)
                 juncoes.resolver(f, t.lado, juntas)
                 pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
             elif mud_mat:  # quem tinha o conjunto antigo, ou um próprio igual, passa ao do tipo (senão trava)
