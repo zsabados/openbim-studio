@@ -15,7 +15,9 @@ from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA, arest
 
 FOLGA_PLANO = 1e-6  # o plano de corte fica em z_c + FOLGA_PLANO (face horizontal em z_c nao some)
 ESCALA_PADRAO = 100.0
+MAX_TRIANGULOS_PLANTA = 2_000_000  # teto da planta (o maior movel medido tem 1,6 milhao); o 3D segue no da captura
 _CELULA = 5.0  # m, lado da celula da grade
+_MAX_CELULAS = 4096  # por peca; acima disso (terreno, vertice perdido a km) fica fora da grade: lista a parte
 _GRADE_SOLDA = 1e-5  # mesma grade da captura; o corte exige malha soldada
 
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
@@ -130,8 +132,8 @@ def _caixa_de(*grupos) -> tuple:
     return (*pts.min(axis=0), *pts.max(axis=0))
 
 
-def _arestas_de_vista(v: np.ndarray, t: np.ndarray) -> np.ndarray:
-    ar = arestas_de_malha(v, t)[:, :, :2].reshape(-1, 4)
+def _arestas_de_vista(v: np.ndarray, t: np.ndarray, teto: int) -> np.ndarray:
+    ar = arestas_de_malha(v, t, teto)[:, :, :2].reshape(-1, 4)
     ar = ar[np.hypot(ar[:, 2] - ar[:, 0], ar[:, 3] - ar[:, 1]) >= 1e-9]
     a, b = ar[:, :2], ar[:, 2:]
     troca = (a[:, 0] > b[:, 0]) | ((a[:, 0] == b[:, 0]) & (a[:, 1] > b[:, 1]))
@@ -150,17 +152,25 @@ class CamadaLeve:
             raise ValueError("escala_denominador deve ser finito e > 0")
         self._p: dict[str, dict] = {}
         self._grade: dict[tuple, set] = {}
+        self._grandes: set = set()
         self.versao = 0
         self._segs_cache = None
         self._centros_cache = None
 
     # --- indice em grade ---
     def _celulas(self, cx):
+        """None quando a caixa cobre celulas demais (a memoria cresceria com a area, sem limite)."""
         i0, j0, i1, j1 = (int(np.floor(c / _CELULA)) for c in cx)
+        if (i1 - i0 + 1) * (j1 - j0 + 1) > _MAX_CELULAS:
+            return None
         return [(i, j) for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
 
     def _indexar(self, g, ligar):
-        for c in self._celulas(self._p[g]["caixa"]):
+        celulas = self._celulas(self._p[g]["caixa"])
+        if celulas is None:
+            (self._grandes.add if ligar else self._grandes.discard)(g)
+            return
+        for c in celulas:
             if ligar:
                 self._grade.setdefault(c, set()).add(g)
             elif c in self._grade:
@@ -238,9 +248,18 @@ class CamadaLeve:
             chaves = np.round(v / _GRADE_SOLDA).astype(np.int64)
             _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
             segs = cortar_malha_no_plano(v[prim], inv.reshape(-1)[t], zp)[2]
-            aneis = _aneis(segs)
+            if not len(segs):  # vao na altura do corte: nenhum triangulo cruza o plano, vale a vista do que esta abaixo
+                z = v[t, 2]
+                if not ((z.min(axis=1) < zp) & (z.max(axis=1) > zp)).any():
+                    t, cruza = t[z.max(axis=1) <= zp], False
+        if cruza:
+            fechados, abertos = aneis_de_segmentos(segs) if len(segs) else ([], [])
+            aneis = tuple(_limpar_colineares(np.asarray(r, float)) for r in fechados)
             if not any(_area_anel(a) > 1e-12 for a in aneis):
-                raise ValueError("corte sem anel com area")
+                if not abertos:
+                    raise ValueError("corte sem anel com area")
+                return {**base, "segs": segs, "aneis": (), "ar": np.zeros((0, 4)), "caixa": _caixa_de(segs), "prov": False,
+                        "hachura": None, "aneis_vista": (), "aberta": True}  # superficie sem espessura: so a linha
             nome, cat_ifc = (mat[0], mat[1]) if mat is not None else (None, None)
             padrao = H.PADROES[H.categoria_de(nome, cat_ifc)]
             esc = self.escala_denominador
@@ -252,7 +271,7 @@ class CamadaLeve:
                     else H.linhas_hachura(aneis, padrao, esc))
             return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
                     "caixa": _caixa_de(segs), "prov": False, "hachura": hach, "aneis_vista": ()}
-        ar = _arestas_de_vista(v, t)
+        ar = _arestas_de_vista(v, t, self.max_triangulos)
         if not len(ar):
             raise ValueError("peca sem aresta de vista")
         return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
@@ -292,7 +311,7 @@ class CamadaLeve:
 
     def consultar_caixa(self, xmin, ymin, xmax, ymax):
         i0, j0, i1, j1 = (int(np.floor(c / _CELULA)) for c in (xmin, ymin, xmax, ymax))
-        cand = set().union(*(g for (i, j), g in self._grade.items() if i0 <= i <= i1 and j0 <= j <= j1))
+        cand = self._grandes.union(*(g for (i, j), g in self._grade.items() if i0 <= i <= i1 and j0 <= j <= j1))
         return [g for g in cand if (c := self._p[g]["caixa"])[0] <= xmax and c[2] >= xmin and c[1] <= ymax and c[3] >= ymin]
 
     def eixos(self, guid, linha) -> None:
@@ -331,6 +350,8 @@ class CamadaLeve:
                 partes.append(np.hstack([a, np.roll(a, -1, axis=0)]))
         if len(d["ar"]):
             partes.append(np.asarray(d["ar"], float).reshape(-1, 4))
+        if d.get("aberta"):  # malha aberta nao tem anel: a linha do corte atrai o ima (a folha da porta nao)
+            partes.append(d["segs"])
         if d["eixo"] is not None:
             partes.append(np.asarray(d["eixo"], float).reshape(1, 4))
         return np.vstack(partes) if partes else np.empty((0, 4))
