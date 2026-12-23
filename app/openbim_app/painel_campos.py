@@ -2,7 +2,7 @@
 """Campos de uma ou várias peças no painel Propriedades (F2-S10): tipo, nível, altura e textos."""
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QGridLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout, QWidget,
 )
 
 from openbim_app import esquadrias as ES, niveis as N, propriedades_edicao as PE, tipos_projeto as TP, unidades
@@ -40,6 +40,7 @@ _CANCELOU = object()
 
 class PainelCampos(QWidget):
     editou = Signal(object)
+    tipos_pedido = Signal(str)  # guid do tipo mostrado
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,6 +52,7 @@ class PainelCampos(QWidget):
         t = QVBoxLayout(self.topo)
         t.setContentsMargins(0, 4, 0, 0)
         t.setSpacing(2)
+        self.botoes_tipo = []  # "Editar tipo…" de cada painel de classe (abre a lista)
         self.lbl_erro = QLabel(self)
         self.lbl_erro.setWordWrap(True)
         self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}")
@@ -93,6 +95,23 @@ class PainelCampos(QWidget):
             self.campos[nome] = ed
         self.topo.hide()
         self.hide()
+
+    def novo_botao_tipo(self, antigo) -> None:
+        """Toma o lugar do "Editar tipo…" do painel de classe; fica ligado em parede com porta."""
+        b = QPushButton(antigo.text(), antigo.parentWidget())
+        b.setObjectName(antigo.objectName())
+        b.setFlat(antigo.isFlat())
+        b.setAutoDefault(False)
+        b.clicked.connect(self._pedir_tipos)
+        layout = antigo.parentWidget().layout()
+        layout.insertWidget(layout.indexOf(antigo), b)
+        antigo.hide()
+        self.botoes_tipo.append(b)
+
+    def _pedir_tipos(self) -> None:
+        guid = self.combos["tipo"].currentData()
+        if guid and self.gravar_pendente(reverter=False):
+            self.tipos_pedido.emit(guid)
 
     def _lista(self, nome) -> QComboBox:
         c = self.combos[nome] = QComboBox(self)
@@ -185,6 +204,8 @@ class PainelCampos(QWidget):
             uni.setText(" ".join(filter(None, (simbolo if nome == "altura" else "", self.tr("do tipo") if do_tipo else ""))))
             nota.setText("" if do_tipo or not c.motivo else self._motivo(c.motivo))
             nota.setVisible(bool(nota.text()))
+        for b in self.botoes_tipo:
+            b.setEnabled(self.combos["tipo"].currentData() is not None)
         nomes = set(lido) & set(self._linhas)
         self.topo.setVisible("tipo" in nomes)
         self.setVisible(bool(nomes - {"tipo"}))
