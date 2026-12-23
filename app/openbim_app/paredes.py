@@ -3,6 +3,7 @@
 import math
 import numbers
 from collections import namedtuple
+from types import SimpleNamespace
 
 import ifcopenshell.api.context
 import ifcopenshell.guid
@@ -18,8 +19,10 @@ from openbim_app.estado_projeto import codificar_guid_id as _cod
 from openbim_app.estado_projeto import EstadoProjetoInvalido
 from openbim_app.estado_projeto import decodificar_guid_id as _decod
 
-Geo = namedtuple("Geo", "nivel p1 p2 base altura espessura linha tipo")
-LINHAS = {"eixo": -0.5, "direita": 0.0, "esquerda": -1.0}  # offset / espessura (§2.3)
+Geo = namedtuple("Geo", "nivel p1 p2 base altura espessura linha tipo invertida", defaults=(False,))
+# nome -> offset / espessura numa parede de 1 camada (§2.3); a ordem é o desempate da leitura
+LINHAS = {"eixo": -0.5, "direita": 0.0, "esquerda": -1.0, "nucleo_eixo": -0.5, "nucleo_direita": 0.0, "nucleo_esquerda": -1.0}
+_FUNCAO = {"LoadBearing": "estrutura", "Finish": "acabamento"}
 JUNCAO = "OBIM:JUNCAO"  # Description das relações de junção criadas por nós
 
 
@@ -54,6 +57,55 @@ def _camada(t):  # (layer set, camada) de um tipo de exatamente 1 camada
 
 def _esp(f, t):
     return _camada(t)[1].LayerThickness / _k(f)
+
+
+def recuo(camadas, linha, invertida=False):
+    """y da face direita do corpo medido da linha (esquerda = positivo). Camadas na ordem do IFC, da direita se não invertida."""
+    esps = [c[1] for c in camadas]
+    if invertida:
+        esps, camadas = esps[::-1], camadas[::-1]
+    total = math.fsum(esps)
+    nucleo = [i for i, c in enumerate(camadas) if c[2] == "estrutura"] or [0, len(esps) - 1]  # sem estrutura: tudo
+    s0, s1 = math.fsum(esps[:nucleo[0]]), math.fsum(esps[:nucleo[-1] + 1])
+    h = {"eixo": total / 2, "direita": 0.0, "esquerda": total,
+         "nucleo_eixo": (s0 + s1) / 2, "nucleo_direita": s0, "nucleo_esquerda": s1}[linha]
+    return 0.0 - h  # sem -0.0 no IFC
+
+
+def _layerset(t):
+    ls = [r.RelatingMaterial for r in (t.HasAssociations or ()) if r.is_a("IfcRelAssociatesMaterial")]
+    return ls[0] if len(ls) == 1 and ls[0].is_a("IfcMaterialLayerSet") and ls[0].MaterialLayers else None
+
+
+def _ler_ls(f, ls, tp):  # ((material, espessura m, função), ...); sem função conhecida = estrutura
+    lys = ls.MaterialLayers
+    if f.schema == "IFC4":
+        fns = [_FUNCAO.get(ly.Category) for ly in lys]
+    else:
+        v = next((q.NominalValue.wrappedValue for p in (tp.HasPropertySets or ()) if p.Name == "OBIM_Camadas"
+                  for q in (getattr(p, "HasProperties", None) or ()) if q.Name == "Funcoes" and q.NominalValue), None)
+        fns = v.split(";") if isinstance(v, str) else []
+        fns = fns if len(fns) == len(lys) else [None] * len(lys)
+    return tuple((getattr(ly.Material, "Name", None), ly.LayerThickness / _k(f),
+                  fn if fn in _FUNCAO.values() else "estrutura") for ly, fn in zip(lys, fns))
+
+
+def _camadas(f, tp):  # (layer set, camadas) do tipo, com quantas camadas tiver
+    ls = _layerset(tp)
+    if ls is None:
+        raise ParedeInvalida("tipo sem camadas")
+    return ls, _ler_ls(f, ls, tp)
+
+
+def camadas_do_tipo(f, guid):
+    return _camadas(f, _ent(f, guid, "IfcWallType", "tipo"))[1]
+
+
+def _camadas_geo(f, tipo, esp):  # camadas que valem para a linha; sem tipo de 2+, uma de estrutura
+    tp = _ent(f, tipo, "IfcWallType", "tipo") if tipo else None
+    if tp is not None and (ls := _layerset(tp)) is not None and len(ls.MaterialLayers) > 1:
+        return _ler_ls(f, ls, tp)
+    return (("", esp, "estrutura"),)
 
 
 def _num(v, o):
@@ -111,7 +163,8 @@ def _contexto(f, tipo, ident, vista):  # sub-contexto existente ou criado uma ve
 
 def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3); geo.p1/p2 no mundo, em metros
     k, n = _k(f), f.by_guid(geo.nivel)
-    ls, t = _camada(tp)[0], _esp(f, tp)
+    ls, camadas = _camadas(f, tp)
+    t, vira = math.fsum(c[1] for c in camadas), geo.invertida and len(camadas) > 1
     a, b = numpy.array(geo.p1, float), numpy.array(geo.p2, float)
     L = float(numpy.linalg.norm(b - a))
     u = (b - a) / L
@@ -122,7 +175,7 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
     pt = lambda *c: f.createIfcCartesianPoint([float(v) for v in c])  # noqa: E731
     parede.ObjectPlacement = f.createIfcLocalPlacement(n.ObjectPlacement, f.createIfcAxis2Placement3D(
         pt(*o[:3]), f.createIfcDirection((0.0, 0.0, 1.0)), f.createIfcDirection([float(v) for v in x])))
-    off = LINHAS[geo.linha] * t * k
+    off = recuo(camadas, geo.linha, vira) * k
     pts = [pt(0, off), pt(L * k, off), pt(L * k, off + t * k), pt(0, off + t * k), pt(0, off)]
     sol = f.createIfcExtrudedAreaSolid(f.createIfcArbitraryClosedProfileDef("AREA", None, f.createIfcPolyline(pts)),
                                        f.createIfcAxis2Placement3D(pt(0, 0, 0)), f.createIfcDirection((0.0, 0.0, 1.0)), round(geo.altura * k, 6))
@@ -131,7 +184,8 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
         f.createIfcShapeRepresentation(_contexto(f, "Plan", "Axis", "GRAPH_VIEW"), "Axis", "Curve2D", [eixo]),
         f.createIfcShapeRepresentation(_contexto(f, "Model", "Body", "MODEL_VIEW"), "Body", "SweptSolid", [sol])])
     _rel(f, "IfcRelAssociatesMaterial", RelatedObjects=[parede],
-         RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS2", "POSITIVE", off))
+         RelatingMaterial=f.createIfcMaterialLayerSetUsage(ls, "AXIS2", "NEGATIVE" if vira else "POSITIVE",
+                                                            off + t * k if vira else off))
 
 
 def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None):
@@ -141,6 +195,8 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None
         raise ParedeInvalida("juntar inválido")
     if not isinstance(geo, Geo):
         raise ParedeInvalida("geo inválido")
+    if not isinstance(geo.invertida, bool):
+        raise ParedeInvalida("invertida inválida")
     if fabrica is not None and (not isinstance(fabrica, (tuple, list)) or len(fabrica) != 2):
         raise ParedeInvalida("fábrica inválida")
     tx = _validar(geo.espessura, pts=(geo.p1, geo.p2), base=geo.base, altura=geo.altura, linha=geo.linha,
@@ -157,13 +213,17 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None
             raise ParedeInvalida("altura some na unidade do arquivo")
         if geo.tipo is not None:
             tp = _ent(f, geo.tipo, "IfcWallType", "tipo")
-            if abs(_esp(f, tp) - geo.espessura) > 1e-6:
-                raise ParedeInvalida("espessura difere da camada do tipo")
+            camadas = _camadas(f, tp)[1]
+            if abs(math.fsum(c[1] for c in camadas) - geo.espessura) > 1e-6:
+                raise ParedeInvalida("espessura difere das camadas do tipo")
+            geo = geo._replace(invertida=geo.invertida and len(camadas) > 1)
         elif (tp := _achar(f, geo.espessura)) is None:
             if not fabrica:
                 raise ParedeInvalida("sem tipo reusável nem fábrica")
             if fabrica[0] in {(t.Name or "").strip() for t in f.by_type("IfcWallType")}:
                 raise ParedeInvalida("nome da fábrica já usado por tipo de outra espessura")
+        if geo.tipo is None:
+            geo = geo._replace(invertida=False)
         topo = None
         if topo_preso:  # a altura do geo é validada acima mas não usada
             topo, alt = _acima(f, geo.nivel, geo.base)
@@ -234,11 +294,14 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
             tp = _ent(f, tipo, "IfcWallType", "tipo")
             if not 0.01 <= _esp(f, tp) <= 2.0:  # antes da transação: tipo ruim não abre histórico
                 raise ParedeInvalida("espessura do tipo fora de 0,01 a 2,00 m")
-            n = n._replace(tipo=tipo, espessura=_esp(f, tp))
+            n = n._replace(tipo=tipo, espessura=_esp(f, tp), invertida=False)
+        camadas = _camadas_geo(f, n.tipo, n.espessura)
+        if len(camadas) > 1 and (inverter or linha not in (None, n.linha)):
+            raise ParedeInvalida("linha e inverter em parede com camadas ainda não disponíveis")  # cartão S04b-B
         if linha is not None and linha != n.linha:
-            n = _deslocar(n, linha)
-        if inverter and n.linha != "eixo":
-            n = n._replace(linha="esquerda" if n.linha == "direita" else "direita")  # p1 e p2 ficam
+            n = _deslocar(n, linha, camadas)
+        if inverter:
+            n = n._replace(linha=_espelho(n.linha))  # p1 e p2 ficam
         if altura is not None and abs(altura - n.altura) > 1e-6:
             if not round(altura * _k(f), 6) > 0:
                 raise ParedeInvalida("altura some na unidade do arquivo")
@@ -250,7 +313,7 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
             tp = tp or (f.by_guid(g.tipo) if g.tipo else None)
             if tp is None:
                 raise ParedeInvalida("parede sem tipo")
-            _camada(tp)
+            _camadas(f, tp)
         if topo and i is None:
             raise ParedeInvalida("GlobalId fora do padrão: não prende")
         t_, alt = _acima(f, g.nivel, g.base) if topo and topo_preso else (None, None)
@@ -318,9 +381,13 @@ def mover(sessao, historico, guids, vetor):  # R14, decisões 10 e 11: anda o lo
     return t.resumo
 
 
-def _deslocar(g, linha):  # a linha muda de lado e o corpo fica no mundo: p1 e p2 andam para a esquerda
+def _espelho(linha):  # direita <-> esquerda, também no núcleo; os eixos ficam
+    return linha.replace("direita", "#").replace("esquerda", "direita").replace("#", "esquerda")
+
+
+def _deslocar(g, linha, camadas):  # a linha muda de lado e o corpo fica no mundo: p1 e p2 andam para a esquerda
     u = numpy.subtract(g.p2, g.p1)
-    e = (LINHAS[g.linha] - LINHAS[linha]) * g.espessura * numpy.array((-u[1], u[0])) / numpy.linalg.norm(u)
+    e = (recuo(camadas, g.linha, g.invertida) - recuo(camadas, linha, g.invertida)) * numpy.array((-u[1], u[0])) / numpy.linalg.norm(u)
     return g._replace(linha=linha, p1=tuple((g.p1 + e).tolist()), p2=tuple((g.p2 + e).tolist()))
 
 
@@ -446,6 +513,24 @@ def criar_tipo(sessao, historico, nome, espessura, material):
             return _novo_tipo(f, nome, espessura, material).GlobalId
 
 
+def criar_tipo_camadas(sessao, historico, nome, camadas):
+    from openbim_app import pisos
+    nome = _txt(nome, "nome")
+    try:
+        cam = pisos._validar_camadas(camadas)
+    except pisos.PisoInvalido as e:
+        raise ParedeInvalida(str(e)) from e
+    if math.fsum(c.espessura for c in cam) > 2.0:
+        raise ParedeInvalida("espessura fora de 0,01 a 2,00 m")
+    fam = SimpleNamespace(classe_tipo="IfcWallType", predef_tipo="NOTDEFINED")
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        if nome in {(t.Name or "").strip() for t in f.by_type("IfcWallType")}:
+            raise ParedeInvalida("nome repetido")
+        with historico.transacao(esc, rotulo="Criar tipo de parede"):
+            return pisos._novo_tipo(f, nome, cam, fam).GlobalId
+
+
 Reconhecimento = namedtuple("Reconhecimento", "estado motivo")
 TOL_MM, TOL_ANG = 5e-4, 1e-3
 
@@ -479,9 +564,9 @@ def _eixo(reps):  # os 2 pontos do Axis; () se o item não é uma linha de 2 pon
 def _desenhado(f, w):  # (x0, y0, x1, y1, t) pelo Axis e usage, na parede; None se falta um deles
     ap = _eixo(w.Representation.Representations)
     us = [r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-    if not ap or len(us) != 1 or not us[0].is_a("IfcMaterialLayerSetUsage") or len(us[0].ForLayerSet.MaterialLayers) != 1:
+    if not ap or len(us) != 1 or not us[0].is_a("IfcMaterialLayerSetUsage"):
         return None
-    t = us[0].ForLayerSet.MaterialLayers[0].LayerThickness
+    t = math.fsum(ly.LayerThickness for ly in us[0].ForLayerSet.MaterialLayers)
     y0 = ap[0][1] + us[0].OffsetFromReferenceLine - (t if us[0].DirectionSense == "NEGATIVE" else 0.0)
     return ap[0][0], y0, ap[1][0], y0 + t, t
 
@@ -601,22 +686,28 @@ def _analisar(f, guid, permitir_abertura=False, desenhado=False):  # (motivo, da
     if w.HasOpenings and not permitir_abertura:
         return "abertura", None
     tp = ifcopenshell.util.element.get_type(w)
-    if tp is not None:
-        lt = [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
-        if any(x.is_a("IfcMaterialLayerSet") and len(x.MaterialLayers) > 1 for x in lt):
-            return "camadas", None
-        if any(x.is_a("IfcMaterialLayerSet") and (len(x.MaterialLayers) != 1 or abs(x.MaterialLayers[0].LayerThickness - t) > tol) for x in lt):
-            return "material", None
+    lt = [] if tp is None else [r.RelatingMaterial for r in tp.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    lt = [x for x in lt if x.is_a("IfcMaterialLayerSet")]
     mats = [r.RelatingMaterial for r in w.HasAssociations if r.is_a("IfcRelAssociatesMaterial")]
+    mt = mats[0] if mats else None
+    ls = mt.ForLayerSet if mt is not None and mt.is_a("IfcMaterialLayerSetUsage") else None
+    varias = any(len(x.MaterialLayers) > 1 for x in (*lt, *([ls] if ls else [])))
+    camadas = (("", t / k, "estrutura"),)
+    if varias:  # editável só com o mesmo conjunto do tipo (ou igual): regravar não pode trocar as camadas dela
+        if len(mats) != 1 or len(lt) != 1 or ls is None:
+            return "camadas", None
+        camadas = _ler_ls(f, ls, tp)
+        do_tipo = _ler_ls(f, lt[0], tp)
+        if len(camadas) != len(do_tipo) or any(a[::2] != b[::2] or abs(a[1] - b[1]) * k > tol for a, b in zip(camadas, do_tipo)):
+            return "camadas", None
+    elif any(len(x.MaterialLayers) != 1 or abs(x.MaterialLayers[0].LayerThickness - t) > tol for x in lt):
+        return "material", None
     us = None
     if len(mats) > 1:
         return "material", None
     if mats:
-        mt = mats[0]
-        if mt.is_a("IfcMaterialLayerSetUsage"):
-            if len(mt.ForLayerSet.MaterialLayers) > 1:
-                return "camadas", None
-            if mt.LayerSetDirection != "AXIS2" or len(mt.ForLayerSet.MaterialLayers) != 1 or abs(mt.ForLayerSet.MaterialLayers[0].LayerThickness - t) > tol:
+        if ls is not None:
+            if mt.LayerSetDirection != "AXIS2" or abs(math.fsum(ly.LayerThickness for ly in ls.MaterialLayers) - t) > tol:
                 return "material", None
             us = mt
         elif not mt.is_a("IfcMaterial"):
@@ -636,7 +727,8 @@ def _analisar(f, guid, permitir_abertura=False, desenhado=False):  # (motivo, da
         uo = us.OffsetFromReferenceLine - (t if us.DirectionSense == "NEGATIVE" else 0.0)
         if abs(uo - off) > tol:
             return "material", None
-    ln = next((x for x in LINHAS if abs(LINHAS[x] * t - off) <= tol), None)
+    vira = varias and us.DirectionSense == "NEGATIVE"
+    ln = next((x for x in LINHAS if abs(recuo(camadas, x, vira) * k - off) <= tol), None)
     if ln is None:
         return "linha", None
     n = cont[0]
@@ -646,7 +738,7 @@ def _analisar(f, guid, permitir_abertura=False, desenhado=False):  # (motivo, da
         return "sem_nivel", None
     zn = U.get_local_placement(n.ObjectPlacement)[2, 3]
     return None, Geo(n.GlobalId, (float(q1[0] / k), float(q1[1] / k)), (float(q2[0] / k), float(q2[1] / k)), float((q1[2] - zn) / k), ex.Depth / k, t / k, ln,
-                     tp.GlobalId if tp else None)
+                     tp.GlobalId if tp else None, vira)
 
 
 def reconhecer_editavel(arquivo, guid):
