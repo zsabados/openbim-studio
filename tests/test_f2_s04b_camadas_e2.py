@@ -78,3 +78,16 @@ def test_alcance_e_salvar_como_novo(qapp, m):
     w.btn_novo.click()
     assert w.result() == QDialog.DialogCode.Accepted and w.guid_tipo != tp
     assert len(_cam(m, tp)) == 1 and len(_cam(m, w.guid_tipo)) == 2
+
+
+def test_tirar_apos_adicionar_tira_a_nova(qapp, m):
+    w, _ = _d(m, None)
+    w.cmb_material.setCurrentText("Bloco")
+    w.btn_add.click()
+    w.show()
+    w.activateWindow()
+    w._linhas[0][2].setFocus()
+    qapp.processEvents()
+    w.btn_add.click()
+    w.btn_rem.click()
+    assert [x[0] for x in w.camadas_tela()] == ["Bloco", ""] and w._linhas[w._sel_idx][0].styleSheet()
