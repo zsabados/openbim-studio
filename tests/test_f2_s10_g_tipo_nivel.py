@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S10: listas de tipo e de nível no painel Propriedades."""
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
+from PySide6.QtWidgets import QApplication
+
 from openbim_app import esquadrias as ES, niveis as N, paredes as PA
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_s03_c2_oraculo import casa, novo  # noqa: F401  (fixture)
@@ -74,3 +78,17 @@ def test_na_janela_editar_tipo_segue_o_tipo_escolhido_na_lista(app, tmp_path, mo
     pp = x.w.painel_propriedades.painel_parede
     assert pp.cmb_tipo.currentData() == x.p.combos["tipo"].currentData() and pp.btn_editar_tipo.isEnabled()
     x.w.close()
+
+
+def test_roda_do_mouse_nao_troca_tipo_nem_nivel(app, novo):  # noqa: F811
+    x = _cena(app, novo)
+    c = _w(x, ((0, 5), (4, 5)), esp=0.2)
+    x.c.selecao_mudou([x.a, c])
+    for cmb in x.p.combos.values():
+        antes = cmb.currentIndex()
+        for delta in (-120, 120):
+            p = QPointF(5, 5)
+            QApplication.sendEvent(cmb, QWheelEvent(p, p, QPoint(), QPoint(0, delta), Qt.MouseButton.NoButton,
+                                                    Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+        assert cmb.currentIndex() == antes
+    assert not x.passos

@@ -103,6 +103,7 @@ class PainelCampos(QWidget):
             f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
             f"QComboBox::down-arrow {{ image: url({(_ICONES / 'down.svg').as_posix()}); width: 10px; height: 10px; }}")
         c.activated.connect(lambda i, n=nome: self._escolher(n, i))
+        c.installEventFilter(self)
         return c
 
     def mostrar(self, guids, sessao, historico, unidade=None) -> bool:
@@ -133,6 +134,11 @@ class PainelCampos(QWidget):
                 ed.setText(self._base[nome])
 
     def eventFilter(self, obj, ev):
+        if obj in self.combos.values():  # a roda rola o painel; nunca troca (e grava) o valor
+            if ev.type() == QEvent.Type.Wheel:
+                ev.ignore()
+                return True
+            return super().eventFilter(obj, ev)
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_Escape:
             nome = next(n for n, ed in self.campos.items() if ed is obj)
             if obj.text() != self._base.get(nome, "") or not self.lbl_erro.isHidden():
