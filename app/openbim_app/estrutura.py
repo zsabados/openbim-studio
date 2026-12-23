@@ -387,11 +387,11 @@ def _niveis(f):
         raise EstruturaInvalida(str(e)) from e
 
 
-def _altura_presa(f, cotas, base_nivel, base, topo, desl):  # altura (m) até topo + desl, ou recusa se < 1 cm
+def _altura_presa(f, cotas, base_nivel, base, topo, desl, peca="do pilar"):  # altura (m) até topo + desl, ou recusa se < 1 cm
     k = P._k(f)
     alt = round(cotas[topo] + desl * k - (cotas[base_nivel] + base * k), 6)
     if P.invertida(f, alt) or alt / k > 100.0:
-        raise EstruturaInvalida("altura do pilar com topo preso fora de 0,01 a 100 m")
+        raise EstruturaInvalida(f"altura {peca} com topo preso fora de 0,01 a 100 m")
     return alt / k
 
 
