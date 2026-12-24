@@ -11,12 +11,12 @@ Contrato fixado aqui:
   ligacao.faixa_referencia(arquivo, nivel_gid, desl_z) -> (gid_baixo, faixa) | None: o nivel de cota imediatamente
       abaixo e faixa = faixa_do_nivel(arquivo, gid_baixo, desl_z). O nivel mais baixo: None.
   LigacaoPlanta: pede malha de quem esta na faixa do nivel OU na faixa de referencia (carga inicial e todo lote).
-      lig.nivel_baixo_ligado() -> bool (True ao nascer, mesmo sem nivel de baixo); lig.definir_nivel_baixo(bool) refaz a
+      lig.nivel_baixo_ligado() -> bool (PO 24/12: False ao nascer, padrao Nenhum); lig.definir_nivel_baixo(bool) refaz a
       camada pelo fundo (o teste chama lig.aguardar). Desligado = exatamente o comportamento de antes do C14 (camada com
       niveis_referencia vazio): a peca de baixo que cruza o plano continua cortada e esmaecida. Ligar de novo NAO pede
       malha ao 3D outra vez (a ligacao guarda as malhas da faixa de referencia, tambem as que chegam desligada).
       Ligar/desligar nao muda o historico, nao grava nada e nao pede o desenho completo.
-  Menu (parte b): w.acao_nivel_baixo, QAction marcavel "Mostrar nível de baixo" no menu Vista.
+  Escolha (parte b): lista "Subjacência" do popover Camadas (PO 24/12; antes, item do menu Vista).
 Cotas (brasil.json): Terreo 0, Cobertura 3; DESL z = 3, entao em z local: faixa do Terreo [-3, 0), da Cobertura [0, inf).
 Hoje: falha por TypeError (niveis_referencia), AttributeError (faixa_referencia, nivel_baixo_ligado) ou peca de
 referencia ausente da camada."""
@@ -141,6 +141,11 @@ def test_05_cobertura_mostra_o_terreo_e_pede_so_a_faixa_dele(t14, erros):
     s = parede(t, (0.0, 20.0), (4.0, 20.0), nivel="Subsolo")  # z -3..-0,2: fora da faixa do Terreo
     p = _cobertura(t)
     lig = abrir(t, "Planta Cobertura")
+    baixo = {p["N1"], p["L1"], p["H1"], s}
+    assert not lig.nivel_baixo_ligado() and set(lig.camada.niveis_referencia) == set(), "padrao Nenhum"
+    assert baixo & set(t.cena.pedidos) <= {p["H1"]} and not baixo & set(lig.camada.guids()), "Nenhum: nem desenhado nem pedido (H1 esta na faixa da Cobertura)"
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     ter = t.niveis["Térreo"]
     assert lig.nivel_baixo_ligado() and set(lig.camada.niveis_referencia) == {ter}
     assert {p["N1"], p["L1"], p["H1"]} <= set(t.cena.pedidos), "malha da faixa do nivel de baixo"
@@ -154,11 +159,15 @@ def test_05_cobertura_mostra_o_terreo_e_pede_so_a_faixa_dele(t14, erros):
     assert x.outro_nivel and len(x.aneis) == 1, "Terreo que cruza o corte: cortado e esmaecido, como hoje"
     n0 = Counter(t.cena.pedidos)
     lig_t = abrir(t, "Planta Térreo")  # Terreo agora tem o Subsolo embaixo
+    lig_t.definir_nivel_baixo(True)
+    assert lig_t.aguardar(15.0)
     assert set(lig_t.camada.niveis_referencia) == {t.niveis["Subsolo"]}
     _ref(lig_t, s, t.niveis["Subsolo"])
     assert lig_t.camada.peca(p["C1"]) is None and p["C1"] not in (Counter(t.cena.pedidos) - n0), "nivel de cima nao e referencia"
     n1 = Counter(t.cena.pedidos)
     lig_s = abrir(t, "Planta Subsolo")  # nivel mais baixo
+    lig_s.definir_nivel_baixo(True)  # nada embaixo para ligar
+    assert lig_s.aguardar(15.0)
     assert set(lig_s.camada.niveis_referencia) == set()
     assert set(Counter(t.cena.pedidos) - n1) <= {s, p["L1"]}, "nivel mais baixo: so a faixa dele (L1 encosta em 0)"
     assert all(not lig_s.camada.peca(g).outro_nivel for g in lig_s.camada.guids()) and p["N1"] not in lig_s.camada.guids()
@@ -169,7 +178,10 @@ def test_06_terreo_sem_nivel_de_baixo_fica_como_hoje(t14, erros):
     t = t14
     p = _cobertura(t)
     lig = abrir(t)  # Planta Terreo
-    assert lig.nivel_baixo_ligado() and set(lig.camada.niveis_referencia) == set()
+    assert not lig.nivel_baixo_ligado() and lig.niveis_abaixo() == []
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
+    assert not lig.nivel_baixo_ligado() and set(lig.camada.niveis_referencia) == set(), "sem nivel de baixo: segue Nenhum"
     assert p["C1"] not in t.cena.pedidos and p["H1"] not in t.cena.pedidos, "sem pedido da faixa de cima"
     assert lig.camada.peca(p["C1"]) is None and lig.camada.peca(p["H1"]) is None
     assert lig.camada.peca(p["X1"]).outro_nivel and len(lig.camada.peca(p["X1"]).aneis) == 1
@@ -183,6 +195,8 @@ def test_07_desligar_tira_da_camada_e_do_indice_religar_devolve_sem_pedir_de_nov
     t = t14
     p = _cobertura(t)
     lig = abrir(t, "Planta Cobertura")
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     h, ter, refs = t.w.projeto.historico, t.niveis["Térreo"], [p[k] for k in ("N1", "L1", "H1")]
     for g in refs:
         _ref(lig, g, ter)
@@ -216,6 +230,8 @@ def test_08_lote_parcial_traz_e_move_a_referencia_sem_reabrir(t14, erros):
     t = t14
     _cobertura(t)
     lig = abrir(t, "Planta Cobertura")
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     ter = t.niveis["Térreo"]
     g = parede(t, (0.0, 40.0), (4.0, 40.0))  # Terreo, depois de aberta
     assert t.w.aguardar_3d(15.0) and lig.aguardar(15.0)

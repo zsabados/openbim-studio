@@ -3,11 +3,11 @@
 import ifcopenshell.util.element
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QVBoxLayout,
     QWidget,
 )
 
-from openbim_app import esquadrias as ES, niveis as N, paredes as PA, propriedades_edicao as PE, tipos_projeto as TP, unidades
+from openbim_app import esquadrias as ES, juncoes, niveis as N, paredes as PA, propriedades_edicao as PE, tipos_projeto as TP, unidades
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
@@ -123,6 +123,10 @@ class PainelCampos(QWidget):
                 g.addWidget(uni, 3 * i, 2)
             g.addWidget(nota, 3 * i + 1, 0, 1, 3)
             self.campos[nome] = ed
+        self.ck_juntar = QCheckBox(self.tr("Juntar paredes"), self)  # só quando tudo o que está selecionado é parede
+        self.ck_juntar.clicked.connect(self._juntar)
+        g.addWidget(self.ck_juntar, 3 * len(rotulos), 0, 1, 3)
+        self._estado_juntar = None
         self.topo.hide()
         self.hide()
 
@@ -204,8 +208,9 @@ class PainelCampos(QWidget):
                 lido = PE.ler(f, historico, guids)
                 opcoes = {n: self._opcoes(f, n, guids, lido[n]) for n in self.combos if n in lido}
                 topo = self._ler_topo(f, historico, guids, lido.get("deslocamento")) if "altura" in lido else None
+                juntar = self._ler_juntar(f, historico, guids) if lido else None
         except (PE.PropriedadeInvalida, ModeloOcupado):
-            lido, opcoes, topo = {}, {}, None
+            lido, opcoes, topo, juntar = {}, {}, None, None
         antes, self._ocupado = self._ocupado, True  # esconder campo com foco dispara editingFinished
         self.lbl_erro.hide()
         for nome, (rot, ed, uni, nota, _i) in self._linhas.items():
@@ -235,6 +240,11 @@ class PainelCampos(QWidget):
             nota.setVisible(bool(nota.text()))
         self._topo_lido = topo
         self._mostrar_topo(topo)
+        self._estado_juntar = juntar
+        self.ck_juntar.setVisible(juntar is not None)
+        if juntar is not None:
+            self.ck_juntar.setTristate(juntar == Qt.CheckState.PartiallyChecked)
+            self.ck_juntar.setCheckState(juntar)
         for b in self.botoes_tipo:
             b.setEnabled("tipo" in lido and self.combos["tipo"].currentData() is not None)
         nomes = set(lido) & set(self._linhas)
@@ -299,6 +309,34 @@ class PainelCampos(QWidget):
         except PA.ParedeInvalida:
             self._carregar()
             return self._erro("altura", self.tr("Não foi possível prender o topo neste nível."))
+        self._carregar()
+        if r is not None:
+            self.editou.emit(r)
+
+    def _ler_juntar(self, f, historico, guids):
+        """Marcado: todas juntam nas pontas e no meio; desmarcado: nenhuma; meio-termo: misto. None: há o que não é parede."""
+        try:
+            if not all(f.by_guid(g).is_a("IfcWall") for g in guids):
+                return None
+        except RuntimeError:
+            return None
+        v = {b for g in guids for b in juncoes.bloqueios(historico._lat, g).values()}
+        if len(v) > 1:
+            return Qt.CheckState.PartiallyChecked
+        return Qt.CheckState.Unchecked if v == {True} else Qt.CheckState.Checked
+
+    def _juntar(self) -> None:
+        if self._ocupado or self._ctx is None:
+            return
+        guids, sessao, historico, _ = self._ctx
+        ligar = self._estado_juntar != Qt.CheckState.Checked  # misto ou desligado: liga
+        if not self.gravar_pendente(reverter=False):  # texto recusado e erro ficam; a caixa volta ao gravado
+            return self.ck_juntar.setCheckState(self._estado_juntar)
+        try:
+            r = juncoes.juntar_paredes(sessao, historico, list(guids), ligar)
+        except (ModeloOcupado, PA.ParedeInvalida):
+            self._carregar()
+            return self._erro("altura", self.tr("Não foi possível mudar a junção. Tente de novo."))
         self._carregar()
         if r is not None:
             self.editou.emit(r)

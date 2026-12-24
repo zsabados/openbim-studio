@@ -19,7 +19,7 @@ import shiboken6
 from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QFileDialog, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
+    QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
 )
 
 from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
@@ -365,6 +365,7 @@ class MainWindow(QMainWindow):
         pesq.alterado.connect(lambda r: self._aplicar_resumo(r))
         v.menu_contexto_pedido.connect(self._pedir_menu_contexto)
         v.camadas_pedido.connect(self._abrir_camadas)
+        self.controle_visibilidade.linha_extra = self._linha_subjacencia
         self.abas.camadas_pedido.connect(self._abrir_camadas)
         if v.botao_corte is not None:
             v.botao_corte.clicked.disconnect(v._alternar_corte)
@@ -731,15 +732,9 @@ class MainWindow(QMainWindow):
             if lig is not exceto and f is not None and hasattr(f, "parar"):
                 f.parar()
 
-    def _sincronizar_nivel_baixo(self, lig) -> None:
-        """Menu Vista > Mostrar nivel de baixo espelha a planta da frente; sem planta na frente fica desabilitado."""
-        self.acao_nivel_baixo.setEnabled(lig is not None and getattr(lig, "_tipo", None) != "FORRO")
-        self.acao_nivel_baixo.setChecked(lig is None or lig.nivel_baixo_ligado())
-
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
-        self._sincronizar_nivel_baixo(lig)
         if hasattr(self, "action_apagar"):
             self._atualizar_menu_editar()
         self._atualizar_barra_selecao()  # sai do canvas antigo antes de ele ser destruido
@@ -1930,13 +1925,6 @@ class MainWindow(QMainWindow):
         self.acao_grade_eixos.setChecked(True)
         self.acao_grade_eixos.toggled.connect(lambda v: self.viewport_3d.definir_eixos_visiveis(v))
         view_menu.addAction(self.acao_grade_eixos)
-        self.acao_nivel_baixo = QAction(self.tr("Mostrar nível de baixo"), self)
-        self.acao_nivel_baixo.setCheckable(True)
-        self.acao_nivel_baixo.setChecked(True)
-        self.acao_nivel_baixo.setEnabled(False)
-        self.acao_nivel_baixo.triggered.connect(
-            lambda v: (lig := self.ligacao_ativa()) is not None and lig.definir_nivel_baixo(v))
-        view_menu.addAction(self.acao_nivel_baixo)
         view_menu.addSeparator()
         view_menu.addAction(self.painel_propriedades.toggleViewAction())
         view_menu.addAction(self.painel_modelo.toggleViewAction())
@@ -3473,6 +3461,34 @@ class MainWindow(QMainWindow):
         if self._bloquear_se_abrindo():
             return
         self.controle_visibilidade.abrir_camadas(self.abas.botao_camadas)
+
+    def _linha_subjacencia(self):
+        """Camadas com uma planta na frente: Subjacência: Nenhum | ate o nivel de baixo escolhido."""
+        lig = self.ligacao_ativa()
+        niveis = [] if lig is None else lig.niveis_abaixo()
+        if not niveis:
+            return None
+        linha = QWidget()
+        caixa, combo = QHBoxLayout(linha), QComboBox()
+        caixa.setContentsMargins(0, 0, 0, 0)
+        rotulo = QLabel(self.tr("Subjacência:"))
+        rotulo.setBuddy(combo)
+        combo.setObjectName("combo_subjacencia")
+        combo.addItem(self.tr("Nenhum"), None)
+        for gid, nome in niveis:
+            combo.addItem(nome, gid)
+        combo.setCurrentIndex(max(0, combo.findData(lig.subjacencia())))
+
+        def escolher(i):
+            lig.definir_subjacencia(combo.itemData(i))
+            if lig.subjacencia() != combo.itemData(i):  # nao gravou: a lista volta ao que a planta mostra
+                combo.setCurrentIndex(max(0, combo.findData(lig.subjacencia())))
+                self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+
+        combo.activated.connect(escolher)
+        caixa.addWidget(rotulo)
+        caixa.addWidget(combo, 1)
+        return linha
 
     def _pedir_menu_arvore(self, guids, pos):
         if self._bloquear_se_abrindo():
