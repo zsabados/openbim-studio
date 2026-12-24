@@ -214,6 +214,7 @@ class PainelCampos(QWidget):
             uni.setText(" ".join(filter(None, (simbolo if nome == "altura" else "", self.tr("do tipo") if do_tipo else ""))))
             nota.setText("" if do_tipo or not c.motivo else self._motivo(c.motivo))
             nota.setVisible(bool(nota.text()))
+        self._topo_lido = topo
         self._mostrar_topo(topo)
         nomes = set(lido) & set(self._linhas)
         self.topo.setVisible("tipo" in nomes)
@@ -268,7 +269,7 @@ class PainelCampos(QWidget):
             return
         guids, sessao, historico, _ = self._ctx
         if not self.gravar_pendente(reverter=False):  # texto recusado fica no campo, com o erro
-            return
+            return self._mostrar_topo(self._topo_lido)  # as listas voltam ao gravado
         try:
             r = PA.mudar(sessao, historico, guids[0], **kw)
         except ModeloOcupado:
