@@ -9,6 +9,7 @@ import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement as U
 import numpy
 
+from openbim_app import desenho2d
 from openbim_app import vistas_ifc as V
 
 Nivel = namedtuple("Nivel", "guid nome cota")
@@ -83,6 +84,14 @@ def dependentes(arquivo, guid_nivel):
     for o in _filhos(arquivo.by_guid(guid_nivel)):
         descer(o)
     return achados
+
+
+def _pecas(f, guids):  # sem os desenhos 2D, que andam e somem junto mas não são peças
+    return {g for g in guids if not desenho2d.eh_desenho(f.by_guid(g))}
+
+
+def desenhos_do_nivel(f, nivel):  # os que somem se o nível for apagado: os das plantas dele
+    return [d for a in _plantas(f, nivel) for d in desenho2d.desenhos_da_vista(a)]
 
 
 def sugerir_cota(niveis, vizinho, acima, por_metro):  # meio até o próximo do lado; na ponta, o último intervalo (um só nível: 3 m)
@@ -294,9 +303,9 @@ def previa(arquivo, plano, lateral=None):  # só níveis que já existem (chave 
         r = r._replace(invertidas=tuple(sorted(iv + piv)), soltas=tuple(sorted(sl + psl)))
     for p in passos:
         if p[0] == "mover":
-            r.movidos.update({g: len(dependentes(arquivo, g) | chegou.get(g, set())) for g in p[1] if isinstance(g, str)})
+            r.movidos.update({g: len(_pecas(arquivo, dependentes(arquivo, g)) | chegou.get(g, set())) for g in p[1] if isinstance(g, str)})
         elif p[0] == "apagar" and isinstance(p[1], str):
-            x = dependentes(arquivo, p[1]) - {a.GlobalId for a in _plantas(arquivo, arquivo.by_guid(p[1]))}
+            x = _pecas(arquivo, dependentes(arquivo, p[1])) - {a.GlobalId for a in _plantas(arquivo, arquivo.by_guid(p[1]))}
             (r.apagados if p[2] is None else r.transferidos)[p[1]] = len(x)
             chegou.setdefault(p[2], set()).update(x)
     return r

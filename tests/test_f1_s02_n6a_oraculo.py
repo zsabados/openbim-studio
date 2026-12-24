@@ -30,7 +30,7 @@ from openbim_app.preferencias import (ATALHOS_FABRICA, DialogoEscolhaMouseInicia
 TABELA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
           "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
           "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME",
-          "pilar": "PL", "viga": "VG", "porta": "PO", "janela": "JA"}
+          "pilar": "PL", "viga": "VG", "porta": "PO", "janela": "JA", "linha": "LI", "area": "HA"}
 _ANTES = {}
 
 
@@ -109,7 +109,7 @@ def test_pasta_e_arquivo_sob_tmp(cfg):
 # ---------- modulo puro ----------
 
 def test_atalhos_fabrica_e_padroes():
-    assert dict(ATALHOS_FABRICA) == TABELA and len(set(ATALHOS_FABRICA.values())) == 19
+    assert dict(ATALHOS_FABRICA) == TABELA and len(set(ATALHOS_FABRICA.values())) == 21
     p, q = Preferencias(), Preferencias()
     assert (p.modo_mouse, p.velocidade_voo, p.vista_inicial) == (None, 5.0, (-45.0, 30.0))
     assert p.atalhos == TABELA

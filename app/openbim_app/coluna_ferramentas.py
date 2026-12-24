@@ -27,6 +27,8 @@ DICA_PISO = "Piso · PI · Desenha pisos na planta."
 DICA_FORRO = "Forro · FO · Desenha forros na planta de forro."
 DICA_RODAPE = "Rodapé · RD · Desenha rodapés na planta."
 DICA_ESTRUTURA = "Estrutura · PL (Pilar) / VG (Viga)"
+DICA_LINHA = "Linha · LI · Desenha linhas de detalhe na planta."
+DICA_AREA = "Área · HA · Desenha áreas preenchidas na planta."
 MODOS_MEDIR = (("dois_pontos", "Dois pontos"), ("somar", "Somar trechos"))
 MODOS_ESTRUTURA = (("pilar", "Pilar · PL", "pl"), ("viga", "Viga · VG", "vg"))
 
@@ -117,7 +119,8 @@ class ColunaFerramentas(QToolBar):
         grupo.setExclusive(True)
         self._acoes = {}
         self._titulos, self._divisorias = [], []
-        grupos = {"selecionar": self.tr("Seleção"), "medir": self.tr("Modificar"), "parede": self.tr("Modelar")}
+        grupos = {"selecionar": self.tr("Seleção"), "medir": self.tr("Modificar"), "parede": self.tr("Modelar"),
+                  "linha": self.tr("Desenho 2D")}
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
                                             ("medir", "Medir", DICA_MEDIR, "me"),
                                             ("mover", "Mover", DICA_MOVER, "mm"),
@@ -132,7 +135,9 @@ class ColunaFerramentas(QToolBar):
                                             ("piso", "Piso", DICA_PISO, "pi"),
                                             ("forro", "Forro", DICA_FORRO, "fo"),
                                             ("rodape", "Rodapé", DICA_RODAPE, "rd"),
-                                            ("estrutura", "Estrutura", DICA_ESTRUTURA, "pl")):
+                                            ("estrutura", "Estrutura", DICA_ESTRUTURA, "pl"),
+                                            ("linha", "Linha", DICA_LINHA, "ld"),
+                                            ("area", "Área", DICA_AREA, "ha")):
             if nome in grupos:
                 if nome != "selecionar":
                     self._divisorias.append(self.addSeparator())
@@ -142,7 +147,7 @@ class ColunaFerramentas(QToolBar):
             a = QAction(icone(codigo), self.tr(rotulo), self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
-            a.setToolTip(dica)
+            a.setToolTip(self.tr(dica))
             a.setActionGroup(grupo)
             self.addAction(a)
             self._acoes[nome] = a
@@ -181,6 +186,12 @@ class ColunaFerramentas(QToolBar):
     def _nome(self, acao):
         return next(n for n, a in self._acoes.items() if a is acao)
 
+    def _escolher_medir(self, modo):
+        """Menu do Medir: troca o modo; se ja esta medindo, rearma (planta ou 3D) com o modo novo."""
+        self._modo = modo
+        if self._acoes["medir"].isChecked():
+            self.ferramenta_escolhida.emit("medir")
+
     def _montar_menu_medir(self):
         menu = QMenu(self)
         grupo = QActionGroup(menu)
@@ -189,7 +200,7 @@ class ColunaFerramentas(QToolBar):
             a.setCheckable(True)
             a.setChecked(chave == self._modo)
             a.setActionGroup(grupo)
-            a.triggered.connect(lambda _=False, k=chave: setattr(self, "_modo", k))
+            a.triggered.connect(lambda _=False, k=chave: self._escolher_medir(k))
         self._acoes["medir"].setMenu(menu)
         btn = self.widgetForAction(self._acoes["medir"])
         btn.setPopupMode(QToolButton.MenuButtonPopup)

@@ -1021,7 +1021,8 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                 ly.Material, ls.LayerSetName = mat, nome
                 if mud:
                     ly.LayerThickness = esp * _k(f)
-            tp.Name = nome
+            velho, tp.Name = tp.Name, nome
+            seguir_nome_do_tipo(f, tp, velho)
             for w in eds:
                 geo, abw = lidas[w]
                 edicao._regravar_parede(f, w, geo._replace(espessura=esp), tp, abw, esquadrias)
@@ -1030,6 +1031,18 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
     return t.resumo
+
+
+def seguir_nome_do_tipo(f, tp, velho):
+    """Peça que ainda tem o nome do tipo (`velho`) acompanha o novo, e o vão dela; nome dado pelo usuário fica."""
+    if not velho or velho == tp.Name:
+        return
+    for o in [o for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp for o in r.RelatedObjects]:
+        if o.Name == velho:
+            o.Name = tp.Name
+        for v in getattr(o, "FillsVoids", None) or ():
+            if v.RelatingOpeningElement.Name == f"Vão {velho}":
+                v.RelatingOpeningElement.Name = f"Vão {tp.Name}"
 
 
 def _proprio(f, tp, a, nls):  # o tipo passa a um layer set e uma relação só dele
@@ -1104,7 +1117,8 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                             _remover_sem_uso(f, ly)
                 if not dividido:
                     ls.LayerSetName = nome
-            tp.Name = nome
+            velho, tp.Name = tp.Name, nome
+            seguir_nome_do_tipo(f, tp, velho)
             if mud_geo:
                 if f.schema != "IFC4":  # antes de regravar: as funções saem daqui
                     pisos._definir_pset_funcoes(f, tp, novas)
