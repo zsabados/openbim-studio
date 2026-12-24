@@ -113,14 +113,25 @@ def _unioes(ifc, ids, altura_corte):
     return set(), {}
 
 
+def _camadas(ifc, ids, altura_corte):
+    """guid -> traços (m,4; mundo) das paredes cujo grupo tem camadas (spec F2-S04b §5)."""
+    try:
+        if any(len(s.MaterialLayers or ()) > 1 for s in ifc.by_type("IfcMaterialLayerSet")):  # sem carregar geometria à toa
+            from openbim_app import camadas_parede
+            return camadas_parede.planta(ifc, {ifc.by_id(i).GlobalId for i in ids}, altura_corte, so_camadas=True)[1]
+    except Exception:  # noqa: BLE001  camada estragada de fora: a planta sai sem as linhas
+        registro.log.warning("planta: camadas não lidas", exc_info=True)
+    return {}
+
+
 def _d(segs) -> str:  # segmentos (m,4) já em coordenadas do SVG
     return " ".join(f"M{a!r},{b!r} L{c!r},{e!r}" for a, b, c, e in segs.tolist())
 
 
-def _unir_svg(svg: str, pares, contornos) -> str:
+def _unir_svg(svg: str, pares, contornos, camadas={}) -> str:
     """Paredes unidas sem linha de encontro (spec F2-S04c §8). Depois do cache: o SVG guardado fica cru.
     Corte: o caminho fica (preenchimento) sem traço e o traço vai num caminho aberto. Projeção: tira o trecho interno."""
-    if not pares:
+    if not pares and not camadas:
         return svg
     import numpy as np  # tardios: importar a planta não pode carregar geometria (regra 9)
     from shapely.geometry import MultiLineString
@@ -133,14 +144,16 @@ def _unir_svg(svg: str, pares, contornos) -> str:
     cortes, donos = {}, {}
     for g in raiz.iter(f"{{{_NS}}}g"):
         guid = g.get(_NS_GUID)
-        if guid not in contornos:
+        if guid not in contornos and guid not in camadas:
             continue
         for el in g.findall(f"{{{_NS}}}path"):
             polis = [p for p in completo._subcaminhos(el.get("d"), [0]) if len(p) >= 4 and math.dist(p[0], p[-1]) < 1e-9]
             if polis:
                 cortes.setdefault(guid, []).extend(p[:-1] for p in polis)
                 donos.setdefault(guid, []).append((g, el))
-    for guid, segs in juncoes.tracos_visiveis(cortes, pares).items():
+    unidos = juncoes.tracos_visiveis({g: c for g, c in cortes.items() if g in contornos}, pares)
+    unidos.update({g: camadas[g] * (1, -1, 1, -1) for g in cortes if g in camadas})  # já inclui a junção
+    for guid, segs in unidos.items():
         for _g, el in donos[guid]:
             el.set("class", f"{el.get('class', '')} obim-sem-traco".strip())
             el.set("style", "stroke:none")
@@ -269,6 +282,7 @@ def gerar_planta(
 
     # lido já, com a janela aberta: depois do filho o modelo não está travado
     unioes = _unioes(ifc, sel.ids, altura_corte)
+    camadas = _camadas(ifc, sel.ids, altura_corte)
 
     cx_env = getattr(sel, "caixas_envolventes", None) or {}
     caixas_coords = {
@@ -395,7 +409,7 @@ def gerar_planta(
 
     _registrar_telemetria("planta", r)
     return Planta(
-        svg=_unir_svg(r["svg"], *unioes),
+        svg=_unir_svg(r["svg"], *unioes, camadas),
         n_paths=r["n_paths"],
         selecao=sel,
         tempos=dict(r["tempos"]),

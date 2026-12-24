@@ -37,8 +37,10 @@ def _soma(polis):
     return _areas(shapely.union_all(list(polis), grid_size=_GRADE))
 
 
-def planta(f, guids, altura_corte):
-    """(regioes {guid: [Regiao]}, tracos {guid: (m,4)}) das paredes legíveis de `guids` cortadas pelo plano."""
+def planta(f, guids, altura_corte, so_camadas=False, mexidas=None, grupos=None):
+    """(regioes {guid: [Regiao]}, tracos {guid: (m,4)}) das paredes legíveis de `guids` cortadas pelo plano.
+    so_camadas: pula grupo só de paredes simples. mexidas: só os grupos que têm alguma delas.
+    grupos (dict): recebe guid -> grupo calculado, para o chamador saber quem refazer depois."""
     paredes, corpos, z = {}, {}, {}
     for w in f.by_type("IfcWall"):
         if w.GlobalId not in guids or (p := J._ler(f, w, False)) is None:
@@ -61,8 +63,18 @@ def planta(f, guids, altura_corte):
             novas = {x.GlobalId for x in J._ligadas(paredes[g].w)} & resta
             resta -= novas
             fila += novas
+        if so_camadas and all(len(paredes[g].camadas) < 2 for g in grupo):
+            continue
+        if mexidas is not None and not grupo & mexidas:
+            continue
+        if grupos is not None:
+            grupos.update(dict.fromkeys(grupo, frozenset(grupo)))
         _grupo(f, sorted((paredes[g] for g in grupo), key=lambda p: p.w.id()), corpos, z, altura_corte, regioes, tracos)
     return regioes, tracos
+
+
+def tem_camadas(f):
+    return any(len(s.MaterialLayers or ()) > 1 for s in f.by_type("IfcMaterialLayerSet"))
 
 
 def _ordem_camadas(p):  # índices do tipo, da face direita para a esquerda; 1º e último do núcleo nessa ordem
@@ -192,11 +204,11 @@ def _grupo(f, ps, corpos, z, altura_corte, regioes, tracos):
         for x in _partes(parte):
             _acabar(p, nuc[g], x, nucleos[g], pedacos)
     for p in sorted(ps, key=J._ordem):
-        donas = [h for h in com if h in viz[p.guid]]
+        donas = [h for h in com if h in viz[p.guid] or viz[h] & viz[p.guid]]  # no nó de 3, também a do vizinho comum
         if p.guid in com or not donas:
             continue
         # ponta de uma parede simples que passa além do núcleo de quem cede: é o acabamento deste que dobra
-        resto = _tira(_tira(corpos[p.guid], local(p.guid)), _soma(feitos[h] for h in perto(p.guid) if h in feitos))
+        resto = _tira(_tira(corpos[p.guid], local(p.guid)), _soma(feitos[h] for h in {*perto(p.guid), *donas} if h in feitos))
         for sobra in _partes(resto):
             g = min(donas, key=lambda h: corpos[h].distance(sobra))
             _acabar(com[g], nuc[g], sobra, local(g), pedacos)
