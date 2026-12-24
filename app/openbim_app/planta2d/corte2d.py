@@ -56,7 +56,7 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
             v, t = limpa
             _, prim, inv = np.unique(np.round(v / leve._GRADE_SOLDA), axis=0, return_index=True, return_inverse=True)
             q, t = (v[prim] - quadro.origem) @ eixos.T, inv.reshape(-1)[t]  # solda: o recorte compara indices
-            q[np.abs(q[:, 2]) < 2e-6, 2] = 0.0  # float32: face no plano continua no plano
+            q[np.abs(q[:, 2]) < leve._GRADE_SOLDA, 2] = 0.0  # float32: face no plano continua no plano
             pols = secao_plana(q, t, _Z)
             aneis, aberta = [], np.zeros((0, 4))
             for p in shapely.get_parts(shapely.intersection(pols, janela)):
@@ -75,27 +75,32 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
     vistas = linhas_visiveis_vista([(q, t) for _, q, t, _, _ in boas.values()], _Z,
                                    profundidade=quadro.profundidade, janela=quadro.janela)
     for (g, (m, q, t, aneis, aberta)), polis in zip(boas.items(), vistas):
-        ar = _linhas(shapely.MultiLineString(polis)
-                     .intersection(janela).difference(tapado))
-        segs = np.vstack([aberta, *(np.hstack([a, np.roll(a, -1, axis=0)]) for a in aneis)])
-        if not len(segs) and not len(ar):
-            continue
-        z_topo, vista = 0.0, ()
-        if not len(segs):
-            p, tp = _recortar_semi_espaco(q, t, q[:, 2])
-            for eixo, sinal, lim in ((2, -1, -quadro.profundidade), (0, -1, u0), (0, 1, u1), (1, -1, v0), (1, 1, v1)):
-                p, tp = _recortar_semi_espaco(p, tp, sinal * (p[:, eixo] - lim))
-            tri = p[tp]
-            z_topo = float(tri[..., 2].max())
-            if np.size(m.tris) // 3 > max_triangulos:
-                pols = [shapely.box(*tri[..., :2].min((0, 1)), *tri[..., :2].max((0, 1)))]
-            else:
-                faces = shapely.polygons(tri[..., :2])
-                pols = shapely.get_parts(shapely.union_all(faces[shapely.area(faces) > 1e-9], grid_size=1e-6))
-            vista = tuple(_anel(r.exterior) for x in pols for r in _sem_furos(x))
-        saida[g] = {"nivel": m.nivel, "outro": False, "eixo": None, "prov": False, "eh_viga": False,
-                    "eh_rodape": bool(m.eh_rodape), "z_topo": z_topo, "segs": segs, "aneis": aneis, "ar": ar,
-                    "caixa": leve._caixa_de(segs, ar), "aneis_vista": vista, "aberta": bool(len(aberta)),
-                    "hachura": leve.hachura_com_teto(aneis, (materiais or {}).get(g), escala_denominador)
-                    if aneis else None}
+        try:
+            ar = _linhas(shapely.MultiLineString(polis)
+                         .intersection(janela).difference(tapado))
+            segs = np.vstack([aberta, *(np.hstack([a, np.roll(a, -1, axis=0)]) for a in aneis)])
+            if not len(segs) and not len(ar):
+                continue
+            z_topo, vista = 0.0, ()
+            if not len(segs):
+                p, tp = _recortar_semi_espaco(q, t, q[:, 2])
+                for eixo, sinal, lim in ((2, -1, -quadro.profundidade), (0, -1, u0), (0, 1, u1), (1, -1, v0), (1, 1, v1)):
+                    p, tp = _recortar_semi_espaco(p, tp, sinal * (p[:, eixo] - lim))
+                if not len(tp):  # so encosta no limite, por fora
+                    continue
+                tri = p[tp]
+                z_topo = float(tri[..., 2].max())
+                if np.size(m.tris) // 3 > max_triangulos:
+                    pols = [shapely.box(*tri[..., :2].min((0, 1)), *tri[..., :2].max((0, 1)))]
+                else:
+                    faces = shapely.polygons(tri[..., :2])
+                    pols = shapely.get_parts(shapely.union_all(faces[shapely.area(faces) > 1e-9], grid_size=1e-6))
+                vista = tuple(_anel(r.exterior) for x in pols for r in _sem_furos(x))
+            saida[g] = {"nivel": m.nivel, "outro": False, "eixo": None, "prov": False, "eh_viga": False,
+                        "eh_rodape": bool(m.eh_rodape), "z_topo": z_topo, "segs": segs, "aneis": aneis, "ar": ar,
+                        "caixa": leve._caixa_de(segs, ar), "aneis_vista": vista, "aberta": bool(len(aberta)),
+                        "hachura": leve.hachura_com_teto(aneis, (materiais or {}).get(g), escala_denominador)
+                        if aneis else None}
+        except Exception:
+            _log.warning("peca %s: vista falhou, fica fora", g, exc_info=True)
     return saida
