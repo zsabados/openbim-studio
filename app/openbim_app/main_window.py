@@ -982,7 +982,8 @@ class MainWindow(QMainWindow):
         barra = barra or self.barra_piso
         lig = self.ligacao_ativa()
         if lig is not None and lig.ferramenta is not None:
-            if barra.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho"):
+            if barra.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho") \
+                    and getattr(lig.ferramenta, "_furo_guid", None) is None:  # furo em desenho: mexer na barra não apaga
                 lig.ferramenta.limpar_rascunho()
             if hasattr(lig.ferramenta, "dica"):
                 lig.ferramenta.dica()
