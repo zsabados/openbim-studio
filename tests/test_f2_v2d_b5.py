@@ -250,3 +250,55 @@ def test_modelo_ocupado_mantem_o_campo(planta, monkeypatch):
     monkeypatch.setattr(t.w.projeto.sessao, "escrever", ocupado)
     enter(ed)
     assert campo(t) is ed and not novos(t)
+
+
+def test_falha_de_leitura_depois_de_gravar_nao_duplica(planta, monkeypatch):
+    from openbim_app.sessao_modelo import ModeloOcupado
+    t = planta
+    ed = linha(t)
+    ler = t.w.projeto.sessao.ler
+
+    def ocupado(*a, **k):
+        raise ModeloOcupado("x")
+    with monkeypatch.context() as m:
+        m.setattr(t.w.projeto.sessao, "ler", ocupado)
+        enter(ed)
+    assert t.w.projeto.sessao.ler == ler
+    assert len(novos(t)) == (0 if campo(t) is ed else 1)
+
+
+def test_fechar_a_aba_e_zoom_com_o_campo_aberto(planta):
+    t = planta
+    ed = linha(t)
+    antes, f, wg = ed.pos(), t.lig.ferramenta, t.lig.widget
+    wg.arrastar(30, 0)
+    assert ed.pos() != antes
+    assert t.w.fechar_aba(t.w.abas.indice_ativo())
+    QApplication.processEvents()
+    assert not f.ativa() and not novos(t)
+
+
+def test_medir_no_3d_desarma(planta, monkeypatch):
+    t = planta
+    pedidas = []
+    monkeypatch.setattr(t.v, "definir_ferramenta", pedidas.append, raising=False)
+    t.w.abas.barra.setCurrentIndex(0)
+    pedidas.clear()
+    t.w.novo_corte()
+    assert pedidas[-1] == "selecionar"
+
+
+def test_bloco_solto_avisa(planta):
+    t = planta
+    ed = linha(t)
+    enter(ed)
+    (v,) = novos(t)
+    t.w.fechar_aba(t.w.abas.indice_ativo())
+    with t.w.projeto.sessao.escrever() as esc:
+        with t.w.projeto.historico.transacao(esc, rotulo="solta") as _:
+            a = esc.arquivo.by_guid(v["gid"])
+            forma = a.Representation.Representations[0]
+            forma.Items = [forma.Items[0].TreeRootExpression]
+    t.w.abrir_planta(v)
+    aviso = "Não dá para abrir este corte: o volume dele veio de outro programa."
+    assert _aguardar(lambda: aviso in t.avisos, 15.0)

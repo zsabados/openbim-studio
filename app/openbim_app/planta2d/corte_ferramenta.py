@@ -104,8 +104,8 @@ class FerramentaCorte(FerramentaPontos2D):
         ed.setAlignment(Qt.AlignmentFlag.AlignCenter)
         ed.setText(unidades.numero(valor / unidades.metros_por(simb), simb))
         self._pintar_campo()
-        px, py = wg.mundo_para_tela(*self.lado)
-        ed.setGeometry(int(min(max(px + 14, 0), wg.width() - 96)), int(min(max(py + 38, 0), wg.height() - 26)), 96, 26)
+        self._posicionar_campo()
+        wg.vista_mudou.connect(self._posicionar_campo)  # zoom e pan: o campo acompanha a planta
         ed.installEventFilter(self)
         ed.textChanged.connect(self._pintar_campo)
         ed.returnPressed.connect(self._confirmar)
@@ -113,6 +113,11 @@ class FerramentaCorte(FerramentaPontos2D):
         ed.selectAll()
         ed.setFocus()
         self.dica()
+
+    def _posicionar_campo(self) -> None:
+        wg = self._lig.widget
+        px, py = wg.mundo_para_tela(*self.lado)
+        self._campo.setGeometry(int(min(max(px + 14, 0), wg.width() - 96)), int(min(max(py + 38, 0), wg.height() - 26)), 96, 26)
 
     def _pintar_campo(self, *_) -> None:
         cores = (COR_COTA_TEMP, COR_REALCE) if self.profundidade() is not None else (COR_CARTAO_INVALIDO,) * 2
@@ -122,6 +127,7 @@ class FerramentaCorte(FerramentaPontos2D):
     def _fechar_campo(self) -> None:
         ed, self._campo = self._campo, None
         if ed is not None:
+            self._lig.widget.vista_mudou.disconnect(self._posicionar_campo)
             ed.hide()
             ed.deleteLater()
 
