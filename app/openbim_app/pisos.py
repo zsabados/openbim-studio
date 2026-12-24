@@ -875,6 +875,7 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, camadas=None, continuar_t
                    for r in f.get_inverse(u) if r.is_a("IfcRelAssociatesMaterial") for o in r.RelatedObjects)
             or any(x != ls for ly in ls.MaterialLayers for x in f.get_inverse(ly))
         )
+        velho = tp.Name
         with historico.transacao(esc, rotulo=f"Editar tipo de {fam.nome}") as t:
             if mud_esp:
                 psets_antigos = [x for x in (tp.HasPropertySets or ()) if x.Name == "OBIM_Camadas"] if f.schema != "IFC4" else []
@@ -931,6 +932,7 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, camadas=None, continuar_t
                 tp.Name = nome1
                 if not dividido:
                     ls.LayerSetName = nome1
+            P.seguir_nome_do_tipo(f, tp, velho)
         return t.resumo
 
 

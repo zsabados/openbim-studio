@@ -54,6 +54,10 @@ class ControladorParede(QObject):
         f.setPixelSize(11)
         self.cartao = _criar_flutuante(painel, f, "3px 6px")
 
+    def digitando(self) -> bool:
+        """True com um trecho em curso: o teclado e do campo de comprimento."""
+        return self._d is not None and self._d._inicio is not None
+
     def ativo(self):
         return self._d is not None
 
@@ -222,6 +226,14 @@ class ControladorParede(QObject):
         seg = np.array(seg, float)
         return seg, np.tile(COR_FANTASMA, (len(seg), 1))
 
+    def _avisar_texto(self):
+        if not hasattr(self._p, "aviso_estado"):  # controlador sem painel (uso isolado)
+            return
+        if self._d.texto_invalido:
+            self._p.aviso_estado.emit(self.tr("Texto inválido (Esc apaga)"), 0)
+        else:
+            self._despachar()  # devolve a dica da ferramenta
+
     # --- eventos
     def processar_evento(self, ev):
         if self._d is None or self._p.navegacao.em_voo():
@@ -238,6 +250,7 @@ class ControladorParede(QObject):
             elif t == QEvent.MouseButtonDblClick:
                 self._press = None
                 self.encerrar_cadeia()
+                self._despachar()
             else:
                 press, self._press = self._press, None
                 arrastou, self._arrastou = self._arrastou, False
@@ -283,6 +296,7 @@ class ControladorParede(QObject):
                 self.parar()
                 self._p.ferramenta_mudou.emit("selecionar")
             else:
+                self._avisar_texto()
                 self._atualizar()
             return True
         if k in (Qt.Key_Return, Qt.Key_Enter):
@@ -296,8 +310,12 @@ class ControladorParede(QObject):
             self._atualizar()
             return True
         permitido = _TEXTO | {"-"} if d.campo == "angulo" else _TEXTO | {"+", "-"}
+        if ev.text().isalpha():  # letra nao entra no campo, mas avisa
+            self._p.aviso_estado.emit(self.tr("Texto inválido (Esc apaga)"), 0)
+            return False
         if k == Qt.Key_Backspace or (ev.text() and all(c in permitido for c in ev.text())):
             d.digitar("\b" if k == Qt.Key_Backspace else ev.text())
+            self._avisar_texto()
             self._atualizar()
             return True
         return False
