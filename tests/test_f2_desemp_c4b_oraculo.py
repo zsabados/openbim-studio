@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Oraculo F2-DESEMP-C4b (Opus; so o autor do oraculo edita): a planta leve esconde as linhas que a propria peca tapa.
 a) Peca vista de cima (toda abaixo do corte): some a linha que uma parte mais alta DA MESMA peca cobre; linha meio coberta e recortada.
-b) Nada some a mais: contorno de forma curva aparece (e o que cobre o resto), peca vizinha nao esconde, falha do motor = linhas de hoje.
+b) Nada some a mais: contorno de forma curva aparece (e o que cobre o resto); falha do motor = linhas de hoje.
 c) Nada aparece a mais: sem linha de faceta em curva, sem linha repetida, sem emenda de malha virando linha.
 d) So vale para quem se ve de cima: forro e viga acima do corte seguem como hoje; piso continua com os aneis (hachura).
+e) Uma peca esconde a outra (PO, 23/12: a mesa esconde a cadeira), em qualquer ordem de chegada, e a linha volta quando quem tapa sai.
 Numeros calculados a mao; o motor completo so entra no ultimo teste, como conferencia do conjunto. Tudo sintetico."""
 import ifcopenshell.geom
 import ifcopenshell.guid
@@ -93,6 +94,9 @@ def _esfera(cx, cy, cz, r, n):
     return v, t[np.concatenate([i < n, i < n])]
 
 
+CADEIRA, INTEIRA = _caixa(0.5, 0.2, 0, 0.9, 0.6, 0.45), _ret(0.5, 0.2, 0.9, 0.6)  # cabe toda embaixo de _mesa()
+
+
 # ---------- a) esconder ----------
 
 @pytest.mark.parametrize("folga", [0.1, 0.0], ids=["pes_recuados", "pes_rentes"])
@@ -150,15 +154,6 @@ def test_rolo_deitado_tem_os_quatro_lados_e_nenhuma_faceta(eixo, fase):
     assert _trechos(p.arestas) == {(k, round(c, 3) + 0.0): [tuple(round(x, 3) + 0.0 for x in xs) for xs in ts] for (k, c), ts in ret.items()}
 
 
-def test_uma_peca_nao_esconde_a_outra():
-    # cadeira embaixo da mesa: pecas diferentes, as duas inteiras, em qualquer ordem
-    cadeira = _caixa(0.5, 0.2, 0, 0.9, 0.6, 0.45)
-    for malhas in ({"mesa": _mesa(), "cadeira": cadeira}, {"cadeira": cadeira, "mesa": _mesa()}):
-        c = _camada(**malhas)
-        assert _trechos(c.peca("cadeira").arestas) == _ret(0.5, 0.2, 0.9, 0.6)
-        assert _trechos(c.peca("mesa").arestas) == _ret(0.0, 0.0, 1.6, 0.8)
-
-
 def test_pecas_iguais_em_lugares_diferentes_saem_cada_uma_no_seu():
     c = _camada(a=_mesa(), b=_mesa(x=5.0))
     assert _trechos(c.peca("a").arestas) == _ret(0.0, 0.0, 1.6, 0.8)
@@ -181,6 +176,8 @@ def test_se_o_motor_falha_a_peca_sai_com_as_linhas_de_hoje(monkeypatch, como):
     ar = _vista(_mesa()).arestas
     assert np.hypot(ar[:, 2] - ar[:, 0], ar[:, 3] - ar[:, 1]).sum() >= 4.8 - 1e-6
     assert set(_ret(0.0, 0.0, 1.6, 0.8)) <= set(_trechos(ar))
+    if como == "erro":  # sem saber o que a mesa tapa, a cadeira fica inteira
+        assert _trechos(_camada(mesa=_mesa(), cadeira=CADEIRA).peca("cadeira").arestas) == INTEIRA
 
 
 # ---------- c) nada aparece a mais ----------
@@ -273,6 +270,85 @@ def test_piso_fora_do_esquadro_mantem_os_dois_aneis():
     assert _trechos(_endireita(p.arestas)) == {**_ret(0.0, 0.0, 3.0, 3.0), **_ret(1.0, 1.0, 2.0, 2.0)}
     assert sorted(len(a) for a in p.aneis_vista) == [4, 4]
     assert sorted(leve._area_anel(a) for a in p.aneis_vista) == [pytest.approx(1.0, abs=1e-3), pytest.approx(9.0, abs=1e-3)]
+
+
+# ---------- e) uma peca esconde a outra ----------
+
+@pytest.mark.parametrize("ordem", [("mesa", "cadeira"), ("cadeira", "mesa")], ids="-".join)
+def test_cadeira_toda_embaixo_da_mesa_some_mas_continua_na_planta(ordem):
+    c = _camada(**{g: {"mesa": _mesa(), "cadeira": CADEIRA}[g] for g in ordem})
+    p = c.peca("cadeira")
+    assert len(p.arestas) == 0 and len(p.segmentos) == 0 and not p.provisoria
+    assert np.allclose(p.caixa, (0.5, 0.2, 0.9, 0.6), atol=1e-6)
+    assert _trechos(c.segmentos()) == _trechos(c.peca("mesa").arestas) == _ret(0.0, 0.0, 1.6, 0.8)
+
+
+def test_cadeira_meio_coberta_e_recortada_mesmo_com_encosto_mais_alto_que_a_mesa():
+    # assento ate 0,45 entra 0,2 m embaixo da mesa; encosto ate 0,9 fica fora: quem ordena a peca toda pelo topo erra
+    cad = _junta(_caixa(1.4, 0.2, 0, 1.8, 0.6, 0.45), _caixa(1.75, 0.2, 0.45, 1.8, 0.6, 0.9))
+    c = _camada(mesa=_mesa(), cadeira=cad)
+    assert _trechos(c.peca("cadeira").arestas) == {("y", 0.2): [(1.6, 1.8)], ("y", 0.6): [(1.6, 1.8)], ("x", 1.75): [(0.2, 0.6)], ("x", 1.8): [(0.2, 0.6)]}
+    assert _trechos(c.peca("mesa").arestas) == _ret(0.0, 0.0, 1.6, 0.8)
+
+
+def test_mesa_recorta_a_linha_do_piso_mas_nao_a_hachura():
+    c = _camada(piso=leve.Malha(*_moldura(-0.2, 0.0), NV, eh_piso=True), mesa=_mesa(x=2.5))
+    p = c.peca("piso")
+    assert _trechos(p.arestas) == {**_ret(0.0, 0.0, 3.0, 3.0), **_ret(1.0, 1.0, 2.0, 2.0), ("y", 0.0): [(0.0, 2.5)], ("x", 3.0): [(0.8, 3.0)]}
+    assert sorted(leve._area_anel(a) for a in p.aneis_vista) == [pytest.approx(1.0, abs=1e-3), pytest.approx(9.0, abs=1e-3)]
+
+
+@pytest.mark.parametrize("quem", ["armario_acima_do_corte", "peca_cortada", "piso", "mesa_sobre_nivel_de_baixo"])
+def test_quem_nao_esconde_a_vizinha(quem):
+    placa = {"armario_acima_do_corte": leve.Malha(*_caixa(0, 0, 1.5, 2, 1, 2.1), NV), "peca_cortada": leve.Malha(*_caixa(0, 0, 0.5, 2, 1, 3), NV),
+             "piso": leve.Malha(*_caixa(0, 0, 0.5, 2, 1, 0.6), NV, eh_piso=True), "mesa_sobre_nivel_de_baixo": leve.Malha(*_mesa(), NV)}[quem]
+    c = leve.CamadaLeve(NV, Z_C, (0.0, 3.0), niveis_referencia=(OUTRO,))
+    c.adicionar({"placa": placa, "cadeira": leve.Malha(*CADEIRA, OUTRO if quem.startswith("mesa") else NV)})
+    assert c.peca("placa") is not None and _trechos(c.peca("cadeira").arestas) == INTEIRA
+
+
+def test_planta_viva_refaz_a_vizinha_no_fundo(monkeypatch):
+    """Cada peca chega num calculo separado, como na tela. O motor so pode rodar no calculo: ao aplicar (thread da tela) ele esta quebrado."""
+    lig = _Lig(monkeypatch, {g: (CADEIRA, NV, "IfcFurniture") for g in ("mesa", "cadeira")}, 3.0)
+    lig.camada = leve.CamadaLeve(NV, Z_C, (0.0, 3.0))
+
+    def quebrado(*a, **k):
+        raise AssertionError("motor chamado ao aplicar")
+
+    def passo(itens, remover=()):
+        calc = lig._trabalho(lambda a: (itens, remover), 0, None, (0.0, 0.0, 0.0))
+        with monkeypatch.context() as mp:
+            mp.setattr(visibilidade, "linhas_visiveis", quebrado)
+            mp.setattr(visibilidade, "linhas_visiveis_multi", quebrado)
+            lig.camada.remover(calc.remover)
+            lig.camada.aplicar(calc.preparado)
+            return _trechos(lig.camada.peca("cadeira").arestas)
+    meia = {("y", 0.2): [(0.6, 0.9)], ("y", 0.6): [(0.6, 0.9)], ("x", 0.9): [(0.2, 0.6)]}
+    assert passo({"cadeira": CADEIRA}) == INTEIRA
+    assert passo({"mesa": _mesa()}) == {}
+    assert passo({"mesa": _mesa(x=-1.0)}) == meia  # mesa andou: refaz a vizinha
+    assert passo({"mesa": _mesa(x=5.0)}) == INTEIRA  # vizinha do lugar antigo
+    assert passo({"mesa": _mesa()}) == {}
+    assert passo({"cadeira": CADEIRA}) == {}  # so a cadeira foi refeita: a mesa ja estava la
+    assert passo({}, ("mesa",)) == INTEIRA
+
+
+def test_mesa_escondida_pelo_usuario_mostra_a_cadeira():
+    from openbim_app.planta2d.vista import VistaPlanta
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    c = _camada(mesa=_mesa(), cadeira=CADEIRA)
+    w = VistaPlanta(c)
+
+    def desenhadas():
+        return {k.guid for k in w.comandos_desenho() if k.tipo == "vista"}
+    assert desenhadas() == {"mesa"}
+    w.definir_escondidos(("mesa",))
+    assert desenhadas() == {"cadeira"} and _trechos(c.segmentos(ocultos=("mesa",))) == INTEIRA
+    w.definir_escondidos(())
+    assert desenhadas() == {"mesa"} and app is not None
+    w.definir_selecao(("cadeira",))  # escolhida por outra janela: o realce mostra a peca inteira
+    assert any(k.tipo == "selecao" and k.guid == "cadeira" for k in w.comandos_desenho())
 
 
 # ---------- conferencia com o desenho completo ----------
