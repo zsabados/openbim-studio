@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S11-C8, testes do implementador: alças dos vértices e troca de tipo do desenho 2D marcado."""
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
 from test_f2_s11_c7_oraculo import (  # noqa: F401  (fixtures)
     CTRL, LINHA, OUTRA, QUADRO, SHIFT, _limpa, _pastas_isoladas, abrir, apertar, arrastar, clicar, com_cena, criar,
@@ -148,3 +149,53 @@ def test_barra_da_area_e_selecao_de_classes_diferentes(t):  # noqa: F811
     t.lig.widget.definir_desenhos_selecionados((g,))
     t.w._acionar_comando("mover")  # ferramenta armada esconde a barra
     assert not visivel(t)
+
+
+def test_apertar_a_alca_nao_desloca_a_planta_e_soltar_no_mesmo_lugar_nao_grava(t):  # noqa: F811
+    t.w.resize(1300, 800)
+    t.w.show()
+    criar(t, LINHA)
+    clicar(t, -8, 21)
+    QApplication.processEvents()
+    w, n = t.lig.widget, passos(t)
+    onde = lambda: (w.mapTo(t.w, QPoint(0, 0)), w.size())
+    antes = onde()
+    px = QPoint(*(round(c) for c in w.mundo_para_tela(*LINHA[1])))
+    tela = w.mapToGlobal(px)
+    QTest.mousePress(w, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, px)
+    QApplication.processEvents()
+    assert t.lig.ferramenta is not None and onde() == antes and not t.w.barra_desenho2d_sel.isEnabled()
+    QTest.mouseRelease(w, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, w.mapFromGlobal(tela))
+    assert passos(t) == n
+
+
+def test_teclas_com_o_vertice_na_mao(t, erros, capsys):  # noqa: F811
+    criar(t, LINHA)
+    clicar(t, -8, 21)
+    apertar(t.lig, *LINHA[1])
+    f = t.lig.ferramenta
+    for tecla in (Qt.Key_Shift, Qt.Key_E, Qt.Key_Escape, Qt.Key_Backspace, Qt.Key_Minus, Qt.Key_Comma, Qt.Key_5):
+        QTest.keyClick(t.lig.widget, tecla)
+    assert t.lig.ferramenta is f and f.snaps.letra is None
+    QTest.keyClick(t.lig.widget, Qt.Key_Escape)
+    assert t.lig.ferramenta is None and t.w.barra_desenho2d_sel.isEnabled() and erros == []
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_ima_fecha_folga_menor_que_3_px(t):  # noqa: F811
+    g, o = criar(t, LINHA), criar(t, ((-9.04, 21.0), (-9.04, 22.0)))  # folga de 2 px
+    t.lig.widget.definir_snaps_ativos({"final"})
+    t.lig.widget.definir_desenhos_selecionados((g,))
+    n = passos(t)
+    clicar(t, *LINHA[0])  # arma
+    clicar(t, -9.04, 21.0)
+    assert passos(t) == n + 1 and np.allclose(no_mundo(t, g)[0], no_mundo(t, o)[0], atol=1e-6)
+
+
+def test_troca_recusada_volta_o_combo(t, monkeypatch):  # noqa: F811
+    criar(t, LINHA)
+    clicar(t, -8, 21)
+    n = passos(t)
+    monkeypatch.setattr(t.w, "_edicao_ligada", lambda: False)
+    t.w.barra_desenho2d_sel.escolher("tipo", "grossa")
+    assert passos(t) == n and t.w.barra_desenho2d_sel.valor("tipo") == "fina"
