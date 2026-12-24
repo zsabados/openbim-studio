@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from openbim_app.tema import TOKENS, qss_painel, titulo_painel
+from openbim_app.painel_campos import PainelCampos
 from openbim_app.painel_esquadria import PainelEsquadria
 from openbim_app.painel_estrutura import PainelEstrutura
 from openbim_app.painel_parede import PainelParede
@@ -73,6 +74,8 @@ class PainelPropriedades(QDockWidget):
         self.lbl_tipo.hide()
         layout.addWidget(self.lbl_tipo)
 
+        self.painel_campos = PainelCampos(conteudo)
+        layout.addWidget(self.painel_campos.topo)
         self.painel_parede = PainelParede(conteudo)
         layout.addWidget(self.painel_parede)
         self.painel_piso = PainelPiso(conteudo)
@@ -85,6 +88,14 @@ class PainelPropriedades(QDockWidget):
         layout.addWidget(self.painel_estrutura)
         self.painel_esquadria = PainelEsquadria(conteudo)
         layout.addWidget(self.painel_esquadria)
+        layout.addWidget(self.painel_campos)
+        # tipo e altura são dos campos comuns; os widgets antigos seguem existindo, só escondidos
+        for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
+                  self.painel_estrutura, self.painel_esquadria):
+            p.cmb_tipo.hide()
+            p.cont_tipo.layout().addStretch(1)  # sem a lista, "Editar tipo…" fica à esquerda
+        self.painel_parede.edt_altura.hide()
+        self.painel_estrutura.sem_altura = True
 
         self.campo_busca = QLineEdit(conteudo)
         self.campo_busca.setPlaceholderText(self.tr("Buscar propriedade..."))
@@ -201,6 +212,7 @@ class PainelPropriedades(QDockWidget):
         self.painel_rodape.limpar()
         self.painel_estrutura.limpar()
         self.painel_esquadria.limpar()
+        self.painel_campos.limpar()
         self._ficha = None
         self.lbl_titulo.setText("")
         self.lbl_subtitulo.setText("")

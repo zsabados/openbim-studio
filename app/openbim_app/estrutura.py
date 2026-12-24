@@ -1462,7 +1462,8 @@ def _editar_tipo(sessao, historico, tipo, viga, ped, continuar):
                     tp.HasPropertySets = [*(tp.HasPropertySets or ()), *novo.HasPropertySets]
                     novo.HasPropertySets = None
                 f.remove(novo)
-                tp.Name = nome1
+                velho, tp.Name = tp.Name, nome1
+                P.seguir_nome_do_tipo(f, tp, velho)
                 if f.schema == "IFC4":
                     fica = {x for x in insts if x not in {y for y, _ in trav}}
                     for x in fica:

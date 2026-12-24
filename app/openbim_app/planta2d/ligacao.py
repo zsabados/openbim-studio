@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from openbim_app import esquadrias as ES, juncoes, paredes as P, pisos, rodapes
-from openbim_app.planta2d import leve, materiais
+from openbim_app.planta2d import desenho2d_camada, leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
 
@@ -26,8 +26,8 @@ ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desen
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas",
-                     defaults=(False, ({}, ()), None, None, None))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas eixos",
+                     defaults=(False, ({}, ()), None, None, None, None))
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -152,6 +152,21 @@ def na_faixa(zmin, zmax, faixa) -> bool:
     return zmax >= faixa[0] - _EPS and zmin < faixa[1]
 
 
+def _eixos_das_paredes(a, guids, desl) -> dict:
+    """guid -> linha de localizacao em coords locais, ou None para parede travada; o que nao e parede fica de fora."""
+    saida, (dx, dy) = {}, desl[:2]
+    for g in guids:
+        try:
+            if not a.by_guid(g).is_a("IfcWall"):
+                continue
+            mot, geo = P._analisar(a, g, permitir_abertura=True)  # parede com porta ou janela tambem
+            saida[g] = None if mot else ((geo.p1[0] - dx, geo.p1[1] - dy), (geo.p2[0] - dx, geo.p2[1] - dy))
+        except Exception:  # noqa: BLE001  parede estragada de fora: so fica sem eixo
+            log.warning("erro ao ler eixo da parede %s", g, exc_info=True)
+            saida[g] = None
+    return saida
+
+
 class LigacaoPlanta(QObject):
     planta_atualizada = Signal()
     simplificada_mudou = Signal(bool)
@@ -171,7 +186,7 @@ class LigacaoPlanta(QObject):
         self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
         self._cam, self._cam_grupos, self._cam_params = {}, {}, None  # linhas de camada (so o fundo e _ao_limpar, sob _tr)
         self._ligado, self._guarda, self._mats_guarda = True, {}, {}  # nivel de baixo ligado; malhas/materiais do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
-        self.materiais = {}
+        self.materiais, self._eixos = {}, {}  # _eixos: parede -> linha de localizacao local (ima)
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
         self._volta.connect(self._na_tela)
@@ -197,10 +212,64 @@ class LigacaoPlanta(QObject):
         self._timer.setSingleShot(True)
         self._timer.setInterval(ATRASO_COMPLETO_MS)
         self._timer.timeout.connect(self.pedir_completo)
+        # desenho 2D (S11-C5): lido (mundo), entregue a tela, guids que ja foram desenho (os apagados nao estao no arquivo)
+        self._des_lidos, self._des_na_tela, self._des_guids = (), (), set()
+        self._des_passos = []  # passos ainda sem classificar (so a tela mexe)
+        self._timer_des = QTimer(self)  # modelo ocupado: tenta de novo
+        self._timer_des.setSingleShot(True)
+        self._timer_des.setInterval(150)
+        self._timer_des.timeout.connect(self._pedir_desenhos)
         threading.Thread(target=self._laco, daemon=True).start()
+        self._pedir_desenhos()
         desl = self._desl_3d()
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl))
         self.pedir_completo()
+
+    # --- desenho 2D (S11-C5) ---
+    def _pedir_desenhos(self, resumo=None) -> None:
+        """Le no fundo. Com `resumo`, pede o completo depois, a menos que o passo so tenha mexido em desenho 2D."""
+        gl = self._gl
+        if resumo is not None:
+            self._des_passos.append(resumo)
+        passos, self._des_passos = self._des_passos, []
+
+        def de_peca(r):
+            guids = {*r.criados, *r.alterados, *r.apagados}
+            return not guids or any(r[3:]) or not guids <= self._des_guids
+
+        def fn():
+            from openbim_app.sessao_modelo import ModeloOcupado
+            try:
+                with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                    self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
+                    lidos = desenho2d_camada.ler(a, self.gid)
+            except ModeloOcupado:
+                return gl, passos, False, None
+            except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
+                log.warning("planta %s: leitura do desenho 2D falhou", self.gid, exc_info=True)
+                return gl, passos, bool(passos), ()
+            return gl, passos, any(map(de_peca, passos)), (lidos,)
+        if self._aberta:
+            self._submeter(fn, self._desenhos_lidos, sempre=True)  # nao depende da cena: a limpeza nao descarta
+
+    def _desenhos_lidos(self, r) -> None:
+        gl, passos, completo, lidos = r
+        if completo and gl == self._gl:  # limpeza nao pede desenho sozinha
+            self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
+        if lidos is None:
+            if gl == self._gl:
+                self._des_passos[:0] = passos  # classifica quando conseguir ler
+            self._timer_des.start()
+        elif lidos:
+            self._des_lidos = lidos[0]
+            self._entregar_desenhos()
+
+    def _entregar_desenhos(self) -> None:
+        desl = self._params[3] if self._params is not None else self._desl_3d()
+        novos = desenho2d_camada.na_cena(self._des_lidos, desl)
+        if novos != self._des_na_tela:  # aba sem mudanca nao e refeita
+            self._des_na_tela = novos
+            self.widget.definir_desenhos(novos)
 
     # --- desenho completo (C8c) ---
     def simplificada(self) -> bool:
@@ -319,6 +388,11 @@ class LigacaoPlanta(QObject):
             letra = chr(int(tecla)).upper()
         except (ValueError, OverflowError):
             return False
+        d = getattr(f, "desenho", None) or getattr(f, "_entrada", None)  # desenhando: a letra que e texto vai ao comprimento, nao a atalho
+        if getattr(d, "_inicio", None) is not None and "A" <= letra <= "Z":
+            from openbim_app.planta2d.ferramentas import e_texto_invalido
+            if e_texto_invalido(d, tecla, letra.lower()):
+                return f.tecla(tecla, letra.lower(), mods)
         if letra not in LETRAS_SNAP:
             return False
         f.tecla_snap(letra)
@@ -347,6 +421,7 @@ class LigacaoPlanta(QObject):
             return
         self._aberta, self._gl = False, self._gl + 1
         self._timer.stop()
+        self._timer_des.stop()
         self._cancelar_pedido()
         for sinal, slot in ((self._ger.pronto, self._ao_pronto), (self._ger.falhou, self._ao_falhou)):
             try:
@@ -371,17 +446,17 @@ class LigacaoPlanta(QObject):
         return tuple(float(x) for x in self._v._adaptador.deslocamento)
 
     # --- fundo ---
-    def _submeter(self, fn, depois=None) -> None:
+    def _submeter(self, fn, depois=None, sempre=False) -> None:
         with self._tr:
             self._fundo += 1
-        self._fila.put((self._gl, fn, depois or self._depois_calculo))
+        self._fila.put((None if sempre else self._gl, fn, depois or self._depois_calculo))
 
     def _laco(self) -> None:
         while (item := self._fila.get()) is not None:
             gl, fn, depois = item
             r = None
             try:
-                r = fn() if gl == self._gl else None
+                r = fn() if gl is None or gl == self._gl else None
             except Exception:  # ModeloOcupado, vista sem nivel...: sem resultado, a camada fica como esta
                 log.warning("planta %s: calculo no fundo falhou", self.gid, exc_info=True)
             if r is not None:
@@ -478,6 +553,12 @@ class LigacaoPlanta(QObject):
                         else:
                             esq_info[g] = None
             camadas = self._camadas_leves(a, {*itens, *remover}, params, gl)
+        eixos, guids = {}, list(itens)
+        for i in range(0, len(guids), 50):  # ~1 ms por parede: trava curta, a edicao nao espera a planta inteira
+            with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                if gl != self._gl:
+                    return None
+                eixos.update(_eixos_das_paredes(a, guids[i:i + 50], desl))
         malhas = {}
         for g, it in itens.items():
             if g in esq_g:
@@ -490,7 +571,7 @@ class LigacaoPlanta(QObject):
         mats_malhas = {g: mats.get(g) for g in malhas}
         rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
         calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
-            materiais=mats_malhas, unioes=unioes, camadas=camadas)  # sem malha a peca sai: sem material orfao
+            materiais=mats_malhas, unioes=unioes, camadas=camadas, eixos=eixos)  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
@@ -616,12 +697,17 @@ class LigacaoPlanta(QObject):
         if calculo.params != self._params:
             self._params = calculo.params
             self.camada.nivel, self.camada.z_c, self.camada.faixa = calculo.params[:3]
+            self._entregar_desenhos()  # deslocamento novo reposiciona
         ref = calculo.params[4]
         self.camada.niveis_referencia = frozenset((ref[0],)) if calculo.ligado and ref is not None else frozenset()
         if calculo.gp is not None:
             self._pend = []
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
+        self._eixos.update(calculo.eixos or {})
+        for g, d in calculo.preparado.items():  # tambem no religar do nivel de baixo, que nao rele o ifc
+            if d is not None and g in self._eixos:
+                self.camada.eixos(g, self._eixos[g])
         self.widget.invalidar_cotas()
         if calculo.unioes is not None:
             self.widget.definir_unioes(calculo.unioes)
@@ -629,6 +715,7 @@ class LigacaoPlanta(QObject):
         for g in calculo.remover:
             if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
                 self.materiais.pop(g, None)
+                self._eixos.pop(g, None)
         self.materiais.update(calculo.materiais or {})
         rev = self._pr.historico.revisao
         self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado, *mudaram), rev))  # vizinha: completo velho
@@ -707,11 +794,12 @@ class LigacaoPlanta(QObject):
 
     @Slot()
     def _ao_limpar(self) -> None:
-        self._gl, self._pend = self._gl + 1, []
+        self._gl, self._pend, self._des_passos = self._gl + 1, [], []
         self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
         self._completo, self._rev_leve, self._hach = None, {}, {}
         self.materiais.clear()
+        self._eixos.clear()
         with self._tr:
             self._guarda.clear()
             self._mats_guarda.clear()
@@ -727,7 +815,7 @@ class LigacaoPlanta(QObject):
         """Sem cena (reserva): parcial proprio. Com cena o lote vem pelo pecas_mudaram e aqui nao se faz nada."""
         if not self._aberta or resumo is None:
             return
-        self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
+        self._pedir_desenhos(resumo)  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
         if self._v._cena is not None:
             return
         self._pend.append(resumo)

@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 
 import ifcopenshell
 
+from openbim_app.desenho2d import eh_desenho
+
 
 log = logging.getLogger("openbim.ifc")
 
@@ -66,7 +68,7 @@ def count_by_class(path):
             f"Não foi possível abrir \"{name}\": o arquivo não é um IFC válido."
         ) from None
     try:
-        counts = Counter(e.is_a() for e in model.by_type("IfcProduct"))
+        counts = Counter(e.is_a() for e in model.by_type("IfcProduct") if not eh_desenho(e))
     except MemoryError:
         log.exception("Sem memória ao ler %s", path)
         raise IfcSummaryError(
