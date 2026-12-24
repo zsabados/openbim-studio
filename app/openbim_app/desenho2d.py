@@ -184,7 +184,12 @@ def _ler(d, k):
     if classe is None:
         return None
     ps = UE.get_psets(d)[PSET]
-    pts = tuple((float(p.Coordinates[0]) / k, float(p.Coordinates[1]) / k) for p in _itens(d, classe)[1].Points)
+    try:
+        pts = tuple((float(p.Coordinates[0]) / k, float(p.Coordinates[1]) / k) for p in _itens(d, classe)[1].Points)
+    except (IndexError, TypeError):
+        pts = ()
+    if len(pts) < (4 if classe == "area" else 2):  # a área repete o 1º ponto
+        raise ValueError("geometria do desenho 2D não se lê")
     tipo = ps.get("Type")
     if classe == "linha":
         return Desenho(d.GlobalId, classe, pts, tipo if tipo in LINHAS else "media", None)
