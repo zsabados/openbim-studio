@@ -210,6 +210,30 @@ def _nova(F, trechos):
     return [*F.o, *F.u, *(v for s0, n0, s1, n1 in _planos(F, trechos) for v in (s0, *n0, s1, *n1))]
 
 
+def acompanhar(f, w, z0, z1, n0, n1):
+    """Os rodapés de `w` andam o que a base dela andou no mundo (z0 -> z1, unidade do arquivo) e vão ao nível `n1`.
+    Base abaixo do nível: o rodapé fica no piso (PO, 23/12)."""
+    k = P._k(f)
+    piso0, piso1 = (_cota(f, n) * k for n in (n0, n1))
+    for cov in [c for r in w.HasCoverings for c in r.RelatedCoverings if _eh(c)]:
+        pl = cov.ObjectPlacement
+        if pl is None or not pl.is_a("IfcLocalPlacement"):
+            continue
+        m = U.get_local_placement(pl)
+        z = float(m[2, 3])
+        novo = z + z1 - z0 if z < piso0 - 1e-6 * k else max(piso1, max(piso1, z1) + z - max(piso0, z0))
+        if n1 == n0 and abs(novo - z) <= 1e-6 * k:
+            continue
+        pisos.trocar_nivel(f, cov, n1)
+        m[2, 3] = novo
+        rel = numpy.linalg.inv(U.get_local_placement(n1.ObjectPlacement)) @ m
+        eixo = f.createIfcAxis2Placement3D(
+            f.createIfcCartesianPoint(rel[:3, 3].tolist()), f.createIfcDirection(rel[:3, 2].tolist()),
+            f.createIfcDirection(rel[:3, 0].tolist()))
+        cov.ObjectPlacement = f.createIfcLocalPlacement(n1.ObjectPlacement, eixo)
+        UE.remove_deep2(f, pl)
+
+
 def _atualizar(f, lado, i, guid, reg, forcar=False, cache=None, cota=None):
     """Recalcula uma peça; só regrava o que mudou. Dentro de transação."""
     cov, w = _por(f, guid), _por(f, reg["parede"])
@@ -282,9 +306,10 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, perfil=None, altura=None,
         pecas = [c.GlobalId for c in f.by_type("IfcCovering") if UE.get_type(c) == tp]
         regs = _com_registro(historico, pecas)
         with historico.transacao(esc, rotulo="Editar tipo de rodapé") as t:
+            velho = tp.Name
             _regravar_tipo(f, tp, *t1)
+            P.seguir_nome_do_tipo(f, tp, velho)
             for g in pecas:
-                f.by_guid(g).Name = t1[0]
                 _atualizar(f, t.lado, regs[g][0], g, regs[g][1], forcar=True)
         return t.resumo
 
