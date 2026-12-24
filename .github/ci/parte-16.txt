@@ -7,3 +7,9 @@ tests/test_f2_s06_c3f_oraculo.py
 tests/test_f2_s06_c5a_oraculo.py
 tests/test_f2_s06_c5b_oraculo.py
 tests/test_f2_s06_c5c_oraculo.py
+tests/test_f2_s04b_camadas_oraculo_b.py
+tests/test_f2_s04c_juncoes_extra.py
+tests/test_f2_s09_m1_oraculo.py
+tests/test_f2_s10_porta_propria_oraculo.py
+tests/test_f2_s10_props_oraculo_b.py
+tests/test_f2_s10_props_oraculo_b2.py
