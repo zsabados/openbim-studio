@@ -181,6 +181,15 @@ class ColunaFerramentas(QToolBar):
     def _nome(self, acao):
         return next(n for n, a in self._acoes.items() if a is acao)
 
+    def _escolher_medir(self, modo):
+        """Menu do Medir: troca o modo e (re)arma a medicao, na planta ou no 3D."""
+        self._modo = modo
+        a = self._acoes["medir"]
+        if a.isChecked():
+            self.ferramenta_escolhida.emit("medir")
+        else:
+            a.trigger()
+
     def _montar_menu_medir(self):
         menu = QMenu(self)
         grupo = QActionGroup(menu)
@@ -189,7 +198,7 @@ class ColunaFerramentas(QToolBar):
             a.setCheckable(True)
             a.setChecked(chave == self._modo)
             a.setActionGroup(grupo)
-            a.triggered.connect(lambda _=False, k=chave: setattr(self, "_modo", k))
+            a.triggered.connect(lambda _=False, k=chave: self._escolher_medir(k))
         self._acoes["medir"].setMenu(menu)
         btn = self.widgetForAction(self._acoes["medir"])
         btn.setPopupMode(QToolButton.MenuButtonPopup)
