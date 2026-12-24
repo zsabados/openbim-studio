@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Campos editáveis de uma ou várias peças no painel Propriedades (F2-S10-F): altura e textos."""
+"""Campos de uma ou várias peças no painel Propriedades (F2-S10): tipo, nível, altura e textos."""
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout, QWidget,
+)
 
-from openbim_app import esquadrias as ES, propriedades_edicao as PE, unidades
+from openbim_app import esquadrias as ES, niveis as N, propriedades_edicao as PE, tipos_projeto as TP, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
+from openbim_app.painel_parede import _ICONES
 
 
 class DialogoAjuste(QDialog):
@@ -32,6 +35,15 @@ class DialogoAjuste(QDialog):
         self.resize(420, 240)
 
 
+_CANCELOU = object()
+
+
+class _Lista(QComboBox):
+    # a roda rola o painel, nunca troca (e grava) o valor
+    def wheelEvent(self, ev):
+        ev.ignore()
+
+
 class PainelCampos(QWidget):
     editou = Signal(object)
 
@@ -39,7 +51,12 @@ class PainelCampos(QWidget):
         super().__init__(parent)
         self._ctx, self._base, self._ocupado = None, {}, False
         self.confirmar = self._perguntar
-        self.campos, self._linhas = {}, {}
+        self.campos, self.combos, self._linhas = {}, {}, {}
+        self._fabrica = {}  # índice na lista de tipo -> tipo de fábrica ainda fora do projeto
+        self.topo = QWidget(self)  # a lista de tipo; PainelPropriedades a põe no alto, junto de "Editar tipo…"
+        t = QVBoxLayout(self.topo)
+        t.setContentsMargins(0, 4, 0, 0)
+        t.setSpacing(2)
         self.lbl_erro = QLabel(self)
         self.lbl_erro.setWordWrap(True)
         self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}")
@@ -49,16 +66,29 @@ class PainelCampos(QWidget):
         g.setSpacing(2)
         g.setColumnMinimumWidth(0, 88)
         g.setColumnStretch(1, 1)
-        rotulos = {"altura": self.tr("Altura"), "nome": self.tr("Nome"),
+        rotulos = {"tipo": self.tr("Tipo"), "nivel": self.tr("Nível"), "altura": self.tr("Altura"), "nome": self.tr("Nome"),
                    "descricao": self.tr("Descrição"), "observacoes": self.tr("Observações")}
         for i, (nome, texto) in enumerate(rotulos.items()):  # 3 linhas por campo: campo, motivo, erro
-            rot, ed, uni, nota = QLabel(texto, self), QLineEdit(self), QLabel(self), QLabel(self)
+            ed = self._lista(nome) if nome in ("tipo", "nivel") else QLineEdit(self)
+            rot, uni, nota = QLabel(texto, self), QLabel(self), QLabel(self)
             rot.setStyleSheet(f"color: {TOKENS['text-secondary']}")
             uni.setStyleSheet(f"color: {TOKENS['text-muted']}")
             nota.setStyleSheet(f"color: {TOKENS['text-muted']}")
             nota.setWordWrap(True)
+            rot.setVisible(False)
+            uni.setVisible(False)
             rot.setBuddy(ed)
             ed.setAccessibleName(texto)
+            self._linhas[nome] = (rot, ed, uni, nota, i)
+            if nome == "tipo":  # sem rótulo, largura toda
+                t.addWidget(ed)
+                t.addWidget(nota)
+                continue
+            if nome == "nivel":
+                g.addWidget(rot, 3 * i, 0)
+                g.addWidget(ed, 3 * i, 1, 1, 2)
+                g.addWidget(nota, 3 * i + 1, 0, 1, 3)
+                continue
             ed.setAlignment(Qt.AlignmentFlag.AlignRight)
             ed.installEventFilter(self)
             ed.editingFinished.connect(lambda n=nome: self._gravar(n))
@@ -66,8 +96,20 @@ class PainelCampos(QWidget):
             g.addWidget(ed, 3 * i, 1)
             g.addWidget(uni, 3 * i, 2)
             g.addWidget(nota, 3 * i + 1, 0, 1, 3)
-            self.campos[nome], self._linhas[nome] = ed, (rot, ed, uni, nota, i)
+            self.campos[nome] = ed
+        self.topo.hide()
         self.hide()
+
+    def _lista(self, nome) -> QComboBox:
+        c = self.combos[nome] = _Lista(self)
+        c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)  # nome longo não alarga o painel
+        c.setStyleSheet(
+            f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; "
+            f"border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
+            f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
+            f"QComboBox::down-arrow {{ image: url({(_ICONES / 'down.svg').as_posix()}); width: 10px; height: 10px; }}")
+        c.activated.connect(lambda i, n=nome: self._escolher(n, i))
+        return c
 
     def mostrar(self, guids, sessao, historico, unidade=None) -> bool:
         self.gravar_pendente()
@@ -81,6 +123,7 @@ class PainelCampos(QWidget):
     def descartar(self) -> None:
         """Esquece as peças sem gravar (troca de projeto)."""
         self._ctx = None
+        self.topo.hide()
         self.hide()
 
     def gravar_pendente(self, reverter=True) -> bool:
@@ -112,14 +155,22 @@ class PainelCampos(QWidget):
         try:
             with sessao.ler(espera=0.5) as f:
                 lido = PE.ler(f, historico, guids)
+                opcoes = {n: self._opcoes(f, n, guids, lido[n]) for n in self.combos if n in lido}
         except (PE.PropriedadeInvalida, ModeloOcupado):
-            lido = {}
+            lido, opcoes = {}, {}
         antes, self._ocupado = self._ocupado, True  # esconder campo com foco dispara editingFinished
         self.lbl_erro.hide()
         for nome, (rot, ed, uni, nota, _i) in self._linhas.items():
             c = lido.get(nome)
+            fora = {"tipo": (rot, uni), "nivel": (uni,)}.get(nome, ())  # não estão no layout
             for w in (rot, ed, uni, nota):
-                w.setVisible(c is not None)
+                w.setVisible(c is not None and w not in fora)
+            if nome in self.combos:
+                if c is not None:
+                    self._encher(nome, c, *opcoes[nome])
+                    nota.setText("" if not c.motivo else self._motivo(c.motivo))
+                    nota.setVisible(bool(nota.text()))
+                continue
             texto = ""
             if c is not None and c.valor is not PE.VARIOS and c.valor is not None:
                 texto = unidades.numero(c.valor / mpu, simbolo, casas) if nome == "altura" else c.valor
@@ -134,13 +185,56 @@ class PainelCampos(QWidget):
             uni.setText(" ".join(filter(None, (simbolo if nome == "altura" else "", self.tr("do tipo") if do_tipo else ""))))
             nota.setText("" if do_tipo or not c.motivo else self._motivo(c.motivo))
             nota.setVisible(bool(nota.text()))
-        self.setVisible(bool(set(lido) & set(self.campos)))
+        nomes = set(lido) & set(self._linhas)
+        self.topo.setVisible("tipo" in nomes)
+        self.setVisible(bool(nomes - {"tipo"}))
         self._ocupado = antes
-        return bool(set(lido) & set(self.campos))
+        return bool(nomes)
+
+    def _opcoes(self, f, nome, guids, campo):
+        """([(texto, guid)], tipos de fábrica a oferecer)."""
+        fabricas = []
+        if nome == "nivel":
+            try:
+                itens = [(n.nome or "", n.guid) for n in N.ler_niveis(f)]
+            except N.NivelInvalido:
+                itens = []
+        else:
+            cl = PE._classe(f.by_guid(guids[0]))
+            if cl in ("porta", "janela"):  # tipo sem medida não entra
+                tipos = ES.listar_tipos(f, cl)
+                itens = [(t.nome, t.guid) for t in tipos if t.editavel]
+                if len(guids) == 1 and campo.editavel:  # shortcut: várias peças não criam tipo (seriam dois passos)
+                    usados = {(t.nome or "").strip() for t in tipos}
+                    fabricas = [x for x in (ES.FABRICA_PORTAS if cl == "porta" else ES.FABRICA_JANELAS) if x[0] not in usados]
+            else:
+                itens = [(t.nome, t.guid) for t in TP.listar(f) if t.classe == cl]
+        atual = campo.valor
+        if atual not in (None, PE.VARIOS) and all(g != atual for _t, g in itens):
+            itens.append((getattr(f.by_guid(atual), "Name", None) or "", atual))
+        return itens, fabricas
+
+    def _encher(self, nome, campo, itens, fabricas) -> None:
+        c = self.combos[nome]
+        c.clear()
+        for texto, guid in itens:
+            c.addItem(texto, guid)
+        if nome == "tipo":
+            self._fabrica = {len(itens) + i: x for i, x in enumerate(fabricas)}
+            c.addItems([x[0] for x in fabricas])
+        c.setPlaceholderText(self.tr("vários") if campo.valor is PE.VARIOS else "")
+        c.setCurrentIndex(c.findData(campo.valor) if campo.valor not in (None, PE.VARIOS) else -1)
+        self._base[nome] = c.currentIndex()
+        c.setEnabled(campo.editavel)
+        c.setToolTip(self._motivo(campo.motivo) if campo.motivo else "")
 
     def _motivo(self, motivo) -> str:
         if motivo.startswith("topo preso"):
             return self.tr("Topo preso ao nível de cima: solte o topo para editar a altura.")
+        if motivo == "é o da parede":
+            return self.tr("O nível é o da parede.")
+        if motivo == ES.PROPRIO:
+            return self.tr("Peça com desenho próprio: o tipo não troca aqui.")
         return self.tr("Esta peça está travada: a medida não edita aqui.")
 
     def _frase(self, nome, valor, erro) -> str:
@@ -152,10 +246,13 @@ class PainelCampos(QWidget):
             return self.tr("O nome precisa ter de 1 a 255 caracteres, sem quebra de linha.")
         if nome == "altura" and not 0 < valor <= 100:  # mesma faixa de PE._valor
             return self.tr("A altura precisa ser maior que zero e no máximo {0}.").format(medida(100))
+        if "não cabem lado a lado" in erro:
+            return self.tr("As portas e janelas não cabem lado a lado na parede.")
         if "baixa demais" in erro:
-            return self.tr("Com essa altura a parede fica baixa demais para porta ou janela (mínimo {0}).").format(
+            return self.tr("Com essa troca a parede fica baixa demais para porta ou janela (mínimo {0}).").format(
+                medida(ES.ALTURA_LIM[0])) if nome in self.combos else self.tr("Com essa altura a parede fica baixa demais para porta ou janela (mínimo {0}).").format(
                 medida(ES.ALTURA_LIM[0]))
-        if "some na unidade" in erro:
+        if "some na unidade" in erro and nome == "altura":
             return self.tr("A altura é pequena demais para a unidade deste arquivo.")
         if "não encontrado" in erro:
             return self.tr("A peça não existe mais.")
@@ -165,7 +262,12 @@ class PainelCampos(QWidget):
         return DialogoAjuste(problemas, self).exec() == QDialog.DialogCode.Accepted
 
     def _erro(self, nome, texto) -> None:
-        self._grade.addWidget(self.lbl_erro, 3 * self._linhas[nome][4] + 2, 0, 1, 3)  # logo abaixo do campo
+        for layout in (self._grade, self.topo.layout()):
+            layout.removeWidget(self.lbl_erro)
+        if nome == "tipo":
+            self.topo.layout().addWidget(self.lbl_erro)
+        else:
+            self._grade.addWidget(self.lbl_erro, 3 * self._linhas[nome][4] + 2, 0, 1, 3)  # logo abaixo do campo
         self.lbl_erro.setText(texto)
         self.lbl_erro.show()
 
@@ -174,8 +276,7 @@ class PainelCampos(QWidget):
         texto = ed.text()
         if self._ocupado or self._ctx is None or ed.isReadOnly() or texto == self._base.get(nome, ""):
             return True
-        guids, sessao, historico, unidade = self._ctx
-        simbolo, mpu, _ = unidade or ("m", 1.0, 2)
+        simbolo, mpu, _ = self._ctx[3] or ("m", 1.0, 2)
         valor = texto
         if nome == "altura":
             try:
@@ -183,16 +284,38 @@ class PainelCampos(QWidget):
             except ValueError:
                 self._erro(nome, self.tr("Digite um número, por exemplo {0}.").format(unidades.numero(2.8 / mpu, simbolo, 2 if simbolo == "m" else 0)))
                 return False
+        return self._aplicar(nome, valor, lambda: ed.setText(self._base[nome]))
+
+    def _escolher(self, nome, indice) -> None:
+        if self._ocupado or self._ctx is None or indice == self._base.get(nome):
+            return
+        c = self.combos[nome]
+        valor = self._fabrica.get(indice) if nome == "tipo" else None
+        valor = valor or c.itemData(indice)  # antes de gravar o pendente, que recarrega a lista
+
+        def voltar():
+            c.setCurrentIndex(self._base[nome])
+        if not self.gravar_pendente(reverter=False):  # texto recusado fica no campo, com o erro
+            voltar()
+        elif not self._aplicar(nome, valor, voltar):
+            voltar()
+
+    def _mudar(self, nome, valor):
+        guids, sessao, historico, _ = self._ctx
+        if isinstance(valor, tuple):  # tipo de fábrica: cria no projeto e troca, num passo só
+            return ES.mudar(sessao, historico, guids[0], fabrica=valor)
+        try:
+            return PE.mudar(sessao, historico, guids, **{nome: valor})
+        except PE.PrecisaContinuar as e:
+            if not self.confirmar(e.problemas):
+                return _CANCELOU
+            return PE.mudar(sessao, historico, guids, continuar=True, **{nome: valor})
+
+    def _aplicar(self, nome, valor, voltar) -> bool:
         self._ocupado = True  # a janela de pergunta rouba o foco: não gravar de novo
         try:
-            try:
-                r = PE.mudar(sessao, historico, guids, **{nome: valor})
-            except PE.PrecisaContinuar as e:
-                if not self.confirmar(e.problemas):
-                    ed.setText(self._base[nome])
-                    return True
-                r = PE.mudar(sessao, historico, guids, continuar=True, **{nome: valor})
-        except PE.PropriedadeInvalida as e:
+            r = self._mudar(nome, valor)
+        except (PE.PropriedadeInvalida, ES.EsquadriaInvalida) as e:
             self._erro(nome, self._frase(nome, valor, str(e)))
             return False
         except ModeloOcupado:
@@ -200,6 +323,9 @@ class PainelCampos(QWidget):
             return False
         finally:
             self._ocupado = False
+        if r is _CANCELOU:
+            voltar()
+            return True
         self._carregar()
         if r is not None:
             self.editou.emit(r)  # por último: a janela recarrega o painel
