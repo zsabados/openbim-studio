@@ -264,15 +264,13 @@ def linhas_visiveis(
     angulo_graus: float = 0.001,
     tol_z: float = 1e-4,
     min_len: float = 1e-4,
-    contorno_de_pe: bool = False,
 ) -> list[np.ndarray]:
     """Retorna polilinhas 2D (K, 2) das arestas relevantes da malha.
 
     A vista e sempre de cima (+Z); quem chama gira a malha para outras
     vistas (corte e vistas laterais ficam na T19d).
     """
-    return linhas_visiveis_multi([(verts, tris)], angulo_graus=angulo_graus, tol_z=tol_z, min_len=min_len,
-                                 contorno_de_pe=contorno_de_pe)[0]
+    return linhas_visiveis_multi([(verts, tris)], angulo_graus=angulo_graus, tol_z=tol_z, min_len=min_len)[0]
 
 
 def _validar_oclusores_extra(oclusores_extra: list[np.ndarray] | None) -> np.ndarray | None:
@@ -379,7 +377,6 @@ def linhas_visiveis_multi(
     min_len: float = 1e-4,
     trabalhadores: int | None = None,
     oclusores_extra: list[np.ndarray] | None = None,
-    contorno_de_pe: bool = False,
 ) -> list[list[np.ndarray]]:
     """Calcula polilinhas visiveis de cada peca com oclusao mutua por todas as pecas."""
     n_trab = _validar_trabalhadores(trabalhadores)
@@ -418,7 +415,7 @@ def linhas_visiveis_multi(
         Tw_i = _dedup_triangulos(inv_flat[off_t[1] + off_t[0]])
         if len(Tw_i) == 0:
             continue
-        a, b, ang, silh, Tw_ok_i, ea, eb = _arestas_candidatas(P, Tw_i, contorno_de_pe)
+        a, b, ang, silh, Tw_ok_i, ea, eb = _arestas_candidatas(P, Tw_i)
         if len(Tw_ok_i):
             tw_oks.append(Tw_ok_i)
         m = ((ang >= angulo_graus) | silh) & (np.hypot(*(b - a)[:, :2].T) > min_len)

@@ -2,6 +2,8 @@
 """Helpers geometricos e de grade para visibilidade de malhas."""
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 import numpy as np
 
 from obim_geometria import visib_nativo
@@ -167,7 +169,11 @@ def _agrupar_arestas_py(Tw_ok: np.ndarray, nP: int):
     return ea, eb, f1, f2, int(m1.sum())
 
 
-def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray, contorno_de_pe: bool = False):
+# Opcao desligada por padrao (a planta leve liga). Nao e parametro: a assinatura publica do motor esta presa em oraculo.
+CONTORNO_DE_PE = ContextVar("contorno_de_pe", default=False)
+
+
+def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray):
     """Extrai arestas unicas com angulo diedro, silhueta e indices de vertices."""
     n = np.cross(P[Tw[:, 1]] - P[Tw[:, 0]], P[Tw[:, 2]] - P[Tw[:, 0]])
     ln = np.linalg.norm(n, axis=1)
@@ -188,7 +194,7 @@ def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray, contorno_de_pe: bool = Fa
     ang = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", n[f1], n[f2]), -1.0, 1.0)))
     ang_all = np.concatenate([np.full(n_m1, 180.0), ang])
     vira = n[f1, 2] * n[f2, 2] < 0
-    if contorno_de_pe:  # faceta exatamente vertical no contorno: o produto da zero e a silhueta se perdia
+    if CONTORNO_DE_PE.get():  # faceta exatamente vertical no contorno: o produto da zero e a silhueta se perdia
         vira |= (np.abs(n[f1, 2]) <= 1e-6) != (np.abs(n[f2, 2]) <= 1e-6)
     silh = np.concatenate([np.zeros(n_m1, bool), vira])
     return P[ea], P[eb], ang_all, silh, Tw, ea, eb
