@@ -12,7 +12,7 @@ from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
 from openbim_app.viewport import parede_opcoes as PO
 
-_MOTIVO = {"abertura": QT_TR_NOOP("Tem porta ou janela: só mover e apagar.")}
+_MOTIVO = {"abertura": QT_TR_NOOP("Tem porta ou janela: tipo, linha e topo não editam aqui.")}
 _GERAL = QT_TR_NOOP("A forma desta parede não é editável aqui: só mover e apagar.")
 
 
