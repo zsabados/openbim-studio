@@ -289,7 +289,7 @@ class QuadroCorte(NamedTuple):  # metros, mundo do IFC
     w: tuple  # para quem olha
     janela: tuple  # (umin, umax, vmin, vmax)
     profundidade: float  # visível: -profundidade <= w <= 0
-    vertical: bool  # False = v inclinado: abre só para ver
+    vertical: bool  # False = v inclinado ou bloco girado: abre só para ver
 
 
 def _finitos(valor, n):
@@ -346,10 +346,36 @@ def _corte(ifc, gid):
     return a, bloco
 
 
+def _girado(posicao):  # `Position` do bloco com giro ou Z invertido (só em IFC de fora)
+    m = UP.get_axis2placement(posicao)
+    return any(abs(m[i][j] - (i == j)) > 1e-6 for i in range(3) for j in range(3))
+
+
+def _bloco_proprio(ifc, anotacao, bloco):
+    """O bloco deste corte, copiando a cadeia quando algum nível dela serve a outro (IFC de fora)."""
+    definicao = anotacao.Representation
+    forma = definicao.Representations[0]
+    solido = forma.Items[0]
+    if all(ifc.get_total_inverses(e) <= 1 for e in (definicao, forma, solido, bloco)):
+        return bloco
+    novo = UE.copy(ifc, bloco)
+    copia = ifc.create_entity(
+        forma.is_a(), ContextOfItems=forma.ContextOfItems, RepresentationIdentifier=forma.RepresentationIdentifier,
+        RepresentationType=forma.RepresentationType,
+        Items=[ifc.create_entity("IfcCsgSolid", TreeRootExpression=novo), *forma.Items[1:]])
+    anotacao.Representation = ifc.create_entity("IfcProductDefinitionShape",
+                                                Representations=[copia, *definicao.Representations[1:]])
+    UE.remove_deep2(ifc, definicao)  # só sai o que ficou sem uso
+    return novo
+
+
 def mudar_profundidade(ifc, gid, profundidade):
     p = _profundidade(profundidade)
-    bloco = _corte(ifc, gid)[1]
+    anotacao, bloco = _corte(ifc, gid)
+    if _girado(bloco.Position):
+        raise ValueError(f"corte com volume girado: só dá para ver ({gid})")
     p *= 1 / float(UU.calculate_unit_scale(ifc))
+    bloco = _bloco_proprio(ifc, anotacao, bloco)
     antiga = bloco.Position  # pode ser compartilhada em IFC importado: cria nova
     ponto = ifc.create_entity("IfcCartesianPoint", Coordinates=(*antiga.Location.Coordinates[:2], -p))
     bloco.Position = ifc.create_entity("IfcAxis2Placement3D", Location=ponto, Axis=antiga.Axis,
@@ -366,7 +392,7 @@ def ler_quadro(ifc, gid, deslocamento=(0.0, 0.0, 0.0)):
     x, y = (float(c) for c in bloco.Position.Location.Coordinates[:2])
     return QuadroCorte(tuple(float(m[i, 3]) * k - d for i, d in enumerate(deslocamento)), u, v, w,
                        (x * k, (x + bloco.XLength) * k, y * k, (y + bloco.YLength) * k),
-                       bloco.ZLength * k, math.dist(v, (0.0, 0.0, 1.0)) < 1e-6)
+                       bloco.ZLength * k, math.dist(v, (0.0, 0.0, 1.0)) < 1e-6 and not _girado(bloco.Position))
 
 
 def pavimentos_sem_planta(ifc, tipo="PLANTA"):
