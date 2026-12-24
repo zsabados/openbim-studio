@@ -28,7 +28,7 @@ class HistoricoQuebrado(RuntimeError):
 
 Resumo = namedtuple("Resumo", "criados alterados apagados lado_criados lado_alterados lado_apagados")  # GlobalId; no lateral, (coleção, id)
 COLECOES_VISTA = frozenset({"visibilidade", "corte", "camera"})  # fora do desfazer
-_FORA_DO_DESFAZER = COLECOES_VISTA | {"preferencias_projeto"}  # aceitas só no passo fora do desfazer
+_FORA_DO_DESFAZER = COLECOES_VISTA | {"preferencias_projeto", "subjacencia"}  # aceitas só no passo fora do desfazer
 
 
 class _Sentinela:  # repete o filtro da biblioteca: só entidade com id() diferente de 0 conta (file.py:136 a :149)

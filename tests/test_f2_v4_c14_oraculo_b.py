@@ -38,6 +38,8 @@ def ref(t14):
     t.Q = parede(t, (0.0, 0.0), (4.0, 0.0))
     assert t.w.aguardar_3d(15.0)
     t.lig = abrir(t, "Planta Cobertura")
+    t.lig.definir_nivel_baixo(True)
+    assert t.lig.aguardar(15.0)
     t.ter = t.niveis["Térreo"]
     for g in (t.R, t.Q):
         _ref(t.lig, g, t.ter)
