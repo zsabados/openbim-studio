@@ -159,6 +159,9 @@ class FerramentaVerticeDesenho2D(FerramentaPontos2D):
     def mouse_duplo(self, x, y, shift=False) -> None:
         pass
 
+    def encerrar_cadeia(self) -> None:  # Ctrl+Z com a alça armada
+        self.parar()
+
     def comandos(self):
         pts = list(self._pontos)
         for i in desenho2d.juntos(self._pontos, self._classe, self._indice):

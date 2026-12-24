@@ -199,3 +199,14 @@ def test_troca_recusada_volta_o_combo(t, monkeypatch):  # noqa: F811
     monkeypatch.setattr(t.w, "_edicao_ligada", lambda: False)
     t.w.barra_desenho2d_sel.escolher("tipo", "grossa")
     assert passos(t) == n and t.w.barra_desenho2d_sel.valor("tipo") == "fina"
+
+
+def test_desfazer_com_a_alca_armada_solta_a_ferramenta(t, erros):  # noqa: F811
+    g = criar(t, LINHA)
+    clicar(t, -8, 21)
+    clicar(t, *LINHA[1])  # arma a alça
+    assert t.lig.ferramenta is not None
+    n = passos(t)
+    t.w.desfazer_global()
+    esperar(lambda: g not in {d.guid for d in t.lig.widget._desenhos})
+    assert t.lig.ferramenta is None and passos(t) == n - 1 and erros == []
