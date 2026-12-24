@@ -169,8 +169,7 @@ def _agrupar_arestas_py(Tw_ok: np.ndarray, nP: int):
     return ea, eb, f1, f2, int(m1.sum())
 
 
-# Opcao desligada por padrao (a planta leve liga). Nao e parametro: a assinatura publica do motor esta presa em oraculo.
-CONTORNO_DE_PE = ContextVar("contorno_de_pe", default=False)
+CONTORNO_DE_PE = ContextVar("contorno_de_pe", default=False)  # so a planta leve liga; a assinatura do motor e de oraculo
 
 
 def _arestas_candidatas(P: np.ndarray, Tw: np.ndarray):
