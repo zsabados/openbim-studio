@@ -2551,11 +2551,13 @@ class MainWindow(QMainWindow):
         f.dica()
 
     def _marcados_de_uma_classe(self) -> tuple:
-        """Desenhos marcados (lidos da tela) se todos são linha ou todos área e não há ferramenta; senão ()."""
+        """Desenhos marcados (lidos da tela) se todos são linha ou todos área e não há ferramenta (a do vértice
+        conta: esconder a barra no aperto da alça deslocaria a planta sob o mouse); senão ()."""
         lig, guids = self._desenhos_marcados()
-        if not guids or lig.ferramenta is not None:
+        if not guids or (lig.ferramenta is not None and not getattr(lig.ferramenta, "vertice2d", False)):
             return ()
-        des = [d for d in lig.widget._desenhos if d.guid in set(guids)]
+        marcados = set(guids)
+        des = [d for d in lig.widget._desenhos if d.guid in marcados]
         return tuple(des) if len({d.classe for d in des}) == 1 else ()
 
     def _atualizar_barra_desenho_sel(self) -> None:
@@ -2563,6 +2565,7 @@ class MainWindow(QMainWindow):
             return
         if des := self._marcados_de_uma_classe():
             self.barra_desenho2d_sel.mostrar(des[0].classe, des)
+            self.barra_desenho2d_sel.setEnabled(self.ligacao_ativa().ferramenta is None)
         self._acao_barra_desenho2d_sel.setVisible(bool(des))
         self._tb_desenho2d.setVisible(bool(des) or self._acao_barra_desenho2d.isVisible())
 
@@ -2572,6 +2575,7 @@ class MainWindow(QMainWindow):
         lig = self.ligacao_ativa()
         valor = self.barra_desenho2d_sel.valor(campo)
         self._editar_desenhos(lig, "trocar", tuple(d.guid for d in des), (des[0].classe, campo, valor))
+        self._atualizar_barra_desenho_sel()  # recusa (edição desligada, ocupado): o combo volta
         lig.widget.setFocus()
 
     def _editar_desenhos(self, lig, acao: str, guids, vetor=None) -> None:

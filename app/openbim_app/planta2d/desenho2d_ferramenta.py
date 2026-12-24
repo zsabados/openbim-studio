@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 
 from openbim_app import desenho2d
 from openbim_app.planta2d import desenho2d_camada, snaps2d
-from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada, desl_xy
+from openbim_app.planta2d.ferramentas import _LETRAS, _MODS_TEXTO, FerramentaPontos2D, PecasDaCamada, desl_xy
 from openbim_app.planta2d.piso_ferramenta import FerramentaPiso2D
 
 
@@ -119,9 +119,11 @@ class FerramentaVerticeDesenho2D(FerramentaPontos2D):
     """Puxar um vértice do desenho marcado: arrastar e soltar, ou clicar a alça e o destino; Shift trava, Esc cancela.
     `despachar((x, y))` grava, em metros locais; voltar ao próprio vértice não despacha."""
 
+    vertice2d = True  # a janela mantém a barra do marcado (parada) para a planta não pular
+
     def __init__(self, ligacao, guid, indice, cursor, despachar, parent=None):
         d = next(d for d in ligacao.widget._desenhos if d.guid == guid)
-        super().__init__(ligacao, SimpleNamespace(_inicio=d.pontos[indice]), despachar, None, parent)
+        super().__init__(ligacao, SimpleNamespace(_inicio=d.pontos[indice], texto_invalido=False), despachar, None, parent)
         self.snaps.pecas = PecasComDesenhos(ligacao.camada, ligacao.widget, sem=guid)
         self._pontos, self._classe, self._indice = d.pontos, d.classe, indice
         self._press = self._mundo = cursor
@@ -131,7 +133,8 @@ class FerramentaVerticeDesenho2D(FerramentaPontos2D):
         r = self._resolver(x, y, shift)
         self._snap = r.snap
         p = r.ponto if r.ponto is not None else self._mundo
-        perto = math.dist(p, self.desenho._inicio) <= 3 * self._lig.widget.metros_por_px()
+        # sem ímã e junto do próprio vértice = no mesmo lugar; com ímã, vale a folga por menor que seja
+        perto = r.snap is None and math.dist(p, self.desenho._inicio) <= 3 * self._lig.widget.metros_por_px()
         self._destino = self.desenho._inicio if perto else p
         return r
 
@@ -167,12 +170,21 @@ class FerramentaVerticeDesenho2D(FerramentaPontos2D):
         return ("", False)
 
     def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
-        if tecla == Qt.Key_Escape and not self.snaps.letra:
-            self.parar()
-            return True
-        if tecla in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab) or (texto and texto.isdigit()):
-            return False  # sem medida digitada
-        return super().tecla(tecla, texto, mods)
+        if not self._ativa:  # sem medida digitada: não usa o tecla() herdado, que pede um desenho com campos
+            return False
+        if tecla == Qt.Key_Escape:
+            if self.snaps.letra:
+                self.snaps.limpar_letra()
+                self._snap = None
+                self._notificar_snap()
+            else:
+                self.parar()
+        elif tecla in _LETRAS and not mods & _MODS_TEXTO:
+            self.tecla_snap(_LETRAS[tecla])
+        else:
+            return False
+        self._lig.widget.update()
+        return True
 
     def dica(self) -> None:
         self._aviso(self.tr("Clique o novo lugar do vértice (Shift ortogonal, Esc cancela)."))
