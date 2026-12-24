@@ -18,7 +18,6 @@ from openbim_app.viewport.medicao_controle import _criar_flutuante
 from openbim_app.viewport.parede_desenho import DesenhoParede
 
 COR_FANTASMA = (0.2, 0.8, 0.4)
-_LADO = {"eixo": (-0.5, 0.5), "esquerda": (-1.0, 0.0), "direita": (0.0, 1.0)}  # x espessura, a esquerda de quem anda
 _TEXTO = frozenset("0123456789,.")
 
 
@@ -207,7 +206,8 @@ class ControladorParede(QObject):
         u = (b - a) / L
         n = np.array((-u[1], u[0], 0.0))
         t, m = self._ctx[2].espessura, self._ctx[2]
-        lo, hi = (k * t for k in _LADO[m.linha])
+        lo = paredes.recuo(paredes.camadas_previa(self._ctx[0], m) or (("", t, "estrutura"),), m.linha)
+        hi = lo + t
         z0, z1 = a[2] + m.base, a[2] + m.base + m.altura
         a, b = a + (0, 0, m.base), b + (0, 0, m.base)
         base = [a + n * lo, b + n * lo, b + n * hi, a + n * hi]
