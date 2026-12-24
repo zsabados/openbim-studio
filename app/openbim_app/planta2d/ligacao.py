@@ -388,6 +388,11 @@ class LigacaoPlanta(QObject):
             letra = chr(int(tecla)).upper()
         except (ValueError, OverflowError):
             return False
+        d = getattr(f, "desenho", None) or getattr(f, "_entrada", None)  # desenhando: a letra que e texto vai ao comprimento, nao a atalho
+        if getattr(d, "_inicio", None) is not None and "A" <= letra <= "Z":
+            from openbim_app.planta2d.ferramentas import e_texto_invalido
+            if e_texto_invalido(d, tecla, letra.lower()):
+                return f.tecla(tecla, letra.lower(), mods)
         if letra not in LETRAS_SNAP:
             return False
         f.tecla_snap(letra)
