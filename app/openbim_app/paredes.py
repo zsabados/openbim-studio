@@ -199,7 +199,7 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
                                                             off + t * k if vira else off))
 
 
-def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None):
+def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None, topo_nivel=None):
     if not isinstance(topo_preso, bool):
         raise ParedeInvalida("topo_preso inválido")
     if juntar is not None and not isinstance(juntar, bool):
@@ -237,7 +237,7 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None
             geo = geo._replace(invertida=False)
         topo = None
         if topo_preso:  # a altura do geo é validada acima mas não usada
-            topo, alt = _acima(f, geo.nivel, geo.base)
+            topo, alt = _acima(f, geo.nivel, geo.base, topo_nivel)
             geo = geo._replace(altura=alt / _k(f))
         with historico.transacao(esc, rotulo="Criar parede") as t:
             tp = tp or _novo_tipo(f, fabrica[0], geo.espessura, fabrica[1])
@@ -265,7 +265,7 @@ def _registro(topo, invertida=False):
     return {"versao": 1, "topo_nivel": topo, "invertida": invertida}
 
 
-def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura até ele na unidade do arquivo); base em m
+def _acima(f, nivel, base, topo=None):  # (GlobalId do nível `topo` ou do imediatamente acima, altura até ele em unidade do arquivo)
     if not N.niveis_ok(f):  # portão do C3, antes de ler_niveis
         raise ParedeInvalida("nível sem posição, singular ou inclinado")
     try:
@@ -273,8 +273,8 @@ def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura a
     except N.NivelInvalido as e:
         raise ParedeInvalida(str(e)) from e
     c = next(n.cota for n in ns if n.guid == nivel)
-    t = next((n for n in ns if n.cota > c), None)  # ler_niveis ordena por cota
-    if t is None:
+    t = next((n for n in ns if (n.cota > c if topo is None else n.guid == topo)), None)  # ler_niveis ordena por cota
+    if t is None or t.cota <= c:
         raise ParedeInvalida("sem nível acima")
     alt = round(t.cota - (c + base * _k(f)), 6)
     if invertida(f, alt):
@@ -282,11 +282,15 @@ def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura a
     return t.guid, alt
 
 
-def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, linha=None, inverter=False):
+def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, linha=None, inverter=False, topo_nivel=None):
     if any(x is not None and not isinstance(x, bool) for x in (topo_preso,)) or not isinstance(inverter, bool):
         raise ParedeInvalida("topo_preso ou inverter inválido")
     if (tipo is not None and not isinstance(tipo, str)) or (linha is not None and (not isinstance(linha, str) or linha not in LINHAS)):
         raise ParedeInvalida("tipo ou linha inválido")
+    if topo_nivel is not None:  # escolher o nível já prende o topo
+        if not isinstance(topo_nivel, str) or topo_preso is False:
+            raise ParedeInvalida("topo_nivel inválido")
+        topo_preso = True
     if altura is not None and not 0 < _num(altura, "altura") <= 100:
         raise ParedeInvalida("altura fora de 0 a 100 m")
     with sessao.escrever(espera=0.2) as esc:
@@ -318,7 +322,7 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
             if not round(altura * _k(f), 6) > 0:
                 raise ParedeInvalida("altura some na unidade do arquivo")
             n = n._replace(altura=altura)
-        topo = topo_preso is not None and topo_preso != presa
+        topo = topo_preso is not None and (topo_preso != presa or topo_nivel not in (None, r and r.get("topo_nivel")))
         if n == g and not topo:
             return None
         if n != g:  # sem tipo de 1 camada não há espessura para regravar
@@ -328,7 +332,7 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
             _camadas(f, tp)
         if topo and i is None:
             raise ParedeInvalida("GlobalId fora do padrão: não prende")
-        t_, alt = _acima(f, g.nivel, g.base) if topo and topo_preso else (None, None)
+        t_, alt = _acima(f, g.nivel, g.base, topo_nivel) if topo and topo_preso else (None, None)
         from openbim_app import juncoes
         juntas = juncoes.afetar(f, [guid])
         with historico.transacao(esc, rotulo="Editar parede") as t:
@@ -995,7 +999,8 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                 ly.Material, ls.LayerSetName = mat, nome
                 if mud:
                     ly.LayerThickness = esp * _k(f)
-            tp.Name = nome
+            velho, tp.Name = tp.Name, nome
+            seguir_nome_do_tipo(f, tp, velho)
             for w in eds:
                 geo, abw = lidas[w]
                 edicao._regravar_parede(f, w, geo._replace(espessura=esp), tp, abw, esquadrias)
@@ -1004,6 +1009,18 @@ def editar_tipo(sessao, historico, tipo, nome, espessura, material, *, continuar
                 from openbim_app import pisos
                 pisos.seguir_paredes(f, t.lado, [w.GlobalId for w in eds])
     return t.resumo
+
+
+def seguir_nome_do_tipo(f, tp, velho):
+    """Peça que ainda tem o nome do tipo (`velho`) acompanha o novo, e o vão dela; nome dado pelo usuário fica."""
+    if not velho or velho == tp.Name:
+        return
+    for o in [o for r in f.by_type("IfcRelDefinesByType") if r.RelatingType == tp for o in r.RelatedObjects]:
+        if o.Name == velho:
+            o.Name = tp.Name
+        for v in getattr(o, "FillsVoids", None) or ():
+            if v.RelatingOpeningElement.Name == f"Vão {velho}":
+                v.RelatingOpeningElement.Name = f"Vão {tp.Name}"
 
 
 def _proprio(f, tp, a, nls):  # o tipo passa a um layer set e uma relação só dele
@@ -1078,7 +1095,8 @@ def editar_tipo_camadas(sessao, historico, tipo, *, nome=None, camadas=None, con
                             _remover_sem_uso(f, ly)
                 if not dividido:
                     ls.LayerSetName = nome
-            tp.Name = nome
+            velho, tp.Name = tp.Name, nome
+            seguir_nome_do_tipo(f, tp, velho)
             if mud_geo:
                 if f.schema != "IFC4":  # antes de regravar: as funções saem daqui
                     pisos._definir_pset_funcoes(f, tp, novas)
