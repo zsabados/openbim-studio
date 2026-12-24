@@ -161,7 +161,8 @@ class FerramentaVerticeDesenho2D(FerramentaPontos2D):
 
     def comandos(self):
         pts = list(self._pontos)
-        pts[self._indice] = self._destino
+        for i in desenho2d.juntos(self._pontos, self._classe, self._indice):
+            pts[i] = self._destino
         if self._classe == "area":
             pts.append(pts[0])
         return [("fantasma", [(*a, *b) for a, b in zip(pts, pts[1:])])]

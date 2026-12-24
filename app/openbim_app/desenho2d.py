@@ -289,21 +289,30 @@ def mover_desenhos(sessao, historico, guids, vetor):
     return t.resumo
 
 
+def juntos(pontos, classe, indice):
+    """Índices que andam com o vértice: na linha fechada, as duas pontas vão juntas."""
+    pontas = (0, len(pontos) - 1)
+    fechada = classe == "linha" and math.dist(pontos[0], pontos[-1]) < 1e-6
+    return pontas if fechada and indice in pontas else (indice,)
+
+
 def mover_vertice(sessao, historico, guid, indice, ponto):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         [(d, x)] = _abrir(f, [guid])
         if type(indice) is not int or not 0 <= indice < len(x.pontos):
             raise DesenhoInvalido(f"vértice inexistente: {indice!r}")
-        pts = list(x.pontos)
-        pts[indice] = ponto
+        pts, ids = list(x.pontos), juntos(x.pontos, x.classe, indice)
+        for i in ids:
+            pts[i] = ponto
         pts = _pontos(pts, x.classe == "area")
         if math.dist(pts[indice], x.pontos[indice]) <= 1e-9:
             return None
         k = 1.0 / UU.calculate_unit_scale(f)
         novo = (pts[indice][0] * k, pts[indice][1] * k)
         with historico.transacao(esc, rotulo="Mover vértice") as t:
-            _repontar(f, d, x.classe, lambda nos: [*nos[:indice], f.createIfcCartesianPoint(novo), *nos[indice + 1:]])
+            p = f.createIfcCartesianPoint(novo)
+            _repontar(f, d, x.classe, lambda nos: [p if i in ids else n for i, n in enumerate(nos)])
     return t.resumo
 
 
