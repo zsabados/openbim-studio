@@ -87,7 +87,8 @@ class MiniBarra(QFrame):
             return
         self._arrastando = False
         caixas = [] if lig is None or not permitida else [
-            lig.camada.peca(g).caixa for g in guids if g in lig.camada.guids() and g not in lig.widget.escondidos()]
+            lig.camada.peca(g).caixa for g in guids if g in lig.camada.guids() and g not in lig.widget.escondidos()
+        ] + lig.widget.caixas_desenhos()
         canvas = lig.widget if caixas else None  # sem o que mostrar a planta fica sem filhos
         if canvas is None or canvas is not self._canvas:
             self.hide()

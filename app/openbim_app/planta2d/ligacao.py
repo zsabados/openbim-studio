@@ -365,6 +365,8 @@ class LigacaoPlanta(QObject):
         self.widget.definir_selecao(self._v.guids_selecionados())
 
     def _espelhar_selecao(self, gs) -> None:
+        if gs:  # peca marcada solta o desenho; o eco vazio do 3D nao
+            self.widget.definir_desenhos_selecionados(())
         self.widget.definir_selecao(gs)
 
     def _repintar(self) -> None:
