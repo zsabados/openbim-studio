@@ -417,8 +417,8 @@ def test_15_ifc2x3_editar_tipo_compartilhado_pset_e_material_none(novo):
     info2 = next(t for t in ES.listar_tipos(x.f, "porta") if t.guid == t2)
     assert info2.largura == pytest.approx(0.80, abs=1e-5)
     assert ES.ler(x.f, g_ok).largura == pytest.approx(0.90, abs=1e-5)
-    # Nome da instância preservado (ajuste 9)
-    assert x.f.by_guid(g_ok).Name == "Porta A"
+    # Peça com o nome do tipo acompanha o tipo (PO, 2026-12-23; antes: ajuste 9, nome preservado)
+    assert x.f.by_guid(g_ok).Name == "Porta A2"
     assert len(x.f.by_type("IfcDoorStyle")) == 3
     _sem_orfaos(x.f, orfaos0)
     _validar(x.f)
