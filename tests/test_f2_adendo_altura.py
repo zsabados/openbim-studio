@@ -63,3 +63,22 @@ def test_barra_escolhe_o_nivel_do_topo(app, novo):  # noqa: F811
     assert b.topo_nivel() == caixa.guid
     b.definir_nivel(caixa.guid)  # sem nível acima: volta à altura fixa
     assert b.topo_nivel() is None and not b._ed.isHidden()
+
+
+def test_altura_invalida_nao_troca_o_modo_e_desfazer_e_nivel_movido_seguem(app, novo):  # noqa: F811
+    x = _cena(app, novo)
+    terreo, cob, caixa = _mais_um_nivel(x)
+    x.c.selecao_mudou([x.a])
+    ed, modo = x.p.campos["altura"], x.p.cmb_modo
+    ed.setText("abc")
+    _escolher(modo, "Até nível")
+    assert modo.currentText() == "Altura fixa" and ed.text() == "abc" and not x.p.lbl_erro.isHidden()
+    ed.setText("2,80")
+    PA.mudar(x.s, x.h, x.a, topo_nivel=caixa.guid)
+    assert geo(x, x.a).altura == pytest.approx(4.5)
+    with x.s.escrever(espera=0.2) as esc:
+        x.h.desfazer(esc)
+    assert geo(x, x.a).altura == pytest.approx(2.8)
+    PA.mudar(x.s, x.h, x.a, topo_nivel=caixa.guid)
+    N.aplicar(x.s, x.h, [N.MudarCota(caixa.guid, caixa.cota + 500.0, False)])
+    assert geo(x, x.a).altura == pytest.approx(5.0)
