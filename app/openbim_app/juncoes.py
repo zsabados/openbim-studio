@@ -152,6 +152,35 @@ def nao_juntar(sessao, historico, guid, ponta, bloquear=True):
     return t.resumo
 
 
+def juntar_paredes(sessao, historico, guids, juntar):
+    """Liga ou desliga a junção (as duas pontas e o meio) de paredes já criadas. Um passo; None se nada muda."""
+    if not isinstance(guids, (list, tuple)) or not all(isinstance(g, str) for g in guids) or not isinstance(juntar, bool):
+        raise PA.ParedeInvalida("guids ou juntar inválido")
+    try:
+        ids = {g: codificar_guid_id(g) for g in guids}
+    except EstadoProjetoInvalido as e:
+        raise PA.ParedeInvalida("GlobalId fora do padrão: sem registro possível") from e
+    novo = dict.fromkeys(("inicio", "fim", "meio"), not juntar)
+    with sessao.escrever(espera=0.2) as esc:
+        f = esc.arquivo
+        for g in ids:
+            PA._ent(f, g, "IfcWall", "parede")
+        mudam = [g for g in ids if bloqueios(historico._lat, g) != novo]
+        if not mudam:
+            return None
+        mexidas = afetar(f, mudam)
+        with historico.transacao(esc, rotulo="Juntar paredes" if juntar else "Não juntar paredes") as t:
+            for g in mudam:
+                if juntar:
+                    t.lado.apagar("juncoes", ids[g])
+                else:
+                    (t.lado.criar if t.lado.obter("juncoes", ids[g]) is None else t.lado.alterar)("juncoes", ids[g], {"versao": 1, **novo})
+            resolver(f, t.lado, mexidas)
+            from openbim_app import rodapes
+            rodapes.seguir(f, t.lado)
+    return t.resumo
+
+
 def _perp(v):
     return np.array((-v[1], v[0]))
 
@@ -366,7 +395,7 @@ def _juncoes(f, paredes, lado, afetadas, vista=lambda p: p):
             elif r[0] == "T":
                 _, chega, i, cont, dist = r
                 chega, cont = v[chega.guid], v[cont.guid]
-                if livre(chega, i):
+                if livre(chega, i) and not bl[cont.guid]["meio"]:  # contínua com junção desligada não recebe T
                     tes.setdefault((chega.guid, i), []).append((dist, cont.w.id(), chega, cont))
             elif livre(a, r[1]) and livre(b, r[2]):
                 pontas.append((r[0], v[a.guid], r[1], v[b.guid], r[2]))
