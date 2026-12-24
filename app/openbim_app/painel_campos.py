@@ -38,6 +38,12 @@ class DialogoAjuste(QDialog):
 _CANCELOU = object()
 
 
+class _Lista(QComboBox):
+    # a roda rola o painel, nunca troca o valor; sem filtro de eventos: ele rodava Python durante a destruição (queda no Windows)
+    def wheelEvent(self, ev):
+        ev.ignore()
+
+
 class PainelCampos(QWidget):
     editou = Signal(object)
 
@@ -95,7 +101,7 @@ class PainelCampos(QWidget):
         self.hide()
 
     def _lista(self, nome) -> QComboBox:
-        c = self.combos[nome] = QComboBox(self)
+        c = self.combos[nome] = _Lista(self)
         c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)  # nome longo não alarga o painel
         c.setStyleSheet(
             f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; "
@@ -103,7 +109,6 @@ class PainelCampos(QWidget):
             f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
             f"QComboBox::down-arrow {{ image: url({(_ICONES / 'down.svg').as_posix()}); width: 10px; height: 10px; }}")
         c.activated.connect(lambda i, n=nome: self._escolher(n, i))
-        c.installEventFilter(self)
         return c
 
     def mostrar(self, guids, sessao, historico, unidade=None) -> bool:
@@ -134,11 +139,6 @@ class PainelCampos(QWidget):
                 ed.setText(self._base[nome])
 
     def eventFilter(self, obj, ev):
-        if obj in self.combos.values():  # a roda rola o painel; nunca troca (e grava) o valor
-            if ev.type() == QEvent.Type.Wheel:
-                ev.ignore()
-                return True
-            return super().eventFilter(obj, ev)
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_Escape:
             nome = next(n for n, ed in self.campos.items() if ed is obj)
             if obj.text() != self._base.get(nome, "") or not self.lbl_erro.isHidden():
