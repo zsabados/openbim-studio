@@ -141,6 +141,8 @@ def test_05_cobertura_mostra_o_terreo_e_pede_so_a_faixa_dele(t14, erros):
     s = parede(t, (0.0, 20.0), (4.0, 20.0), nivel="Subsolo")  # z -3..-0,2: fora da faixa do Terreo
     p = _cobertura(t)
     lig = abrir(t, "Planta Cobertura")
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     ter = t.niveis["Térreo"]
     assert lig.nivel_baixo_ligado() and set(lig.camada.niveis_referencia) == {ter}
     assert {p["N1"], p["L1"], p["H1"]} <= set(t.cena.pedidos), "malha da faixa do nivel de baixo"
@@ -154,6 +156,8 @@ def test_05_cobertura_mostra_o_terreo_e_pede_so_a_faixa_dele(t14, erros):
     assert x.outro_nivel and len(x.aneis) == 1, "Terreo que cruza o corte: cortado e esmaecido, como hoje"
     n0 = Counter(t.cena.pedidos)
     lig_t = abrir(t, "Planta Térreo")  # Terreo agora tem o Subsolo embaixo
+    lig_t.definir_nivel_baixo(True)
+    assert lig_t.aguardar(15.0)
     assert set(lig_t.camada.niveis_referencia) == {t.niveis["Subsolo"]}
     _ref(lig_t, s, t.niveis["Subsolo"])
     assert lig_t.camada.peca(p["C1"]) is None and p["C1"] not in (Counter(t.cena.pedidos) - n0), "nivel de cima nao e referencia"
@@ -183,6 +187,8 @@ def test_07_desligar_tira_da_camada_e_do_indice_religar_devolve_sem_pedir_de_nov
     t = t14
     p = _cobertura(t)
     lig = abrir(t, "Planta Cobertura")
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     h, ter, refs = t.w.projeto.historico, t.niveis["Térreo"], [p[k] for k in ("N1", "L1", "H1")]
     for g in refs:
         _ref(lig, g, ter)
@@ -216,6 +222,8 @@ def test_08_lote_parcial_traz_e_move_a_referencia_sem_reabrir(t14, erros):
     t = t14
     _cobertura(t)
     lig = abrir(t, "Planta Cobertura")
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     ter = t.niveis["Térreo"]
     g = parede(t, (0.0, 40.0), (4.0, 40.0))  # Terreo, depois de aberta
     assert t.w.aguardar_3d(15.0) and lig.aguardar(15.0)
