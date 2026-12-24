@@ -882,7 +882,9 @@ class VistaPlanta(QWidget):
                 x, y = self.tela_para_mundo(pos.x(), pos.y())
                 self._mv = {"base": self._snap(x, y), "delta": (0.0, 0.0), "ativo": False, "des": des}
             # caixa: no vazio ou por dentro de area de desenho nao marcada (PO, 24/12)
-            self._press = (pos, ctrl, cand, self._mv is None and (cand is None or cand in self._ciclo.dentro))
+            dentro = self._ciclo.dentro  # com peca embaixo da area tambem; borda de outro desenho nao abre
+            abre = self._mv is None and (cand is None or bool(dentro) and (cand in dentro or cand not in self._indice_des().por))
+            self._press = (pos, ctrl, cand, abre)
 
     def mouseDoubleClickEvent(self, ev):
         f = self._ferramenta_mouse() if ev.button() == Qt.LeftButton else None
