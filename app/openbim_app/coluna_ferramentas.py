@@ -182,13 +182,10 @@ class ColunaFerramentas(QToolBar):
         return next(n for n, a in self._acoes.items() if a is acao)
 
     def _escolher_medir(self, modo):
-        """Menu do Medir: troca o modo e (re)arma a medicao, na planta ou no 3D."""
+        """Menu do Medir: troca o modo; se ja esta medindo, rearma (planta ou 3D) com o modo novo."""
         self._modo = modo
-        a = self._acoes["medir"]
-        if a.isChecked():
+        if self._acoes["medir"].isChecked():
             self.ferramenta_escolhida.emit("medir")
-        else:
-            a.trigger()
 
     def _montar_menu_medir(self):
         menu = QMenu(self)
