@@ -17,13 +17,14 @@ def _col(app, largura):
     c = ColunaFerramentas()
     c.definir_largura(largura)
     c.show()
+    c.resize(c.width(), c.sizeHint().height())  # sem pai a janela nasce com 2/3 da tela e o ultimo grupo vai para o menu
     app.processEvents()
     return c
 
 
 def test_divisorias_entre_grupos_com_cor_do_token(app):
     c = _col(app, 148)
-    assert len(c._divisorias) == 2 and all(a.isVisible() for a in c._divisorias)
+    assert len(c._divisorias) == 3 and all(a.isVisible() for a in c._divisorias)
     assert TOKENS["border-divider"] == "#EFEFEF" and "#EFEFEF" in c.styleSheet() and "::separator" in c.styleSheet()
     assert not any(a.isVisible() for a in _col(app, 76)._divisorias)  # 76: grade de 2 colunas, sem divisoria
 
@@ -32,7 +33,7 @@ def test_titulo_de_grupo_so_no_148(app):
     for largura, visivel in ((44, False), (76, False), (148, True)):
         c = _col(app, largura)
         titulos = [c.widgetForAction(a) for a in c._titulos]
-        assert [t.text() for t in titulos] == ["Seleção", "Modificar", "Modelar"]
+        assert [t.text() for t in titulos] == ["Seleção", "Modificar", "Modelar", "Desenho 2D"]
         assert all(isinstance(t, QLabel) and t.isVisible() == visivel for t in titulos), largura
 
 

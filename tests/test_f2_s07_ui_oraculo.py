@@ -31,7 +31,7 @@ def test_atalhos_po_ja_e_botoes_separados_em_modelar(app):
     assert ATALHOS_FABRICA["porta"] == "PO" and ATALHOS_FABRICA["janela"] == "JA"
     col = ColunaFerramentas()
     acoes = list(col._acoes)
-    assert len(col._divisorias) == 2
+    assert len(col._divisorias) == 3
     assert acoes.index("porta") == acoes.index("parede") + 1
     assert acoes.index("janela") == acoes.index("parede") + 2
     escolhidas = []
