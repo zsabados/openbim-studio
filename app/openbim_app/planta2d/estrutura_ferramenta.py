@@ -9,7 +9,7 @@ from PySide6.QtCore import QObject, Qt
 from openbim_app import estrutura as E
 from openbim_app.planta2d import snaps2d
 from openbim_app.planta2d.estrutura_opcoes import deslocamento_insercao
-from openbim_app.planta2d.ferramentas import _TEXTO, PecasDaCamada, desl_xy, formatar_cartao
+from openbim_app.planta2d.ferramentas import _TEXTO, e_texto_invalido, PecasDaCamada, desl_xy, formatar_cartao
 from openbim_app.viewport.parede_desenho import DesenhoParede
 
 _LETRAS = {Qt.Key_E: "E", Qt.Key_M: "M", Qt.Key_I: "I", Qt.Key_P: "P", Qt.Key_C: "C", Qt.Key_L: "L"}
@@ -310,6 +310,12 @@ class FerramentaViga2D(_BaseFerramentaEstrutura):
             self.dica()
             self._lig.widget.update()
             return True
+        if self._inicio is not None and not mods & _MODS_TEXTO and e_texto_invalido(self._entrada, tecla, texto):
+            self._sincronizar_entrada()
+            self._entrada.digitar(texto)
+            self._aviso(self.tr("Texto inválido (Esc apaga)"))
+            self._lig.widget.update()
+            return True
         if tecla in _LETRAS and not mods & _MODS_TEXTO:
             self.tecla_snap(_LETRAS[tecla])
             self._lig.widget.update()
@@ -336,7 +342,12 @@ class FerramentaViga2D(_BaseFerramentaEstrutura):
                 return True
             permitido = _TEXTO | {"-"} if self._entrada.campo == "angulo" else _TEXTO | {"+", "-"}
             if tecla == Qt.Key_Backspace or (texto and all(c in permitido for c in texto)):
+                antes = self._entrada.texto_invalido
                 self._entrada.digitar("\b" if tecla == Qt.Key_Backspace else texto)
+                if self._entrada.texto_invalido:
+                    self._aviso(self.tr("Texto inválido (Esc apaga)"))
+                elif antes:
+                    self.dica()
                 self._lig.widget.update()
                 return True
         return False
