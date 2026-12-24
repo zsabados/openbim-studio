@@ -810,12 +810,9 @@ def editar_tipo(sessao, historico, tipo, *, nome=None, largura=None, altura=None
         with historico.transacao(esc, rotulo=rot) as t:
             velho = tp.Name
             if trav:
-                # a cópia parte do nome novo, para nada ficar com o antigo
-                cp = _novo_tipo(f, cat, _nome_copia(f, _cls_tipo(f, cat), nome1, nome1), info.largura, info.altura, info.material)
+                cp = _novo_tipo(f, cat, _nome_copia(f, _cls_tipo(f, cat), antigo, nome1), info.largura, info.altura, info.material)
                 for o in trav:
                     P._vincular(f, o, cp)
-                if mud_nome:
-                    P.seguir_nome_do_tipo(f, cp, velho)
             tp.Name = nome1
             P.seguir_nome_do_tipo(f, tp, velho)
             if mud_dim:
