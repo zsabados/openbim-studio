@@ -42,6 +42,16 @@ def test_vertice_do_meio_move_so_ele_e_mesmo_lugar_nao_grava(novo):  # noqa: F81
     igual(lidos(c, c.p1)[g].pontos, (*QUAD[:2], (3., 3.), QUAD[3], QUAD[0]))
 
 
+@pytest.mark.parametrize("i", [0, 3], ids=["primeiro", "ultimo"])
+def test_ponta_de_linha_aberta_move_so_ela(novo, i):  # noqa: F811
+    c = montar(novo)
+    g = linha(c, c.p1, QUAD)
+    base = c.m.foto()
+    faz(c, "mover_vertice", g, i, NOVO)
+    igual(lidos(c, c.p1)[g].pontos, [NOVO if j == i else p for j, p in enumerate(QUAD)])
+    passo(c, base, "Mover vértice")
+
+
 @pytest.mark.parametrize("tipo", [None, "solido"], ids=["linha", "area"])
 def test_puxar_o_canto_na_planta_mantem_fechado(t, erros, tipo):  # noqa: F811
     g = criar(t, QUADRO if tipo else (*QUADRO, QUADRO[0]), tipo)
