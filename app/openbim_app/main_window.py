@@ -668,7 +668,7 @@ class MainWindow(QMainWindow):
             return self._iniciar_parede_planta(lig, b, simbolo)
         if not self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=simbolo, encadear=b.encadear(),
                                                 topo_preso=b.topo_preso(), fabrica=b.fabrica(),
-                                                criar=partial(paredes.criar, juntar=b.juntar())):
+                                                criar=partial(paredes.criar, **b.opcoes_criar())):
             return sair(self.tr("Desenhar parede precisa do 3D pronto."))
         self._simbolo_parede = simbolo
         self._barra_parede_visivel(True)
@@ -788,7 +788,7 @@ class MainWindow(QMainWindow):
         for a, c in pedidos:
             geo = molde._replace(p1=(a[0] + dx, a[1] + dy), p2=(c[0] + dx, c[1] + dy))
             try:
-                guid = paredes.criar(pr.sessao, pr.historico, geo, b.topo_preso(), fabrica=b.fabrica(), juntar=b.juntar())
+                guid = paredes.criar(pr.sessao, pr.historico, geo, b.topo_preso(), fabrica=b.fabrica(), **b.opcoes_criar())
             except paredes.ParedeInvalida as e:
                 self.viewport_3d.aviso_estado.emit(str(e), 4000)
                 continue
@@ -817,7 +817,7 @@ class MainWindow(QMainWindow):
             pr = self.projeto
             self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=self._simbolo_parede, encadear=b.encadear(),
                                             topo_preso=b.topo_preso(), fabrica=b.fabrica(),
-                                            criar=partial(paredes.criar, juntar=b.juntar()))
+                                            criar=partial(paredes.criar, **b.opcoes_criar()))
 
     def _iniciar_piso(self) -> bool:
         from openbim_app.planta2d import piso_opcoes as PO  # tardio: regra 9
@@ -989,7 +989,8 @@ class MainWindow(QMainWindow):
         barra = barra or self.barra_piso
         lig = self.ligacao_ativa()
         if lig is not None and lig.ferramenta is not None:
-            if barra.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho"):
+            if barra.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho") \
+                    and getattr(lig.ferramenta, "_furo_guid", None) is None:  # furo em desenho: mexer na barra não apaga
                 lig.ferramenta.limpar_rascunho()
             if hasattr(lig.ferramenta, "dica"):
                 lig.ferramenta.dica()
