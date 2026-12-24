@@ -792,6 +792,7 @@ class MainWindow(QMainWindow):
             try:  # forma provisoria na hora; o lote parcial do 3D troca pela malha real
                 lig.camada.trocar_provisoria(guid, leve.retangulo_parede(a[:2], c[:2], geo.espessura, geo.linha,
                                                                         paredes.camadas_previa(pr.sessao, geo)))
+                lig.camada.eixos(guid, (a[:2], c[:2]))  # o ima pega o eixo antes de o 3D devolver a malha
             except ValueError:
                 pass
             self.viewport_3d.parede_criada.emit(guid)
