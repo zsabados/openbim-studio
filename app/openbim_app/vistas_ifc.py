@@ -9,12 +9,14 @@ IFC2X3 reaproveita o primeiro `IfcOwnerHistory` e usa `DocumentId`/`ItemReferenc
 import math
 import re
 import unicodedata
+from typing import NamedTuple
 
 import ifcopenshell
 import ifcopenshell.api
 import ifcopenshell.guid
 import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement as UP
+import ifcopenshell.util.unit as UU
 
 
 class VistaInexistente(KeyError):
@@ -163,6 +165,15 @@ def _pasta_livre(ifc, cam):
         n += 1
 
 
+def _bloco(a):  # IfcBlock do volume da vista, ou None
+    if a.Representation and a.Representation.Representations:
+        itens = a.Representation.Representations[0].Items
+        if itens and itens[0].is_a("IfcCsgSolid"):
+            raiz = itens[0].TreeRootExpression
+            return raiz if raiz is not None and raiz.is_a("IfcBlock") else None
+    return None
+
+
 def _vista_dict(ifc, a):
     ps = UE.get_psets(a).get("EPset_Drawing") or {}
     rel = next((r for r in a.HasAssociations if r.is_a("IfcRelAssociatesDocument")), None)
@@ -170,12 +181,8 @@ def _vista_dict(ifc, a):
     origem = tamanho = None
     if a.ObjectPlacement is not None:
         origem = tuple(float(x) for x in UP.get_local_placement(a.ObjectPlacement)[:3, 3])
-    bloco = None
-    if a.Representation and a.Representation.Representations:
-        itens = a.Representation.Representations[0].Items
-        if itens and itens[0].is_a("IfcCsgSolid"):
-            bloco = itens[0].TreeRootExpression
-    if bloco is not None and bloco.is_a("IfcBlock"):
+    bloco = _bloco(a)
+    if bloco is not None:
         tamanho = (bloco.XLength, bloco.YLength, bloco.ZLength)
     escala = ps.get("HumanScale") or ((ps.get("Scale") or "").replace("/", ":") or None)
     return {"gid": a.GlobalId, "nome": a.Name, "tipo": _VIEW.get(ps.get("TargetView")), "escala": escala,
@@ -275,6 +282,93 @@ def listar_vistas(ifc):
     return [_vista_dict(ifc, a) for a in ifc.by_type("IfcAnnotation") if a.ObjectType == "DRAWING"]
 
 
+class QuadroCorte(NamedTuple):  # metros, mundo do IFC
+    origem: tuple
+    u: tuple  # direita da tela
+    v: tuple  # para cima
+    w: tuple  # para quem olha
+    janela: tuple  # (umin, umax, vmin, vmax)
+    profundidade: float  # visível: -profundidade <= w <= 0
+    vertical: bool  # False = v inclinado: abre só para ver
+
+
+def _finitos(valor, n):
+    try:
+        t = tuple(float(x) for x in valor)
+    except (TypeError, ValueError):
+        raise ValueError(f"valor não numérico: {valor!r}") from None
+    if len(t) != n or not all(math.isfinite(x) for x in t):
+        raise ValueError(f"valor inválido: {valor!r}")
+    return t
+
+
+def _profundidade(valor):
+    (p,) = _finitos((valor,), 1)
+    if p <= 0:
+        raise ValueError(f"profundidade inválida: {valor!r}")
+    return p
+
+
+def criar_corte(ifc, nome, p1, p2, lado, profundidade, altura):
+    """Corte vertical pela linha p1-p2 (x, y em metros) que olha para o lado do ponto `lado`."""
+    a, b, c = (_finitos(x, 2) for x in (p1, p2, lado))
+    z0, z1 = _finitos(altura, 2)
+    p = _profundidade(profundidade)
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    comprimento = math.hypot(dx, dy)
+    if comprimento < 0.001:
+        raise ValueError("os dois pontos do corte coincidem")
+    dist = (dx * (c[1] - a[1]) - dy * (c[0] - a[0])) / comprimento  # > 0: lado à esquerda de p1->p2
+    if abs(dist) < 0.001:
+        raise ValueError("o lado do corte está sobre a linha")
+    if z1 <= z0:
+        raise ValueError(f"altura inválida: {altura!r}")
+    s = math.copysign(1.0, dist) / comprimento
+    w = (dy * s, -dx * s, 0.0)  # contrário ao olhar
+    u = (-w[1], w[0], 0.0)  # v (+z) x w
+    x, y = min((a, b), key=lambda q: q[0] * u[0] + q[1] * u[1])
+    k = 1 / float(UU.calculate_unit_scale(ifc))
+    gid = criar_vista(ifc, nome, "CORTE", origem=(x * k, y * k, z0 * k),
+                      tamanho=(comprimento * k, (z1 - z0) * k, p * k))
+    anotacao = ifc.by_guid(gid)
+    eixo = anotacao.ObjectPlacement.RelativePlacement
+    eixo.Axis = ifc.create_entity("IfcDirection", DirectionRatios=w)
+    eixo.RefDirection = ifc.create_entity("IfcDirection", DirectionRatios=u)
+    _bloco(anotacao).Position.Location.Coordinates = (0.0, 0.0, -p * k)  # ponto recém-criado, só deste corte
+    return gid
+
+
+def _corte(ifc, gid):
+    a = _anotacao(ifc, gid)
+    bloco = _bloco(a)
+    if bloco is None or _vista_dict(ifc, a)["tipo"] != "CORTE":
+        raise ValueError(f"vista não é um corte com volume: {gid}")
+    return a, bloco
+
+
+def mudar_profundidade(ifc, gid, profundidade):
+    p = _profundidade(profundidade)
+    bloco = _corte(ifc, gid)[1]
+    p *= 1 / float(UU.calculate_unit_scale(ifc))
+    antiga = bloco.Position  # pode ser compartilhada em IFC importado: cria nova
+    ponto = ifc.create_entity("IfcCartesianPoint", Coordinates=(*antiga.Location.Coordinates[:2], -p))
+    bloco.Position = ifc.create_entity("IfcAxis2Placement3D", Location=ponto, Axis=antiga.Axis,
+                                       RefDirection=antiga.RefDirection)
+    bloco.ZLength = p
+    UE.remove_deep2(ifc, antiga)
+
+
+def ler_quadro(ifc, gid, deslocamento=(0.0, 0.0, 0.0)):
+    a, bloco = _corte(ifc, gid)
+    m = UP.get_local_placement(a.ObjectPlacement)
+    k = float(UU.calculate_unit_scale(ifc))
+    u, v, w = (tuple(float(x) for x in m[:3, i]) for i in range(3))
+    x, y = (float(c) for c in bloco.Position.Location.Coordinates[:2])
+    return QuadroCorte(tuple(float(m[i, 3]) * k - d for i, d in enumerate(deslocamento)), u, v, w,
+                       (x * k, (x + bloco.XLength) * k, y * k, (y + bloco.YLength) * k),
+                       bloco.ZLength * k, math.dist(v, (0.0, 0.0, 1.0)) < 1e-6)
+
+
 def pavimentos_sem_planta(ifc, tipo="PLANTA"):
     """Pavimentos sem nenhuma vista do `tipo` contida neles (IFC vindo de fora não traz vistas)."""
     com = {r.RelatingStructure.GlobalId for a in ifc.by_type("IfcAnnotation") if a.ObjectType == "DRAWING"
@@ -285,8 +379,7 @@ def pavimentos_sem_planta(ifc, tipo="PLANTA"):
 
 def criar_planta_do_pavimento(ifc, pavimento, nome, escala="1:50", tipo="PLANTA"):
     """Cria a vista PLANTA (ou FORRO) do pavimento e a põe dentro dele (o corte vem do pavimento, não da caixa da vista)."""
-    import ifcopenshell.util.unit
-    por_metro = 1 / float(ifcopenshell.util.unit.calculate_unit_scale(ifc))
+    por_metro = 1 / float(UU.calculate_unit_scale(ifc))
     gid = criar_vista(ifc, nome, tipo, escala, (0.0, 0.0, float(pavimento.Elevation or 0.0)),
                       (10 * por_metro, 10 * por_metro, 3 * por_metro))
     ifc.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
