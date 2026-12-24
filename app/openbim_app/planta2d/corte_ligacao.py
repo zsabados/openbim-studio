@@ -143,6 +143,8 @@ class LigacaoCorte(LigacaoPlanta):
             return
         if (q, desl) == (self._q, self._desl):
             return
+        if q is None and self._desl is None:  # primeira leitura: não é corte que o programa saiba medir
+            self._j._avisar_edicao(self.tr("Não dá para abrir este corte: o volume dele veio de outro programa."))
         self._q, self._desl, self._pecas, self._rev_peca = q, desl, {}, {}
         self._rev += 1
         if q is not None:
