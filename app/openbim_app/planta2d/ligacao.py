@@ -27,8 +27,8 @@ ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desen
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas eixos",
-                     defaults=(False, ({}, ()), None, None, None, None))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas eixos vizinhas",
+                     defaults=(False, ({}, ()), None, None, None, None, ()))
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -670,8 +670,9 @@ class LigacaoPlanta(QObject):
                 viz.params = chave
                 if gl == getattr(self, "_gl", gl):  # calculo velho nao repovoa o que a limpeza zerou
                     self._viz = viz
-        prep = viz.atualizar(prep, (*remover, *fora), getattr(self, "_esc_viz", ()))
-        return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
+        do_lote, prep = prep, viz.atualizar(prep, (*remover, *fora), getattr(self, "_esc_viz", ()))
+        return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))),
+                       vizinhas=tuple(g for g in prep if g not in do_lote))
 
     def calcular(self, malhas, remover=(), materiais=None) -> Calculo:
         if self._params is None:
@@ -717,7 +718,13 @@ class LigacaoPlanta(QObject):
     def aplicar(self, calculo) -> bool:
         if threading.current_thread() is not threading.main_thread():
             raise RuntimeError("aplicar so na thread da tela")
-        if not self._aberta or calculo.gl != self._gl or (calculo.gp is not None and calculo.gp != self._gp):
+        if not self._aberta or calculo.gl != self._gl:
+            return False
+        if calculo.gp is not None and calculo.gp != self._gp:
+            if calculo.params == self._params:  # a vizinhanca ja andou: sem isto a vizinha ficaria velha na tela
+                tem = set(self.camada.guids())
+                self.camada.aplicar({g: calculo.preparado[g] for g in calculo.vizinhas if g in tem})
+                self._repintar()
             return False
         if calculo.params != self._params:
             self._params = calculo.params

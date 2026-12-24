@@ -52,6 +52,7 @@ def _linhas_do_motor(v, t, oclusores=None) -> np.ndarray:
 
 def _juntar(s: np.ndarray, tol: float = 1e-5, folga: float = 1e-4) -> np.ndarray:
     """Junta trechos colineares que se tocam e tira repetidos; as pontas sao pontos originais (os cantos coincidem)."""
+    # shortcut: uma passada por reta distinta (20 mil retas = 7 s no fundo); agrupar por grade se aparecer peca assim
     s = s[np.argsort(-np.hypot(s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]), kind="stable")]  # o mais longo da a reta
     saida = []
     while len(s):
