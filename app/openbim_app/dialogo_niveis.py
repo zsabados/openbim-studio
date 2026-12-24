@@ -269,7 +269,8 @@ class DialogoNiveis(QDialog):
 
     def _texto_paredes(self, pv):  # pergunta única, última: invertidas e depois soltas, com o Name de cada uma
         partes, curtas = [], []
-        for lista, um, varias in ((pv.invertidas, self.tr("1 parede fica com o topo abaixo da base"), self.tr("%1 paredes ficam com o topo abaixo da base")),
+        for lista, um, varias in ((pv.invertidas, self.tr("1 parede mantém a altura de antes (topo abaixo da base, ou porta ou janela que não cabe)"),
+                                   self.tr("%1 paredes mantêm a altura de antes (topo abaixo da base, ou porta ou janela que não cabe)")),
                                   (pv.soltas, self.tr("1 parede deixa de acompanhar o nível"), self.tr("%1 paredes deixam de acompanhar o nível"))):
             if lista:
                 frase = um if len(lista) == 1 else varias.replace("%1", str(len(lista)))
