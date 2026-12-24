@@ -138,6 +138,8 @@ class FerramentaCorte(FerramentaPontos2D):
             ed.deleteLater()
 
     def _confirmar(self) -> None:
+        if self._so_profundidade and not self._campo.isModified():  # o texto é arredondado: não regravar por ele
+            return self.parar()
         if (p := self.profundidade()) is not None and self._gravar(*self.linha, self.lado, p):
             self.parar()
 
