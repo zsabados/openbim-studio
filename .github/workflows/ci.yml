@@ -12,16 +12,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {nome: base-1, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
-          - {nome: base-2, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
-          - {nome: base-3, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
-          - {nome: base-4, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
-          - {nome: gcmain-1, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
-          - {nome: gcmain-2, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
-          - {nome: gcmain-3, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
-          - {nome: gcmain-4, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
-          - {nome: heapdbg-1, alvo: sub, voltas: 21, gc: "", cdb: "-y ."}
-          - {nome: heapdbg-2, alvo: sub, voltas: 21, gc: "", cdb: "-y ."}
+          - {nome: col-1, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-2, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-3, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-4, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-5, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-6, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-7, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-8, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-9, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: col-10, alvo: sub, voltas: 25, gc: "", cdb: ""}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -54,7 +54,7 @@ jobs:
           q=0; t0=$(date +%s)
           for i in $(seq ${{ matrix.voltas }}); do
             [ $(( $(date +%s) - t0 )) -gt 2700 ] && break
-            if [ -f "$CDB" ]; then
+            if false; then
               "$CDB" $CDBF -g -G -cf diag/cdb.txt "$PY" -X faulthandler -m pytest -q -p no:cacheprovider -p diag_gc $A > v.log 2>&1
             else
               python -m pytest -q -p no:cacheprovider -p diag_gc $A > v.log 2>&1
@@ -62,7 +62,8 @@ jobs:
             rc=$?
             if grep -q "ACHOU_AV\|Windows fatal" v.log; then q=$((q+1)); echo "=== QUEDA volta $i rc=$rc"; grep -v "^ModLoad" v.log | tail -n 260
             else echo "volta $i rc=$rc $(( $(date +%s) - t0 ))s: $(grep -a ' passed\| failed' v.log | tail -n 1)"; fi
+            [ -f colisao.txt ] && { echo "--- colisao volta $i"; cat colisao.txt | head -n 60; rm colisao.txt; }
           done
-          grep -c . gcfora.txt; sort gcfora.txt | uniq -c | sort -rn | head -n 40
+          true
           echo "RESULTADO ${{ matrix.nome }}: $q quedas em $i voltas"
           exit 0
