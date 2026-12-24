@@ -1,0 +1,278 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""F2-V2D-B3: ligacao da aba de corte com o 3D. Contrato: docs/state/reports/F2-V2D/spec-b3.md.
+Fase 1 (fila da mae): so as pecas mexidas. Fase 2 (2a fila, ATRASO_VISTA_MS depois): todas as visiveis do bloco.
+Malhas, quadro e revisoes pertencem a thread da tela; o fundo recebe copias dos dicionarios e devolve o resultado."""
+from __future__ import annotations
+
+import itertools
+import logging
+import queue
+import threading
+
+import numpy as np
+from PySide6.QtCore import QEvent, QTimer
+
+from openbim_app import desenho2d, juncoes, rodapes, vistas_ifc
+from openbim_app.planta2d import corte2d, leve, materiais
+from openbim_app.planta2d.ligacao import ESPERA_LER, LigacaoPlanta
+from openbim_app.sessao_modelo import ModeloOcupado
+
+log = logging.getLogger(__name__)
+ATRASO_VISTA_MS = 300
+
+
+def calcular(malhas, quadro, materiais=None, **k) -> dict:
+    """Unico ponto que chama o motor (trocar thread por processo filho muda so aqui)."""
+    return corte2d.preparar_corte(malhas, quadro, materiais, **k)
+
+
+def _uvw(q, caixa) -> np.ndarray:
+    """Os 8 cantos da caixa (mn, mx) em (u, v, w)."""
+    cantos = np.array(list(itertools.product(*zip(*caixa))), float)
+    return (cantos - q.origem) @ np.array((q.u, q.v, q.w), float).T
+
+
+def _toca(q, caixa) -> bool:
+    c = _uvw(q, caixa)
+    mn, mx = c.min(axis=0), c.max(axis=0)
+    u0, u1, v0, v1 = q.janela
+    return all(mx[i] >= a - 1e-6 and mn[i] <= b + 1e-6 for i, (a, b) in enumerate(((u0, u1), (v0, v1), (-q.profundidade, 0))))
+
+
+def _provisoria(q, caixa, rodape) -> dict:
+    """Sem malha: retangulo da caixa em (u, v), para a peca nao sumir calada."""
+    c = _uvw(q, caixa)
+    r = leve._retangulo(*c[:, :2].min(axis=0), *c[:, :2].max(axis=0))
+    return {"nivel": None, "outro": False, "eixo": None, "segs": np.zeros((0, 4)), "aneis": (), "ar": r,
+            "caixa": leve._caixa_de(r), "prov": True, "hachura": None, "z_topo": 0.0, "aneis_vista": (),
+            "eh_viga": False, "eh_rodape": rodape}
+
+
+class LigacaoCorte(LigacaoPlanta):
+    def _iniciar(self) -> None:
+        self.widget.corte = True
+        self._q, self._desl, self._lendo = None, None, False
+        self._pecas = {}  # guid -> (verts, tris, caixa): so quem toca o bloco
+        self._ocultos = self._v.escondidos()
+        # _rev: toda mudanca; _rev_peca: a ultima de cada peca; _rev_f2: a da ultima fase 2 aplicada
+        self._rev, self._rev_peca, self._rev_f2, self._rev_pedida = 0, {}, 0, None
+        self._fila2 = queue.Queue()
+        self._t2, self._t_quadro = QTimer(self), QTimer(self)
+        for t, ms, fn in ((self._t2, ATRASO_VISTA_MS, self._fase_2), (self._t_quadro, 150, self._pedir_quadro)):
+            t.setSingleShot(True)
+            t.setInterval(ms)
+            t.timeout.connect(fn)
+        self.widget.installEventFilter(self)
+        for fila in (self._fila, self._fila2):
+            threading.Thread(target=self._laco, args=(fila,), daemon=True).start()
+        self._pedir_desenhos()
+        self._pedir_quadro()
+
+    # --- estado ---
+    def pronta(self) -> bool:
+        return self._q is not None
+
+    def quadro(self):
+        return self._q
+
+    def fechar(self) -> None:
+        if not self._aberta:
+            return
+        self._t2.stop()
+        self._t_quadro.stop()
+        self._fila2.put(None)
+        super().fechar()
+
+    # --- o que o corte nao tem ---
+    def pedir_completo(self) -> None:
+        pass
+
+    def cotas_temporarias(self, guid: str) -> list:
+        return []
+
+    def alcas_parede(self, guid: str):
+        return []
+
+    def nivel_baixo_ligado(self) -> bool:
+        return False
+
+    def definir_nivel_baixo(self, v) -> None:
+        pass
+
+    # --- desenho 2D: o do corte ja esta em (u, v) ---
+    def _ler_desenhos(self, a) -> tuple:
+        saida = []
+        for d in desenho2d.ler_desenhos(a, self.gid):
+            tipo, preenchimento = d.tipo, None
+            if d.classe == "area":
+                tipo, preenchimento = d.contorno, {"linhas_45": "45"}.get(d.tipo, d.tipo)
+            saida.append((d.guid, d.classe, np.asarray(d.pontos, float), tipo, preenchimento))
+        return tuple(saida)
+
+    def _desl_desenhos(self) -> tuple:
+        return (0.0, 0.0)
+
+    # --- quadro e carga ---
+    def _pedir_quadro(self) -> None:
+        if not self._aberta:
+            return
+        gl, desl, self._lendo = self._gl, self._desl_3d(), True
+
+        def fn():
+            try:
+                with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                    return gl, desl, vistas_ifc.ler_quadro(a, self.gid, desl), False
+            except ModeloOcupado:
+                return gl, desl, None, True
+            except Exception:  # vista que nao e corte, ou estragada: aba vazia
+                log.warning("corte %s: sem quadro", self.gid, exc_info=True)
+                return gl, desl, None, False
+        self._submeter(fn, self._quadro_lido)
+
+    def _quadro_lido(self, r) -> None:
+        gl, desl, q, ocupado = r
+        if gl != self._gl:
+            return
+        self._lendo = False
+        if ocupado:
+            self._t_quadro.start()
+            return
+        if desl != self._desl_3d():
+            self._pedir_quadro()
+            return
+        if (q, desl) == (self._q, self._desl):
+            return
+        self._q, self._desl, self._pecas, self._rev_peca = q, desl, {}, {}
+        self._rev += 1
+        if q is not None:
+            for g, caixa in dict(self._v._caixas).items():
+                self._pegar(g, caixa)
+        self.camada.remover([g for g in self.camada.guids() if g not in self._pecas])
+        self._definir_simplificada(True)
+        if q is not None:
+            self._t2.start()
+        self.planta_atualizada.emit()
+
+    def _pegar(self, g, caixa) -> bool:
+        """Guarda a peca se toca o bloco; a malha so e pedida ao 3D (na tela) para essas."""
+        if caixa is None or not _toca(self._q, caixa):
+            return False
+        geo = self._v.geometria_peca(g, leve.MAX_TRIANGULOS_PLANTA)
+        self._pecas[g] = (*(geo if geo is not None else (None, None)), caixa)
+        return True
+
+    # --- mudancas ---
+    def passo(self, resumo) -> None:
+        if not self._aberta or resumo is None:
+            return
+        self._pedir_desenhos(resumo)
+        self._pedir_quadro()  # profundidade nao traz lote do 3D
+
+    def _ao_lote(self, lote, remover) -> None:
+        if not self._aberta:
+            return
+        d = getattr(lote, "deslocamento", None)
+        if self._q is None or (d is not None and tuple(float(x) for x in d) != self._desl):
+            self._definir_simplificada(True)
+            if not self._lendo:  # a carga le a cena inteira, que ja tem este lote
+                self._pedir_quadro()
+            return
+        novos = () if lote is None else dict.fromkeys(bytes(o["guid"]).rstrip(b"\0").decode("ascii") for o in lote.objetos)
+        mexidas, sairam = {}, []
+        for g in {*remover, *novos}:
+            antes = self._pecas.pop(g, None)
+            if g in novos and self._pegar(g, self._v._caixas.get(g)):
+                mexidas[g] = self._pecas[g]
+            elif antes is not None or g in self.camada.guids():
+                sairam.append(g)
+        if not (mexidas or sairam):
+            return
+        self._rev += 1
+        self._rev_peca.update(dict.fromkeys((*mexidas, *sairam), self._rev))
+        self._definir_simplificada(True)
+        self.camada.remover(sairam)
+        if sairam:
+            self.planta_atualizada.emit()
+        if mexidas and self.widget.isVisible():
+            self._calculo(1, mexidas)
+        self._t2.start()
+
+    def _espelhar_escondidos(self) -> None:
+        super()._espelhar_escondidos()
+        novos = self._v.escondidos()
+        mudou, self._ocultos = novos ^ self._ocultos, novos
+        if mudou & self._pecas.keys():
+            self._rev += 1
+            self._definir_simplificada(True)
+            self._t2.start()
+
+    def _ao_limpar(self) -> None:
+        super()._ao_limpar()
+        self._t2.stop()
+        self._t_quadro.stop()
+        self._q, self._lendo, self._pecas, self._rev_peca = None, False, {}, {}
+        self._rev += 1
+
+    def eventFilter(self, obj, ev) -> bool:
+        if (ev.type() == QEvent.Type.Show and self._aberta and self._q is not None and self._simpl
+                and self._rev_pedida != self._rev):
+            self._t2.start()
+        return False
+
+    # --- calculo ---
+    def _fase_2(self) -> None:
+        if not self._aberta or self._q is None or not self.widget.isVisible():
+            return  # o Show rearma
+        self._rev_pedida = self._rev
+        self._calculo(2, {g: p for g, p in self._pecas.items() if g not in self._ocultos})
+
+    def _calculo(self, fase, pecas) -> None:
+        gl, rev, q, escala = self._gl, self._rev, self._q, self._escala
+
+        def velho():
+            if fase == 2:
+                return rev != self._rev
+            return all(self._rev_peca.get(g) != rev for g in pecas)
+
+        def fn():
+            if velho():
+                return None
+            mats, rod, unioes = {}, set(), None
+            try:
+                with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                    for g in pecas:
+                        try:
+                            if rodapes._eh(a.by_guid(g)):
+                                rod.add(g)
+                        except RuntimeError:  # guid so no 3D
+                            pass
+                    mats = materiais.materiais_das_pecas(a, list(pecas))
+                    unioes = juncoes.pares_unidos(a)
+            except Exception:  # modelo ocupado ou relacao estragada: desenha sem material
+                log.warning("corte %s: erro ao ler o modelo", self.gid, exc_info=True)
+            com = {g: leve.Malha(v, t, None, c, eh_rodape=g in rod) for g, (v, t, c) in pecas.items() if v is not None}
+            prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA) if com else {}
+            prep.update({g: _provisoria(q, c, g in rod) for g, (v, _, c) in pecas.items() if v is None})
+            return gl, rev, fase, prep, {g: mats.get(g) for g in pecas}, unioes
+        self._submeter(fn, self._calculado, fila=self._fila2 if fase == 2 else None)
+
+    def _calculado(self, r) -> None:
+        gl, rev, fase, prep, mats, unioes = r
+        if gl != self._gl:
+            return
+        if fase == 2:
+            if rev != self._rev:
+                return
+            self._rev_f2 = rev
+            self.camada.remover([g for g in self.camada.guids() if g not in prep and g not in self._ocultos])
+        elif rev <= self._rev_f2:
+            return
+        else:
+            prep = {g: d for g, d in prep.items() if self._rev_peca.get(g) == rev}
+        self.camada.aplicar(prep)
+        self.materiais.update({g: mats[g] for g in prep})
+        if unioes is not None:
+            self.widget.definir_unioes(unioes)
+        if fase == 2:
+            self._definir_simplificada(False)
+        self.planta_atualizada.emit()
