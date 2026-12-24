@@ -2,27 +2,32 @@
 """F2-S11-C6a: ferramenta de linha de detalhe e área preenchida na planta. Pontos, snaps, texto e Esc vêm do piso."""
 from __future__ import annotations
 
+import math
+from types import SimpleNamespace
+
 import numpy as np
 from PySide6.QtCore import Qt
 
 from openbim_app import desenho2d
 from openbim_app.planta2d import desenho2d_camada, snaps2d
-from openbim_app.planta2d.ferramentas import PecasDaCamada, desl_xy
+from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada, desl_xy
 from openbim_app.planta2d.piso_ferramenta import FerramentaPiso2D
 
 
 class PecasComDesenhos(PecasDaCamada):
     """As peças da camada mais os segmentos dos desenhos 2D da vista (só as ferramentas de desenho usam)."""
 
-    def __init__(self, camada, widget):
+    def __init__(self, camada, widget, sem=None):
         super().__init__(camada)
-        self._widget, self._cache = widget, (None, None)
+        self._widget, self._cache, self._sem = widget, (None, None), sem
 
     def segmentos(self, ocultos=()):
         desenhos = self._widget._desenhos
         if self._cache[0] is not desenhos:  # roda a cada movimento do mouse
             partes = [np.empty((0, 4))]
             for d in desenhos:
+                if d.guid == self._sem:  # o que se mexe não serve de snap para si mesmo
+                    continue
                 a = np.asarray(d.pontos, float)
                 b = np.roll(a, -1, axis=0)
                 partes.append(np.hstack([a, b])[:None if d.classe == "area" else -1])
@@ -108,3 +113,66 @@ class FerramentaDesenho2D(FerramentaPiso2D):
             self._aviso(self.tr("Clique o próximo ponto (Enter ou duplo clique termina)."))
         else:
             self._aviso(self.tr("Clique o próximo ponto (Enter ou clique no 1º ponto para fechar)."))
+
+
+class FerramentaVerticeDesenho2D(FerramentaPontos2D):
+    """Puxar um vértice do desenho marcado: arrastar e soltar, ou clicar a alça e o destino; Shift trava, Esc cancela.
+    `despachar((x, y))` grava, em metros locais; voltar ao próprio vértice não despacha."""
+
+    def __init__(self, ligacao, guid, indice, cursor, despachar, parent=None):
+        d = next(d for d in ligacao.widget._desenhos if d.guid == guid)
+        super().__init__(ligacao, SimpleNamespace(_inicio=d.pontos[indice]), despachar, None, parent)
+        self.snaps.pecas = PecasComDesenhos(ligacao.camada, ligacao.widget, sem=guid)
+        self._pontos, self._classe, self._indice = d.pontos, d.classe, indice
+        self._press = self._mundo = cursor
+        self._destino = d.pontos[indice]
+
+    def _mirar(self, x, y, shift):
+        r = self._resolver(x, y, shift)
+        self._snap = r.snap
+        p = r.ponto if r.ponto is not None else self._mundo
+        perto = math.dist(p, self.desenho._inicio) <= 3 * self._lig.widget.metros_por_px()
+        self._destino = self.desenho._inicio if perto else p
+        return r
+
+    def mouse_mover(self, x, y, shift=False) -> None:
+        if self._ativa:
+            self._mirar(x, y, shift)
+            self._notificar_snap()
+            self._lig.widget.update()
+
+    def mouse_clicar(self, x, y, shift=False) -> None:
+        if not self._ativa or self._mirar(x, y, shift).bloqueado:
+            return
+        destino, mexeu = self._destino, self._destino != self.desenho._inicio
+        self.parar()  # antes de gravar: parar limpa a barra de estado, onde sai o aviso de recusa
+        if mexeu:
+            self._despachar(destino)
+
+    def mouse_soltar(self, x, y, shift=False) -> None:
+        if math.dist((x, y), self._press) > 3 * self._lig.widget.metros_por_px():
+            self.mouse_clicar(x, y, shift)
+
+    def mouse_duplo(self, x, y, shift=False) -> None:
+        pass
+
+    def comandos(self):
+        pts = list(self._pontos)
+        pts[self._indice] = self._destino
+        if self._classe == "area":
+            pts.append(pts[0])
+        return [("fantasma", [(*a, *b) for a, b in zip(pts, pts[1:])])]
+
+    def cartao_info(self):
+        return ("", False)
+
+    def tecla(self, tecla, texto="", mods=Qt.KeyboardModifier.NoModifier) -> bool:
+        if tecla == Qt.Key_Escape and not self.snaps.letra:
+            self.parar()
+            return True
+        if tecla in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Tab, Qt.Key_Backtab) or (texto and texto.isdigit()):
+            return False  # sem medida digitada
+        return super().tecla(tecla, texto, mods)
+
+    def dica(self) -> None:
+        self._aviso(self.tr("Clique o novo lugar do vértice (Shift ortogonal, Esc cancela)."))
