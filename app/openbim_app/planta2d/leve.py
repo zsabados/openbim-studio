@@ -73,6 +73,18 @@ def _estimar_hachura(aneis, padrao, esc) -> float:
     return n
 
 
+def hachura_com_teto(aneis, material, escala_denominador):
+    """Hachura (n, 4) do material (nome, categoria IFC) dentro dos aneis; None se nem a generica couber no teto."""
+    nome, cat_ifc = (material[0], material[1]) if material is not None else (None, None)
+    padrao = H.PADROES[H.categoria_de(nome, cat_ifc)]
+    esc = escala_denominador
+    if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA:
+        padrao = H.PADROES["generica"]
+        _log.warning("hachura acima do teto de %d segmentos por peca (escala %s): padrao generico",
+                     MAX_SEGMENTOS_HACHURA, esc)
+    return None if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA else H.linhas_hachura(aneis, padrao, esc)
+
+
 @dataclass(frozen=True)
 class Peca:
     nivel: str
@@ -260,15 +272,7 @@ class CamadaLeve:
                     raise ValueError("corte sem anel com area")
                 return {**base, "segs": segs, "aneis": (), "ar": np.zeros((0, 4)), "caixa": _caixa_de(segs), "prov": False,
                         "hachura": None, "aneis_vista": (), "aberta": True}  # superficie sem espessura: so a linha
-            nome, cat_ifc = (mat[0], mat[1]) if mat is not None else (None, None)
-            padrao = H.PADROES[H.categoria_de(nome, cat_ifc)]
-            esc = self.escala_denominador
-            if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA:
-                padrao = H.PADROES["generica"]
-                _log.warning("hachura acima do teto de %d segmentos por peca (escala %s): padrao generico",
-                             MAX_SEGMENTOS_HACHURA, esc)
-            hach = (None if _estimar_hachura(aneis, padrao, esc) > MAX_SEGMENTOS_HACHURA
-                    else H.linhas_hachura(aneis, padrao, esc))
+            hach = hachura_com_teto(aneis, mat, self.escala_denominador)
             return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
                     "caixa": _caixa_de(segs), "prov": False, "hachura": hach, "aneis_vista": ()}
         ar = _arestas_de_vista(v, t, self.max_triangulos)
