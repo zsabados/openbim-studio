@@ -15,7 +15,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
 from openbim_app import esquadrias as ES, juncoes, paredes as P, pisos, rodapes
-from openbim_app.planta2d import desenho2d_camada, leve, materiais
+from openbim_app.planta2d import corte_linha, desenho2d_camada, leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
 
@@ -214,6 +214,7 @@ class LigacaoPlanta(QObject):
         self._timer.timeout.connect(self.pedir_completo)
         # desenho 2D (S11-C5): lido (mundo), entregue a tela, guids que ja foram desenho (os apagados nao estao no arquivo)
         self._des_lidos, self._des_na_tela, self._des_guids = (), (), set()
+        self._cortes_lidos = ()  # linhas de corte (mundo), lidas junto com o desenho 2D (B7)
         self._des_passos = []  # passos ainda sem classificar (so a tela mexe)
         self._timer_des = QTimer(self)  # modelo ocupado: tenta de novo
         self._timer_des.setSingleShot(True)
@@ -246,7 +247,8 @@ class LigacaoPlanta(QObject):
             try:
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
-                    lidos = self._ler_desenhos(a)
+                    lidos = self._ler_desenhos(a), self._ler_cortes(a)
+                    self._des_guids.update(c.gid for c in lidos[1])  # mexer só no corte não pede o completo
             except ModeloOcupado:
                 return gl, passos, False, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
@@ -265,16 +267,20 @@ class LigacaoPlanta(QObject):
                 self._des_passos[:0] = passos  # classifica quando conseguir ler
             self._timer_des.start()
         elif lidos:
-            self._des_lidos = lidos[0]
+            self._des_lidos, self._cortes_lidos = lidos[0]
             self._entregar_desenhos()
 
     def _ler_desenhos(self, a) -> tuple:
         return desenho2d_camada.ler(a, self.gid)
 
+    def _ler_cortes(self, a) -> tuple:
+        return corte_linha.ler(a)
+
     def _desl_desenhos(self) -> tuple:
         return self._params[3] if self._params is not None else self._desl_3d()
 
     def _entregar_desenhos(self) -> None:
+        self.widget.definir_cortes(corte_linha.na_cena(self._cortes_lidos, self._desl_desenhos()))
         novos = desenho2d_camada.na_cena(self._des_lidos, self._desl_desenhos())
         if novos != self._des_na_tela:  # aba sem mudanca nao e refeita
             self._des_na_tela = novos
