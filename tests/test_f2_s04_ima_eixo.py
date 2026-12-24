@@ -67,6 +67,7 @@ def test_parede_com_porta_tem_eixo(cena, erros):
 def test_religar_o_nivel_de_baixo_mantem_o_eixo(cena, erros):
     t = cena
     lig = abrir(t, "Planta Cobertura")
+    lig.definir_nivel_baixo(True)
     esperar(t, lig)
     antes = _eixo(lig, t.A)
     assert antes == _em_local((0.0, 0.0), (4.0, 0.0))
