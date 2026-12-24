@@ -1366,7 +1366,7 @@ def vizinhas_a_esticar(f, lado, muros, v):
                 if par and par[0] in ("L", "R"):
                     achados.append(par[1:])
                 novos = [(canto, j, tuple(v[:2])) for i, j in achados if not (bm[nomes[i]] or bw[nomes[j]])]
-                if par and par[0] == "T" and par[1] is b and not bw[nomes[par[2]]] and de_lado:
+                if par and par[0] == "T" and par[1] is b and not (bw[nomes[par[2]]] or bm["meio"]) and de_lado:
                     s = float((v[0] * a.n[0] + v[1] * a.n[1]) / (b.u @ a.n))
                     novos.append((te, par[2], (float(b.u[0]) * s, float(b.u[1]) * s)))
                 if novos and not _acompanha(f, g, esquadrias):

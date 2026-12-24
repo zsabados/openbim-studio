@@ -661,7 +661,7 @@ def _face_clicada(peca, x: float, y: float, mpp: float, ref=None):
     """Face/eixo sob o cursor; entre as empatadas (3 px), a paralela a `ref`, com desempate fixo."""
     faces = _fundir(lados_peca(peca))
     if peca.eixo is not None:
-        x0, y0, x1, y1 = (float(v) for v in peca.eixo)
+        x0, y0, x1, y1 = (float(v) for v in np.ravel(peca.eixo))  # eixo da camada e 2x2
         faces.append(((x0, y0), (x1, y1)))
     cands = []
     for (x0, y0), (x1, y1) in faces:
@@ -692,7 +692,8 @@ class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
     def _sob_cursor(self, x, y):
         """(guid, face) da peca sob o cursor, ou (None, None)."""
         mpp = self._lig.widget.metros_por_px()
-        cands = selecao2d.candidatos(self._lig.camada, float(x), float(y), mpp, self._lig.widget.escondidos())
+        cands = selecao2d.candidatos(  # a referencia (1o clique) aceita a subjacencia; o alvo, que e editado, nao
+            self._lig.camada, float(x), float(y), mpp, self._lig.widget.escondidos(), referencias=self._ref is None)
         peca = self._lig.camada.peca(cands[0].guid) if cands else None
         if peca is None:
             return None, None
@@ -854,7 +855,7 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
             return []
         linhas = [tuple(float(v) for v in s) for s in peca.segmentos]
         if not linhas and peca.eixo is not None:
-            linhas = [tuple(float(v) for v in peca.eixo)]
+            linhas = [tuple(float(v) for v in np.ravel(peca.eixo))]
         return [("fantasma", linhas)] if linhas else []
 
     def mouse_mover(self, x, y, shift=False) -> None:

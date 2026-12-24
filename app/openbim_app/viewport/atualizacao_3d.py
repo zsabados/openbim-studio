@@ -34,7 +34,8 @@ def afetados(arquivo, resumo) -> Afetados:
         return Afetados(frozenset(), frozenset())
     if not isinstance(resumo, Resumo):
         raise ValueError("resumo inválido")
-    mudados = {e for e in (_achar(arquivo, g) for g in (*resumo.criados, *resumo.alterados)) if e is not None}
+    mudados = {e for e in (_achar(arquivo, g) for g in (*resumo.criados, *resumo.alterados)
+                                       if g not in resumo.so_vista) if e is not None}
     postos = {e.ObjectPlacement.id() for e in mudados if e.is_a("IfcProduct") and e.ObjectPlacement is not None}
     ids = {e.id() for e in mudados}
     refazer = set()
