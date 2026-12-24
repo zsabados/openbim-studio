@@ -325,6 +325,14 @@ class VistaPlanta(QWidget):
     def definir_cortes(self, cortes):
         if tuple(cortes) != self._cortes:
             self._cortes = tuple(cortes)
+            if self._corte_pre not in {c.gid for c in self._cortes}:
+                self._soltar_corte()
+            self.update()
+
+    def _soltar_corte(self):
+        if self._corte_pre is not None:
+            self._corte_pre = None
+            self.unsetCursor()
             self.update()
 
     def _corte_em(self, pos):
@@ -847,6 +855,8 @@ class VistaPlanta(QWidget):
             self._fechar_editor_cota()
             self.setFocus()
             self._hover(pos.x(), pos.y())
+            if self._corte_em(pos) is not None:
+                return  # aperto na linha do corte: não seleciona, não arrasta a peça de baixo (B7)
             cand, ctrl = self._ciclo.atual, bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
             self._press = (pos, ctrl, cand)
             if cand is not None and cand in self._sel and not ctrl:  # peca ja selecionada: o arrasto pode mover (C10b)
@@ -870,6 +880,7 @@ class VistaPlanta(QWidget):
             return
         if (f := self._ferramenta_mouse()) is not None:
             x, y = self.tela_para_mundo(pos.x(), pos.y())
+            self._soltar_corte()
             f.mouse_mover(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
             self.cursor_movido.emit(x, y)
             return
@@ -921,8 +932,6 @@ class VistaPlanta(QWidget):
                     self.mover_pedido.emit(tuple(self._sel), (dx, dy))
                 return
             if math.hypot(pos.x() - p0.x(), pos.y() - p0.y()) <= LIMITE_ARRASTO_PX:
-                if not ctrl and self._corte_em(pos) is not None:
-                    return  # clique na linha do corte não mexe na seleção (B7)
                 self._sel = selecao2d.clique(self._sel, cand, ctrl)
             elif cand is None:
                 self._sel = selecao2d.caixa(self.camada, self.tela_para_mundo(p0.x(), p0.y()),

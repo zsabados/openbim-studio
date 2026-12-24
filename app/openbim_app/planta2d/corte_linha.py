@@ -10,8 +10,6 @@ from collections import namedtuple
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPen, QPolygonF
 
-from openbim_app import vistas_ifc
-
 log = logging.getLogger(__name__)
 # pontas (x, y) em metros; olhar = unitário para onde o corte enxerga
 LinhaCorte = namedtuple("LinhaCorte", "gid nome p1 p2 olhar")
@@ -20,6 +18,7 @@ TOLERANCIA_PX = 5.0
 
 def ler(a) -> tuple:
     """Cortes do arquivo, no mundo. Vista sem volume ou sem direção horizontal não tem linha."""
+    from openbim_app import vistas_ifc  # tardio: a vista importa este módulo e não pode puxar o ifcopenshell (regra 9)
     saida = []
     for o in a.by_type("IfcAnnotation"):
         if o.ObjectType != "DRAWING":

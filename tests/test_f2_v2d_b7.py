@@ -272,3 +272,37 @@ def test_modelo_ocupado_mantem_o_campo(planta, monkeypatch):
     monkeypatch.setattr(t.w.projeto.sessao, "escrever", ocupado)
     responder(ed, "2")
     assert campo(t) is ed
+
+
+def test_linha_sobre_parede_selecionada_nao_mexe_nela(planta, monkeypatch):
+    t = planta
+    wg = t.lig.widget
+    g = novo(t, "Corte B", (-2.0, 1.1), (6.0, 1.1), (0.0, 5.0))  # passa por dentro da parede A
+    assert _aguardar(lambda: len(linhas(t)) == 2, 15.0)
+    t.v.definir_selecao((t.A,))
+    dx, dy = t.lig._desl_3d()[:2]
+    p = QPoint(*(round(v) for v in wg.mundo_para_tela(2.0 - dx, 1.1 - dy)))
+    rev = t.w.projeto.historico.revisao
+    for mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier):
+        QTest.mouseClick(wg, Qt.MouseButton.LeftButton, mods, p)
+    QTest.mousePress(wg, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p)
+    QTest.mouseMove(wg, p + QPoint(0, 20))
+    QTest.mouseRelease(wg, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p + QPoint(0, 20))
+    assert t.v.guids_selecionados() == (t.A,) and wg.selecionados() == (t.A,)
+    assert t.w.projeto.historico.revisao == rev
+    duplo(t, p)
+    assert t.v.guids_selecionados() == (t.A,) and t.w.ligacao_ativa().gid == g
+
+
+def test_digitar_o_valor_arredondado_grava(planta, monkeypatch):
+    t = planta
+    t.w._aplicar_resumo(gravar(t, lambda f: vistas_ifc.mudar_profundidade(f, t.gid, 2.504))[1])
+    assert t.lig.aguardar(15.0)
+    botao_direito(t, pixel(t), monkeypatch)
+    rev = t.w.projeto.historico.revisao
+    QTest.keyClick(campo(t), Qt.Key.Key_Return)
+    QApplication.processEvents()
+    assert campo(t) is None and t.w.projeto.historico.revisao == rev
+    botao_direito(t, pixel(t), monkeypatch)
+    responder(campo(t), "2,50")
+    assert quadro(t).profundidade == pytest.approx(2.5)

@@ -2053,18 +2053,14 @@ class MainWindow(QMainWindow):
             return self._avisar_edicao(self.tr("Corte de outro programa: só dá para ver."))
         from openbim_app.planta2d.corte_ferramenta import FerramentaCorte  # tardio: regra 9
         simbolo = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"][0]
-        f = FerramentaCorte(lig, lambda *a: self._gravar_profundidade(gid, q.profundidade, a[-1]), simbolo,
+        f = FerramentaCorte(lig, lambda *a: self._gravar_profundidade(gid, a[-1]), simbolo,
                             q.profundidade, self.viewport_3d._caixa_total())
         lig.definir_ferramenta(f)
         k = 40 * lig.widget.metros_por_px()  # o campo fica junto do clique, do lado para onde o corte olha
         f.editar((linha.p1, linha.p2), (x + linha.olhar[0] * k, y + linha.olhar[1] * k))
 
-    def _gravar_profundidade(self, gid, atual, profundidade) -> bool:
+    def _gravar_profundidade(self, gid, profundidade) -> bool:
         """False mantém o campo aberto (modelo ocupado ou erro); True fecha."""
-        casas = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"]
-        rotulo = lambda m: unidades.numero(m / unidades.metros_por(casas[0]), casas[0])  # noqa: E731
-        if rotulo(profundidade) == rotulo(atual):  # Enter sem mudar o texto arredondado
-            return True
         pr = self.projeto
         try:
             with pr.sessao.escrever(espera=1.0) as esc:
