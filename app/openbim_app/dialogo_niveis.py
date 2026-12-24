@@ -282,7 +282,9 @@ class DialogoNiveis(QDialog):
         destinos = {}
         try:
             with self._sessao.ler(espera=0) as f:
-                pecas = {k: len(niveis.dependentes(f, k) - {a.GlobalId for a in niveis._plantas(f, f.by_guid(k))}) for k in self._apagados}
+                pecas = {k: len(niveis._pecas(f, niveis.dependentes(f, k)) - {a.GlobalId for a in niveis._plantas(f, f.by_guid(k))})
+                         for k in self._apagados}
+                desenhos = sum(len(niveis.desenhos_do_nivel(f, f.by_guid(k))) for k in self._apagados)
         except ModeloOcupado:
             return self._avisar(self.tr("Modelo ocupado, tente novamente"))
         for k, n in pecas.items():
@@ -300,6 +302,9 @@ class DialogoNiveis(QDialog):
                     return
                 junto = self.tr(" junto com o nível %1").replace("%1", self._nome0[self._apagados[0]]) if len(self._apagados) == 1 else ""
                 if a and not self._confirmar((self.tr("%1 elementos serão apagados") if a != 1 else self.tr("1 elemento será apagado")).replace("%1", str(a)) + junto + self.tr(". Continuar?")):
+                    return
+                if desenhos and not self._confirmar((self.tr("%1 desenhos 2D serão apagados. Continuar?") if desenhos != 1
+                                                     else self.tr("1 desenho 2D será apagado. Continuar?")).replace("%1", str(desenhos))):
                     return
                 if (txt := self._texto_paredes(pv)) and not self._confirmar_paredes(txt):
                     return
