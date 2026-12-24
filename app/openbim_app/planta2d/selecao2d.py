@@ -28,7 +28,7 @@ def _dentro(x, y, anel):
     return bool((cruza & (x < xi)).sum() % 2)
 
 
-def candidatos(camada, x, y, metros_por_px, escondidos=()):
+def candidatos(camada, x, y, metros_por_px, escondidos=(), referencias=False):
     esc = set(escondidos)
     r = RAIO_PX * metros_por_px
     itens = []
@@ -37,6 +37,8 @@ def candidatos(camada, x, y, metros_por_px, escondidos=()):
         if p is None:
             continue
         corte = len(p.segmentos) > 0
+        if not (corte or referencias) and camada.eh_referencia(g):  # subjacencia: o ima pega, o cursor nao seleciona
+            continue
         contorno = p.segmentos if corte else p.arestas
         if len(contorno) == 0:
             continue
@@ -100,7 +102,7 @@ def caixa(camada, p0, p1, escondidos=(), atual=(), ctrl=False):
     esc = set(escondidos)
     novos = []
     for g in camada.consultar_caixa(xmin, ymin, xmax, ymax):
-        if g in esc:
+        if g in esc or camada.eh_referencia(g) and not len(camada.peca(g).segmentos):
             continue
         c = camada.peca(g).caixa
         if janela and not (c[0] >= xmin - _TOL and c[1] >= ymin - _TOL and c[2] <= xmax + _TOL and c[3] <= ymax + _TOL):

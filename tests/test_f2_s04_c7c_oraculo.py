@@ -152,7 +152,7 @@ def test_botao_parede_na_coluna(qapp):
         "FerramentaSelecionar", "FerramentaMedir",
         "FerramentaMover", "FerramentaCopiar", "FerramentaGirar",
         "FerramentaEspelhar", "FerramentaAlinhar", "FerramentaAparar/Estender",
-        "FerramentaParede", "FerramentaPorta", "FerramentaJanela", "FerramentaPiso", "FerramentaForro", "FerramentaRodapé", "FerramentaEstrutura",
+        "FerramentaParede", "FerramentaPorta", "FerramentaJanela", "FerramentaPiso", "FerramentaForro", "FerramentaRodapé", "FerramentaEstrutura", "FerramentaLinha", "FerramentaÁrea",
     ]
     a = next(x for x in c.actions() if x.objectName() == "FerramentaParede")
     assert a.isCheckable() and a.text() == "Parede" and "WA" in a.toolTip()
@@ -172,7 +172,7 @@ def test_botao_parede_na_coluna(qapp):
 
 def test_import_de_geometria_so_tardio():
     for nome in ("main_window.py", "viewport/parede_opcoes.py"):
-        topo = [n for n in ast.parse((APP / nome).read_text()).body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        topo = [n for n in ast.parse((APP / nome).read_text(encoding="utf-8")).body if isinstance(n, (ast.Import, ast.ImportFrom))]
         assert not [n for n in topo if "obim_geometria" in ast.dump(n)], nome
     r = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path[:0] = [sys.argv[1]]; import openbim_app.viewport.parede_opcoes; "
                         "sys.exit('obim_geometria' in sys.modules)", str(APP.parent)], capture_output=True)

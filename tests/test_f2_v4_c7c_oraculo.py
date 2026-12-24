@@ -224,6 +224,8 @@ def test_10_ligacao_referencia_desligar_religar_e_escala_25(t14, monkeypatch, er
 
     monkeypatch.setattr(materiais, "materiais_das_pecas", falso_mat)
     lig = abrir(t14, vista["nome"])
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     assert (
         lig.aguardar(15.0) and lig.camada.escala_denominador == 25.0 and lig.camada.peca(g_l).hachura is None
     )

@@ -31,7 +31,7 @@ def test_c7_third_party_cita_shapely_bsd3():
 def test_c9_coluna_quatro_botoes_e_barra_opcoes(app, novo):
     col = ColunaFerramentas()
     assert "piso" in col._acoes
-    assert len(col._divisorias) == 2  # piso divide o grupo Modelar com parede (v4-c6)
+    assert len(col._divisorias) == 3  # piso divide o grupo Modelar com parede (v4-c6)
     for w in (44, 76, 148):
         col.definir_largura(w)
         col.resize(w, col.sizeHint().height())

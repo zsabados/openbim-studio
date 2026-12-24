@@ -126,7 +126,7 @@ def _sub(codigo):
 def test_planta2d_sem_ifcopenshell_geom_e_leve_sem_qt():
     arqs = sorted((APP / "openbim_app" / "planta2d").glob("*.py"))
     assert (APP / "openbim_app" / "planta2d" / "leve.py") in arqs and (APP / "openbim_app" / "planta2d" / "__init__.py") in arqs
-    achados = [str(a) for a in arqs if "ifcopenshell.geom" in a.read_text() or "from ifcopenshell import geom" in a.read_text()]
+    achados = [str(a) for a in arqs if "ifcopenshell.geom" in a.read_text(encoding="utf-8") or "from ifcopenshell import geom" in a.read_text(encoding="utf-8")]
     assert not achados, achados
     r = _sub("import openbim_app.planta2d.leve; m = sys.modules; "
              "sys.exit(int(any(k.startswith('PySide6') for k in m)) + 2 * int('ifcopenshell.geom' in m))")

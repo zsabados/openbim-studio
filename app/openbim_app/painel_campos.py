@@ -41,8 +41,15 @@ class DialogoAjuste(QDialog):
 _CANCELOU = object()
 
 
+class _Lista(QComboBox):
+    # a roda rola o painel, nunca troca (e grava) o valor
+    def wheelEvent(self, ev):
+        ev.ignore()
+
+
 class PainelCampos(QWidget):
     editou = Signal(object)
+    tipos_pedido = Signal(str)  # guid do tipo mostrado
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -54,6 +61,7 @@ class PainelCampos(QWidget):
         t = QVBoxLayout(self.topo)
         t.setContentsMargins(0, 4, 0, 0)
         t.setSpacing(2)
+        self.botoes_tipo = []  # "Editar tipo…" de cada painel de classe (abre a lista)
         self.lbl_erro = QLabel(self)
         self.lbl_erro.setWordWrap(True)
         self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}")
@@ -122,20 +130,36 @@ class PainelCampos(QWidget):
         self.topo.hide()
         self.hide()
 
+    def novo_botao_tipo(self, antigo) -> None:
+        """Toma o lugar do "Editar tipo…" do painel de classe; fica ligado em parede com porta."""
+        b = QPushButton(antigo.text(), antigo.parentWidget())
+        b.setObjectName(antigo.objectName())
+        b.setFlat(antigo.isFlat())
+        b.setAutoDefault(False)
+        b.clicked.connect(self._pedir_tipos)
+        layout = antigo.parentWidget().layout()
+        layout.insertWidget(layout.indexOf(antigo), b)
+        antigo.hide()
+        self.botoes_tipo.append(b)
+
+    def _pedir_tipos(self) -> None:
+        guid = self.combos["tipo"].currentData()
+        if guid and self.gravar_pendente(reverter=False):
+            self.tipos_pedido.emit(guid)
+
     def _lista(self, nome) -> QComboBox:
         c = self.combos[nome] = self._combo()
         c.activated.connect(lambda i, n=nome: self._escolher(n, i))
         return c
 
     def _combo(self) -> QComboBox:
-        c = QComboBox(self)
+        c = _Lista(self)
         c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)  # nome longo não alarga o painel
         c.setStyleSheet(
             f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; "
             f"border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
             f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
             f"QComboBox::down-arrow {{ image: url({(_ICONES / 'down.svg').as_posix()}); width: 10px; height: 10px; }}")
-        c.installEventFilter(self)
         return c
 
     def mostrar(self, guids, sessao, historico, unidade=None) -> bool:
@@ -166,11 +190,6 @@ class PainelCampos(QWidget):
                 ed.setText(self._base[nome])
 
     def eventFilter(self, obj, ev):
-        if isinstance(obj, QComboBox):  # a roda rola o painel; nunca troca (e grava) o valor
-            if ev.type() == QEvent.Type.Wheel:
-                ev.ignore()
-                return True
-            return super().eventFilter(obj, ev)
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_Escape:
             nome = next(n for n, ed in self.campos.items() if ed is obj)
             if obj.text() != self._base.get(nome, "") or not self.lbl_erro.isHidden():
@@ -226,6 +245,8 @@ class PainelCampos(QWidget):
         if juntar is not None:
             self.ck_juntar.setTristate(juntar == Qt.CheckState.PartiallyChecked)
             self.ck_juntar.setCheckState(juntar)
+        for b in self.botoes_tipo:
+            b.setEnabled("tipo" in lido and self.combos["tipo"].currentData() is not None)
         nomes = set(lido) & set(self._linhas)
         self.topo.setVisible("tipo" in nomes)
         self.setVisible(bool(nomes - {"tipo"}))
