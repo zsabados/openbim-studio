@@ -71,3 +71,6 @@ Várias margens são apertadas (1% a 4%) porque a forma mista e a forma em fatia
 
 ## Emenda 2026-11-16 (aprovada pelo PO): filho reutilizavel
 O filho de geometria deixa de ser descartavel por pedido: um processo por documento, com o IFC aberto, atende um pedido por vez e pode ser morto a qualquer momento sem perda (o pai refaz pelo caminho antigo). Morre ao salvar, ao cancelar, ao ficar ocioso, por limite de memoria e se o arquivo mudar no disco. Cada pedido nao deixa rastro no modelo do filho (transacao desfeita). A verdade do modelo continua so no app e no IFC salvo. Retry de arquivo divergente usa processo descartavel.
+
+## Emenda 3, 2026-12-24 (aprovada pelo PO): calculo do corte dentro do app
+`app/openbim_app/planta2d/corte2d.py`, e so ele, pode importar `obim_geometria.visibilidade` e rodar o calculo das linhas visiveis e escondidas do corte no processo da janela. Condicoes: so para o corte; sem abrir o IFC; fora da thread da janela; motor C++ opcional desligado por padrao; se a medicao mostrar peso de memoria ou tela lenta, o calculo vai para processo separado. O resto da regra 9 nao muda (`test_s06_t07e_auxiliar_oraculo.py`, caso 10).
