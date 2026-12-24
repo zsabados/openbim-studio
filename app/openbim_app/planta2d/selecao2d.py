@@ -66,6 +66,49 @@ def candidatos(camada, x, y, metros_por_px, escondidos=()):
     return [it[2] for it in itens]
 
 
+class Desenhos:
+    """Uma lista de desenhos 2D (desenho2d_estilo.Desenho) pronta para o clique, a caixa e o snap."""
+
+    def __init__(self, desenhos):
+        self.guids, self.por, caixas, self._areas = [d.guid for d in desenhos], {}, [], {}
+        for i, d in enumerate(desenhos):
+            a = np.asarray(d.pontos, float)
+            if d.classe == "area":
+                self._areas[i] = a
+                a = np.vstack([a, a[:1]])
+            self.por[d.guid] = np.hstack([a[:-1], a[1:]])
+            caixas.append((*a.min(0), *a.max(0)))
+        self.caixas = np.array(caixas, float).reshape(-1, 4)
+        v = np.array([p for d in desenhos for p in d.pontos], float).reshape(-1, 2)
+        self.vertices = np.hstack([v, v])  # segmentos de tamanho zero: o snap so ve o vertice
+
+    def caixa_de(self, guid):
+        return tuple(self.caixas[self.guids.index(guid)])
+
+    def sob(self, x, y, metros_por_px):
+        """(bordas, dentros): a borda mais perto primeiro (empate: o mais novo); dentro, so area, o mais novo primeiro."""
+        r, c = RAIO_PX * metros_por_px, self.caixas
+        perto = np.flatnonzero((c[:, 0] - r <= x) & (x <= c[:, 2] + r) & (c[:, 1] - r <= y) & (y <= c[:, 3] + r))
+        bordas, dentros = [], []
+        for i in perto[::-1].tolist():
+            g = self.guids[i]
+            d = _dist_segmentos(x, y, self.por[g]) / metros_por_px
+            item = Candidato(g, d, False, False, 0.0)
+            if d <= RAIO_PX:
+                bordas.append(item)
+            elif i in self._areas and _dentro(x, y, self._areas[i]):
+                dentros.append(item)
+        return sorted(bordas, key=lambda it: round(it.distancia_px, 6)), dentros
+
+    def na_caixa(self, p0, p1):
+        (x0, x1), (y0, y1), c = sorted((p0[0], p1[0])), sorted((p0[1], p1[1])), self.caixas
+        if p1[0] >= p0[0]:  # para a direita: so o que cabe inteiro
+            ok = (c[:, 0] >= x0 - _TOL) & (c[:, 1] >= y0 - _TOL) & (c[:, 2] <= x1 + _TOL) & (c[:, 3] <= y1 + _TOL)
+        else:
+            ok = (c[:, 0] <= x1) & (c[:, 2] >= x0) & (c[:, 1] <= y1) & (c[:, 3] >= y0)
+        return tuple(self.guids[i] for i in np.flatnonzero(ok).tolist())
+
+
 class Ciclo:
     """Estado do Tab: lista de candidatos sob o cursor e o indice atual."""
 
@@ -73,13 +116,16 @@ class Ciclo:
         self.candidatos = []
         self.indice = 0
         self._ancora = None
+        self.dentro = frozenset()  # candidatos que sao area de desenho pegos por dentro
 
     @property
     def atual(self):
         return self.candidatos[self.indice].guid if self.candidatos else None
 
-    def atualizar(self, camada, x, y, metros_por_px, escondidos=()):
-        self.candidatos = candidatos(camada, x, y, metros_por_px, escondidos)
+    def atualizar(self, camada, x, y, metros_por_px, escondidos=(), desenhos=None):
+        bordas, dentros = desenhos.sob(x, y, metros_por_px) if desenhos is not None else ([], [])
+        self.dentro = frozenset(c.guid for c in dentros)
+        self.candidatos = [*bordas, *candidatos(camada, x, y, metros_por_px, escondidos), *dentros]
         if self._ancora is None or np.hypot(x - self._ancora[0], y - self._ancora[1]) / metros_por_px > LIMITE_MOVIMENTO_PX + 1e-9:
             self._ancora, self.indice = (x, y), 0
         self.indice = min(self.indice, max(len(self.candidatos) - 1, 0))

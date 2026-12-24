@@ -730,6 +730,8 @@ class MainWindow(QMainWindow):
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
         self._sincronizar_nivel_baixo(lig)
+        if hasattr(self, "action_apagar"):
+            self._atualizar_menu_editar()
         self._atualizar_barra_selecao()  # sai do canvas antigo antes de ele ser destruido
         if lig is None:
             self.barra_estado.definir_snap_ativo(None)
@@ -1303,6 +1305,16 @@ class MainWindow(QMainWindow):
         self._aplicar_resumo(resumo)
 
     def _menu_contexto_planta(self, pos_global, guids) -> None:
+        if self._desenhos_marcados()[1]:
+            if not self._edicao_ligada():
+                return
+            from PySide6.QtWidgets import QMenu
+            menu = QMenu(self)
+            menu.addAction(self.tr("Mover"), lambda: self._acionar_comando("mover"))
+            menu.addAction(self.tr("Copiar"), lambda: self._acionar_comando("copiar"))
+            menu.addAction(self.tr("Apagar"), self.apagar_selecao)
+            menu.exec(pos_global)
+            return
         if not self._edicao_ligada() or not guids:
             return
         try:
@@ -1378,6 +1390,9 @@ class MainWindow(QMainWindow):
                               self._atualizar_barra_selecao(), False)[-1]  # noqa: E731
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para mover paredes."))
+        lig, des = self._desenhos_marcados()
+        if des and not guids:
+            return self._iniciar_pontos_desenho(lig, "mover", des)
         ws = self._paredes_de(guids)
         if ws is None:
             return sair(self.tr("Modelo ocupado, tente novamente"))
@@ -1462,6 +1477,10 @@ class MainWindow(QMainWindow):
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para editar o modelo."))
         guids = self.viewport_3d.guids_selecionados() if guids is None else guids
+        if (des := self._desenhos_marcados()[1]) and not guids:
+            if nome == "copiar":
+                return self._iniciar_pontos_desenho(lig, nome, des)
+            return sair(self.tr("Esta ferramenta ainda não vale para desenho 2D."))
         ws = self._paredes_de(guids)
         if ws is None:
             return sair(self.tr("Modelo ocupado, tente novamente"))
@@ -1500,6 +1519,8 @@ class MainWindow(QMainWindow):
             return sair(self.tr("Abra uma planta para usar esta ferramenta."))
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para editar o modelo."))
+        if self._desenhos_marcados()[1]:
+            return sair(self.tr("Esta ferramenta ainda não vale para desenho 2D."))
         self._parar_ferramentas_planta()
         self.viewport_3d.parar_parede()
         self._ocultar_barras_opcoes()
@@ -1570,6 +1591,9 @@ class MainWindow(QMainWindow):
 
     def _mover_arrastado(self, guids, vetor) -> None:
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
+        lig, des = self._desenhos_marcados()
+        if des:
+            return self._editar_desenhos(lig, "mover", des, vetor)
         if not self._edicao_ligada():
             return self._avisar_edicao(self.tr("Ligue a edição para mover paredes."))
         ws = self._paredes_de(guids)
@@ -1988,6 +2012,8 @@ class MainWindow(QMainWindow):
             lig.widget.destroyed.connect(lambda *_, g=gid, l=lig: self._ligacoes.get(g) is l and self._ligacoes.pop(g, None))
             lig.widget.cursor_movido.connect(lambda x, y, l=lig: self._xy_da_planta(l, x, y))  # X/Y seguem o mouse
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
+            lig.widget.desenhos_mudaram.connect(self._ao_mudar_desenhos)
+            lig.widget.desenhos_mudaram.connect(self._tb_selecao.agendar)
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
             hab = self.barra_estado.snaps_habilitados()
             for tipo in ("final", "meio", "intersecao", "perpendicular"):
@@ -2065,7 +2091,7 @@ class MainWindow(QMainWindow):
             ac.setText(self.tr(base) + (f": {rotulo}" if rotulo else ""))
             ac.setEnabled(bool(pode))
         sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
-        self.action_apagar.setEnabled(sel > 0)
+        self.action_apagar.setEnabled(sel > 0 or bool(self._edicao_ligada() and self._desenhos_marcados()[1]))
         self.action_renomear.setEnabled(sel == 1 or (self._edicao_ligada() and self._pavimento_ativo is not None))
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
@@ -2473,8 +2499,67 @@ class MainWindow(QMainWindow):
         return isinstance(QApplication.focusWidget(), QLineEdit)
 
     def apagar_selecao(self) -> None:
-        if not self._foco_em_texto():
+        if self._foco_em_texto():
+            return
+        lig, des = self._desenhos_marcados()
+        if des:
+            self._editar_desenhos(lig, "apagar", des)
+        else:
             self.apagar_guids(self.viewport_3d.guids_selecionados())
+
+    # --- desenho 2D na planta (S11-C7) ---
+    def _desenhos_marcados(self) -> tuple:
+        """(ligacao, guids) dos desenhos 2D marcados na aba da frente."""
+        lig = self.ligacao_ativa()
+        return lig, () if lig is None else lig.widget.desenhos_selecionados()
+
+    def _ao_mudar_desenhos(self) -> None:
+        if self._desenhos_marcados()[1]:  # vazio nao limpa: o painel pode ja ser o da peca recem-marcada
+            self._pavimento_ativo = None
+            self._ctrl_propriedades.selecao_mudou(())
+        self._atualizar_menu_editar()
+
+    def _editar_desenhos(self, lig, acao: str, guids, vetor=None) -> None:
+        """Apagar, mover ou copiar desenhos em 1 passo; vetor em metros nos eixos do mundo."""
+        if not self._edicao_ligada():
+            return self._avisar_edicao(self.tr("Ligue a edição para editar o desenho 2D."))
+        from openbim_app import desenho2d
+        from openbim_app.planta2d import desenho2d_camada
+        pr = self.projeto
+        try:
+            if acao == "apagar":
+                r = desenho2d.apagar_desenhos(pr.sessao, pr.historico, guids)
+                lig.widget.definir_desenhos_selecionados(())  # ja, sem esperar a releitura
+            else:
+                with pr.sessao.ler(espera=0.2) as a:
+                    uv = desenho2d_camada.vetor_para_vista(a, lig.gid, vetor)
+                if acao == "copiar":
+                    if novos := desenho2d.copiar_desenhos(pr.sessao, pr.historico, guids, uv):
+                        self._ao_criar_piso(novos)
+                    return
+                r = desenho2d.mover_desenhos(pr.sessao, pr.historico, guids, uv)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except desenho2d.DesenhoInvalido as e:
+            return self._avisar_edicao(str(e))
+        if r is not None:
+            self._aplicar_resumo(r)
+
+    def _iniciar_pontos_desenho(self, lig, nome: str, guids) -> bool:
+        """MM ou CC com desenho marcado."""
+        from openbim_app.planta2d.edicao_ferramentas import FerramentaPontosDesenho2D
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._ocultar_barras_opcoes()
+        simbolo = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"][0]
+        f = FerramentaPontosDesenho2D(lig, nome == "copiar", lambda v: self._editar_desenhos(lig, nome, guids, v), simbolo)
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        self.coluna_ferramentas.definir_ferramenta(nome)
+        self._atualizar_barra_selecao()
+        f.dica()
+        lig.widget.update()
+        return True
 
     def _ao_pedir_pavimento(self, guid: str) -> None:
         self._ctrl_propriedades.selecao_mudou((guid,))
