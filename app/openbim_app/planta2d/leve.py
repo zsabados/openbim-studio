@@ -43,9 +43,7 @@ def _linhas_do_motor(v, t, oclusores=None) -> np.ndarray:
                                      oclusores_extra=None if oclusores is None else [oclusores])[0]
     finally:
         CONTORNO_DE_PE.reset(ficha)
-    if not len(pols):
-        return np.zeros((0, 4))
-    return _juntar(np.vstack([np.hstack([p[:-1], p[1:]]) for p in pols]))
+    return _juntar(np.vstack([np.zeros((0, 4)), *(np.hstack([p[:-1], p[1:]]) for p in pols)]))
 
 
 def _juntar(s: np.ndarray, tol: float = 1e-5, folga: float = 1e-4) -> np.ndarray:
@@ -83,8 +81,6 @@ def _nada_tapa(v, t, teto) -> bool:
     if ((nz > 1e-6) & (nz < 1 - 1e-6)).any():
         return False  # face inclinada: ha contorno de curva
     ar = np.round(arestas_de_malha(v, t, teto) / _GRADE_SOLDA).astype(np.int64)
-    if not len(ar):
-        return False
     topo = ar[:, :, 2].min(axis=1) >= np.round(v[t, 2].max() / _GRADE_SOLDA) - 1
     plano = [frozenset(map(tuple, a)) for a in ar[:, :, :2].tolist()]
     em_cima = {p for p, alto in zip(plano, topo) if alto}
