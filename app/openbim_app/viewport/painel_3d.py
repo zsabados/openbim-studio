@@ -557,6 +557,9 @@ class PainelViewport3D(QWidget):
     def parede_ativa(self) -> bool:
         return self._parede_ctrl.ativo()
 
+    def parede_digitando(self) -> bool:
+        return self._parede_ctrl.digitando()
+
     def encerrar_cadeia_parede(self) -> None:
         self._parede_ctrl.encerrar_cadeia()
 
