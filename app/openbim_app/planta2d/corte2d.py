@@ -75,9 +75,7 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
     """guid -> dados, ou None quando a peca nao aparece. Nao muda a entrada; peca ruim vira None."""
     import shapely
     from obim_geometria.corte_plano import cortar_malha_no_plano
-    from obim_geometria.processo_malhas import motor_do_corte
-
-    _limpar_malha, secao_plana, linhas_visiveis_vista, _recortar_semi_espaco = motor_do_corte()
+    from obim_geometria.visibilidade import _limpar_malha, _recortar_semi_espaco, linhas_visiveis_vista, secao_plana
 
     u0, u1, v0, v1 = quadro.janela
     janela, eixos = shapely.box(u0, v0, u1, v1), np.array((quadro.u, quadro.v, quadro.w), float)

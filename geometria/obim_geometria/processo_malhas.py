@@ -159,13 +159,6 @@ def _conferir_foto(params):
         raise RuntimeError(motivo)
 
 
-def motor_do_corte():
-    """(limpar, secao, linhas visiveis, recorte) para planta2d/corte2d, so numpy e shapely (ADR-004 regra 9)."""
-    from obim_geometria.visib_base import _recortar_semi_espaco
-    from obim_geometria.visibilidade import _limpar_malha, linhas_visiveis_vista, secao_plana
-    return _limpar_malha, secao_plana, linhas_visiveis_vista, _recortar_semi_espaco
-
-
 def config_geometria():
     """Configuração da geometria: a mesma na carga inteira e na edição pequena (peça no mundo, sem soldar vértices)."""
     import ifcopenshell.geom

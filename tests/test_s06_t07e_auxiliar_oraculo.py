@@ -237,9 +237,12 @@ def test_caso9_janela_nao_carrega_geometria_com_filho_real(tmp_path):
 PROIBIDO = re.compile(r"ifcopenshell\.geom|from ifcopenshell import geom|ifcopenshell\.draw|serializers|(?i:\.iterator\()|\bSURFACES_AND_SOLIDS\b|\bNATIVE\b|obim_geometria\.(?!processo\b|processo_malhas\b|pecas\b|corte_plano\b|aneis\b)|from obim_geometria import|import obim_geometria\b(?!\.processo|\.pecas)")
 
 
+CORTE = re.compile(r"from obim_geometria\.visibilidade import\b")  # ADR-004 emenda 3: liberado so em corte2d.py
+
+
 def proibidos(raiz):
     return [f"{p.relative_to(raiz)}:{i}" for p in Path(raiz).rglob("*.py")
-            for i, x in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if PROIBIDO.search(x)]
+            for i, x in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if PROIBIDO.search(CORTE.sub("", x) if p.name == "corte2d.py" else x)]
 
 
 def test_caso10_app_sem_geometria_nem_serializador_nem_iterator():
@@ -253,4 +256,12 @@ def test_caso10_app_sem_geometria_nem_serializador_nem_iterator():
                                          ("import obim_geometria.pecas as pecas", 0), ("from obim_geometria.pecas import extrair_grupo", 0), ("import obim_geometria.pecasx", 1), ("import obim_geometria.processo_malhas as PM", 0), ("from obim_geometria.processo_malhas import x", 0), ("import obim_geometria.processo_malhasx", 1), ("from obim_geometria.corte_plano import cortar_malha_no_plano", 0), ("from obim_geometria.aneis import aneis_de_segmentos", 0), ("import obim_geometria.corte_planox", 1), ("from obim_geometria.aneisx import x", 1), ("from obim_geometria.desenho import x", 1), ("from obim_geometria.faixas import x", 1)])
 def test_caso10_o_verificador_pega_e_deixa_passar(tmp_path, linha, barra):
     (tmp_path / "a.py").write_text(linha + "\n", encoding="utf-8")
+    assert len(proibidos(tmp_path)) == barra
+
+
+@pytest.mark.parametrize("nome,linha,barra", [("corte2d.py", "from obim_geometria.visibilidade import secao_plana", 0), ("a.py", "from obim_geometria.visibilidade import secao_plana", 1),
+                                              ("corte2d.py", "from obim_geometria.visibilidadex import x", 1), ("corte2d.py", "from obim_geometria.visib_base import x", 1),
+                                              ("corte2d.py", "from obim_geometria.visibilidade import x; import ifcopenshell.geom", 1)])
+def test_caso10_emenda3_visibilidade_so_no_corte2d(tmp_path, nome, linha, barra):
+    (tmp_path / nome).write_text(linha + "\n", encoding="utf-8")
     assert len(proibidos(tmp_path)) == barra
