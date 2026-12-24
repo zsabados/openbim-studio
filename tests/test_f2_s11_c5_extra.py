@@ -26,3 +26,14 @@ def test_passo_de_desenho_com_modelo_ocupado_nao_pede_completo(t, erros):  # noq
     mostra(lig, a)
     sossegar(t, lig)
     assert len(t.ger.pedidos) == n and erros == []
+
+
+def test_preparar_com_orcamento_avanca_a_cada_chamada_e_termina():
+    from openbim_app.planta2d import desenho2d_estilo as E
+    anel = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0))
+    areas = [E.Desenho(g, "area", anel, "sem", p) for g, p in (("s", "solido"), ("a", "45"), ("b", "45"), ("c", "45"))]
+    saida, voltas, pendente = (), 0, True
+    while pendente and voltas < 10:
+        saida, pendente = E.preparar(areas, 100, saida, orcamento_s=-1.0)
+        voltas += 1
+    assert voltas == 3 and [m is not None for _, m in saida] == [False, True, True, True]

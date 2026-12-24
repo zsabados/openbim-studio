@@ -90,7 +90,7 @@ def duplicar(sessao, historico, guid):
 
 
 def renomear(sessao, historico, guid, nome):
-    """Só o nome do tipo; o das peças fica. None se não mudou."""
+    """Peça com o nome do tipo acompanha; nome dado pelo usuário fica. None se não mudou."""
     if not isinstance(nome, str) or not nome.strip().isprintable() or not 1 <= len(nome.strip()) <= 255:
         raise TipoInvalido("nome vazio, longo ou inválido")
     nome = nome.strip()
@@ -105,5 +105,6 @@ def renomear(sessao, historico, guid, nome):
                 m = r.RelatingMaterial  # conjunto dividido com outro tipo não muda de nome
                 if len(r.RelatedObjects) == 1 and sum(x.is_a("IfcRelAssociatesMaterial") for x in esc.arquivo.get_inverse(m)) == 1:
                     _nomear(m, tp.Name, nome)
-            tp.Name = nome
+            velho, tp.Name = tp.Name, nome
+            PA.seguir_nome_do_tipo(esc.arquivo, tp, velho)
     return t.resumo
