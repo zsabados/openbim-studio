@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from PySide6.QtCore import QT_TR_NOOP, QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from openbim_app import unidades
@@ -32,6 +32,7 @@ COR_VISTA = "#374C69"
 LARGURA_VISTA = 1.0
 COR_HACHURA = COR_CORTE
 LARGURA_HACHURA = 0.5
+ORCAMENTO_HACHURA_S = 0.008  # hachura de desenho 2D calculada por quadro
 COR_REALCE = "#0D99FF"
 LARGURA_REALCE = 2.0
 OPACIDADE_OUTRO_NIVEL = 0.4
@@ -165,7 +166,8 @@ class VistaPlanta(QWidget):
         self._completo: dict = {}  # guid -> completo.Grupo ja filtrado pela ligacao (C8c)
         self._hach_comp: dict = {}  # guid -> (grupo, material, escala, linhas ou None): cache do C7d
         self._desenhos: tuple = ()  # desenho2d_estilo.Desenho, na ordem de criacao (F2-S11)
-        self._desenhos_prontos = None  # (escala, desenhos, desenho2d_estilo.preparar(...))
+        self._desenhos_prontos = None  # (escala, desenhos, preparados, pendente)
+        self._desenhos_pixmap = None  # (preparados, (vista), QPixmap)
         self._sel_des: tuple = ()
         self._des_indice = None  # (desenhos, selecao2d.Desenhos)
         self._ciclo = selecao2d.Ciclo()
@@ -594,10 +596,25 @@ class VistaPlanta(QWidget):
             return
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
         ant = self._desenhos_prontos
-        if ant is None or ant[0] != esc or ant[1] is not self._desenhos:
+        if ant is None or ant[0] != esc or ant[1] is not self._desenhos or ant[3]:
             antes = ant[2] if ant is not None and ant[0] == esc else ()
-            self._desenhos_prontos = esc, self._desenhos, desenho2d_estilo.preparar(self._desenhos, esc, antes)
-        desenho2d_estilo.pintar(pt, self._desenhos_prontos[2], esc, self.width(), self.height(), self._centro, self._mpp)
+            prontos, pendente = desenho2d_estilo.preparar(self._desenhos, esc, antes, ORCAMENTO_HACHURA_S)
+            self._desenhos_prontos = esc, self._desenhos, prontos, pendente
+            if pendente:
+                self.update()  # o resto da hachura vem no proximo quadro
+        # camada em pixmap: repintar sem mudar lista nem vista (mouse, leitura no fundo) não repete o laço em Python
+        prontos, dpr = self._desenhos_prontos[2], self.devicePixelRatioF()
+        chave = self.width(), self.height(), dpr, tuple(self._centro), self._mpp
+        if self._desenhos_pixmap is None or self._desenhos_pixmap[0] is not prontos or self._desenhos_pixmap[1] != chave:
+            pm = QPixmap(self.size() * dpr)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHints(pt.renderHints())
+            desenho2d_estilo.pintar(p, prontos, esc, self.width(), self.height(), self._centro, self._mpp)
+            p.end()
+            self._desenhos_pixmap = prontos, chave, pm
+        pt.drawPixmap(0, 0, self._desenhos_pixmap[2])
 
     def _pintar_ferramenta(self, pt):
         f = self._ferramenta()

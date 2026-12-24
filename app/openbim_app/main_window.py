@@ -36,6 +36,7 @@ from openbim_app.coluna_ferramentas import (
 from openbim_app.icones import icone
 from openbim_app.cubo_vistas import FACES_PT, orientacao_preset
 from openbim_app.dialogo_niveis import DialogoNiveis
+from openbim_app import dialogo_tipos
 from openbim_app.dialogo_eixos import DialogoEixos
 from openbim_app.dialogo_preferencias import JanelaConfiguracoes
 from openbim_app.dialogos_projeto import (
@@ -340,6 +341,7 @@ class MainWindow(QMainWindow):
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.editou.connect(lambda r: self._aplicar_resumo(r))
+        self.painel_propriedades.painel_campos.tipos_pedido.connect(self.abrir_tipos)
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         ppi = self.painel_propriedades.painel_piso
         ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
@@ -691,7 +693,7 @@ class MainWindow(QMainWindow):
             return self._iniciar_parede_planta(lig, b, simbolo)
         if not self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=simbolo, encadear=b.encadear(),
                                                 topo_preso=b.topo_preso(), fabrica=b.fabrica(),
-                                                criar=partial(paredes.criar, juntar=b.juntar())):
+                                                criar=partial(paredes.criar, **b.opcoes_criar())):
             return sair(self.tr("Desenhar parede precisa do 3D pronto."))
         self._simbolo_parede = simbolo
         self._barra_parede_visivel(True)
@@ -821,7 +823,7 @@ class MainWindow(QMainWindow):
         for a, c in pedidos:
             geo = molde._replace(p1=(a[0] + dx, a[1] + dy), p2=(c[0] + dx, c[1] + dy))
             try:
-                guid = paredes.criar(pr.sessao, pr.historico, geo, b.topo_preso(), fabrica=b.fabrica(), juntar=b.juntar())
+                guid = paredes.criar(pr.sessao, pr.historico, geo, b.topo_preso(), fabrica=b.fabrica(), **b.opcoes_criar())
             except paredes.ParedeInvalida as e:
                 self.viewport_3d.aviso_estado.emit(str(e), 4000)
                 continue
@@ -850,7 +852,7 @@ class MainWindow(QMainWindow):
             pr = self.projeto
             self.viewport_3d.iniciar_parede(pr.sessao, pr.historico, molde, cota=b.cota(), simbolo=self._simbolo_parede, encadear=b.encadear(),
                                             topo_preso=b.topo_preso(), fabrica=b.fabrica(),
-                                            criar=partial(paredes.criar, juntar=b.juntar()))
+                                            criar=partial(paredes.criar, **b.opcoes_criar()))
 
     def _iniciar_piso(self) -> bool:
         from openbim_app.planta2d import piso_opcoes as PO  # tardio: regra 9
@@ -1058,7 +1060,8 @@ class MainWindow(QMainWindow):
         barra = barra or self.barra_piso
         lig = self.ligacao_ativa()
         if lig is not None and lig.ferramenta is not None:
-            if barra.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho"):
+            if barra.forma() == "comodo" and hasattr(lig.ferramenta, "limpar_rascunho") \
+                    and getattr(lig.ferramenta, "_furo_guid", None) is None:  # furo em desenho: mexer na barra não apaga
                 lig.ferramenta.limpar_rascunho()
             if hasattr(lig.ferramenta, "dica"):
                 lig.ferramenta.dica()
@@ -1890,6 +1893,8 @@ class MainWindow(QMainWindow):
         self.acao_niveis.triggered.connect(lambda _c=False: self.abrir_niveis())
         self.acao_eixos = self.menu_modelo.addAction(self.tr("Eixos…"))
         self.acao_eixos.triggered.connect(lambda _c=False: self.abrir_eixos())
+        self.acao_tipos = self.menu_modelo.addAction(self.tr("Tipos do projeto…"))
+        self.acao_tipos.triggered.connect(lambda _c=False: self.abrir_tipos())
         self.controle_visibilidade.ao_niveis = lambda g: self.acao_nivel_arvore(g) or self.acao_mover_arvore(g)
         self.controle_visibilidade.ao_apagar = self.apagar_guids
         self.controle_visibilidade.ao_renomear = self.renomear_guid
@@ -2095,6 +2100,7 @@ class MainWindow(QMainWindow):
         self.action_renomear.setEnabled(sel == 1 or (self._edicao_ligada() and self._pavimento_ativo is not None))
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
+        self.acao_tipos.setEnabled(self._edicao_ligada())
         if hasattr(self, "barra_superior"):
             self.barra_superior.atualizar()
 
@@ -2649,6 +2655,20 @@ class MainWindow(QMainWindow):
             return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente") if isinstance(e, ModeloOcupado) else self.tr(str(e)))
         if ok:
             self._aplicar_resumo()
+
+    def abrir_tipos(self, guid=None) -> None:
+        if not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            unidade = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"]
+        except Exception as e:  # IFC ilegivel: metro
+            registro.log.warning("Unidades ilegiveis: %s", e)
+            unidade = ("m", 1.0, 2)
+        try:
+            dialogo_tipos.abrir(pr.sessao, pr.historico, unidade, selecionado=guid, parent=self, aplicar=self._aplicar_resumo)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
 
     def abrir_eixos(self) -> None:
         if not self._edicao_ligada():
