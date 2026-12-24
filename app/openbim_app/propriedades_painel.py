@@ -95,7 +95,8 @@ class PainelPropriedades(QDockWidget):
             p.cmb_tipo.hide()
             self.painel_campos.novo_botao_tipo(p.btn_editar_tipo)
             p.cont_tipo.layout().addStretch(1)  # sem a lista, "Editar tipo…" fica à esquerda
-        self.painel_parede.edt_altura.hide()
+        for w in (self.painel_parede.edt_altura, self.painel_parede.rad_fixa, self.painel_parede.rad_nivel):
+            w.hide()
         self.painel_estrutura.sem_altura = True
 
         self.campo_busca = QLineEdit(conteudo)
