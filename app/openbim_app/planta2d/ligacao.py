@@ -226,7 +226,7 @@ class LigacaoPlanta(QObject):
         self._pedir_desenhos()
         desl = self._desl_3d()
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl))
-        self.pedir_completo()
+        self._completo_apos_leve()
 
     # --- desenho 2D (S11-C5) ---
     def _pedir_desenhos(self, resumo=None) -> None:
@@ -283,6 +283,19 @@ class LigacaoPlanta(QObject):
         if v != self._simpl:
             self._simpl = v
             self.simplificada_mudou.emit(v)
+
+    def _completo_apos_leve(self, voltas=1) -> None:
+        """Ao abrir, o completo disputa o Python com a leve: so e pedido depois dela. Marco na fila FIFO, que anda mesmo
+        se o calculo falhar. 2 voltas: a 1a so passa depois que os parametros enfileiraram a carga das malhas."""
+        def chegou(gl):
+            if gl != self._gl:  # limpeza nao pede desenho sozinha
+                return
+            if voltas:
+                self._completo_apos_leve(voltas - 1)
+            elif self._completo is None and self._chave is None and not self._timer.isActive():  # um passo ja cuidou
+                self.pedir_completo()
+        gl = self._gl
+        self._submeter(lambda: gl, chegou)
 
     def pedir_completo(self) -> None:
         if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
