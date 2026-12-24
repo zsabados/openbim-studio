@@ -33,6 +33,65 @@ def cortar_malha_no_plano(*args):
     from obim_geometria.corte_plano import cortar_malha_no_plano as f
     return f(*args)
 
+def _linhas_do_motor(v, t, oclusores=None) -> np.ndarray:
+    """Linhas (n, 4) que se veem de cima numa malha ja soldada; `oclusores` sao triangulos (m, 3, 3) das vizinhas."""
+    from obim_geometria.visibilidade import linhas_visiveis_multi  # import tardio (regra 9)
+    pols = linhas_visiveis_multi([(v, t)], angulo_graus=30.0, contorno_de_pe=True,
+                                 oclusores_extra=None if oclusores is None else [oclusores])[0]
+    if not len(pols):
+        return np.zeros((0, 4))
+    return _juntar(np.vstack([np.hstack([p[:-1], p[1:]]) for p in pols]))
+
+
+def _juntar(s: np.ndarray, tol: float = 1e-5, folga: float = 1e-4) -> np.ndarray:
+    """Junta trechos colineares que se tocam e tira repetidos; as pontas sao pontos originais (os cantos coincidem)."""
+    s = s[np.argsort(-np.hypot(s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]), kind="stable")]  # o mais longo da a reta
+    saida = []
+    while len(s):
+        a, d = s[0, :2], s[0, 2:] - s[0, :2]
+        d = d / np.hypot(*d)
+        rel = s.reshape(-1, 2, 2) - a
+        na_reta = (np.abs(rel[:, :, 1] * d[0] - rel[:, :, 0] * d[1]) <= tol).all(axis=1)
+        na_reta[0] = True
+        pts, pos = s[na_reta].reshape(-1, 2, 2), rel[na_reta] @ d
+        ordem = np.argsort(pos, axis=1)
+        linhas = np.arange(len(pos))[:, None]
+        pts, pos = pts[linhas, ordem], pos[linhas, ordem]
+        atual = None  # [ponta inicial, ponta final, posicao final]
+        for i in np.argsort(pos[:, 0], kind="stable"):
+            if atual is not None and pos[i, 0] <= atual[2] + folga:
+                if pos[i, 1] > atual[2]:
+                    atual[1], atual[2] = pts[i, 1], pos[i, 1]
+            else:
+                if atual is not None:
+                    saida.append((*atual[0], *atual[1]))
+                atual = [pts[i, 0], pts[i, 1], pos[i, 1]]
+        saida.append((*atual[0], *atual[1]))
+        s = s[~na_reta]
+    return np.array(saida, float).reshape(-1, 4)
+
+
+def _nada_tapa(v, t, teto) -> bool:
+    """Peca prismatica (ex.: laje reta): toda aresta abaixo do topo coincide em planta com uma do topo."""
+    n = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
+    nz = np.abs(n[:, 2]) / np.maximum(np.linalg.norm(n, axis=1), 1e-30)
+    if ((nz > 1e-6) & (nz < 1 - 1e-6)).any():
+        return False  # face inclinada: ha contorno de curva
+    ar = np.round(arestas_de_malha(v, t, teto) / _GRADE_SOLDA).astype(np.int64)
+    if not len(ar):
+        return False
+    topo = ar[:, :, 2].min(axis=1) >= np.round(v[t, 2].max() / _GRADE_SOLDA) - 1
+    plano = [frozenset(map(tuple, a)) for a in ar[:, :, :2].tolist()]
+    em_cima = {p for p, alto in zip(plano, topo) if alto}
+    return all(len(p) < 2 or p in em_cima for p in plano)
+
+
+def _soldar(v, t):
+    chaves = np.round(v / _GRADE_SOLDA).astype(np.int64)
+    _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
+    return v[prim], inv.reshape(-1)[t]
+
+
 Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga eh_forro eh_rodape", defaults=(None, False, False, False, False))
 
 
@@ -154,6 +213,7 @@ class CamadaLeve:
         self._grade: dict[tuple, set] = {}
         self._grandes: set = set()
         self.versao = 0
+        self.de_cima = True  # False na planta de forro: olha-se para cima, nada e escondido
         self._segs_cache = None
         self._centros_cache = None
 
@@ -245,9 +305,7 @@ class CamadaLeve:
             return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": r, "caixa": _caixa_de(r), "prov": True,
                     "hachura": None, "aneis_vista": ()}
         if cruza:
-            chaves = np.round(v / _GRADE_SOLDA).astype(np.int64)
-            _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
-            segs = cortar_malha_no_plano(v[prim], inv.reshape(-1)[t], zp)[2]
+            segs = cortar_malha_no_plano(*_soldar(v, t), zp)[2]
             if not len(segs):  # vao na altura do corte: nenhum triangulo cruza o plano, vale a vista do que esta abaixo
                 z = v[t, 2]
                 if not ((z.min(axis=1) < zp) & (z.max(axis=1) > zp)).any():
@@ -272,6 +330,14 @@ class CamadaLeve:
             return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
                     "caixa": _caixa_de(segs), "prov": False, "hachura": hach, "aneis_vista": ()}
         ar = _arestas_de_vista(v, t, self.max_triangulos)
+        if self.de_cima and not getattr(m, "eh_forro", False) and len(t) and v[t, 2].max() <= zp:
+            try:
+                vs, ts = _soldar(v, t)
+                if not _nada_tapa(vs, ts, self.max_triangulos):
+                    visto = _linhas_do_motor(vs, ts)
+                    ar = visto if len(visto) else ar  # motor sem linha: fica o de hoje, nada some
+            except Exception:
+                _log.warning("linhas escondidas falharam: peca sai com todas as arestas", exc_info=True)
         if not len(ar):
             raise ValueError("peca sem aresta de vista")
         return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
