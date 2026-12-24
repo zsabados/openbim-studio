@@ -10,7 +10,7 @@ from openbim_app.planta2d.desenho2d_estilo import Desenho
 
 def guids(a) -> set:
     """Todos os desenhos nossos do arquivo, de qualquer vista."""
-    return {o.GlobalId for o in a.by_type("IfcAnnotation") if desenho2d.eh_desenho(o)}
+    return {o.GlobalId for o in desenho2d.ceder(a.by_type("IfcAnnotation")) if desenho2d.eh_desenho(o)}
 
 
 def ler(a, vista) -> tuple:
