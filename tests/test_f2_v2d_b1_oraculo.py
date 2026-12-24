@@ -2,7 +2,8 @@
 """Oráculo F2-V2D-B1 (Opus; só o autor do oráculo edita): criar corte no IFC, mudar a profundidade e ler o quadro.
 API em `openbim_app.vistas_ifc` (sem Qt), tudo em METROS no mundo do IFC, qualquer que seja a unidade do arquivo:
   criar_corte(ifc, nome, p1, p2, lado, profundidade, altura) -> GlobalId; p1, p2, lado = (x, y); altura = (z baixo, z cima).
-     `lado` é o ponto do 3º clique: só importa de que lado da reta ele está; trocar p1 e p2 não muda nada.
+     `lado` é o ponto do 3º clique: o corte OLHA PARA o lado dele (w aponta para o oposto). A distância não importa e
+     trocar p1 e p2 não muda nada.
   mudar_profundidade(ifc, gid, profundidade) -> None
   ler_quadro(ifc, gid, deslocamento=(0, 0, 0)) -> QuadroCorte(origem, u, v, w, janela, profundidade, vertical)
      origem = ObjectPlacement menos o deslocamento da cena (não o canto do bloco: gerar_corte e desenho2d medem dali);
@@ -166,6 +167,8 @@ def test_recusa_sem_gravar(esquema):
     f, pavs = arquivo(esquema)
     planta = V.criar_planta_do_pavimento(f, pavs[0], "Planta")
     g, sem_bloco = criar(f), A.annotation(f, "De fora").GlobalId
+    vazio = V.criar_vista(f, "Sem bloco", "CORTE")
+    f.by_guid(vazio).Representation = None
     antes = R.foto(f)
     a, b, c = (1., 2.), (5., 2.), (3., 9.)
     ruins = [("C", a, a, c, PROF, ALT), ("C", a, (1.0005, 2.), c, PROF, ALT), ("  ", a, b, c, PROF, ALT),
@@ -178,11 +181,11 @@ def test_recusa_sem_gravar(esquema):
         with pytest.raises(ValueError):
             V.criar_corte(f, *args)
         assert R.diferencas(antes, R.foto(f)) == [], args
-    for gid, p in (*((g, p) for p in (0, -1., NAN, INF, None, "abc")), (planta, 2.), (sem_bloco, 2.)):
+    for gid, p in (*((g, p) for p in (0, -1., NAN, INF, None, "abc")), (planta, 2.), (sem_bloco, 2.), (vazio, 2.)):
         with pytest.raises(ValueError):
             V.mudar_profundidade(f, gid, p)
         assert R.diferencas(antes, R.foto(f)) == [], (gid, p)
-    for gid in (planta, sem_bloco):
+    for gid in (planta, sem_bloco, vazio):
         with pytest.raises(ValueError):
             V.ler_quadro(f, gid)
     for faz in (lambda x: V.ler_quadro(f, x), lambda x: V.mudar_profundidade(f, x, 2.)):
