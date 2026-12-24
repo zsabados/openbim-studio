@@ -39,7 +39,7 @@ _CANCELOU = object()
 
 
 class _Lista(QComboBox):
-    # a roda rola o painel, nunca troca o valor; sem filtro de eventos: ele rodava Python durante a destruição (queda no Windows)
+    # a roda rola o painel, nunca troca (e grava) o valor
     def wheelEvent(self, ev):
         ev.ignore()
 
