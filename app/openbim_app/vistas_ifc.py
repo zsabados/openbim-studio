@@ -425,7 +425,9 @@ def _purgar_grupo(ifc, grupo):  # grupo da vista + relação com o pai; pai vazi
 
 
 def apagar_vista(ifc, gid):
+    from openbim_app import desenho2d  # tardio: desenho2d importa este módulo
     a = _anotacao(ifc, gid)
+    desenho2d.remover(ifc, desenho2d.desenhos_da_vista(a))  # nenhum desenho 2D fica sem vista
     location = _vista_dict(ifc, a)["location"]
     if location:
         for d in _pranchas(ifc):
