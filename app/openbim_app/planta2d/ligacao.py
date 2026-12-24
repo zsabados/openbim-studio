@@ -555,9 +555,10 @@ class LigacaoPlanta(QObject):
             else:
                 fora.append(g)
         refs = (ref[0],) if ligado and ref is not None else ()
-        prep = leve.CamadaLeve(
-            nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA
-        ).preparar(dentro, materiais)  # rascunho: o corte nao toca a real
+        rascunho = leve.CamadaLeve(
+            nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA)
+        rascunho.de_cima = not forro
+        prep = rascunho.preparar(dentro, materiais)  # rascunho: o corte nao toca a real
         for g, info in (esq_info or {}).items():
             d_esq = None if info is None else leve.preparar_esquadria(nivel, *info, z_c)
             if d_esq is None:
