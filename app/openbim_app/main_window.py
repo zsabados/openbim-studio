@@ -734,7 +734,7 @@ class MainWindow(QMainWindow):
             return  # aba de planta recem-aberta, pagina ainda vazia: abrir_planta chama de novo com a ligacao
         armada = self.viewport_3d.parede_ativa() if lig is None else lig.ferramenta is not None
         coluna = self.coluna_ferramentas.ferramenta()
-        if self._corte_ativo():
+        if getattr(lig, "_tipo", None) == "CORTE":
             self._desarmar_no_corte()
         elif not armada and coluna == "medir":  # Medir marcado: a medicao arma na aba que chega (REV-C11 §3)
             if lig is not None:
@@ -844,11 +844,12 @@ class MainWindow(QMainWindow):
     def _iniciar_piso(self) -> bool:
         from openbim_app.planta2d import piso_opcoes as PO  # tardio: regra 9
         from openbim_app.planta2d.piso_ferramenta import FerramentaPiso2D
-        if self._recusar_no_corte():
-            return False
         sair = lambda msg: (self._avisar_edicao(msg), self._barra_piso_visivel(False), self._barra_parede_visivel(False),
                               self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
         lig = self.ligacao_ativa()
+        if getattr(lig, "_tipo", None) == "CORTE":
+            self._recusar_no_corte()
+            return False
         if lig is None:
             return sair(self.tr("Abra uma planta para desenhar piso."))
         if getattr(lig, "_tipo", None) == "FORRO":  # o piso nasceria invisivel
@@ -927,8 +928,6 @@ class MainWindow(QMainWindow):
         self._aplicar_resumo(resumo)
 
     def _iniciar_forro(self) -> bool:
-        if self._recusar_no_corte():
-            return False
         def sair(msg):
             self._avisar_edicao(msg)
             self._barra_forro_visivel(False)
@@ -938,6 +937,9 @@ class MainWindow(QMainWindow):
             self.coluna_ferramentas.definir_ferramenta("selecionar")
             return False
         lig = self.ligacao_ativa()
+        if getattr(lig, "_tipo", None) == "CORTE":
+            self._recusar_no_corte()
+            return False
         if lig is None:
             return sair(self.tr("Abra uma planta para desenhar forro."))
         if not self._edicao_ligada():
