@@ -5,7 +5,7 @@ import ifcopenshell.api
 from PySide6.QtWidgets import QApplication, QComboBox
 
 from test_f2_v2d_c7_oraculo import abrir, parede
-from test_f2_v2d_c8c_oraculo import _pastas_isoladas, erros, janela8  # noqa: F401  (fixtures)
+from test_f2_v2d_c8c_oraculo import _abrir_e_esperar, _pastas_isoladas, completo_de, erros, janela8, retangulo_svg, svg_de  # noqa: F401
 from test_f2_v4_c14_oraculo_a import TUDO, _ref, _subsolo, t14  # noqa: F401  (fixture)
 
 
@@ -86,6 +86,10 @@ def test_cada_planta_grava_a_sua(t14, tmp_path, erros):
     assert w.salvar_projeto()
     lat = obim_zip.ler(tmp_path / "obra" / "Casa.obim").lateral
     assert lat.obter("subjacencia", "atual") == {lig.gid: t.niveis["Subsolo"], gid2: t.niveis["Térreo"]}
+    _abrir_e_esperar(w, tmp_path / "obra" / "Casa.ifc")  # reabre o projeto do disco
+    lig = abrir(t, "Planta Cobertura")
+    assert lig.subjacencia() == t.niveis["Subsolo"]
+    _ref(lig, r, t.niveis["Térreo"])
     assert erros == []
 
 
@@ -104,4 +108,39 @@ def test_controle_no_painel_camadas(t14, erros):
     QApplication.processEvents()
     w._abrir_camadas()
     assert w.controle_visibilidade._popover.findChild(QComboBox, "combo_subjacencia") is None, "no 3D nao ha"
+    assert erros == []
+
+
+def test_modelo_ocupado_avisa_e_a_lista_volta(t14, monkeypatch, erros):
+    from openbim_app.sessao_modelo import ModeloOcupado
+    t, w = t14, t14.w
+    _tres_niveis(t)
+    lig = abrir(t, "Planta Cobertura")
+    w._abrir_camadas()
+    combo = w.controle_visibilidade._popover.findChild(QComboBox, "combo_subjacencia")
+    avisos = []
+
+    def ocupado(**_):
+        raise ModeloOcupado("ocupado")
+    with monkeypatch.context() as m:
+        m.setattr(w.projeto.sessao, "escrever", ocupado)
+        m.setattr(w, "_avisar_edicao", avisos.append)
+        combo.setCurrentIndex(1)
+        combo.activated.emit(1)
+    assert combo.currentIndex() == 0 and avisos and lig.subjacencia() is None
+
+
+def test_escolher_nao_derruba_nem_pede_o_desenho_completo(t14, erros):
+    t = t14
+    _s, r, _alta = _tres_niveis(t)
+    p = parede(t, (0.0, 0.0), (4.0, 0.0), nivel="Cobertura")
+    assert t.w.aguardar_3d(15.0)
+    lig = abrir(t, "Planta Cobertura")
+    (pedido,) = t.ger.da_vista(lig.gid)
+    t.ger.responder(pedido, svg_de(lig, [p]))
+    assert lig.aguardar(15.0) and completo_de(lig, p)
+    for nivel in ("Térreo", None):
+        _escolher(t, lig, nivel)
+        assert len(t.ger.pedidos) == 1 and completo_de(lig, p) and completo_de(lig, r) == []
+        assert (lig.camada.peca(r) is None) is (nivel is None)
     assert erros == []

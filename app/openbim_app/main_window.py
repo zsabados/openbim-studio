@@ -3239,7 +3239,14 @@ class MainWindow(QMainWindow):
         for gid, nome in niveis:
             combo.addItem(nome, gid)
         combo.setCurrentIndex(max(0, combo.findData(lig.subjacencia())))
-        combo.activated.connect(lambda i: lig.definir_subjacencia(combo.itemData(i)))
+
+        def escolher(i):
+            lig.definir_subjacencia(combo.itemData(i))
+            if lig.subjacencia() != combo.itemData(i):  # nao gravou: a lista volta ao que a planta mostra
+                combo.setCurrentIndex(max(0, combo.findData(lig.subjacencia())))
+                self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+
+        combo.activated.connect(escolher)
         caixa.addWidget(rotulo)
         caixa.addWidget(combo, 1)
         return linha
