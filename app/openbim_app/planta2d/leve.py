@@ -35,9 +35,14 @@ def cortar_malha_no_plano(*args):
 
 def _linhas_do_motor(v, t, oclusores=None) -> np.ndarray:
     """Linhas (n, 4) que se veem de cima numa malha ja soldada; `oclusores` sao triangulos (m, 3, 3) das vizinhas."""
-    from obim_geometria.visibilidade import linhas_visiveis_multi  # import tardio (regra 9)
-    pols = linhas_visiveis_multi([(v, t)], angulo_graus=30.0, contorno_de_pe=True,
-                                 oclusores_extra=None if oclusores is None else [oclusores])[0]
+    from obim_geometria.visib_base import CONTORNO_DE_PE  # import tardio (regra 9)
+    from obim_geometria.visibilidade import linhas_visiveis_multi
+    ficha = CONTORNO_DE_PE.set(True)
+    try:
+        pols = linhas_visiveis_multi([(v, t)], angulo_graus=30.0,
+                                     oclusores_extra=None if oclusores is None else [oclusores])[0]
+    finally:
+        CONTORNO_DE_PE.reset(ficha)
     if not len(pols):
         return np.zeros((0, 4))
     return _juntar(np.vstack([np.hstack([p[:-1], p[1:]]) for p in pols]))
