@@ -172,7 +172,7 @@ class LigacaoCorte(LigacaoPlanta):
         if not self._aberta:
             return
         d = getattr(lote, "deslocamento", None)
-        if self._q is None or (d is not None and tuple(float(x) for x in d) != self._desl):
+        if self._q is None or (d is not None and not np.allclose(d, self._desl)):
             self._definir_simplificada(True)
             if not self._lendo:  # a carga le a cena inteira, que ja tem este lote
                 self._pedir_quadro()
@@ -248,7 +248,10 @@ class LigacaoCorte(LigacaoPlanta):
                             pass
                     mats = materiais.materiais_das_pecas(a, list(pecas))
                     unioes = juncoes.pares_unidos(a)
-            except Exception:  # modelo ocupado ou relacao estragada: desenha sem material
+            except ModeloOcupado:
+                if fase == 2:  # nao da por pronta sem material: tenta de novo. A fase 1 segue sem ele
+                    return gl, rev, fase, None, {}, None
+            except Exception:  # relacao estragada: desenha sem material
                 log.warning("corte %s: erro ao ler o modelo", self.gid, exc_info=True)
             com = {g: leve.Malha(v, t, None, c, eh_rodape=g in rod) for g, (v, t, c) in pecas.items() if v is not None}
             prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA) if com else {}
@@ -262,6 +265,10 @@ class LigacaoCorte(LigacaoPlanta):
             return
         if fase == 2:
             if rev != self._rev:
+                return
+            if prep is None:
+                self._rev_pedida = None
+                self._t2.start()
                 return
             self._rev_f2 = rev
             self.camada.remover([g for g in self.camada.guids() if g not in prep and g not in self._ocultos])
