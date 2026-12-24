@@ -1,3 +1,3 @@
 .symopt+ 0x10
-sxe -c ".echo ACHOU_AV; .exr -1; r; kn 90; ~*kn 14; q" av
+sxe -c ".echo ACHOU_AV; .exr -1; .lastevent; r; u @rip-20 @rip+10; kn 120; !address @rcx; dps @rsp L60; ~*kn 14; gn" -c2 "q" av
 g

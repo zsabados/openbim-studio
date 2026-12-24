@@ -12,14 +12,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {nome: painel, alvo: painel, voltas: 60, gc: "", ph: ""}
-          - {nome: sub-1, alvo: sub, voltas: 12, gc: "", ph: ""}
-          - {nome: sub-2, alvo: sub, voltas: 12, gc: "", ph: ""}
-          - {nome: tudo-1, alvo: tudo, voltas: 4, gc: "", ph: ""}
-          - {nome: tudo-2, alvo: tudo, voltas: 4, gc: "", ph: ""}
-          - {nome: tudo-gcmain, alvo: tudo, voltas: 4, gc: "1", ph: ""}
-          - {nome: ph-painel, alvo: painel, voltas: 6, gc: "", ph: "1"}
-          - {nome: ph-sub, alvo: sub, voltas: 2, gc: "", ph: "1"}
+          - {nome: base-1, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
+          - {nome: base-2, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
+          - {nome: base-3, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
+          - {nome: base-4, alvo: sub, voltas: 21, gc: "", cdb: "-hd"}
+          - {nome: gcmain-1, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
+          - {nome: gcmain-2, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
+          - {nome: gcmain-3, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
+          - {nome: gcmain-4, alvo: sub, voltas: 21, gc: "1", cdb: "-hd"}
+          - {nome: heapdbg-1, alvo: sub, voltas: 21, gc: "", cdb: "-y ."}
+          - {nome: heapdbg-2, alvo: sub, voltas: 21, gc: "", cdb: "-y ."}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -32,7 +34,8 @@ jobs:
           OBIM_S05_OBRIGATORIO: "1"
           QT_QPA_PLATFORM: offscreen
           GCMAIN: ${{ matrix.gc }}
-          PH: ${{ matrix.ph }}
+          PH: ""
+          CDBF: ${{ matrix.cdb }}
         run: |
           set +e
           export PYTHONPATH="$(cygpath -w "$PWD/diag")"
@@ -51,14 +54,15 @@ jobs:
           q=0; t0=$(date +%s)
           for i in $(seq ${{ matrix.voltas }}); do
             [ $(( $(date +%s) - t0 )) -gt 2700 ] && break
-            if [ -f "$CDB" ] && { [ -n "$PH" ] || [ "${{ matrix.alvo }}" = painel ]; }; then
-              "$CDB" -g -G -cf diag/cdb.txt "$PY" -X faulthandler -m pytest -q -s -p no:cacheprovider -p diag_gc $A > v.log 2>&1
+            if [ -f "$CDB" ]; then
+              "$CDB" $CDBF -g -G -cf diag/cdb.txt "$PY" -X faulthandler -m pytest -q -p no:cacheprovider -p diag_gc $A > v.log 2>&1
             else
               python -m pytest -q -p no:cacheprovider -p diag_gc $A > v.log 2>&1
             fi
             rc=$?
-            if grep -q "ACHOU_AV\|access violation\|Segmentation\|fatal exception" v.log; then q=$((q+1)); echo "=== QUEDA volta $i rc=$rc"; grep -v "^ModLoad\|site-packages" v.log | tail -n 220
+            if grep -q "ACHOU_AV\|Windows fatal" v.log; then q=$((q+1)); echo "=== QUEDA volta $i rc=$rc"; grep -v "^ModLoad" v.log | tail -n 260
             else echo "volta $i rc=$rc $(( $(date +%s) - t0 ))s: $(grep -a ' passed\| failed' v.log | tail -n 1)"; fi
           done
+          grep -c . gcfora.txt; sort gcfora.txt | uniq -c | sort -rn | head -n 40
           echo "RESULTADO ${{ matrix.nome }}: $q quedas em $i voltas"
           exit 0
