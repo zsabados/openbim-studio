@@ -357,6 +357,8 @@ def test_15_referencia_desligada_e_religada_mantem_material(t14, erros):
     r = parede(t14, (0.0, 6.0), (4.0, 6.0), nivel="Térreo")
     assert t14.w.aguardar_3d(15.0)
     lig = abrir(t14, "Planta Cobertura")
+    lig.definir_nivel_baixo(True)
+    assert lig.aguardar(15.0)
     assert r in lig.materiais
     antes = lig.materiais[r]
     lig.definir_nivel_baixo(False)

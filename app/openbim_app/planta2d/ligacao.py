@@ -25,9 +25,9 @@ ESPERA_LER = 5.0
 ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
-# gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas eixos",
-                     defaults=(False, ({}, ()), None, None, None, None))
+# gl: geracao da limpeza; gp: do parcial (None com cena); refs: niveis em subjacencia; guarda: (malhas a guardar, guids a tirar)
+Calculo = namedtuple("Calculo", "gl gp params preparado remover refs guarda materiais unioes camadas eixos mesmas",
+                     defaults=((), ({}, ()), None, None, None, None, False))  # mesmas: so a subjacencia mudou, as pecas nao
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -182,10 +182,13 @@ class LigacaoPlanta(QObject):
         self.camada = leve.CamadaLeve(None, 0.0, (-float("inf"), float("inf")), escala_denominador=self._escala)
         self.widget = VistaPlanta(self.camada)
         self._aberta, self._gl, self._gp, self._pend = True, 0, 0, []
-        self._params = None  # (nivel, z_c, faixa, desl, ref); ref = (gid, faixa) do nivel de baixo ou None; so a tela grava
+        self._params = None  # (nivel, z_c, faixa, desl, ref, abaixo); ref/abaixo = (gid, faixa) dos niveis de baixo; so a tela grava
         self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
         self._cam, self._cam_grupos, self._cam_params = {}, {}, None  # linhas de camada (so o fundo e _ao_limpar, sob _tr)
-        self._ligado, self._guarda, self._mats_guarda = True, {}, {}  # nivel de baixo ligado; malhas/materiais do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
+        self._guarda, self._mats_guarda = {}, {}  # malhas/materiais dos niveis de baixo (so o fundo e _ao_limpar mexem, sob _tr)
+        salvo = self._pr.lateral.obter("subjacencia", "atual") or {}  # {gid da planta: gid do nivel}
+        self._ate = salvo.get(self.gid)  # nivel mais fundo da subjacencia
+        self._ligado, self._lidos = self._ate is not None, set()  # _lidos: niveis de baixo cujas malhas ja foram pedidas
         self.materiais, self._eixos = {}, {}  # _eixos: parede -> linha de localizacao local (ima)
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
@@ -479,22 +482,67 @@ class LigacaoPlanta(QObject):
             with self._tr:
                 self._fundo -= 1
 
-    # --- nivel de baixo (C14) ---
-    def nivel_baixo_ligado(self) -> bool:
-        return self._ligado
+    # --- subjacencia (opcao de vista: grava no .obim, nao entra no desfazer) ---
+    def _escolhidos(self, abaixo) -> tuple:
+        """(gid, faixa) do nivel imediatamente abaixo ate o escolhido; () em Nenhum, no forro ou se o escolhido sumiu."""
+        if not getattr(self, "_ligado", False) or getattr(self, "_tipo", "PLANTA") == "FORRO":
+            return ()
+        ate = getattr(self, "_ate", None)
+        n = 1 if ate is None else next((i + 1 for i, (g, _) in enumerate(abaixo) if g == ate), 0)
+        return tuple(abaixo[:n])
 
-    def definir_nivel_baixo(self, v) -> None:
-        """Na memoria: nao grava nem e passo. Refaz a camada pelo fundo a partir das malhas guardadas (sem pedir ao 3D)."""
-        v = bool(v)
-        if v == self._ligado:
+    def niveis_abaixo(self) -> list:
+        """[(gid, nome)] dos niveis de baixo, do mais proximo ao mais fundo."""
+        from openbim_app.sessao_modelo import ModeloOcupado
+        if self._params is None or self._tipo == "FORRO":
+            return []
+        try:
+            with self._pr.sessao.ler(espera=0.5) as a:
+                return [(g, a.by_guid(g).Name or g) for g, _ in self._params[5]]
+        except (ModeloOcupado, RuntimeError):
+            return []
+
+    def subjacencia(self):
+        e = () if self._params is None else self._escolhidos(self._params[5])
+        return e[-1][0] if e else None
+
+    def definir_subjacencia(self, gid) -> None:
+        from openbim_app.sessao_modelo import ModeloOcupado
+        if gid == self.subjacencia():
             return
-        self._ligado = v
+        pr = self._pr
+        try:
+            with pr.sessao.escrever(espera=0.2) as esc:
+                atual = pr.lateral.obter("subjacencia", "atual")
+                novo = {**(atual or {}), self.gid: gid}
+                if gid is None:
+                    del novo[self.gid]
+                with pr.historico.transacao(esc, desfazivel=False) as t:
+                    (t.lado.criar if atual is None else t.lado.alterar)("subjacencia", "atual", novo)
+        except ModeloOcupado:
+            log.warning("planta %s: modelo ocupado, subjacencia nao mudou", self.gid)
+            return
+        self._mudar_subjacencia(gid)
+
+    def _mudar_subjacencia(self, gid) -> None:
+        self._ate, self._ligado = gid, gid is not None
         if not self._aberta:
             return
         if self._params is None:
             self._refazer_pendente = True  # calculo em voo pode ter lido o estado velho
             return
         self._refazer_referencia()
+        novos = [x for x in self._escolhidos(self._params[5]) if x[0] not in self._lidos]
+        if novos and self._carregada:
+            self._carga_inicial(novos)
+
+    def nivel_baixo_ligado(self) -> bool:
+        return self.subjacencia() is not None
+
+    def definir_nivel_baixo(self, v) -> None:
+        """So na memoria (contrato C14): o nivel imediatamente abaixo, ou Nenhum."""
+        abaixo = () if self._params is None else self._params[5]
+        self._mudar_subjacencia(abaixo[0][0] if v and abaixo else None)
 
     def _refazer_referencia(self) -> None:
         gl = self._gl
@@ -504,14 +552,18 @@ class LigacaoPlanta(QObject):
                 malhas = dict(self._guarda)
                 mats = dict(self._mats_guarda)
             p = self._params
-            return None if p is None else self._calcular(malhas, (), p, gl, None, mats)
+            return None if p is None else self._calcular(malhas, (), p, gl, None, mats)._replace(mesmas=True)
         self._submeter(fn)
 
     def _ler_params(self, a, desl) -> tuple:
         from openbim_app.desenho.selecao import _resolver_pavimento
         z_c = leve.z_corte(a, self.gid, desl[2])
         niv = _resolver_pavimento(a, a.by_guid(self.gid), None).GlobalId
-        return niv, z_c, faixa_do_nivel(a, niv, desl[2]), tuple(desl), faixa_referencia(a, niv, desl[2])
+        abaixo, ref = [], faixa_referencia(a, niv, desl[2])
+        while ref is not None:
+            abaixo.append(ref)
+            ref = faixa_referencia(a, ref[0], desl[2])
+        return niv, z_c, faixa_do_nivel(a, niv, desl[2]), tuple(desl), abaixo[0] if abaixo else None, tuple(abaixo)
 
     def _trabalho(self, obter, gl, gp, desl):
         """Fundo: sob ler() pega itens/remover, niveis e parametros; fora da trava corta. itens: guid -> (verts, tris[, caixa])."""
@@ -624,7 +676,9 @@ class LigacaoPlanta(QObject):
         nivel, z_c, faixa, _ = params[:4]
         ref = params[4] if len(params) > 4 else None
         forro = getattr(self, "_tipo", "PLANTA") == "FORRO"  # planta de forro: olha para cima, sem nivel de baixo
-        ligado = not forro and bool(getattr(self, "_ligado", False))
+        abaixo = params[5] if len(params) > 5 else (ref,) if ref is not None else ()
+        escolhidos, de_baixo = LigacaoPlanta._escolhidos(self, abaixo), {g for g, _ in abaixo}
+        refs = tuple(g for g, _ in escolhidos)
         escala = getattr(self, "_escala", leve.ESCALA_PADRAO)
         dentro, fora, guarda = {}, [], {}
         for g, m in malhas.items():
@@ -633,18 +687,18 @@ class LigacaoPlanta(QObject):
             meu = (na_faixa(z0, z1, faixa)
                    or (m.nivel == nivel and z0 < max(faixa[1], z_c))  # nivel seguinte pode ficar abaixo do corte
                    or (eh_viga and z1 > z_c and z0 <= faixa[1] + 0.5))
-            baixo = ref is not None and na_faixa(z0, z1, ref[1])
+            baixo = any(na_faixa(z0, z1, f) for _, f in escolhidos)
+            guardar = m.nivel in de_baixo and (meu or any(na_faixa(z0, z1, f) for _, f in abaixo))
             if bool(getattr(m, "eh_forro", False)):
                 meu, baixo = forro and m.nivel == nivel, False  # forro: so na planta de forro, a qualquer altura
             elif forro and z1 <= z_c:
                 meu = False
-            if ref is not None and m.nivel == ref[0] and (meu or baixo):
+            if guardar and not getattr(m, "eh_forro", False):
                 guarda[g] = m  # o religar refaz daqui, sem pedir ao 3D
-            if meu or (ligado and baixo):
+            if meu or baixo:
                 dentro[g] = m
             else:
                 fora.append(g)
-        refs = (ref[0],) if ligado and ref is not None else ()
         prep = leve.CamadaLeve(
             nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA
         ).preparar(dentro, materiais)  # rascunho: o corte nao toca a real
@@ -654,7 +708,7 @@ class LigacaoPlanta(QObject):
                 fora.append(g)
             else:
                 prep[g] = d_esq
-        return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
+        return Calculo(gl, gp, params, prep, (*remover, *fora), refs, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
 
     def calcular(self, malhas, remover=(), materiais=None) -> Calculo:
         if self._params is None:
@@ -706,8 +760,7 @@ class LigacaoPlanta(QObject):
             self._params = calculo.params
             self.camada.nivel, self.camada.z_c, self.camada.faixa = calculo.params[:3]
             self._entregar_desenhos()  # deslocamento novo reposiciona
-        ref = calculo.params[4]
-        self.camada.niveis_referencia = frozenset((ref[0],)) if calculo.ligado and ref is not None else frozenset()
+        self.camada.niveis_referencia = frozenset(calculo.refs)
         if calculo.gp is not None:
             self._pend = []
         self.camada.remover(calculo.remover)
@@ -726,7 +779,8 @@ class LigacaoPlanta(QObject):
                 self._eixos.pop(g, None)
         self.materiais.update(calculo.materiais or {})
         rev = self._pr.historico.revisao
-        self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado, *mudaram), rev))  # vizinha: completo velho
+        if not calculo.mesmas:  # trocar a subjacencia sobe a revisao sem mexer em peca: o completo continua valendo
+            self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado, *mudaram), rev))  # vizinha: completo velho
         self._trocar()
         if self._refazer_pendente:
             self._refazer_pendente = False
@@ -765,16 +819,24 @@ class LigacaoPlanta(QObject):
         except ModeloOcupado:
             return set(bases)
 
-    def _carga_inicial(self) -> None:
-        """Com cena: so quem cruza a faixa pede malha (§6.2); geometria da cena so aqui, na tela."""
-        v, itens, ref = self._v, {}, self._params[4]
-        faixa = self._params[2]
-        # com nivel abaixo, a faixa dele ja traz o piso deste nivel; no mais baixo, ate 5 m abaixo (piso sob a cota)
-        abaixo = ref[1] if ref is not None else (faixa[0] - 5.0, faixa[0])
+    def _carga_inicial(self, novos=None) -> None:
+        """Com cena: so quem cruza a faixa pede malha (§6.2); geometria da cena so aqui, na tela.
+        novos: (gid, faixa) de niveis de baixo que entraram na subjacencia depois; so as faixas deles."""
+        v, itens = self._v, {}
+        faixa, ref = self._params[2], self._params[4]
+        abaixo = self._params[5] if len(self._params) > 5 else (ref,) if ref is not None else ()
+        baixo = LigacaoPlanta._escolhidos(self, abaixo) if novos is None else novos
+        getattr(self, "_lidos", set()).update(g for g, _ in baixo)
+        faixas = [f for _, f in baixo]
+        if novos is None:  # o piso deste nivel vem pelo _fora_da_faixa; no nivel mais baixo, ate 5 m abaixo
+            faixas += [faixa] + ([(faixa[0] - 5.0, faixa[0])] if ref is None else [])
         caixas = dict(v._caixas)
         pedir = {g for g, (mn, mx) in caixas.items()
-                 if na_faixa(mn[2], mx[2], faixa) or na_faixa(mn[2], mx[2], abaixo)}
-        pedir |= self._fora_da_faixa({g: mn[2] for g, (mn, _) in caixas.items()
+                 if any(na_faixa(mn[2], mx[2], f) for f in faixas)}
+        if novos is not None:  # o que ja esta na camada fica como esta (e nao perde o desenho completo)
+            pedir = {g for g in pedir if self.camada.peca(g) is None}
+        else:
+            pedir |= self._fora_da_faixa({g: mn[2] for g, (mn, _) in caixas.items()
                                       if g not in pedir and mn[2] < max(faixa[1] + 0.5, self._params[1])})
         pesadas = {}  # acima do teto da captura: calculo a parte, para nao segurar o primeiro desenho
         for g, (mn, mx) in caixas.items():
