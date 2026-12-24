@@ -41,16 +41,19 @@ class ControladorPropriedades(QObject):
     def definir_modelo(self, modelo) -> None:
         """Atualiza o modelo IFC ativo e limpa o painel de propriedades."""
         self._modelo, self._sessao = modelo, None
+        self._painel.painel_campos.descartar()
         self._painel.limpar()
 
     def definir_sessao(self, sessao) -> None:
         """Passa a ler o modelo da sessao (sob ler()); None desliga."""
         self._modelo, self._sessao = (sessao._arquivo if sessao else None), sessao
         self._painel.lbl_vazio.setText(self._txt_vazio)
+        self._painel.painel_campos.descartar()
         self._painel.limpar()
 
     def selecao_mudou(self, guids) -> None:
         """Atualiza o painel de propriedades para os GlobalIds selecionados."""
+        self._painel.painel_campos.gravar_pendente()  # antes de ler: grava na seleção anterior
         self._guids = tuple(guids)
         self._painel.lbl_vazio.setText(self._txt_vazio)
         self._guids = tuple(guids)
@@ -87,6 +90,10 @@ class ControladorPropriedades(QObject):
             self._painel.painel_forro.mostrar(guids[0], *fonte, un)
             self._painel.painel_estrutura.mostrar(guids[0], *fonte, un)
             self._painel.painel_esquadria.mostrar(guids[0], *fonte, un)
+        if varios is None or len(guids) > LIMITE_COMBINAR:
+            self._painel.painel_campos.limpar()
+        else:
+            self._painel.painel_campos.mostrar(guids, *varios, self._unidade["comprimento"] if self._unidade else None)
 
     def _exibir(self, modelo, guids) -> None:
         if len(guids) > LIMITE_COMBINAR:

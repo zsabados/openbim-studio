@@ -12,7 +12,7 @@ from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
 from openbim_app.viewport import parede_opcoes as PO
 
-_MOTIVO = {"abertura": QT_TR_NOOP("Tem porta ou janela: só mover e apagar.")}
+_MOTIVO = {"abertura": QT_TR_NOOP("Tem porta ou janela: tipo, linha e topo não editam aqui.")}
 _GERAL = QT_TR_NOOP("A forma desta parede não é editável aqui: só mover e apagar.")
 
 
@@ -130,13 +130,7 @@ class PainelParede(QWidget):
         self._ctx, self._edit = (guid, sessao, historico, unidade), False
         simbolo, mpu, casas = unidade or ("m", 1.0, 2)
         with sessao.ler(espera=0.5) as f:  # espera curta: nao trava a tela; tipos lidos aqui (sem ler dentro de ler)
-            tipos = []
-            for t in f.by_type("IfcWallType"):
-                try:
-                    tipos.append(PO.TipoParede(t.GlobalId, t.Name or "", float(paredes._esp(f, t))))
-                except paredes.ParedeInvalida:
-                    pass
-            tipos.sort(key=lambda t: t.nome)
+            tipos = PO.tipos_do_arquivo(f)
             try:
                 w = f.by_guid(guid)
                 ok = w.is_a("IfcWall")
@@ -181,7 +175,7 @@ class PainelParede(QWidget):
                 c.setEnabled(True)
             self.cmb_tipo.setCurrentIndex(self.cmb_tipo.findData(g.tipo))
             self.cmb_linha.setCurrentIndex(self.cmb_linha.findData(g.linha))
-            self.btn_inverter.setEnabled(g.linha != "eixo")
+            self.btn_inverter.setEnabled(g.linha != "eixo" or len(paredes._camadas_geo(f, g.tipo, g.espessura)) > 1)
             self.rad_nivel.setText(self.tr("Até o nível de cima: ") + (topo.nome if topo else ""))
             self.rad_nivel.setEnabled(acima is not None)
             self.rad_nivel.setChecked(presa)
