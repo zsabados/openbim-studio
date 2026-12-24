@@ -421,6 +421,10 @@ class MainWindow(QMainWindow):
         if lig is not None and not isinstance(foco, (QLineEdit, QAbstractSpinBox)) and lig.tecla_para_ferramenta(ev.key(), mods):
             self.despachante_atalhos.limpar()
             return True
+        if (lig is None and obj in self.viewport_3d._superficies and ev.text().isalpha()
+                and not mods & (ctrl | Qt.KeyboardModifier.AltModifier) and self.viewport_3d.parede_digitando()):
+            self.despachante_atalhos.limpar()
+            return False  # parede do 3D em curso: a letra e texto do comprimento, nao atalho
         return self.despachante_atalhos.alimentar_tecla(
             ev.key(), ev.text(), ev.modifiers(),
             foco_editavel=isinstance(foco, (QLineEdit, QAbstractSpinBox)),
@@ -774,7 +778,7 @@ class MainWindow(QMainWindow):
         if (molde := b.molde()) is None:  # altura invalida nao engole o clique: avisa e guarda o trecho
             return self.viewport_3d.aviso_estado.emit(self.tr("Altura inválida."), 4000)
         if not (pedidos := list(f.desenho.paredes_pedidas)):
-            return
+            return f.dica()  # 1o clique: pede o fim
         f.desenho.paredes_pedidas[:] = []
         from openbim_app.planta2d import leve  # tardio: puxa obim_geometria (regra 9)
         pr = self.projeto
@@ -792,6 +796,7 @@ class MainWindow(QMainWindow):
             try:  # forma provisoria na hora; o lote parcial do 3D troca pela malha real
                 lig.camada.trocar_provisoria(guid, leve.retangulo_parede(a[:2], c[:2], geo.espessura, geo.linha,
                                                                         paredes.camadas_previa(pr.sessao, geo)))
+                lig.camada.eixos(guid, (a[:2], c[:2]))  # o ima pega o eixo antes de o 3D devolver a malha
             except ValueError:
                 pass
             self.viewport_3d.parede_criada.emit(guid)
