@@ -48,6 +48,12 @@ class FerramentaCorte(FerramentaPontos2D):
         super().__init__(ligacao, DesenhoParede(0.0, simbolo, encadear=False), self._pegar_linha, parent=parent)
         self._gravar, self._ultima, self._caixa = gravar, ultima, caixa
         self.linha = self.lado = self._campo = None
+        self._so_profundidade = False  # B7: a linha já existe, só o campo
+
+    def editar(self, linha, lado) -> None:
+        """Muda a profundidade de um corte pronto (B7): abre direto no campo e Esc sai."""
+        self.linha, self.lado, self._so_profundidade = linha, lado, True
+        self._abrir_campo()
 
     def _pegar_linha(self) -> None:
         if self.desenho.paredes_pedidas:
@@ -154,6 +160,10 @@ class FerramentaCorte(FerramentaPontos2D):
 
     def _esc(self) -> None:
         """Uma etapa por vez: campo, lado, 2º ponto, 1º ponto, sair."""
+        if self._so_profundidade:
+            self.parar()
+            self._lig.widget.setFocus()
+            return
         if self.lado is not None:
             self.lado = None
             self._fechar_campo()
