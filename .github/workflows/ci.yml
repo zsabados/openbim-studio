@@ -12,16 +12,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {nome: col-1, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-2, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-3, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-4, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-5, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-6, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-7, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-8, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-9, alvo: sub, voltas: 25, gc: "", cdb: ""}
-          - {nome: col-10, alvo: sub, voltas: 25, gc: "", cdb: ""}
+          - {nome: base-1, alvo: sub, voltas: 28, gc: "", cdb: "", velho: "1"}
+          - {nome: base-2, alvo: sub, voltas: 28, gc: "", cdb: "", velho: "1"}
+          - {nome: base-3, alvo: sub, voltas: 28, gc: "", cdb: "", velho: "1"}
+          - {nome: base-4, alvo: sub, voltas: 28, gc: "", cdb: "", velho: "1"}
+          - {nome: corrigido-1, alvo: sub, voltas: 28, gc: "", cdb: "", velho: ""}
+          - {nome: corrigido-2, alvo: sub, voltas: 28, gc: "", cdb: "", velho: ""}
+          - {nome: corrigido-3, alvo: sub, voltas: 28, gc: "", cdb: "", velho: ""}
+          - {nome: corrigido-4, alvo: sub, voltas: 28, gc: "", cdb: "", velho: ""}
+          - {nome: corrigido-5, alvo: sub, voltas: 28, gc: "", cdb: "", velho: ""}
+          - {nome: corrigido-6, alvo: sub, voltas: 28, gc: "", cdb: "", velho: ""}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -38,6 +38,7 @@ jobs:
           CDBF: ${{ matrix.cdb }}
         run: |
           set +e
+          export VELHO="${{ matrix.velho }}"; [ -n "$VELHO" ] && cp diag/painel_velho.py app/openbim_app/propriedades_painel.py
           export PYTHONPATH="$(cygpath -w "$PWD/diag")"
           TUDO=$(python scripts/ci_partes.py windows 17 | tr ' ' '\n' | grep '^tests/' | sed '/f_painel/q')
           case "${{ matrix.alvo }}" in

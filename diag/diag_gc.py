@@ -23,6 +23,8 @@ def _procura(pp, onde):
 def pytest_runtest_logstart(nodeid, location):
     _t[0] = nodeid
 def pytest_collection_finish(session):
+    if not os.environ.get('VELHO'):
+        return
     from openbim_app.propriedades_painel import PainelPropriedades as P
     orig = P._reconstruir_modelo
     def novo(self, *a):
