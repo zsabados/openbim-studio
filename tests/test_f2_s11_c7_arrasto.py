@@ -13,7 +13,10 @@ COBRE = ((-8.5, 19.), (-6.5, 19.), (-6.5, 21.), (-8.5, 21.))  # por cima da pare
 def test_arrastar_dentro_de_area_sobre_parede_e_esc(t, erros):  # noqa: F811
     g = criar(t, COBRE, "solido")
     n = passos(t)
-    caixa(t, (-7.5, 20.6), (-5, 22))  # área não marcada: abre caixa, não move
+    apertar(t.lig, -7.5, 20)  # área não marcada, em cima da parede: abre caixa, não move
+    arrastar(t.lig, -5, 22)
+    assert t.lig.widget.caixa_ativa() is not None
+    soltar(t.lig, -5, 22)
     assert passos(t) == n
     so_desenhos(t, g, em=(-7.5, 20.6))
     apertar(t.lig, -7.5, 20)
