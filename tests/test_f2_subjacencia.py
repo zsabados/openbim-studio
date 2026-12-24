@@ -2,6 +2,7 @@
 """Subjacencia na planta (PO, 24/12): padrao Nenhum; mostra de baixo ate o nivel escolhido, em cinza; o cursor gruda mas nao
 seleciona; cada planta grava a sua escolha."""
 import ifcopenshell.api
+import numpy as np
 from PySide6.QtWidgets import QApplication, QComboBox
 
 from test_f2_v2d_c7_oraculo import abrir, parede
@@ -137,10 +138,35 @@ def test_escolher_nao_derruba_nem_pede_o_desenho_completo(t14, erros):
     assert t.w.aguardar_3d(15.0)
     lig = abrir(t, "Planta Cobertura")
     (pedido,) = t.ger.da_vista(lig.gid)
-    t.ger.responder(pedido, svg_de(lig, [p]))
-    assert lig.aguardar(15.0) and completo_de(lig, p)
+    t.ger.responder(pedido, svg_de(lig, [p, _alta]))
+    assert lig.aguardar(15.0) and completo_de(lig, p) and completo_de(lig, _alta)
     for nivel in ("Térreo", None):
         _escolher(t, lig, nivel)
         assert len(t.ger.pedidos) == 1 and completo_de(lig, p) and completo_de(lig, r) == []
         assert (lig.camada.peca(r) is None) is (nivel is None)
+    assert completo_de(lig, _alta), "a parede de baixo cortada volta a ter o desenho completo"
+    assert erros == []
+
+
+def test_alinhar_aceita_a_subjacencia_so_como_referencia(t14, erros):
+    from openbim_app.planta2d.edicao_ferramentas import FerramentaAlinhar2D
+    t, w = t14, t14.w
+    _s, r, _alta = _tres_niveis(t)
+    p = parede(t, (0.0, 8.0), (4.0, 8.0), nivel="Cobertura")
+    assert t.w.aguardar_3d(15.0)
+    lig = abrir(t, "Planta Cobertura")
+    _escolher(t, lig, "Térreo")
+    f = FerramentaAlinhar2D(lig, w.projeto.sessao, w.projeto.historico, on_aplicado=w._aplicar_resumo)
+    x0, y0, x1, _y1 = lig.camada.peca(r).caixa
+    px0, py0, px1, _py1 = lig.camada.peca(p).caixa
+    guid, face = f._sob_cursor((x0 + x1) / 2, y0)
+    assert guid == r and face is not None
+    f.mouse_clicar((x0 + x1) / 2, y0)
+    assert f._sob_cursor((x0 + x1) / 2, y0) == (None, None), "o alvo nunca e da subjacencia"
+    caixa_r, passos = lig.camada.peca(r).caixa, len(w.projeto.historico._lh)
+    f.mouse_clicar((px0 + px1) / 2, py0)
+    assert w.aguardar_3d(15.0) and lig.aguardar(15.0)
+    assert len(w.projeto.historico._lh) == passos + 1
+    assert abs(lig.camada.peca(p).caixa[1] - y0) < 1e-3, "a face da peca encostou na referencia"
+    assert np.allclose(lig.camada.peca(r).caixa, caixa_r), "a de baixo nao muda"
     assert erros == []

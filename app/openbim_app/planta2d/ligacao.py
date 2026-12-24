@@ -26,8 +26,8 @@ ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desen
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); refs: niveis em subjacencia; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover refs guarda materiais unioes camadas eixos",
-                     defaults=((), ({}, ()), None, None, None, None))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover refs guarda materiais unioes camadas eixos mesmas",
+                     defaults=((), ({}, ()), None, None, None, None, False))  # mesmas: so a subjacencia mudou, as pecas nao
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -543,7 +543,7 @@ class LigacaoPlanta(QObject):
                 malhas = dict(self._guarda)
                 mats = dict(self._mats_guarda)
             p = self._params
-            return None if p is None else self._calcular(malhas, (), p, gl, None, mats)
+            return None if p is None else self._calcular(malhas, (), p, gl, None, mats)._replace(mesmas=True)
         self._submeter(fn)
 
     def _ler_params(self, a, desl) -> tuple:
@@ -770,7 +770,8 @@ class LigacaoPlanta(QObject):
                 self._eixos.pop(g, None)
         self.materiais.update(calculo.materiais or {})
         rev = self._pr.historico.revisao
-        self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado, *mudaram), rev))  # vizinha: completo velho
+        if not calculo.mesmas:  # trocar a subjacencia sobe a revisao sem mexer em peca: o completo continua valendo
+            self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado, *mudaram), rev))  # vizinha: completo velho
         self._trocar()
         if self._refazer_pendente:
             self._refazer_pendente = False
