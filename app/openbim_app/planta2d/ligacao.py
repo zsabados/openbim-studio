@@ -219,7 +219,11 @@ class LigacaoPlanta(QObject):
         self._timer_des.setSingleShot(True)
         self._timer_des.setInterval(150)
         self._timer_des.timeout.connect(self._pedir_desenhos)
-        threading.Thread(target=self._laco, daemon=True).start()
+        self._iniciar()
+
+    def _iniciar(self) -> None:
+        """Thread de fundo e primeira carga (ponto de troca da ligacao do corte)."""
+        threading.Thread(target=self._laco, args=(self._fila,), daemon=True).start()
         self._pedir_desenhos()
         desl = self._desl_3d()
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl))
@@ -242,7 +246,7 @@ class LigacaoPlanta(QObject):
             try:
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
-                    lidos = desenho2d_camada.ler(a, self.gid)
+                    lidos = self._ler_desenhos(a)
             except ModeloOcupado:
                 return gl, passos, False, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
@@ -264,9 +268,14 @@ class LigacaoPlanta(QObject):
             self._des_lidos = lidos[0]
             self._entregar_desenhos()
 
+    def _ler_desenhos(self, a) -> tuple:
+        return desenho2d_camada.ler(a, self.gid)
+
+    def _desl_desenhos(self) -> tuple:
+        return self._params[3] if self._params is not None else self._desl_3d()
+
     def _entregar_desenhos(self) -> None:
-        desl = self._params[3] if self._params is not None else self._desl_3d()
-        novos = desenho2d_camada.na_cena(self._des_lidos, desl)
+        novos = desenho2d_camada.na_cena(self._des_lidos, self._desl_desenhos())
         if novos != self._des_na_tela:  # aba sem mudanca nao e refeita
             self._des_na_tela = novos
             self.widget.definir_desenhos(novos)
@@ -446,13 +455,13 @@ class LigacaoPlanta(QObject):
         return tuple(float(x) for x in self._v._adaptador.deslocamento)
 
     # --- fundo ---
-    def _submeter(self, fn, depois=None, sempre=False) -> None:
+    def _submeter(self, fn, depois=None, sempre=False, fila=None) -> None:
         with self._tr:
             self._fundo += 1
-        self._fila.put((None if sempre else self._gl, fn, depois or self._depois_calculo))
+        (fila or self._fila).put((None if sempre else self._gl, fn, depois or self._depois_calculo))
 
-    def _laco(self) -> None:
-        while (item := self._fila.get()) is not None:
+    def _laco(self, fila) -> None:
+        while (item := fila.get()) is not None:
             gl, fn, depois = item
             r = None
             try:
