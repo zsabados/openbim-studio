@@ -100,6 +100,19 @@ def test_05_resultado_velho_nunca_pinta_por_cima_do_novo(corte, erros):
     assert erros == []
 
 
+def test_05b_passo_novo_nao_espera_a_fase_2_em_voo(corte, erros):
+    """Sonda B0: a fase 2 de um projeto real leva de 5 a 10 s. A peça mexida tem de aparecer nesse meio-tempo."""
+    t, lig = corte, corte.lig
+    prender_fase_2(t, lambda: trocar(t, {t.A: A2_}))
+    trocar(t, {t.A: cx(4, 6, 1, 1.2, 0, 2.8)})
+    trocar(t, {}, [t.K])
+    assert _aguardar(lambda: t.K not in lig.camada.guids() and np.allclose(lig.camada.peca(t.A).caixa, (6, 5, 8, 7.8), atol=1e-4), 5.0)
+    assert t.s.presa.is_set() and not t.s.soltar.is_set() and lig.simplificada()
+    t.s.soltar.set()
+    vista(completa(lig), t.A, ret(6, 5, 8, 7.8))
+    assert t.K not in lig.camada.guids() and erros == []
+
+
 def test_06_pedido_velho_na_fila_nem_e_calculado(corte):
     t, lig, s = corte, corte.lig, corte.s
     prender_fase_2(t, lambda: trocar(t, {t.A: A2_}))
