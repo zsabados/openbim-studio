@@ -8,6 +8,7 @@
 Casos à mão. Sem dizer outra coisa: olhando para +y, u = x, v = z, w = -y; janela u -10..10, v -5..8; profundidade 6."""
 import math
 import pickle
+import os
 import subprocess
 import sys
 
@@ -262,6 +263,7 @@ def test_corte_do_b1_num_ifc_em_milimetros():
 def test_importa_sem_qt_e_sem_o_motor():
     cod = ("import sys, openbim_app.planta2d.corte2d as c; assert c.preparar_corte; "
            "print([m for m in sys.modules if m.split('.')[0] in ('PySide6', 'obim_geometria', 'shapely')])")
-    r = subprocess.run([sys.executable, "-c", cod], capture_output=True, text=True)
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}  # o conftest so muda o sys.path deste processo
+    r = subprocess.run([sys.executable, "-c", cod], capture_output=True, text=True, env=env)
     assert r.returncode == 0, r.stderr[-400:]
     assert r.stdout.strip() == "[]"
