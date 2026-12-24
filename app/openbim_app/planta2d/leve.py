@@ -4,6 +4,7 @@ Sem Qt e sem geometria do ifcopenshell. O corte e os aneis vem de obim_geometria
 Thread: a CamadaLeve nao e thread-safe; calcular no fundo e aplicar so na thread da tela (a trava e do C7)."""
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from collections import namedtuple
@@ -20,6 +21,7 @@ _CELULA = 5.0  # m, lado da celula da grade
 _MAX_CELULAS = 4096  # por peca; acima disso (terreno, vertice perdido a km) fica fora da grade: lista a parte
 _GRADE_SOLDA = 1e-5  # mesma grade da captura; o corte exige malha soldada
 
+_SERIE = itertools.count()
 MAX_SEGMENTOS_HACHURA = 200_000  # por peca; acima disso a hachura cai para a generica e, se ainda estourar, para None
 _log = logging.getLogger(__name__)
 
@@ -84,6 +86,80 @@ def _nada_tapa(v, t, teto) -> bool:
     plano = [frozenset(map(tuple, a)) for a in ar[:, :, :2].tolist()]
     em_cima = {p for p, alto in zip(plano, topo) if alto}
     return all(len(p) < 2 or p in em_cima for p in plano)
+
+
+def _passa_por(linhas, caixas) -> np.ndarray:
+    """Para cada caixa (k, 4): alguma linha (n, 4) passa por dentro dela? (encostar na borda nao conta)"""
+    x0, y0, x1, y1 = (caixas + (1e-6, 1e-6, -1e-6, -1e-6)).T[:, :, None]
+    ax, ay, bx, by = linhas.T[:, None, :]
+    cruza = (np.minimum(ax, bx) <= x1) & (np.maximum(ax, bx) >= x0) & (np.minimum(ay, by) <= y1) & (np.maximum(ay, by) >= y0)
+    lados = np.stack([(bx - ax) * (y - ay) - (by - ay) * (x - ax) for x in (x0, x1) for y in (y0, y1)])
+    return (cruza & (lados.min(axis=0) <= 0) & (lados.max(axis=0) >= 0)).any(axis=1)
+
+
+def _comprimento(s) -> float:
+    return float(np.hypot(s[:, 2] - s[:, 0], s[:, 3] - s[:, 1]).sum())
+
+
+class Vizinhanca:
+    """Pecas vistas de cima que se escondem entre si. Guarda as malhas: a vizinha pode ter vindo em outro calculo.
+    Nao e thread-safe: um dono por vez (o fundo da ligacao, ou quem chama CamadaLeve.adicionar)."""
+
+    def __init__(self):
+        self.pecas, self.params, self.escondidos = {}, None, frozenset()
+
+    def atualizar(self, preparado, remover=(), escondidos=()) -> dict:
+        """preparado + as vizinhas cujas linhas mudaram, ja recortadas."""
+        escondidos, sujas = frozenset(escondidos), []
+        for g in (*remover, *(g for g, d in preparado.items() if d is None or "malha" not in d)):
+            if (e := self.pecas.pop(g, None)) is not None:
+                sujas.append(e["caixa"])
+        for g, d in preparado.items():
+            if d is not None and "malha" in d:
+                if g in self.pecas:
+                    sujas.append(self.pecas[g]["caixa"])
+                self.pecas[g] = d
+                sujas.append(d["caixa"])
+        sujas += [self.pecas[g]["caixa"] for g in escondidos ^ self.escondidos if g in self.pecas]
+        self.escondidos = escondidos
+        saida = dict(preparado)
+        if not sujas or not self.pecas:
+            return saida
+        guids = list(self.pecas)
+        cx = np.array([self.pecas[g]["caixa"] for g in guids], float)
+        tocadas = np.zeros(len(guids), bool)
+        for x0, y0, x1, y1 in sujas:
+            tocadas |= (cx[:, 0] <= x1) & (cx[:, 2] >= x0) & (cx[:, 1] <= y1) & (cx[:, 3] >= y0)
+        # piso nao esconde (e sua sapata continua como hoje); quem esta escondido pelo usuario tambem nao
+        topo = np.array([-np.inf if (e := self.pecas[g])["piso"] or g in escondidos else e["z_topo"] for g in guids])
+        for i in np.nonzero(tocadas)[0]:
+            g = guids[i]
+            d = self.pecas[g]
+            if d["como_hoje"]:  # a passada da propria peca falhou: nada some
+                continue
+            sel = ((topo > d["z0"] + 1e-4) & (cx[:, 0] < cx[i, 2]) & (cx[:, 2] > cx[i, 0])
+                   & (cx[:, 1] < cx[i, 3]) & (cx[:, 3] > cx[i, 1]))
+            sel[i] = False
+            k = np.nonzero(sel)[0]
+            if len(k):
+                k = k[_passa_por(d["proprias"], cx[k])]
+            chave = frozenset(self.pecas[guids[j]]["serie"] for j in k)
+            if chave == d.get("chave"):
+                continue
+            rec, tapam = d["proprias"], frozenset()
+            if len(k):
+                try:
+                    tri = np.concatenate([v[t] for v, t in (self.pecas[guids[j]]["malha"] for j in k)])
+                    visto = _linhas_do_motor(*d["malha"], tri)
+                    if _comprimento(visto) < _comprimento(rec) - 1e-4:  # nada tapado: ficam as linhas de antes
+                        rec, tapam = visto, frozenset(guids[j] for j in k)
+                except Exception:
+                    _log.warning("peca %s: vizinhas ignoradas, motor falhou", g, exc_info=True)
+            novo = {**d, "chave": chave, "ar": rec, "recortada": rec, "tapam": tapam}
+            self.pecas[g] = novo
+            if g in preparado or tapam != d["tapam"] or not np.array_equal(rec, d["recortada"]):
+                saida[g] = novo
+        return saida
 
 
 def _soldar(v, t):
@@ -214,6 +290,7 @@ class CamadaLeve:
         self._grandes: set = set()
         self.versao = 0
         self.de_cima = True  # False na planta de forro: olha-se para cima, nada e escondido
+        self.vizinhanca, self._escondidos = Vizinhanca(), frozenset()
         self._segs_cache = None
         self._centros_cache = None
 
@@ -253,7 +330,7 @@ class CamadaLeve:
 
     # --- operacoes ---
     def adicionar(self, malhas, materiais=None) -> None:
-        self.aplicar(self.preparar(malhas, materiais))
+        self.aplicar(self.vizinhanca.atualizar(self.preparar(malhas, materiais), (), self._escondidos))
 
     def preparar(self, malhas, materiais=None) -> dict:
         """Parte pura (pode rodar no fundo): guid -> dados da peca, ou None quando a peca sai. Nao toca a camada."""
@@ -274,7 +351,24 @@ class CamadaLeve:
                 self._tirar(g)
             else:
                 d["eixo"] = self._p[g]["eixo"] if g in self._p else None
-                self._por(g, d)
+                self._por(g, self._efetiva(d))
+
+    def _efetiva(self, d) -> dict:
+        """Com um tapador escondido pelo usuario, valem as linhas proprias da peca."""
+        if "tapam" not in d:
+            return d
+        ar = d["proprias"] if d["tapam"] & self._escondidos else d["recortada"]
+        return d if ar is d["ar"] else {**d, "ar": ar}
+
+    def definir_escondidos(self, guids) -> None:
+        self._escondidos = frozenset(guids)
+        for g, d in list(self._p.items()):
+            if (novo := self._efetiva(d)) is not d:
+                self._por(g, novo)
+
+    def linhas_inteiras(self, guid):
+        """Linhas da peca sem o recorte das vizinhas (realce da selecao), ou None."""
+        return self._p.get(guid, {}).get("proprias")
 
     def _retangulo_prov(self, m):
         v = None if m.verts is None else np.asarray(m.verts, np.float64)
@@ -330,18 +424,26 @@ class CamadaLeve:
             return {**base, "segs": segs, "aneis": aneis, "ar": np.zeros((0, 4)),
                     "caixa": _caixa_de(segs), "prov": False, "hachura": hach, "aneis_vista": ()}
         ar = _arestas_de_vista(v, t, self.max_triangulos)
+        malha, como_hoje = None, False
         if self.de_cima and not getattr(m, "eh_forro", False) and len(t) and v[t, 2].max() <= zp:
             try:
-                vs, ts = _soldar(v, t)
+                malha = vs, ts = _soldar(v, t)
                 if not _nada_tapa(vs, ts, self.max_triangulos):
                     visto = _linhas_do_motor(vs, ts)
-                    ar = visto if len(visto) else ar  # motor sem linha: fica o de hoje, nada some
+                    como_hoje = not len(visto)  # motor sem linha: fica o de hoje, nada some
+                    ar = ar if como_hoje else visto
             except Exception:
+                como_hoje = True
                 _log.warning("linhas escondidas falharam: peca sai com todas as arestas", exc_info=True)
         if not len(ar):
             raise ValueError("peca sem aresta de vista")
-        return {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
-                "hachura": None, "aneis_vista": _aneis_vista(ar) if getattr(m, "eh_piso", False) or getattr(m, "eh_forro", False) else ()}
+        piso = bool(getattr(m, "eh_piso", False))
+        d = {**base, "segs": np.zeros((0, 4)), "aneis": (), "ar": ar, "caixa": _caixa_de(ar), "prov": False,
+             "hachura": None, "aneis_vista": _aneis_vista(ar) if piso or getattr(m, "eh_forro", False) else ()}
+        if malha is not None and not outro:  # participa da vizinhanca
+            d.update(malha=malha, z0=float(v[t, 2].min()), piso=piso, como_hoje=como_hoje, serie=next(_SERIE),
+                     proprias=ar, recortada=ar, tapam=frozenset())
+        return d
 
     def remover(self, guids) -> None:
         for g in guids:
@@ -373,6 +475,9 @@ class CamadaLeve:
             if d.get("hachura") is not None:
                 d["hachura"] = d["hachura"] + (dx, dy, dx, dy)
             d["prov"] = True
+            if "tapam" in d:  # movida: inteira ate o fundo refazer
+                d["ar"] = d.pop("proprias") + (dx, dy, dx, dy)
+                del d["tapam"]
             self._por(g, d)
 
     def consultar_caixa(self, xmin, ymin, xmax, ymax):

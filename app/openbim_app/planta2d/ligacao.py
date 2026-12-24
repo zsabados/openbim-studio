@@ -200,6 +200,7 @@ class LigacaoPlanta(QObject):
         self.planta_atualizada.connect(self._repintar)  # metodo, nao widget.update: o slot nao fica preso na conexao
         self.widget.destroyed.connect(lambda *_: self.fechar())
         self.widget.definir_selecao(self._v.guids_selecionados())
+        self._viz, self._esc_viz = None, frozenset(self._v.escondidos())  # vizinhanca: so o fundo mexe nas pecas
         self.widget.definir_escondidos(self._v.escondidos())
         self.widget._prover_cotas = self.cotas_temporarias
         self.widget._prover_alcas = self.alcas_parede
@@ -372,7 +373,22 @@ class LigacaoPlanta(QObject):
 
     @Slot()
     def _espelhar_escondidos(self) -> None:
+        self._esc_viz = frozenset(self._v.escondidos())
         self.widget.definir_escondidos(self._v.escondidos())
+        if self._params is not None and getattr(self, "_viz", None) is not None:
+            self._refazer_vizinhas()
+
+    def _refazer_vizinhas(self) -> None:
+        """Fundo: quem deixou de ser tapado (ou voltou a ser) pelo que o usuario escondeu."""
+        gl = self._gl
+
+        def fn():
+            viz, p = self._viz, self._params
+            if viz is None or p is None:
+                return None
+            mudou = viz.atualizar({}, (), self._esc_viz)
+            return Calculo(gl, None, p, mudou, (), self._ligado, ({}, ())) if mudou else None
+        self._submeter(fn)
 
     def definir_ferramenta(self, f) -> None:
         self.ferramenta = f
@@ -646,6 +662,14 @@ class LigacaoPlanta(QObject):
                 fora.append(g)
             else:
                 prep[g] = d_esq
+        with self._tr:  # troca de nivel, corte ou limpeza: vizinhanca nova (o motor roda fora da trava)
+            chave, viz = (nivel, z_c, forro, *params[3]), getattr(self, "_viz", None)
+            if viz is None or viz.params != chave or gl != self._gl:
+                viz = leve.Vizinhanca()
+                viz.params = chave
+                if gl == self._gl:  # calculo velho nao repovoa o que a limpeza zerou
+                    self._viz = viz
+        prep = viz.atualizar(prep, (*remover, *fora), getattr(self, "_esc_viz", ()))
         return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
 
     def calcular(self, malhas, remover=(), materiais=None) -> Calculo:
@@ -804,6 +828,7 @@ class LigacaoPlanta(QObject):
             self._guarda.clear()
             self._mats_guarda.clear()
             self._cam, self._cam_grupos, self._cam_params = {}, {}, None
+            self._viz = None
         self._definir_simplificada(True)
         self.camada.remover(self.camada.guids())
         self.widget.definir_unioes(())

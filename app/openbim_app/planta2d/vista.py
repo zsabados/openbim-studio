@@ -220,6 +220,7 @@ class VistaPlanta(QWidget):
 
     def definir_escondidos(self, guids):
         self._esc, self._base = tuple(guids), None
+        self.camada.definir_escondidos(self._esc)  # quem a escondida tapava aparece inteira
         self._cotas_cache = None
         self.update()
 
@@ -488,7 +489,9 @@ class VistaPlanta(QWidget):
                     hl, cam = self._hachura_de(g)
                     if hl is not None and len(hl):
                         saida += self._bloco("hachura", g, hl, COR_REALCE, LARGURA_HACHURA, camada=cam)
-                saida += self._bloco(tipo, g, self._contorno(self.camada.peca(g)), COR_REALCE, LARGURA_REALCE)
+                inteiras = self.camada.linhas_inteiras(g)  # peca tapada por vizinha: o realce mostra tudo
+                saida += self._bloco(tipo, g, self._contorno(self.camada.peca(g)) if inteiras is None else inteiras,
+                                     COR_REALCE, LARGURA_REALCE)
         if self._mv is not None and self._mv["ativo"]:  # fantasma do arrasto: contorno transladado pelo destino
             dx, dy = self._mv["delta"]
             for g in self._sel:
