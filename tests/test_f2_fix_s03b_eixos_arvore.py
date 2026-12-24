@@ -47,5 +47,5 @@ def test_renumerar_sequencia_sem_repetir_e_um_passo(novo, qapp):
 
 
 def test_aviso_de_mover_generico():
-    src = (Path(__file__).parents[1] / "app/openbim_app/main_window.py").read_text()
+    src = (Path(__file__).parents[1] / "app/openbim_app/main_window.py").read_text(encoding="utf-8")
     assert "Selecione um ou mais elementos para mover." in src and not re.search(r"ou mais paredes", src)

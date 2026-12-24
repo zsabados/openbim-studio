@@ -129,11 +129,12 @@ def test_teclado_aciona_o_comando(com_cena):
 def test_canvas_estreito_usa_so_icones(com_cena):
     t, lig = com_cena, com_cena.lig
     barra = _selecionada(t)
-    largura = barra.width()
-    lig.widget.setFixedWidth(largura - 40)
+    so_icones = lambda: all(b.toolButtonStyle() == Qt.ToolButtonIconOnly and b.toolTip() for b in barra.findChildren(QToolButton))
+    assert so_icones()  # F2-S11-C6b: a mini-barra é sempre só ícones, não depende da largura
+    lig.widget.setFixedWidth(barra.width() + 40)
     lig.widget.enquadrar(60)
     _pronta()
-    assert t.w.barra_selecao_visivel() and barra.width() < largura - 40
+    assert t.w.barra_selecao_visivel() and so_icones()
     _confere(lig, barra, t.A)
 
 
