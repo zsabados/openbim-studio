@@ -26,8 +26,8 @@ ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desen
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); ligado: nivel de baixo ligado; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas",
-                     defaults=(False, ({}, ()), None, None, None))
+Calculo = namedtuple("Calculo", "gl gp params preparado remover ligado guarda materiais unioes camadas eixos",
+                     defaults=(False, ({}, ()), None, None, None, None))
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -152,6 +152,21 @@ def na_faixa(zmin, zmax, faixa) -> bool:
     return zmax >= faixa[0] - _EPS and zmin < faixa[1]
 
 
+def _eixos_das_paredes(a, guids, desl) -> dict:
+    """guid -> linha de localizacao em coords locais, ou None para parede travada; o que nao e parede fica de fora."""
+    saida, (dx, dy) = {}, desl[:2]
+    for g in guids:
+        try:
+            if not a.by_guid(g).is_a("IfcWall"):
+                continue
+            mot, geo = P._analisar(a, g, permitir_abertura=True)  # parede com porta ou janela tambem
+            saida[g] = None if mot else ((geo.p1[0] - dx, geo.p1[1] - dy), (geo.p2[0] - dx, geo.p2[1] - dy))
+        except Exception:  # noqa: BLE001  parede estragada de fora: so fica sem eixo
+            log.warning("erro ao ler eixo da parede %s", g, exc_info=True)
+            saida[g] = None
+    return saida
+
+
 class LigacaoPlanta(QObject):
     planta_atualizada = Signal()
     simplificada_mudou = Signal(bool)
@@ -171,7 +186,7 @@ class LigacaoPlanta(QObject):
         self._refazer_pendente = False  # menu mudou antes do 1o aplicar: refaz no fim dele
         self._cam, self._cam_grupos, self._cam_params = {}, {}, None  # linhas de camada (so o fundo e _ao_limpar, sob _tr)
         self._ligado, self._guarda, self._mats_guarda = True, {}, {}  # nivel de baixo ligado; malhas/materiais do nivel de baixo (so o fundo e _ao_limpar mexem, sob _tr)
-        self.materiais = {}
+        self.materiais, self._eixos = {}, {}  # _eixos: parede -> linha de localizacao local (ima)
         self._fila, self._tr, self._fundo, self._postados = queue.Queue(), threading.Lock(), 0, 0
         self._ger = janela.gerente_planta()  # antes de ligar sinais e thread: se falhar, nada fica vivo
         self._volta.connect(self._na_tela)
@@ -373,6 +388,11 @@ class LigacaoPlanta(QObject):
             letra = chr(int(tecla)).upper()
         except (ValueError, OverflowError):
             return False
+        d = getattr(f, "desenho", None) or getattr(f, "_entrada", None)  # desenhando: a letra que e texto vai ao comprimento, nao a atalho
+        if getattr(d, "_inicio", None) is not None and "A" <= letra <= "Z":
+            from openbim_app.planta2d.ferramentas import e_texto_invalido
+            if e_texto_invalido(d, tecla, letra.lower()):
+                return f.tecla(tecla, letra.lower(), mods)
         if letra not in LETRAS_SNAP:
             return False
         f.tecla_snap(letra)
@@ -533,6 +553,12 @@ class LigacaoPlanta(QObject):
                         else:
                             esq_info[g] = None
             camadas = self._camadas_leves(a, {*itens, *remover}, params, gl)
+        eixos, guids = {}, list(itens)
+        for i in range(0, len(guids), 50):  # ~1 ms por parede: trava curta, a edicao nao espera a planta inteira
+            with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                if gl != self._gl:
+                    return None
+                eixos.update(_eixos_das_paredes(a, guids[i:i + 50], desl))
         malhas = {}
         for g, it in itens.items():
             if g in esq_g:
@@ -545,7 +571,7 @@ class LigacaoPlanta(QObject):
         mats_malhas = {g: mats.get(g) for g in malhas}
         rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
         calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
-            materiais=mats_malhas, unioes=unioes, camadas=camadas)  # sem malha a peca sai: sem material orfao
+            materiais=mats_malhas, unioes=unioes, camadas=camadas, eixos=eixos)  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
                 for g in calc.guarda[1]:
@@ -677,6 +703,10 @@ class LigacaoPlanta(QObject):
             self._pend = []
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
+        self._eixos.update(calculo.eixos or {})
+        for g, d in calculo.preparado.items():  # tambem no religar do nivel de baixo, que nao rele o ifc
+            if d is not None and g in self._eixos:
+                self.camada.eixos(g, self._eixos[g])
         self.widget.invalidar_cotas()
         if calculo.unioes is not None:
             self.widget.definir_unioes(calculo.unioes)
@@ -684,6 +714,7 @@ class LigacaoPlanta(QObject):
         for g in calculo.remover:
             if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
                 self.materiais.pop(g, None)
+                self._eixos.pop(g, None)
         self.materiais.update(calculo.materiais or {})
         rev = self._pr.historico.revisao
         self._rev_leve.update(dict.fromkeys((*calculo.remover, *calculo.preparado, *mudaram), rev))  # vizinha: completo velho
@@ -767,6 +798,7 @@ class LigacaoPlanta(QObject):
         self._cancelar_pedido()
         self._completo, self._rev_leve, self._hach = None, {}, {}
         self.materiais.clear()
+        self._eixos.clear()
         with self._tr:
             self._guarda.clear()
             self._mats_guarda.clear()
