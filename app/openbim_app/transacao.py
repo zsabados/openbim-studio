@@ -129,11 +129,15 @@ def _resumo_ifc(a, ops, avanco):  # ADR-002 §4.1: criados, alterados e apagados
             return e if e.is_a(alvo) else None
         return v if v and _subtipo(a.schema_identifier, v["type"], alvo) else None
 
-    def destino(ids):  # relação entre pavimento e vistas vai para `vista`; o resto, para `donos`
-        outros = [i for i in ids if objeto(i) and not classe(i, "IfcBuildingStorey")]
-        desenhos = [classe(i, "IfcAnnotation") for i in outros]
-        so = outros and all(d is not None and (d["ObjectType"] if isinstance(d, dict) else d.ObjectType) == "DRAWING" for d in desenhos)
-        return vista if so else donos
+    def anota(dif, todos):  # relação só de desenhos: o pavimento vai para `vista`; o resto, para `donos`
+        pav = {i for i in dif if classe(i, "IfcBuildingStorey")}
+        if pav:  # `todos()` só quando a relação mexeu em pavimento (evita varrer listas grandes)
+            outros = [i for i in todos() if objeto(i) and not classe(i, "IfcBuildingStorey")]
+            desenhos = [classe(i, "IfcAnnotation") for i in outros]
+            if outros and all(d is not None and (d["ObjectType"] if isinstance(d, dict) else d.ObjectType) == "DRAWING" for d in desenhos):
+                vista.update(gids(pav))
+                dif = dif - pav
+        donos.update(gids(dif))
 
     donos, vista, visto = set(), set(), set()
 
@@ -154,7 +158,7 @@ def _resumo_ifc(a, ops, avanco):  # ADR-002 §4.1: criados, alterados e apagados
     for i in nc | nd:
         if _subtipo(a.schema_identifier, info[i]["type"], "IfcRelationship"):
             ids = _ids([v for k, v in info[i].items() if k not in ("id", "type")], set())
-            destino(ids).update(gids(ids))  # relação criada ou apagada: todos os objetos dela
+            anota(ids, lambda: ids)  # relação criada ou apagada: todos os objetos dela
         elif (e := ent(i)) is not None:
             sobe(e)
     for i in set(edits) | inv:  # editados e atingidos pelos inversos de um apagado (a relação aí só perdeu o próprio apagado)
@@ -164,14 +168,13 @@ def _resumo_ifc(a, ops, avanco):  # ADR-002 §4.1: criados, alterados e apagados
             antes, depois = set(), set()
             for op in edits.get(i, ()):
                 _ids(op["old"], antes), _ids(op["new"], depois)
-            atuais = {o.id() for x in e for o in (x if isinstance(x, tuple) else (x,)) if isinstance(o, ifcopenshell.entity_instance)}
-            destino(antes | depois | atuais).update(gids(antes ^ depois))
+            anota(antes ^ depois, lambda: antes | depois | {
+                o.id() for x in e for o in (x if isinstance(x, tuple) else (x,)) if isinstance(o, ifcopenshell.entity_instance)})
         else:
             sobe(e)
     criados, apagados = gids(nc), gids(nd)
-    so_vista = {g for g in vista - donos - criados - apagados if a.by_guid(g).is_a("IfcBuildingStorey")}
     return (tuple(sorted(criados)), tuple(sorted((donos | vista) - criados - apagados)), tuple(sorted(apagados)),
-            tuple(sorted(so_vista)))
+            tuple(sorted(vista - donos - criados - apagados)))
 
 
 def _resumo_lado(ops, avanco):
