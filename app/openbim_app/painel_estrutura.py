@@ -30,6 +30,8 @@ _COL_ROTULO = 88
 class PainelEstrutura(QWidget):
     alterado = Signal(object)
 
+    sem_altura = False
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._ctx, self._classe, self._edit = None, None, False
@@ -167,6 +169,9 @@ class PainelEstrutura(QWidget):
                 w.setVisible(eh_pilar)
             for w in self._viga_widgets():
                 w.setVisible(not eh_pilar)
+            if self.sem_altura:  # no painel Propriedades a altura vem de PainelCampos
+                self.lbl_altura.hide()
+                self.edt_altura.hide()
             self.lbl_aviso.setText("")
             self.cmb_tipo.clear()
             for t in tipos:
