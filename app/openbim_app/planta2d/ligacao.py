@@ -4,6 +4,7 @@ Calcula no fundo (1 thread por ligacao, fila FIFO) e aplica na CamadaLeve so na 
 Contrato: docs/state/reports/F2-V2D/C7-api-oraculo.md. Nao importa a janela (a janela importa este modulo, tardio)."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import queue
@@ -662,12 +663,12 @@ class LigacaoPlanta(QObject):
                 fora.append(g)
             else:
                 prep[g] = d_esq
-        with self._tr:  # troca de nivel, corte ou limpeza: vizinhanca nova (o motor roda fora da trava)
-            chave, viz = (nivel, z_c, forro, *params[3]), getattr(self, "_viz", None)
-            if viz is None or viz.params != chave or gl != self._gl:
+        with getattr(self, "_tr", None) or contextlib.nullcontext():  # troca de nivel, corte ou limpeza: vizinhanca nova (o motor roda fora da trava)
+            chave, viz = (nivel, z_c, forro, repr(params[3])), getattr(self, "_viz", None)
+            if viz is None or viz.params != chave or gl != getattr(self, "_gl", gl):
                 viz = leve.Vizinhanca()
                 viz.params = chave
-                if gl == self._gl:  # calculo velho nao repovoa o que a limpeza zerou
+                if gl == getattr(self, "_gl", gl):  # calculo velho nao repovoa o que a limpeza zerou
                     self._viz = viz
         prep = viz.atualizar(prep, (*remover, *fora), getattr(self, "_esc_viz", ()))
         return Calculo(gl, gp, params, prep, (*remover, *fora), ligado, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
