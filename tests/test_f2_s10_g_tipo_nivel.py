@@ -73,8 +73,7 @@ def test_na_janela_editar_tipo_segue_o_tipo_escolhido_na_lista(app, tmp_path, mo
              fabrica=("Parede 20 cm", "Alvenaria"))
     x.w._ctrl_propriedades.refrescar()
     _escolher(x, "tipo", "Parede 20 cm")
-    assert not x.w._produtos_3d and x.w.painel_modelo._raiz_original is None  # sem 3D a janela não recarrega sozinha
-    x.w._ctrl_propriedades.refrescar()  # o que `_aplicar_resumo` faz com o projeto aberto
+    x.w._ctrl_propriedades.refrescar()  # o que `_aplicar_resumo` faz; a arvore carrega em fundo, pode ja ter chamado
     pp = x.w.painel_propriedades.painel_parede
     assert pp.cmb_tipo.currentData() == x.p.combos["tipo"].currentData() and pp.btn_editar_tipo.isEnabled()
     x.w.close()

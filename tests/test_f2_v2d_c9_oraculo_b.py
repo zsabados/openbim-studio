@@ -72,7 +72,8 @@ def test_06_parede_comecada_em_ponto_final_cai_exatamente_nele(cena):
     t, lig, f = cena, cena.lig, cena.f
     p = lig.camada.peca(t.A)
     alvos = [tuple(v) for anel in p.aneis for v in anel] + ([tuple(v) for v in p.eixo] if p.eixo is not None else [])
-    cursor = (-6.0 + 0.05, 20.0 + 0.03)
+    q = pos(lig, -6.0 + 0.05, 20.0 + 0.03)  # cai em meio pixel: vale o ponto do pixel clicado, nao o nominal
+    cursor = tuple(float(v) for v in lig.widget.tela_para_mundo(q.x(), q.y()))
     alvo = min((a for a in alvos if abs(a[0] + 6.0) < 1e-3), key=lambda a: np.hypot(a[0] - cursor[0], a[1] - cursor[1]))
     mover_mouse(lig, *cursor)
     clicar_mundo(lig, *cursor)
