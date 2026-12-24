@@ -290,6 +290,8 @@ jobs:
           - {grupo: w3, partes: "9 10 11 6", principal: false}
           - {grupo: w4, partes: "12 13 14", principal: false}
           - {grupo: w5, partes: "4 5 15", principal: false}
+          - {grupo: w6, partes: "16", principal: false}
+          - {grupo: w7, partes: "17", principal: false}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

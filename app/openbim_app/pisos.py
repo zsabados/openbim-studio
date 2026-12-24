@@ -1068,6 +1068,26 @@ def _regioes_de_poly(poly):
     return Regiao(ext, furos)
 
 
+def trocar_nivel(f, e, n):
+    """Muda a contenção de `e` para o nível `n`, sem deixar relação vazia. Não mexe na posição."""
+    for r in list(e.ContainedInStructure):
+        if r.RelatingStructure == n:
+            return
+        resto = [x for x in r.RelatedElements if x != e]
+        if resto:
+            r.RelatedElements = resto
+        else:
+            dono = r.OwnerHistory
+            f.remove(r)
+            if dono:
+                ifcopenshell.util.element.remove_deep2(f, dono)
+    if n.ContainsElements:
+        r = n.ContainsElements[0]
+        r.RelatedElements = (*r.RelatedElements, e)
+    else:
+        P._rel(f, "IfcRelContainedInSpatialStructure", RelatedElements=[e], RelatingStructure=n)
+
+
 def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
     """Recalcula pisos, forros e rodapés depois de mexer em paredes. Devolve guids que viraram soltos."""
     from openbim_app import rodapes
