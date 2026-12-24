@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Preferencias do usuario (`preferencias.json`, gravacao atomica) e dialogo de escolha do modo do mouse na 1a abertura."""
 import json
+from string import ascii_uppercase
 import math
 import os
 from dataclasses import dataclass, field
@@ -18,7 +19,8 @@ from openbim_app.registro import log
 ATALHOS_FABRICA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
                    "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
                    "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME",
-                   "pilar": "PL", "viga": "VG", "porta": "PO", "janela": "JA"}
+                   "pilar": "PL", "viga": "VG", "porta": "PO", "janela": "JA",
+                   "linha": "LI", "area": "HA"}
 
 
 MAX_RECENTES = 10
@@ -74,6 +76,9 @@ def _validar(campo, valor):
         for v in valor.values():
             validar_codigo_duas_letras(v)
         mesclado = {**ATALHOS_FABRICA, **valor}
+        for c in ("linha", "area"):  # comandos novos: não pisar (nem apagar) o atalho que o usuário já trocou
+            if c not in valor and mesclado[c] in valor.values():
+                mesclado[c] = next(a + b for a in ascii_uppercase for b in ascii_uppercase if a + b not in mesclado.values())
         if len(set(mesclado.values())) != len(mesclado):
             raise ValueError("atalhos duplicados")
         return mesclado

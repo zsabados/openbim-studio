@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Campos de uma ou várias peças no painel Propriedades (F2-S10): tipo, nível, altura e textos."""
+import ifcopenshell.util.element
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QVBoxLayout,
+    QWidget,
 )
 
-from openbim_app import esquadrias as ES, niveis as N, propriedades_edicao as PE, tipos_projeto as TP, unidades
+from openbim_app import esquadrias as ES, niveis as N, paredes as PA, propriedades_edicao as PE, tipos_projeto as TP, unidades
+from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
 from openbim_app.painel_parede import _ICONES
@@ -46,6 +49,7 @@ class _Lista(QComboBox):
 
 class PainelCampos(QWidget):
     editou = Signal(object)
+    tipos_pedido = Signal(str)  # guid do tipo mostrado
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,6 +61,7 @@ class PainelCampos(QWidget):
         t = QVBoxLayout(self.topo)
         t.setContentsMargins(0, 4, 0, 0)
         t.setSpacing(2)
+        self.botoes_tipo = []  # "Editar tipo…" de cada painel de classe (abre a lista)
         self.lbl_erro = QLabel(self)
         self.lbl_erro.setWordWrap(True)
         self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}")
@@ -84,6 +89,26 @@ class PainelCampos(QWidget):
                 t.addWidget(ed)
                 t.addWidget(nota)
                 continue
+            if nome == "altura":  # um só campo "Altura": o modo troca o controle de baixo
+                self.cmb_modo, self.cmb_ate = self._combo(), self._combo()
+                self.cmb_modo.addItems([self.tr("Altura fixa"), self.tr("Até nível")])
+                self.cmb_modo.setAccessibleName(self.tr("Modo da altura"))
+                self.cmb_ate.setAccessibleName(self.tr("Nível do topo"))
+                self.cmb_modo.activated.connect(lambda i: self._topo(topo_preso=i == 1))
+                self.cmb_ate.activated.connect(lambda i: self._topo(topo_nivel=self.cmb_ate.itemData(i)))
+                cel = QWidget(self)
+                v, h = QVBoxLayout(cel), QHBoxLayout()
+                v.setContentsMargins(0, 0, 0, 0)
+                v.setSpacing(2)
+                v.addWidget(self.cmb_modo)
+                h.addWidget(ed)
+                h.addWidget(uni)
+                v.addLayout(h)
+                v.addWidget(self.cmb_ate)
+                cel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+                rot.setMinimumHeight(24)  # alinha com a 1ª linha da célula
+                g.addWidget(rot, 3 * i, 0, Qt.AlignmentFlag.AlignTop)
+                g.addWidget(cel, 3 * i, 1, 1, 2, Qt.AlignmentFlag.AlignTop)
             if nome == "nivel":
                 g.addWidget(rot, 3 * i, 0)
                 g.addWidget(ed, 3 * i, 1, 1, 2)
@@ -92,23 +117,45 @@ class PainelCampos(QWidget):
             ed.setAlignment(Qt.AlignmentFlag.AlignRight)
             ed.installEventFilter(self)
             ed.editingFinished.connect(lambda n=nome: self._gravar(n))
-            g.addWidget(rot, 3 * i, 0)
-            g.addWidget(ed, 3 * i, 1)
-            g.addWidget(uni, 3 * i, 2)
+            if nome != "altura":
+                g.addWidget(rot, 3 * i, 0)
+                g.addWidget(ed, 3 * i, 1)
+                g.addWidget(uni, 3 * i, 2)
             g.addWidget(nota, 3 * i + 1, 0, 1, 3)
             self.campos[nome] = ed
         self.topo.hide()
         self.hide()
 
+    def novo_botao_tipo(self, antigo) -> None:
+        """Toma o lugar do "Editar tipo…" do painel de classe; fica ligado em parede com porta."""
+        b = QPushButton(antigo.text(), antigo.parentWidget())
+        b.setObjectName(antigo.objectName())
+        b.setFlat(antigo.isFlat())
+        b.setAutoDefault(False)
+        b.clicked.connect(self._pedir_tipos)
+        layout = antigo.parentWidget().layout()
+        layout.insertWidget(layout.indexOf(antigo), b)
+        antigo.hide()
+        self.botoes_tipo.append(b)
+
+    def _pedir_tipos(self) -> None:
+        guid = self.combos["tipo"].currentData()
+        if guid and self.gravar_pendente(reverter=False):
+            self.tipos_pedido.emit(guid)
+
     def _lista(self, nome) -> QComboBox:
-        c = self.combos[nome] = _Lista(self)
+        c = self.combos[nome] = self._combo()
+        c.activated.connect(lambda i, n=nome: self._escolher(n, i))
+        return c
+
+    def _combo(self) -> QComboBox:
+        c = _Lista(self)
         c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)  # nome longo não alarga o painel
         c.setStyleSheet(
             f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; "
             f"border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
             f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
             f"QComboBox::down-arrow {{ image: url({(_ICONES / 'down.svg').as_posix()}); width: 10px; height: 10px; }}")
-        c.activated.connect(lambda i, n=nome: self._escolher(n, i))
         return c
 
     def mostrar(self, guids, sessao, historico, unidade=None) -> bool:
@@ -156,8 +203,9 @@ class PainelCampos(QWidget):
             with sessao.ler(espera=0.5) as f:
                 lido = PE.ler(f, historico, guids)
                 opcoes = {n: self._opcoes(f, n, guids, lido[n]) for n in self.combos if n in lido}
+                topo = self._ler_topo(f, historico, guids, lido.get("deslocamento")) if "altura" in lido else None
         except (PE.PropriedadeInvalida, ModeloOcupado):
-            lido, opcoes = {}, {}
+            lido, opcoes, topo = {}, {}, None
         antes, self._ocupado = self._ocupado, True  # esconder campo com foco dispara editingFinished
         self.lbl_erro.hide()
         for nome, (rot, ed, uni, nota, _i) in self._linhas.items():
@@ -185,11 +233,75 @@ class PainelCampos(QWidget):
             uni.setText(" ".join(filter(None, (simbolo if nome == "altura" else "", self.tr("do tipo") if do_tipo else ""))))
             nota.setText("" if do_tipo or not c.motivo else self._motivo(c.motivo))
             nota.setVisible(bool(nota.text()))
+        self._topo_lido = topo
+        self._mostrar_topo(topo)
+        for b in self.botoes_tipo:
+            b.setEnabled("tipo" in lido and self.combos["tipo"].currentData() is not None)
         nomes = set(lido) & set(self._linhas)
         self.topo.setVisible("tipo" in nomes)
         self.setVisible(bool(nomes - {"tipo"}))
         self._ocupado = antes
         return bool(nomes)
+
+    def _ler_topo(self, f, historico, guids, base):
+        """(nível do topo preso ou None, [(nome, guid)] acima da base, dá para trocar) de UMA parede; None: não é."""
+        if len(guids) != 1:  # várias paredes: segue só a altura fixa
+            return None
+        try:
+            w = f.by_guid(guids[0])
+            if not w.is_a("IfcWall"):
+                return None
+            editavel = PA.reconhecer_editavel(f, guids[0]).estado == "editavel"
+            niveis = N.ler_niveis(f)
+            r = historico._lat.obter("paredes", codificar_guid_id(guids[0]))
+            alvo = r["topo_nivel"] if PA.registro_ok(r) else None
+            alvo = alvo if any(n.guid == alvo for n in niveis) else None
+            nivel = ifcopenshell.util.element.get_container(w).GlobalId
+            z = next(n.cota for n in niveis if n.guid == nivel) + base.valor * PA._k(f)
+        except (AttributeError, RuntimeError, TypeError, ValueError, StopIteration, EstadoProjetoInvalido):
+            return None
+        return alvo, [(n.nome or "", n.guid) for n in niveis if n.cota > z or n.guid == alvo], editavel
+
+    def _mostrar_topo(self, topo) -> None:
+        rot, ed, uni, nota, _i = self._linhas["altura"]
+        alvo, acima, editavel = topo or (None, [], False)
+        self.cmb_modo.setVisible(topo is not None)
+        self.cmb_ate.setVisible(alvo is not None)
+        if topo is None:
+            return
+        self.cmb_modo.setCurrentIndex(int(alvo is not None))
+        self.cmb_modo.model().item(1).setEnabled(bool(acima))
+        self.cmb_ate.clear()
+        for nome, guid in acima:
+            self.cmb_ate.addItem(nome, guid)
+        self.cmb_ate.setCurrentIndex(self.cmb_ate.findData(alvo))
+        dica = "" if editavel else self.tr("Tem porta, janela ou forma travada: o modo não troca aqui.")
+        dica = dica or ("" if acima else self.tr("Não há nível acima."))
+        for c in (self.cmb_modo, self.cmb_ate):
+            c.setEnabled(editavel)
+            c.setToolTip(dica)
+        if alvo is not None:  # o nível manda na altura: sem campo de valor
+            ed.hide()
+            uni.hide()
+            nota.hide()
+
+    def _topo(self, **kw) -> None:
+        if self._ocupado or self._ctx is None:
+            return
+        guids, sessao, historico, _ = self._ctx
+        if not self.gravar_pendente(reverter=False):  # texto recusado fica no campo, com o erro
+            return self._mostrar_topo(self._topo_lido)  # as listas voltam ao gravado
+        try:
+            r = PA.mudar(sessao, historico, guids[0], **kw)
+        except ModeloOcupado:
+            self._carregar()
+            return self._erro("altura", self.tr("Modelo ocupado, tente de novo."))
+        except PA.ParedeInvalida:
+            self._carregar()
+            return self._erro("altura", self.tr("Não foi possível prender o topo neste nível."))
+        self._carregar()
+        if r is not None:
+            self.editou.emit(r)
 
     def _opcoes(self, f, nome, guids, campo):
         """([(texto, guid)], tipos de fábrica a oferecer)."""
