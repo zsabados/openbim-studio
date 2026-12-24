@@ -330,6 +330,7 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
+        self.painel_propriedades.painel_campos.editou.connect(lambda r: self._aplicar_resumo(r))
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         ppi = self.painel_propriedades.painel_piso
         ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
@@ -674,6 +675,7 @@ class MainWindow(QMainWindow):
         from openbim_app.viewport import parede_desenho as PD
         d = PD.DesenhoParede(b.cota(), simbolo, b.encadear())
         f = FerramentaPontos2D(lig, d, lambda: self._parede_da_planta(lig, b), molde=b.molde)
+        f.camadas = partial(paredes.camadas_previa, self.projeto.sessao)
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
         self.viewport_3d.parar_parede()  # uma parede por vez: o 3D nao fica armado atras da planta
@@ -788,7 +790,8 @@ class MainWindow(QMainWindow):
                 self.viewport_3d.aviso_estado.emit(self.tr("Modelo ocupado, tente de novo."), 4000)
                 continue
             try:  # forma provisoria na hora; o lote parcial do 3D troca pela malha real
-                lig.camada.trocar_provisoria(guid, leve.retangulo_parede(a[:2], c[:2], geo.espessura, geo.linha))
+                lig.camada.trocar_provisoria(guid, leve.retangulo_parede(a[:2], c[:2], geo.espessura, geo.linha,
+                                                                        paredes.camadas_previa(pr.sessao, geo)))
             except ValueError:
                 pass
             self.viewport_3d.parede_criada.emit(guid)
@@ -2003,6 +2006,10 @@ class MainWindow(QMainWindow):
             lig = None if refazer else self.ligacao_ativa()  # Ctrl+Z na cadeia da planta termina a cadeia (S04 §4.2)
             if lig is not None and hasattr(lig.ferramenta, "encerrar_cadeia"):  # piso, forro e estrutura nao tem
                 lig.ferramenta.encerrar_cadeia()
+            if refazer:  # gravar o pendente agora apagaria o que há para refazer
+                self.painel_propriedades.painel_campos.reverter()
+            elif not self._gravar_campo_pendente():
+                return
             sp = self.painel_modelo.sessao_pastas
             self._aplicar_resumo((sp.refazer if refazer else sp.desfazer)())
         self._atualizar_menu_editar()
@@ -2566,6 +2573,8 @@ class MainWindow(QMainWindow):
 
     def _novo_projeto(self):
         """Ctrl+N: pergunta da saida, escolha do modelo e abertura de um projeto sem nome."""
+        if not self._gravar_campo_pendente():
+            return
         if self.projeto is not None and self._projeto_modificado(self.projeto) and not self.projeto.somente_leitura:
             acao = confirmar_alteracoes_nao_salvas(self, Path(self.projeto.caminho).name)
             if acao == "cancelar" or (acao == "salvar" and not self.salvar_projeto()):
@@ -2702,8 +2711,18 @@ class MainWindow(QMainWindow):
             return self.salvar_projeto_como()
         return False
 
+    def _gravar_campo_pendente(self) -> bool:
+        """O texto digitado no painel entra antes de salvar, fechar etc. (menu não tira o foco); False = desistir."""
+        campos = self.painel_propriedades.painel_campos
+        if campos.gravar_pendente(reverter=False):
+            return True
+        self._aviso_barra(campos.lbl_erro.text())
+        return False
+
     def salvar_projeto(self) -> bool:
         """Salva o estado do projeto no .obim de forma sincrona."""
+        if not self._gravar_campo_pendente():
+            return False
         pr = self.projeto
         if pr is None:
             return False
@@ -2834,6 +2853,8 @@ class MainWindow(QMainWindow):
 
     def salvar_projeto_como(self) -> bool:
         """Salva uma cópia do projeto (.ifc e .obim) em novo destino de forma síncrona."""
+        if not self._gravar_campo_pendente():
+            return False
         pr = self.projeto
         if pr is None or pr.autosave is None:
             return False
@@ -3528,6 +3549,8 @@ class MainWindow(QMainWindow):
         if self._abertura_s10 is not None and not self._abertura_s10.get("recarregando_anterior"):
             self.cancelar_abertura()
 
+        if not self._gravar_campo_pendente():
+            return None
         if (
             not ja_confirmado
             and self.projeto is not None
@@ -4000,6 +4023,8 @@ class MainWindow(QMainWindow):
             self._error_box = box
 
     def closeEvent(self, event):
+        if not self._gravar_campo_pendente():
+            return event.ignore()
         fechando_troca = False
         if self.abertura_em_curso():
             ab = self._abertura_s10
