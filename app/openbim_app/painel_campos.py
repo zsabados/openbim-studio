@@ -309,8 +309,8 @@ class PainelCampos(QWidget):
             return
         guids, sessao, historico, _ = self._ctx
         ligar = self._estado_juntar != Qt.CheckState.Checked  # misto ou desligado: liga
-        if not self.gravar_pendente(reverter=False):
-            return self._carregar()
+        if not self.gravar_pendente(reverter=False):  # texto recusado e erro ficam; a caixa volta ao gravado
+            return self.ck_juntar.setCheckState(self._estado_juntar)
         try:
             r = juncoes.juntar_paredes(sessao, historico, list(guids), ligar)
         except (ModeloOcupado, PA.ParedeInvalida):
