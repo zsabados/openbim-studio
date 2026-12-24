@@ -1,0 +1,3 @@
+.symopt+ 0x10
+sxe -c ".echo ACHOU_AV; .exr -1; r; kn 90; ~*kn 14; q" av
+g
