@@ -1,0 +1,10 @@
+tests/test_f2_s07_m1_oraculo.py
+tests/test_f2_s09_ui_oraculo.py
+tests/test_f2_s05_m1a_oraculo.py
+tests/test_f2_s11_c1_oraculo.py
+tests/test_f2_v4_c7c_oraculo.py
+tests/test_f2_s11_c2_oraculo.py
+tests/test_f2_s02_c5a_oraculo.py
+tests/test_f2_s11_c5_oraculo.py
+tests/test_f2_s03_c3_oraculo.py
+tests/test_f2_s04c_oraculo.py
