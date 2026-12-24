@@ -26,7 +26,8 @@ class HistoricoQuebrado(RuntimeError):
     """O desfazer do ifcopenshell falhou ou terceiros mexeram na transação; o caminho é reabrir pela recuperação."""
 
 
-Resumo = namedtuple("Resumo", "criados alterados apagados lado_criados lado_alterados lado_apagados")  # GlobalId; no lateral, (coleção, id)
+Resumo = namedtuple("Resumo", "criados alterados apagados lado_criados lado_alterados lado_apagados so_vista",
+                    defaults=((),))  # GlobalId; no lateral, (coleção, id); so_vista: pavimentos alterados só por relação com vista
 COLECOES_VISTA = frozenset({"visibilidade", "corte", "camera"})  # fora do desfazer
 _FORA_DO_DESFAZER = COLECOES_VISTA | {"preferencias_projeto"}  # aceitas só no passo fora do desfazer
 
@@ -122,7 +123,19 @@ def _resumo_ifc(a, ops, avanco):  # ADR-002 §4.1: criados, alterados e apagados
     def gids(ids):
         return {g for g in map(objeto, ids) if g}
 
-    donos, visto = set(), set()
+    def classe(i, alvo):  # (entidade viva ou valor das operações) se i é `alvo`, senão None
+        e, v = ent(i), info.get(i)
+        if e is not None:
+            return e if e.is_a(alvo) else None
+        return v if v and _subtipo(a.schema_identifier, v["type"], alvo) else None
+
+    def destino(ids):  # relação entre pavimento e vistas vai para `vista`; o resto, para `donos`
+        outros = [i for i in ids if objeto(i) and not classe(i, "IfcBuildingStorey")]
+        desenhos = [classe(i, "IfcAnnotation") for i in outros]
+        so = outros and all(d is not None and (d["ObjectType"] if isinstance(d, dict) else d.ObjectType) == "DRAWING" for d in desenhos)
+        return vista if so else donos
+
+    donos, vista, visto = set(), set(), set()
 
     def sobe(e):
         if e.id() in visto: return
@@ -140,7 +153,8 @@ def _resumo_ifc(a, ops, avanco):  # ADR-002 §4.1: criados, alterados e apagados
 
     for i in nc | nd:
         if _subtipo(a.schema_identifier, info[i]["type"], "IfcRelationship"):
-            donos.update(gids(_ids([v for k, v in info[i].items() if k not in ("id", "type")], set())))  # relação criada ou apagada: todos os objetos dela
+            ids = _ids([v for k, v in info[i].items() if k not in ("id", "type")], set())
+            destino(ids).update(gids(ids))  # relação criada ou apagada: todos os objetos dela
         elif (e := ent(i)) is not None:
             sobe(e)
     for i in set(edits) | inv:  # editados e atingidos pelos inversos de um apagado (a relação aí só perdeu o próprio apagado)
@@ -150,11 +164,14 @@ def _resumo_ifc(a, ops, avanco):  # ADR-002 §4.1: criados, alterados e apagados
             antes, depois = set(), set()
             for op in edits.get(i, ()):
                 _ids(op["old"], antes), _ids(op["new"], depois)
-            donos.update(gids(antes ^ depois))
+            atuais = {o.id() for x in e for o in (x if isinstance(x, tuple) else (x,)) if isinstance(o, ifcopenshell.entity_instance)}
+            destino(antes | depois | atuais).update(gids(antes ^ depois))
         else:
             sobe(e)
     criados, apagados = gids(nc), gids(nd)
-    return tuple(sorted(criados)), tuple(sorted(donos - criados - apagados)), tuple(sorted(apagados))
+    so_vista = {g for g in vista - donos - criados - apagados if a.by_guid(g).is_a("IfcBuildingStorey")}
+    return (tuple(sorted(criados)), tuple(sorted((donos | vista) - criados - apagados)), tuple(sorted(apagados)),
+            tuple(sorted(so_vista)))
 
 
 def _resumo_lado(ops, avanco):
@@ -333,7 +350,8 @@ class Historico:
             self._cf.clear()
             n0 = len(self._lh)
             try:
-                t.resumo = Resumo(*_resumo_ifc(a, tx.operations, True), *_resumo_lado(t.lado.ops, True))
+                *ifc, so_vista = _resumo_ifc(a, tx.operations, True)
+                t.resumo = Resumo(*ifc, *_resumo_lado(t.lado.ops, True), so_vista)
                 self._anotar and self._anotar("transacao", enc, t.lado.ops)
                 self._lh.append(t.lado.ops)
                 self._ch.append(custo)
@@ -375,7 +393,8 @@ class Historico:
             try:
                 self._aplicar_lado(lado_ops, not desfazer)
                 aplicado = True
-                resumo = Resumo(*_resumo_ifc(a, tr.operations, not desfazer), *_resumo_lado(lado_ops, not desfazer))
+                *ifc, so_vista = _resumo_ifc(a, tr.operations, not desfazer)
+                resumo = Resumo(*ifc, *_resumo_lado(lado_ops, not desfazer), so_vista)
                 self._anotar and self._anotar("desfazer" if desfazer else "refazer", self._codificar(tr.operations) if self._codificar else None, lado_ops)
                 para.append(de.pop())
                 para_c.append(de_c.pop())
