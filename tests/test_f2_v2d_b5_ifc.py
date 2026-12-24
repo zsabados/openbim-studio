@@ -40,3 +40,25 @@ def test_position_girada_so_para_ver(eixos):
     with pytest.raises(ValueError):
         V.mudar_profundidade(f, g, 2.)
     assert len(list(f)) == n
+
+
+def test_camada_e_estilo_nao_contam_como_partilha():
+    import ifcopenshell.validate
+
+    def erros(f):
+        log = ifcopenshell.validate.json_logger()
+        ifcopenshell.validate.validate(f, log)
+        return len(log.statements)
+
+    f, _ = arquivo("IFC4")
+    g = criar(f)
+    solido = _solido(f, g)
+    forma = f.by_guid(g).Representation.Representations[0]
+    f.create_entity("IfcPresentationLayerAssignment", Name="Corte", AssignedItems=[forma])
+    estilo = f.create_entity("IfcSurfaceStyle", Side="BOTH", Styles=[f.create_entity(
+        "IfcSurfaceStyleShading", SurfaceColour=f.create_entity("IfcColourRgb", Red=1., Green=0., Blue=0.))])
+    f.create_entity("IfcStyledItem", Item=solido, Styles=[estilo])
+    antes, n = erros(f), len(list(f))
+    V.mudar_profundidade(f, g, 7.5)
+    assert _solido(f, g) == solido and f.by_guid(g).Representation.Representations[0] == forma
+    assert erros(f) == antes and len(list(f)) == n

@@ -1977,10 +1977,7 @@ class MainWindow(QMainWindow):
             msg = self.tr("Abra uma planta para criar um corte.")
         elif not self._edicao_ligada():
             msg = self.tr("Ligue a edição para criar cortes.")
-        self._parar_ferramentas_planta()  # antes do aviso: parar() limpa a barra de estado
-        self.viewport_3d.parar_parede()
-        self._ocultar_barras_opcoes()
-        self.coluna_ferramentas.definir_ferramenta("selecionar")
+        self._desarmar_no_corte()  # antes do aviso: parar() limpa a barra de estado
         if msg:
             self._avisar_edicao(msg)
             return False
@@ -1991,7 +1988,6 @@ class MainWindow(QMainWindow):
         lig.definir_ferramenta(f)
         lig.widget.setFocus()
         f.dica()
-        self._atualizar_barra_selecao()
         return True
 
     def _gravar_corte(self, lig, p1, p2, lado, profundidade) -> bool:
@@ -2007,8 +2003,7 @@ class MainWindow(QMainWindow):
                     nome = next(n for i in itertools.count(1) if (n := self.tr("Corte %s") % _letras(i)) not in usados)
                     gid = vistas_ifc.criar_corte(esc.arquivo, nome, *mundo, profundidade,
                                                  (z0 - FOLGA_CORTE_M, z1 + FOLGA_CORTE_M))
-            with pr.sessao.ler(espera=1.0) as arq:
-                vista = vistas_ifc.ler_vista(arq, gid)
+                    vista = vistas_ifc.ler_vista(esc.arquivo, gid)  # sem 2ª leitura: falhar aqui não deixa corte gravado
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
             return False
@@ -2087,6 +2082,7 @@ class MainWindow(QMainWindow):
             self._parar_ferramentas_planta(alvo=lig)  # troca de projeto: nada armado sobre ligacao morta
             lig.fechar()
         self._ligacoes.clear()
+        self._profundidade_corte = None  # troca de projeto
 
     def fechar_aba(self, indice):
         return self.abas.fechar_aba(indice)  # o sinal aba_fechada cuida do desarme e da ligacao

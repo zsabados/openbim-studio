@@ -351,22 +351,32 @@ def _girado(posicao):  # `Position` do bloco com giro ou Z invertido (só em IFC
     return any(abs(m[i][j] - (i == j)) > 1e-6 for i in range(3) for j in range(3))
 
 
+def _partilhado(ifc, e):  # mais de um dono; estilo, camada e aspecto de forma não são donos
+    enfeites = ("IfcStyledItem", "IfcPresentationLayerAssignment", "IfcShapeAspect")
+    return sum(not any(i.is_a(c) for c in enfeites) for i in ifc.get_inverse(e)) > 1
+
+
 def _bloco_proprio(ifc, anotacao, bloco):
-    """O bloco deste corte, copiando a cadeia quando algum nível dela serve a outro (IFC de fora)."""
+    """O bloco só deste corte: copia o nível que serve a outro (IFC de fora) e o que está abaixo dele."""
     definicao = anotacao.Representation
     forma = definicao.Representations[0]
     solido = forma.Items[0]
-    if all(ifc.get_total_inverses(e) <= 1 for e in (definicao, forma, solido, bloco)):
-        return bloco
-    novo = UE.copy(ifc, bloco)
-    copia = ifc.create_entity(
-        forma.is_a(), ContextOfItems=forma.ContextOfItems, RepresentationIdentifier=forma.RepresentationIdentifier,
-        RepresentationType=forma.RepresentationType,
-        Items=[ifc.create_entity("IfcCsgSolid", TreeRootExpression=novo), *forma.Items[1:]])
-    anotacao.Representation = ifc.create_entity("IfcProductDefinitionShape",
-                                                Representations=[copia, *definicao.Representations[1:]])
-    UE.remove_deep2(ifc, definicao)  # só sai o que ficou sem uso
-    return novo
+    if _partilhado(ifc, definicao) or _partilhado(ifc, forma):
+        novo = UE.copy(ifc, bloco)
+        copia = ifc.create_entity(
+            forma.is_a(), ContextOfItems=forma.ContextOfItems, RepresentationIdentifier=forma.RepresentationIdentifier,
+            RepresentationType=forma.RepresentationType,
+            Items=[ifc.create_entity("IfcCsgSolid", TreeRootExpression=novo), *forma.Items[1:]])
+        anotacao.Representation = ifc.create_entity("IfcProductDefinitionShape",
+                                                    Representations=[copia, *definicao.Representations[1:]])
+        UE.remove_deep2(ifc, definicao)  # só sai o que ficou sem uso
+        return novo
+    if _partilhado(ifc, solido):
+        solido = ifc.create_entity("IfcCsgSolid", TreeRootExpression=bloco)
+        forma.Items = [solido, *forma.Items[1:]]
+    if _partilhado(ifc, bloco):
+        bloco = solido.TreeRootExpression = UE.copy(ifc, bloco)
+    return bloco
 
 
 def mudar_profundidade(ifc, gid, profundidade):
