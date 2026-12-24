@@ -42,6 +42,11 @@ def formatar_cartao(desenho, p0, p1, tr) -> tuple[str, bool]:
     return (tr("{d} · {a}°").format(d=d_txt, a=a_txt), False)
 
 
+def e_texto_invalido(desenho, tecla, texto) -> bool:
+    """Letra que vira texto do comprimento: nao e letra de snap, ou o texto ja esta invalido (ex.: "abc")."""
+    return len(texto) == 1 and texto.isalpha() and (tecla not in _LETRAS or desenho.texto_invalido)
+
+
 class PecasDaCamada(Mapping):
     """Vista viva da camada leve (guid -> Peca): o snap le o estado atual sem copiar as pecas a cada pixel."""
 
@@ -190,6 +195,7 @@ class FerramentaPontos2D(QObject):
     def mouse_duplo(self, x, y, shift=False) -> None:
         if self._ativa:
             self.encerrar_cadeia()
+            self.dica()
 
     def encerrar_cadeia(self) -> None:
         self.desenho._inicio = None
@@ -202,6 +208,9 @@ class FerramentaPontos2D(QObject):
             return False
         if tecla == Qt.Key_Escape:
             self._esc()
+            return True
+        if self.desenho._inicio is not None and not mods & _MODS_TEXTO and e_texto_invalido(self.desenho, tecla, texto):
+            self._digitar(texto)
             return True
         if tecla in _LETRAS and not mods & _MODS_TEXTO:
             self.tecla_snap(_LETRAS[tecla])
@@ -221,10 +230,22 @@ class FerramentaPontos2D(QObject):
             return False
         permitido = _TEXTO | {"-"} if self.desenho.campo == "angulo" else _TEXTO | {"+", "-"}
         if tecla == Qt.Key_Backspace or (texto and all(c in permitido for c in texto)):
-            self.desenho.digitar("\b" if tecla == Qt.Key_Backspace else texto)
-            self._lig.widget.update()
+            self._digitar("\b" if tecla == Qt.Key_Backspace else texto)
             return True
         return False
+
+    def _digitar(self, texto) -> None:
+        antes = self.desenho.texto_invalido
+        self.desenho.digitar(texto)
+        self._avisar_texto(antes)
+        self._lig.widget.update()
+
+    def _avisar_texto(self, antes) -> None:
+        """Barra de estado: avisa o texto invalido e devolve a dica quando ele some."""
+        if self.desenho.texto_invalido:
+            self._aviso(self.tr("Texto inválido (Esc apaga)"))
+        elif antes:
+            self.dica()
 
     def _esc(self) -> None:
         if self.snaps.letra:
@@ -233,6 +254,8 @@ class FerramentaPontos2D(QObject):
             self.parar()
             return
         self._snap, self._bloqueado = None, False
+        if not getattr(self.desenho, "texto_invalido", False):
+            self.dica()  # o ponto pode ter sido solto
         self._notificar_snap()
         self._lig.widget.update()
 
@@ -462,6 +485,10 @@ class FerramentaMedir2D(FerramentaPontos2D):
 
     def _esc(self) -> None:
         super()._esc()
+        self._publicar()
+
+    def dica(self) -> None:
+        self._fase = None  # forca a instrucao de volta
         self._publicar()
 
     def _publicar(self) -> None:

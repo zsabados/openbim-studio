@@ -5,7 +5,7 @@ from __future__ import annotations
 import unicodedata
 
 from PySide6.QtCore import QEvent, QModelIndex, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QShortcut, QStandardItem, QStandardItemModel
+from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QHeaderView, QLabel, QLineEdit,
     QStackedWidget, QTreeView, QVBoxLayout, QWidget,
@@ -93,6 +93,7 @@ class PainelPropriedades(QDockWidget):
         for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
                   self.painel_estrutura, self.painel_esquadria):
             p.cmb_tipo.hide()
+            self.painel_campos.novo_botao_tipo(p.btn_editar_tipo)
             p.cont_tipo.layout().addStretch(1)  # sem a lista, "Editar tipo…" fica à esquerda
         for w in (self.painel_parede.edt_altura, self.painel_parede.rad_fixa, self.painel_parede.rad_nivel):
             w.hide()
@@ -219,13 +220,7 @@ class PainelPropriedades(QDockWidget):
         self.lbl_subtitulo.setText("")
         self.lbl_tipo.setText("")
         self.lbl_tipo.hide()
-        self._ajustando_colunas = True
-        try:
-            self._modelo.clear()
-            self._modelo.setColumnCount(3)
-            self._configurar_colunas()
-        finally:
-            self._ajustando_colunas = False
+        self._modelo.removeRows(0, self._modelo.rowCount())  # clear() do PySide vaza os itens
         self._pilha.setCurrentWidget(self.lbl_vazio)
 
     def definir_ficha(self, ficha: Ficha | None) -> None:
@@ -296,53 +291,42 @@ class PainelPropriedades(QDockWidget):
                 if linhas:
                     grupos_visiveis.append((grupo, linhas))
 
-            raiz = self._modelo.invisibleRootItem()
-            para_expandir: list[tuple[QStandardItem, bool]] = []
+            # Só índices, nunca QStandardItem no Python: o shiboken guarda objetos por endereço e, com um velho no endereço de um
+            # item novo, removeRows usa memória já liberada (queda no Windows).
+            m, P = self._modelo, Qt.ItemDataRole
+            para_expandir: list[tuple[QModelIndex, bool]] = []
 
             for idx_grp, (grupo, linhas) in enumerate(grupos_visiveis):
-                if idx_grp < self._modelo.rowCount():
-                    item_nome_grp = self._modelo.item(idx_grp, 0)
-                    item_nome_grp.setText(f"{grupo.nome} ({len(linhas)})")
-                    item_nome_grp.setFont(fonte_negrito)
-                    item_nome_grp.setData(grupo.nome, _PAPEL_NOME_GRUPO)
-                    item_nome_grp.removeRows(0, item_nome_grp.rowCount())
-                else:
-                    item_nome_grp = QStandardItem(f"{grupo.nome} ({len(linhas)})")
-                    item_nome_grp.setEditable(False)
-                    item_nome_grp.setFont(fonte_negrito)
-                    item_nome_grp.setData(grupo.nome, _PAPEL_NOME_GRUPO)
-                    item_vazio_grp = QStandardItem("")
-                    item_vazio_grp.setEditable(False)
-                    item_selo_grp = QStandardItem("")
-                    item_selo_grp.setEditable(False)
-                    raiz.appendRow([item_nome_grp, item_vazio_grp, item_selo_grp])
+                if idx_grp >= m.rowCount():
+                    m.insertRow(idx_grp)
+                pai = m.index(idx_grp, 0)
+                m.setItemData(pai, {P.DisplayRole: f"{grupo.nome} ({len(linhas)})", P.FontRole: fonte_negrito,
+                                    _PAPEL_NOME_GRUPO: grupo.nome})
+                m.removeRows(0, m.rowCount(pai), pai)
+                if m.columnCount(pai) < 3:
+                    m.insertColumns(0, 3, pai)
+                m.insertRows(0, len(linhas), pai)
 
-                for ln in linhas:
+                for r, ln in enumerate(linhas):
                     nome_txt, valor_txt = _formatar_linha(ln)
-                    it_nome = QStandardItem(nome_txt)
-                    it_nome.setEditable(False)
-                    it_nome.setToolTip(nome_txt)
-                    it_valor = QStandardItem(valor_txt)
-                    it_valor.setEditable(False)
-                    it_valor.setToolTip(valor_txt)
+                    nome = {P.DisplayRole: nome_txt, P.ToolTipRole: nome_txt}
+                    valor = {P.DisplayRole: valor_txt, P.ToolTipRole: valor_txt}
+                    selo = {P.DisplayRole: "do tipo" if ln.origem == "tipo" else ""}
                     if ln.valor == "Vários valores":
-                        it_valor.setFont(fonte_italico)
+                        valor[P.FontRole] = fonte_italico
                     if busca_ativa:
-                        it_nome.setBackground(pincel_busca)
-                        it_valor.setBackground(pincel_busca)
-                    it_selo = QStandardItem("do tipo" if ln.origem == "tipo" else "")
-                    it_selo.setEditable(False)
+                        nome[P.BackgroundRole] = valor[P.BackgroundRole] = pincel_busca
                     if ln.origem == "tipo":
-                        it_selo.setForeground(pincel_selo)
-                        it_selo.setBackground(pincel_selo_fundo)
-                    item_nome_grp.appendRow([it_nome, it_valor, it_selo])
+                        selo |= {P.ForegroundRole: pincel_selo, P.BackgroundRole: pincel_selo_fundo}
+                    for c, dados in enumerate((nome, valor, selo)):
+                        m.setItemData(m.index(r, c, pai), dados)
 
                 if grupo.nome not in self._grupos_vistos:
                     self._grupos_vistos.add(grupo.nome)
                     if not grupo_prioritario(grupo):
                         self._grupos_fechados.add(grupo.nome)
 
-                para_expandir.append((item_nome_grp, busca_ativa or grupo.nome not in self._grupos_fechados))
+                para_expandir.append((pai, busca_ativa or grupo.nome not in self._grupos_fechados))
 
             excesso = self._modelo.rowCount() - len(grupos_visiveis)
             if excesso > 0:
@@ -350,8 +334,7 @@ class PainelPropriedades(QDockWidget):
 
             for r in range(self._modelo.rowCount()):  # nome do grupo ocupa a linha toda
                 self.arvore_view.setFirstColumnSpanned(r, QModelIndex(), True)
-            for item_grp, aberto in para_expandir:  # linhas reaproveitadas: abrir e fechar explicitamente
-                idx = self._modelo.indexFromItem(item_grp)
+            for idx, aberto in para_expandir:  # linhas reaproveitadas: abrir e fechar explicitamente
                 self.arvore_view.expand(idx) if aberto else self.arvore_view.collapse(idx)
             self.arvore_view.resizeColumnToContents(2)
         finally:

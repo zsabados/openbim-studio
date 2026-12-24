@@ -94,7 +94,7 @@ def test_03_malhas_do_lote_respeitam_primeiro_vertice():
 
 
 def test_04_imports_tardios_na_janela():
-    fonte = (APP / "openbim_app" / "main_window.py").read_text()
+    fonte = (APP / "openbim_app" / "main_window.py").read_text(encoding="utf-8")
     for n in ast.parse(fonte).body:  # so funcao pode importar planta2d/atualizacao_3d/obim_geometria
         if isinstance(n, (ast.Import, ast.ImportFrom, ast.ClassDef)):
             corpo = [n] if not isinstance(n, ast.ClassDef) else [x for x in n.body if isinstance(x, (ast.Import, ast.ImportFrom))]

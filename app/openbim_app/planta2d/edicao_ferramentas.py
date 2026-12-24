@@ -166,6 +166,10 @@ class FerramentaMover2D(FerramentaPontos2D):
     def previa(self):
         return _previa_deslocada(self._lig.camada, self._alvos, self.desenho)
 
+    def dica(self) -> None:
+        self._aviso(self.tr("Clique o destino (Shift ortogonal, digite a distância)") if self.desenho._inicio is not None
+                    else self.tr("Clique o ponto base do movimento"))
+
     def _restringir(self) -> bool:
         return bool(self._barra is not None and self._barra.restringir())
 

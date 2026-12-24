@@ -152,3 +152,20 @@ def test_recusa_aborta_salvar_e_fechar(app, tmp_path, monkeypatch, ocupado):
     assert x.p.lbl_erro.text() and x.disco() == pytest.approx(2.8)
     x.p.reverter()
     assert x.w.close()
+
+
+def test_arvore_nao_cria_item_no_python(app):
+    """Item criado no Python, num endereço com invólucro velho do shiboken, derruba o programa em removeRows (Windows)."""
+    import shiboken6
+    from PySide6.QtGui import QStandardItem
+    from openbim_app.propriedades_modelo import Ficha, Grupo, Linha
+
+    def itens():
+        return {id(o) for o in shiboken6.getAllValidWrappers() if isinstance(o, QStandardItem)}
+    antes, p = itens(), PainelPropriedades()
+    for n in (3, 1, 2):
+        p.definir_ficha(Ficha("g", "P", "IfcWall", "Paredes", (Grupo("Pset", (Linha("a", "b"),) * n, "pset"),)))
+    m = p.arvore_view.model()
+    assert m.rowCount(m.index(0, 0)) == 2 and itens() <= antes
+    p.limpar()
+    assert (m.rowCount(), m.columnCount()) == (0, 3) and itens() <= antes
