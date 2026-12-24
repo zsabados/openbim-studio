@@ -49,6 +49,7 @@ class _Lista(QComboBox):
 
 class PainelCampos(QWidget):
     editou = Signal(object)
+    tipos_pedido = Signal(str)  # guid do tipo mostrado
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,6 +61,7 @@ class PainelCampos(QWidget):
         t = QVBoxLayout(self.topo)
         t.setContentsMargins(0, 4, 0, 0)
         t.setSpacing(2)
+        self.botoes_tipo = []  # "Editar tipo…" de cada painel de classe (abre a lista)
         self.lbl_erro = QLabel(self)
         self.lbl_erro.setWordWrap(True)
         self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}")
@@ -123,6 +125,23 @@ class PainelCampos(QWidget):
             self.campos[nome] = ed
         self.topo.hide()
         self.hide()
+
+    def novo_botao_tipo(self, antigo) -> None:
+        """Toma o lugar do "Editar tipo…" do painel de classe; fica ligado em parede com porta."""
+        b = QPushButton(antigo.text(), antigo.parentWidget())
+        b.setObjectName(antigo.objectName())
+        b.setFlat(antigo.isFlat())
+        b.setAutoDefault(False)
+        b.clicked.connect(self._pedir_tipos)
+        layout = antigo.parentWidget().layout()
+        layout.insertWidget(layout.indexOf(antigo), b)
+        antigo.hide()
+        self.botoes_tipo.append(b)
+
+    def _pedir_tipos(self) -> None:
+        guid = self.combos["tipo"].currentData()
+        if guid and self.gravar_pendente(reverter=False):
+            self.tipos_pedido.emit(guid)
 
     def _lista(self, nome) -> QComboBox:
         c = self.combos[nome] = self._combo()
@@ -216,6 +235,8 @@ class PainelCampos(QWidget):
             nota.setVisible(bool(nota.text()))
         self._topo_lido = topo
         self._mostrar_topo(topo)
+        for b in self.botoes_tipo:
+            b.setEnabled("tipo" in lido and self.combos["tipo"].currentData() is not None)
         nomes = set(lido) & set(self._linhas)
         self.topo.setVisible("tipo" in nomes)
         self.setVisible(bool(nomes - {"tipo"}))
