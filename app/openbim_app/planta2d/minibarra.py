@@ -105,6 +105,9 @@ class MiniBarra(QFrame):
         x0, y1 = canvas.mundo_para_tela(min(c[0] for c in caixas), min(c[1] for c in caixas))
         x1, y0 = canvas.mundo_para_tela(max(c[2] for c in caixas), max(c[3] for c in caixas))
         peca = QRect(QPoint(math.floor(x0), math.floor(y0)), QPoint(math.ceil(x1), math.ceil(y1)))
+        corte = getattr(lig, "_tipo", None) == "CORTE"  # no corte so Mover (F2-V2D-B4)
+        for b in self.findChildren(QToolButton):
+            b.setVisible(not corte or b.defaultAction().objectName() == "MiniBarra_mover")
         self.ensurePolished()
         self._estilo_botoes(Qt.ToolButtonStyle.ToolButtonTextOnly)
         if self.width() > canvas.width() - 2 * MARGEM:
