@@ -2,7 +2,8 @@
 """Oráculo F2-V2D-B3, parte a (Opus; só o autor do oráculo edita): ligação do corte com o 3D. Contrato: reports/F2-V2D/spec-b3.md.
 `openbim_app.planta2d.corte_ligacao`: ATRASO_VISTA_MS = 300 e LigacaoCorte(janela, vista, parent=None), subclasse de LigacaoPlanta;
   lig.quadro() -> vistas_ifc.QuadroCorte na origem da cena, ou None; lig.simplificada() = True enquanto a fase 2 está pendente.
-  Chama `corte2d.preparar_corte` pelo módulo. Fase 1 = só as peças mexidas; fase 2 = todas as visíveis do bloco.
+  calcular(malhas, quadro, materiais=None, **k): mesma entrada e saída de corte2d.preparar_corte, na thread ou num processo filho
+  (sonda B0). A ligação chama por este nome do módulo, numa thread de fundo que espera a resposta. Fase 1 = só as peças mexidas; fase 2 = todas as visíveis do bloco.
 Contas à mão. Corte olha para +y, no plano y = 0, de x = -2 a 8, z de -5 a 8, profundidade 4: u = x + 2, v = z + 5, w = -y.
 A cena tem deslocamento (10, -20, 3). Peças de prova: entidades do IFC sem geometria, com a malha dada direto ao 3D."""
 import threading
@@ -86,7 +87,7 @@ def completa(lig):
 
 def nova_ligacao(t, gid, tipo="CORTE"):
     """O que o B4 fará na janela: aba, ligação registrada e página trocada."""
-    from openbim_app.planta2d import corte_ligacao as CL  # aqui, depois da montagem: hoje é o que falta
+    from openbim_app.planta2d import corte_ligacao as CL
     w, vista = t.w, {"gid": gid, "nome": "Corte A", "tipo": tipo, "escala": None}
     i = w.abas.abrir_planta(vista)
     lig = CL.LigacaoCorte(w, vista, parent=w)
@@ -106,12 +107,12 @@ def abrir_corte(t, gid=None):
 @pytest.fixture
 def base(janela7, monkeypatch):
     """Cena vazia e um corte no IFC, sem aba. t.s: espião do motor (t.s.prender(guids) True segura a chamada até t.s.soltar)."""
-    from openbim_app.planta2d import corte2d
+    from openbim_app.planta2d import corte_ligacao as CL  # hoje é o que falta
     t = janela7
     ligar_cena(t, monkeypatch)
     t.gid = novo_corte(t)
     s = t.s = SimpleNamespace(chamadas=[], ruins=[], prender=None, presa=threading.Event(), soltar=threading.Event())
-    motor, sess = corte2d.preparar_corte, t.w.projeto.sessao
+    motor, sess = CL.calcular, t.w.projeto.sessao
 
     def espiao(m, *a, **k):
         s.chamadas.append(set(m))
@@ -121,7 +122,7 @@ def base(janela7, monkeypatch):
             s.presa.set()
             s.soltar.wait(30)
         return motor(m, *a, **k)
-    monkeypatch.setattr(corte2d, "preparar_corte", espiao)
+    monkeypatch.setattr(CL, "calcular", espiao)
     yield t
     s.soltar.set()
 
