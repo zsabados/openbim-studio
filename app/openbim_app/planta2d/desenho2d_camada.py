@@ -24,6 +24,11 @@ def para_vista(a, vista, mundo) -> list:
     return [tuple(p) for p in ((np.asarray(mundo, float) - origem) @ giro).tolist()]
 
 
+def vetor_para_vista(a, vista, vetor) -> tuple:
+    """Vetor do mundo (m) nos eixos (u, v) da vista: a origem nao entra."""
+    return tuple((np.asarray(vetor[:2], float) @ _eixos(a, vista)[1]).tolist())
+
+
 def ler(a, vista) -> tuple:
     """Desenhos da vista na ordem de criação, ainda no mundo (m): ((guid, classe, xy, tipo, preenchimento), ...)."""
     lidos = desenho2d.ler_desenhos(a, vista)
