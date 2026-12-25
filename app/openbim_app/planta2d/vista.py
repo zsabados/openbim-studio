@@ -25,6 +25,7 @@ MPP_MAX = 1e3
 FATOR_ZOOM = 1.25
 MARGEM_ENQUADRAMENTO_PX = 24.0
 LIMITE_ARRASTO_PX = 3.0
+RETO_PX = 5.0  # corte: desvio ate aqui conta como so lados ou so altura
 LADO_ALCA = 9.0  # px (tela 06 do design v4)
 COR_CORTE = "#000000"
 LARGURA_CORTE = 2.0
@@ -154,6 +155,7 @@ class VistaPlanta(QWidget):
         super().__init__(parent)
         self.camada = camada
         self._unioes, self._uniao_cache = frozenset(), None
+        self.fantasma_fn = None  # corte: (guids, du, dv) -> linhas do fantasma
         self.corte = False  # vista de corte: sem hachura na silhueta; uniao so entre cortadas, sem perder o fundo
         self._camadas: dict = {}  # guid -> ((True, linhas), dados da peca quando chegaram)
         self._base = None  # (camada, versao, lote.montar(...), blocos): desenho sem os realces
@@ -551,7 +553,9 @@ class VistaPlanta(QWidget):
             dx, dy = self._mv["delta"]
             for g in self._sel_des:
                 saida += self._bloco("fantasma", g, des[g] + (dx, dy, dx, dy), COR_FANTASMA, LARGURA_FANTASMA)
-            for g in self._sel:
+            if self.corte and self._sel:
+                saida += self._bloco("fantasma", None, self.fantasma_fn(self._sel, dx, dy), COR_FANTASMA, LARGURA_FANTASMA)
+            for g in () if self.corte else self._sel:
                 if g in esc or g not in self.camada.guids():
                     continue
                 linhas = [(x0 + dx, y0 + dy, x1 + dx, y1 + dy) for x0, y0, x1, y1 in lados_peca(self.camada.peca(g))]
@@ -862,7 +866,15 @@ class VistaPlanta(QWidget):
         dx, dy = self._snap(x, y)
         if shift:
             dx, dy = (dx, base[1]) if abs(x - base[0]) >= abs(y - base[1]) else (base[0], dy)
+        elif self.corte and (dx, dy) == (x, y):  # ponto de snap manda
+            return self.reto(dx - base[0], dy - base[1])
         return (dx - base[0], dy - base[1])
+
+    def reto(self, dx, dy):
+        limite = RETO_PX * self._mpp + 1e-9
+        if abs(dx) >= abs(dy):
+            return (dx, 0.0 if abs(dy) <= limite else dy)
+        return (0.0 if abs(dx) <= limite else dx, dy)
 
     def wheelEvent(self, ev):
         d = ev.angleDelta().y()
