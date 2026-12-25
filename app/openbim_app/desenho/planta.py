@@ -223,55 +223,6 @@ def _expandir(ifc, so_guids, gid_vista) -> set | None:
     return alvo | afetados(ifc, Resumo((), presentes, (), (), (), ())).refazer
 
 
-_LIGAM = ("IfcWall", "IfcColumn", "IfcSlab", "IfcBeam")  # quem barra o motor ou liga a quem barra
-
-
-def _pecas_sem_linha(ifc, ids_vista, altura_corte) -> set | None:
-    """Do pavimento inteiro (mexer numa parede solta peca longe, ligada por corrente), as baixas e barradas pelo motor (nao tem linha nenhuma: nem precisam ser desenhadas). None quando
-    alguma peca baixa pode nao estar barrada (junto de parede, pilar, piso ou viga cortados)."""
-    baixas = [el for el in map(ifc.by_id, ids_vista)
-              if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or el.is_a("IfcOpeningElement")
-                      or getattr(el, "HasOpenings", None))]
-    if not baixas:
-        return set()
-    from obim_geometria import componentes, silhueta  # tardios (regra 9)
-
-    def caixas(els):
-        formas = silhueta.formas_do_mundo(ifc, els)
-        saida = {}
-        for el in els:
-            if (f := formas.get(el.id())) is not None and len(f.geometry.verts):
-                xs, ys, zs = (f.geometry.verts[i::3] for i in range(3))
-                saida[el.id()] = (min(xs), min(ys), max(xs), max(ys), min(zs), max(zs))
-        return formas, saida
-
-    formas, cx = caixas(baixas)
-    baixas = [el for el in baixas if (c := cx.get(el.id())) is not None and c[5] <= altura_corte  # pesada: silhueta,
-              and not silhueta.eh_pesada(len(formas[el.id()].geometry.faces) // 3)]  # vai ao desenho e nao entra no motor
-    if not baixas:
-        return set()
-    # o piso junta o pavimento num grupo so; pecas de forma barata
-    muros = [el for el in map(ifc.by_id, ids_vista) if any(el.is_a(c) for c in _LIGAM)]
-    formas_m, cm = caixas(muros)
-    formas.update(formas_m)
-    pesadas = {i for i in cm if silhueta.eh_pesada(len(formas[i].geometry.faces) // 3)
-               and not getattr(ifc.by_id(i), "HasOpenings", None)}  # saem antes de o motor agrupar: nao ligam nada
-    muros = [el for el in muros if el.id() not in pesadas]
-    cm = {i: c for i, c in cm.items() if i not in pesadas}
-    barram = {i: c for i, c in cm.items()  # o mesmo "nao candidata" do motor, so entre essas
-              if c[4] <= altura_corte and (c[5] > altura_corte or getattr(ifc.by_id(i), "HasOpenings", None))}
-    grupos = componentes.dividir_elementos(None, [[el.id(), ""] for el in (*baixas, *muros)], formas=formas, f=ifc)
-    mudas = set()
-    for el in baixas:
-        c = cx[el.id()]
-        perto = {i for i, b in barram.items()
-                 if b[2] + 0.001 >= c[0] and b[0] - 0.001 <= c[2] and b[3] + 0.001 >= c[1] and b[1] - 0.001 <= c[3]}
-        if not any(el.id() in (ids := {i for i, _ in g}) and ids & perto for g in grupos):
-            return None  # num subconjunto nao toca quem barra: nao da para provar
-        mudas.add(el.id())
-    return mudas
-
-
 def _com_pilha(fn):
     """Entrega `_pilha` (ExitStack) a fn: janela de leitura e IFC reduzido fecham aqui, mesmo com erro."""
     @functools.wraps(fn)
@@ -361,14 +312,6 @@ def gerar_planta(
     so = None
     if so_guids is not None:
         so = _expandir(ifc, so_guids, gid_vista)
-    if so is not None:
-        mexidos = tuple(i for i in sel.ids if ifc.by_id(i).GlobalId in so)
-        mudas = _pecas_sem_linha(ifc, sel.ids, altura_corte) if motor_visivel else set()
-        if mudas is None:
-            so = None  # o motor esconde conforme as vizinhas: inteiro no mesmo pedido
-        else:
-            sel = dataclasses.replace(sel, ids=tuple(i for i in mexidos if i not in mudas))
-            motor_visivel = False
     refeitas = None if so is None else tuple(sorted(so))
 
     if not sel.ids:
@@ -428,6 +371,9 @@ def gerar_planta(
         pedido["sem_projecao"] = True
     if por_peca:  # tela: so as pecas com linha, uma por vez
         pedido["por_peca"] = True
+    if so is not None:  # o filho prova e desenha num pedido so; a chave do cache leria o pavimento todo com o modelo preso
+        pedido["so_ids"] = [i for i, g in pedido["elementos"] if g in so]
+        cache = None
 
     if caminho_ifc is None:
         arq_cache, sig_chave = None, None
@@ -513,6 +459,16 @@ def gerar_planta(
     else:
         r, _, divergente, _ = _executar_com_retry(_preparar_planta(arq_cache, sig_chave))
     janela.close()  # acerto de cache: nao ha filho, a janela fecha aqui
+
+    if pedido.pop("so_ids", None) is not None:  # nao segue para o refino das pesadas (repetiria a prova)
+        parcial = r.get("parcial")
+        if parcial is None:  # sem prova: veio o inteiro
+            refeitas = None
+        else:
+            sel = dataclasses.replace(sel, ids=tuple(parcial))
+            pedido["elementos"] = [e for e in pedido["elementos"] if e[0] in set(parcial)]
+            pedido.pop("motor_visivel", None)
+            motor_visivel = False
 
     _registrar_telemetria("planta", r)
     return Planta(
