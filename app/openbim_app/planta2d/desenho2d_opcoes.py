@@ -16,7 +16,7 @@ PREENCHIMENTOS = (("solido", QT_TRANSLATE_NOOP(_C, "Sólido")), ("linhas_45", QT
 class BarraOpcoesDesenho2D(QWidget):
     """`tipo()` é o tipo da linha ou o preenchimento da área, como a ferramenta espera."""
 
-    mudou = Signal()
+    mudou = Signal(str)  # nome do combo escolhido
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -65,7 +65,19 @@ class BarraOpcoesDesenho2D(QWidget):
             setattr(self, "_contorno_mascara" if mascara else "_contorno_area", self._combo(nome).currentData())
         elif nome == "preenchimento":
             self._mostrar_contorno()
-        self.mudou.emit()
+        self.mudou.emit(nome)
+
+    def mostrar(self, classe: str, desenhos) -> None:
+        """Valores dos desenhos marcados (desenho2d_estilo.Desenho); combo vazio onde diferem."""
+        self.definir_classe(classe)
+        chaves = {"tipo": {d.tipo for d in desenhos}, "contorno": {d.tipo for d in desenhos},
+                  "preenchimento": {"linhas_45" if d.preenchimento == "45" else d.preenchimento for d in desenhos}}
+        for nome, valores in chaves.items():
+            combo = self._combo(nome)
+            combo.setCurrentIndex(combo.findData(valores.pop()) if len(valores) == 1 else -1)
+
+    def valor(self, nome: str) -> str:
+        return self._combo(nome).currentData()
 
     def tipo(self) -> str:
         return self._combo("tipo" if self._classe == "linha" else "preenchimento").currentData()

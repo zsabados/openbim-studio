@@ -189,8 +189,8 @@ def test_vertice_da_linha_e_contorno_com_dois_pontos_de_fecho(novo):  # noqa: F8
     g, a, v = linha(c, c.corte, TRACO), area(c, c.p1), linha(c, c.p1, (*QUAD, QUAD[0]))
     faz(c, "mover_vertice", g, 2, (0., 0.))  # linha pode fechar
     igual(lidos(c, c.corte)[g].pontos, (*TRACO[:2], (0., 0.)))
-    faz(c, "mover_vertice", v, 0, (-1., -1.))  # linha fechada: o último é outro vértice
-    igual(lidos(c, c.p1)[v].pontos, ((-1., -1.), *QUAD[1:], QUAD[0]))
+    faz(c, "mover_vertice", v, 0, (-1., -1.))  # linha fechada: o último vai junto (regra nova do C8b)
+    igual(lidos(c, c.p1)[v].pontos, ((-1., -1.), *QUAD[1:], (-1., -1.)))
     with c.m.s.escrever() as e, c.m.h.transacao(e):  # outro programa regravou o fecho como ponto separado
         pl = forma(c.f, a)[1]
         pl.Points = (*pl.Points[:-1], c.f.createIfcCartesianPoint(pl.Points[0].Coordinates))

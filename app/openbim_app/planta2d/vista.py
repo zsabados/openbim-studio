@@ -154,6 +154,7 @@ class VistaPlanta(QWidget):
         super().__init__(parent)
         self.camada = camada
         self._unioes, self._uniao_cache = frozenset(), None
+        self.corte = False  # vista de corte: sem hachura na silhueta; uniao so entre cortadas, sem perder o fundo
         self._camadas: dict = {}  # guid -> ((True, linhas), dados da peca quando chegaram)
         self._base = None  # (camada, versao, lote.montar(...), blocos): desenho sem os realces
         self._blocos_de: dict = {}  # guid -> (origem, blocos): editar uma peca refaz so os dela
@@ -333,7 +334,10 @@ class VistaPlanta(QWidget):
             vivos = set(self.camada.guids()) - set(self._esc)
             for g in {g for p in self._unioes if p <= vivos for g in p}:
                 p = self.camada.peca(g)
-                aneis = leve._aneis(self._contorno(p))
+                if self.corte:
+                    aneis = len(p.aneis) and leve._aneis(p.segmentos)
+                else:
+                    aneis = leve._aneis(self._contorno(p))
                 if aneis:
                     info[g], polis[g] = (len(p.segmentos) > 0, p.z_topo), aneis
             pares = [p for p in self._unioes if p <= set(info) and juncoes.mesmo_plano(*(info[g] for g in p))]
@@ -484,14 +488,14 @@ class VistaPlanta(QWidget):
         if p.hachura is not None and len(p.hachura):
             saida += self._bloco("hachura", g, p.hachura, COR_HACHURA, LARGURA_HACHURA, False, op)
         aneis_v, padrao = getattr(p, "aneis_vista", ()), hachura.PADROES["generica"]
-        if aneis_v and leve._estimar_hachura(aneis_v, padrao, 100.0) <= leve.MAX_SEGMENTOS_HACHURA:
+        if aneis_v and not self.corte and leve._estimar_hachura(aneis_v, padrao, 100.0) <= leve.MAX_SEGMENTOS_HACHURA:
             hl = hachura.linhas_hachura(aneis_v, padrao, 100.0)
             if len(hl):
                 saida += self._bloco("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
         segs, arestas = p.segmentos, p.arestas
         if unido is not None:
             cortada, linhas = unido
-            segs, arestas = (linhas, ()) if cortada else ((), linhas)
+            segs, arestas = (linhas, arestas if self.corte else ()) if cortada else ((), linhas)
         saida += self._bloco("corte", g, segs, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
         saida += self._bloco("vista", g, arestas, COR_VISTA, LARGURA_VISTA,
                              p.provisoria or bool(getattr(p, "eh_viga", False)), op)
@@ -676,8 +680,18 @@ class VistaPlanta(QWidget):
         return cotas
 
     def alcas(self) -> list:
-        """Alças da única parede selecionada, sem ferramenta nem arrasto; some se ela fica pequena demais na tela."""
-        if self._ferramenta() is not None or len(self._sel) != 1 or self._mv is not None or self._prover_alcas is None:
+        """Alças da única parede selecionada (ou os vértices do único desenho), sem ferramenta nem arrasto; some se
+        a peça fica pequena demais na tela."""
+        if self._ferramenta() is not None or self._mv is not None:
+            return []
+        if len(self._sel_des) == 1:
+            guid = self._sel_des[0]
+            d = next((d for d in self._desenhos if d.guid == guid), None)
+            if d is None:
+                return []
+            x0, y0, x1, y1 = self._indice_des().caixa_de(guid)
+            return list(d.pontos) if math.hypot(x1 - x0, y1 - y0) >= 4 * LADO_ALCA * self._mpp else []
+        if len(self._sel) != 1 or self._prover_alcas is None:
             return []
         guid = self._sel[0]
         if guid in self._esc:
@@ -696,11 +710,12 @@ class VistaPlanta(QWidget):
                 for x, y in (self.mundo_para_tela(*p) for p in self.alcas())]
 
     def _hit_alca(self, pos):
+        perto = []  # vértices juntos: vale o mais perto do cursor
         for i, p in enumerate(self.alcas()):
             x, y = self.mundo_para_tela(*p)
             if max(abs(pos.x() - x), abs(pos.y() - y)) <= LADO_ALCA / 2 + 2:
-                return i
-        return None
+                perto.append((math.hypot(pos.x() - x, pos.y() - y), i))
+        return min(perto)[1] if perto else None
 
     def _rect_cota(self, cota, fm):
         sx0, sy0 = self.mundo_para_tela(*cota.p0)
@@ -878,7 +893,7 @@ class VistaPlanta(QWidget):
             if (i := self._hit_alca(pos)) is not None and not ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
                 self._fechar_editor_cota()
                 self.setFocus()
-                self.alca_pedida.emit(self._sel[0], i, *self.tela_para_mundo(pos.x(), pos.y()))
+                self.alca_pedida.emit((self._sel_des or self._sel)[0], i, *self.tela_para_mundo(pos.x(), pos.y()))
                 return
             if (f := self._ferramenta_mouse()) is not None:
                 self._fechar_editor_cota()
