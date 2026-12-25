@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""F2-S11-C6a: ferramenta de linha de detalhe e área preenchida na planta. Pontos, snaps, texto e Esc vêm do piso."""
+"""F2-S11-C6a: ferramenta de linha de detalhe e área preenchida na planta e no corte. Pontos, snaps, texto e Esc vêm do piso."""
 from __future__ import annotations
 
 import math
@@ -83,11 +83,14 @@ class FerramentaDesenho2D(FerramentaPiso2D):
         pts = list(self._pontos)
         if fechar and self._classe == "linha":
             pts.append(pts[0])
-        dx, dy = desl_xy(self._lig)
         vista = self._lig.gid
         try:
-            with self._sessao.ler() as a:
-                uv = desenho2d_camada.para_vista(a, vista, [(x + dx, y + dy) for x, y in pts])
+            if self._lig._tipo == "CORTE":
+                uv = pts  # a aba do corte já é (u, v) da vista
+            else:
+                dx, dy = desl_xy(self._lig)
+                with self._sessao.ler() as a:
+                    uv = desenho2d_camada.para_vista(a, vista, [(x + dx, y + dy) for x, y in pts])
             if self._classe == "linha":
                 guid = desenho2d.criar_linha(self._sessao, self._historico, vista, uv, self._barra.tipo())
             else:
