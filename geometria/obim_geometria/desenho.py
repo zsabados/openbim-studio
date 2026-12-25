@@ -1804,8 +1804,11 @@ def _planta_em_faixas(pedido: dict, fase, n: int, f=None, abrir_s: float | None 
     )
     if stats_faixas:
         tempos.update(stats_faixas)
-    return {"ok": True, "svg": svg, "n_paths": len(re.findall(r"<path\b", svg)), "enviados": enviados, "caixas": junta("caixas"),
+    resp = {"ok": True, "svg": svg, "n_paths": len(re.findall(r"<path\b", svg)), "enviados": enviados, "caixas": junta("caixas"),
             "em_cache": junta("em_cache"), "pesados": pesados_info, "falhas_geometria": falhas, "tempos": tempos}
+    if pedido.get("motor_visivel"):
+        resp["motor_pecas"] = junta("motor_pecas")
+    return resp
 
 
 def _injetar_silhuetas(svg: str, pesados_svg: list[str]) -> str:
