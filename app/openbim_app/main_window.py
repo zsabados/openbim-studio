@@ -223,6 +223,11 @@ class MainWindow(QMainWindow):
         self._tb_desenho2d.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_desenho2d)
         self._tb_desenho2d.setVisible(False)
+        # segunda instância: trocar o tipo do marcado não muda a escolha guardada da ferramenta
+        self.barra_desenho2d_sel = BarraOpcoesDesenho2D()
+        self._acao_barra_desenho2d_sel = self._tb_desenho2d.addWidget(self.barra_desenho2d_sel)
+        self._acao_barra_desenho2d_sel.setVisible(False)
+        self.barra_desenho2d_sel.mudou.connect(self._trocar_tipo_marcado)
         self.barra_desenho2d.mudou.connect(self._barra_desenho2d_mudou)
         from openbim_app.planta2d.rodape_opcoes import BarraOpcoesRodape
         self.barra_rodape = BarraOpcoesRodape()
@@ -487,6 +492,7 @@ class MainWindow(QMainWindow):
         )
 
     def _atualizar_barra_selecao(self) -> None:
+        self._atualizar_barra_desenho_sel()
         if hasattr(self, "_tb_selecao"):
             self._tb_selecao.atualizar(self.ligacao_ativa(), self.viewport_3d.guids_selecionados(), not self._ferramenta_ativa())
 
@@ -528,7 +534,9 @@ class MainWindow(QMainWindow):
 
     def _barra_desenho2d_visivel(self, ligado):
         self._acao_barra_desenho2d.setVisible(ligado)
-        self._tb_desenho2d.setVisible(ligado)
+        if ligado:
+            self._acao_barra_desenho2d_sel.setVisible(False)
+        self._tb_desenho2d.setVisible(ligado or self._acao_barra_desenho2d_sel.isVisible())
 
     def barra_esquadria_visivel(self) -> bool:
         return self._acao_barra_esquadria.isVisible()
@@ -1569,6 +1577,8 @@ class MainWindow(QMainWindow):
             return
         if not self._edicao_ligada():
             return self._avisar_edicao(self.tr("Ligue a edição para editar."))
+        if guid in lig.widget.desenhos_selecionados():
+            return self._iniciar_vertice_desenho(lig, guid, ponta, (x, y))
         from openbim_app import edicao, esquadrias
         from openbim_app.planta2d.edicao_ferramentas import FerramentaAlca2D
         pr = self.projeto
@@ -2007,6 +2017,7 @@ class MainWindow(QMainWindow):
             lig.widget.mover_pedido.connect(self._mover_arrastado)  # arrastar peca selecionada (C10b)
             lig.widget.desenhos_mudaram.connect(self._ao_mudar_desenhos)
             lig.widget.desenhos_mudaram.connect(self._tb_selecao.agendar)
+            lig.widget.vista_mudou.connect(self._atualizar_barra_desenho_sel)  # desfazer troca o tipo sem mudar a seleção
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
             hab = self.barra_estado.snaps_habilitados()
             for tipo in ("final", "meio", "intersecao", "perpendicular"):
@@ -2508,13 +2519,56 @@ class MainWindow(QMainWindow):
         return lig, () if lig is None else lig.widget.desenhos_selecionados()
 
     def _ao_mudar_desenhos(self) -> None:
+        self._atualizar_barra_desenho_sel()
         if self._desenhos_marcados()[1]:  # vazio nao limpa: o painel pode ja ser o da peca recem-marcada
             self._pavimento_ativo = None
             self._ctrl_propriedades.selecao_mudou(())
         self._atualizar_menu_editar()
 
+    def _iniciar_vertice_desenho(self, lig, guid: str, indice: int, cursor) -> None:
+        from openbim_app.planta2d.desenho2d_ferramenta import FerramentaVerticeDesenho2D
+        from openbim_app.planta2d.ferramentas import desl_xy
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        dx, dy = desl_xy(lig)
+        f = FerramentaVerticeDesenho2D(
+            lig, guid, indice, cursor,
+            lambda p: self._editar_desenhos(lig, "vertice", (guid,), (indice, (p[0] + dx, p[1] + dy))))
+        lig.definir_ferramenta(f)
+        self._atualizar_barra_selecao()
+        f.dica()
+
+    def _marcados_de_uma_classe(self) -> tuple:
+        """Desenhos marcados (lidos da tela) se todos são linha ou todos área e não há ferramenta (a do vértice
+        conta: esconder a barra no aperto da alça deslocaria a planta sob o mouse); senão ()."""
+        lig, guids = self._desenhos_marcados()
+        if not guids or (lig.ferramenta is not None and not getattr(lig.ferramenta, "vertice2d", False)):
+            return ()
+        marcados = set(guids)
+        des = [d for d in lig.widget._desenhos if d.guid in marcados]
+        return tuple(des) if len({d.classe for d in des}) == 1 else ()
+
+    def _atualizar_barra_desenho_sel(self) -> None:
+        if not hasattr(self, "_acao_barra_desenho2d_sel"):
+            return
+        if des := self._marcados_de_uma_classe():
+            self.barra_desenho2d_sel.mostrar(des[0].classe, des)
+            self.barra_desenho2d_sel.setEnabled(self.ligacao_ativa().ferramenta is None)
+        self._acao_barra_desenho2d_sel.setVisible(bool(des))
+        self._tb_desenho2d.setVisible(bool(des) or self._acao_barra_desenho2d.isVisible())
+
+    def _trocar_tipo_marcado(self, campo: str) -> None:
+        if not (des := self._marcados_de_uma_classe()):
+            return
+        lig = self.ligacao_ativa()
+        valor = self.barra_desenho2d_sel.valor(campo)
+        self._editar_desenhos(lig, "trocar", tuple(d.guid for d in des), (des[0].classe, campo, valor))
+        self._atualizar_barra_desenho_sel()  # recusa (edição desligada, ocupado): o combo volta
+        lig.widget.setFocus()
+
     def _editar_desenhos(self, lig, acao: str, guids, vetor=None) -> None:
-        """Apagar, mover ou copiar desenhos em 1 passo; vetor em metros nos eixos do mundo."""
+        """Apagar, mover, copiar, puxar vértice ou trocar tipo em 1 passo; vetor em metros nos eixos do mundo
+        (vértice: (índice, ponto); trocar: (classe, campo, valor))."""
         if not self._edicao_ligada():
             return self._avisar_edicao(self.tr("Ligue a edição para editar o desenho 2D."))
         from openbim_app import desenho2d
@@ -2524,6 +2578,17 @@ class MainWindow(QMainWindow):
             if acao == "apagar":
                 r = desenho2d.apagar_desenhos(pr.sessao, pr.historico, guids)
                 lig.widget.definir_desenhos_selecionados(())  # ja, sem esperar a releitura
+            elif acao == "trocar":
+                classe, campo, valor = vetor
+                if classe == "linha":
+                    r = desenho2d.trocar_linha(pr.sessao, pr.historico, guids, valor)
+                else:
+                    r = desenho2d.trocar_area(pr.sessao, pr.historico, guids, **{campo: valor})
+            elif acao == "vertice":
+                indice, ponto = vetor
+                with pr.sessao.ler(espera=0.2) as a:
+                    [uv] = desenho2d_camada.para_vista(a, lig.gid, [ponto])
+                r = desenho2d.mover_vertice(pr.sessao, pr.historico, guids[0], indice, uv)
             else:
                 with pr.sessao.ler(espera=0.2) as a:
                     uv = desenho2d_camada.vetor_para_vista(a, lig.gid, vetor)
