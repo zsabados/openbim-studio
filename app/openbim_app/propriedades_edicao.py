@@ -2,6 +2,7 @@
 """Editar propriedades de várias peças num passo só (spec F2-S10). Sem Qt, metros. `ModeloOcupado` sobe para a tela."""
 import math
 from collections import namedtuple
+from contextlib import contextmanager
 
 import ifcopenshell.util.element as UE
 
@@ -654,6 +655,57 @@ def mudar(sessao, historico, guids, *, continuar=False, **campos):
     return t.resumo
 
 
+@contextmanager
+def _erros_altura():
+    try:
+        yield
+    except (PropriedadeInvalida, HistoricoQuebrado):
+        raise
+    except _ERROS as err:
+        raise PropriedadeInvalida(str(err)) from err
+
+
+def _planos_altura(f, lat, gs, dz, continuar):
+    """Planos de `_gravar_altura`, lidos do arquivo como está; None se não há o que mover."""
+    gs = RO.fora_da_selecao(f, gs, PropriedadeInvalida)  # com a parede dele, só ela manda
+    muros_sel = {g for g in gs if (e := edicao._por_guid(f, g)) is not None and e.is_a("IfcWall")}
+    paredes, lajes, estrutura, vaos, problemas = [], [], [], [], []
+    for g in gs:
+        e = edicao._por_guid(f, g)
+        if e is None:
+            raise PropriedadeInvalida("item não encontrado no modelo")
+        cl = _classe(e)
+        w = _parede_de(e, cl)
+        if w in muros_sel:
+            continue
+        try:
+            _planejar_altura(f, lat, e, cl, w, dz, paredes, lajes, estrutura, vaos, problemas)
+        except (PropriedadeInvalida, *_ERROS) as err:
+            nome = e.Name or (cl or e.is_a()).capitalize()
+            raise PropriedadeInvalida(str(err) if str(err).startswith(f"{nome}:") or str(err).startswith(f"{nome} ") else f"{nome}: {err}") from err
+    if problemas and not continuar:
+        raise PrecisaContinuar(problemas)
+    if not (paredes or lajes or estrutura or vaos):
+        return None
+    return paredes, lajes, estrutura, vaos
+
+
+def _gravar_altura(f, t, planos, juntas):
+    paredes = planos[0]
+    muros = [p[0] for p in paredes]
+    _gravar_pecas(f, t, *planos)
+    if muros:
+        juncoes.resolver(f, t.lado, juntas)
+        PI.seguir_paredes(f, t.lado, muros)
+    elif planos[3]:
+        ES._seguir_rodapes(f, t.lado)
+
+
+def _juntas(f, planos):
+    muros = [p[0] for p in planos[0]]
+    return juncoes.afetar(f, muros) if muros else set()
+
+
 def mover_altura(sessao, historico, guids, dz, *, continuar=False):
     """Cada peça soma `dz` (m) ao valor dela, num passo só, sem trocar de nível. None se não há o que mover."""
     dz = edicao._num(dz, "distância", PropriedadeInvalida)
@@ -664,41 +716,47 @@ def mover_altura(sessao, historico, guids, dz, *, continuar=False):
         return None
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        try:
-            gs = RO.fora_da_selecao(f, gs, PropriedadeInvalida)  # com a parede dele, só ela manda
-            muros_sel = {g for g in gs if (e := edicao._por_guid(f, g)) is not None and e.is_a("IfcWall")}
-            paredes, lajes, estrutura, vaos, problemas = [], [], [], [], []
-            for g in gs:
-                e = edicao._por_guid(f, g)
-                if e is None:
-                    raise PropriedadeInvalida("item não encontrado no modelo")
-                cl = _classe(e)
-                w = _parede_de(e, cl)
-                if w in muros_sel:
-                    continue
-                try:
-                    _planejar_altura(f, historico._lat, e, cl, w, dz, paredes, lajes, estrutura, vaos, problemas)
-                except (PropriedadeInvalida, *_ERROS) as err:
-                    nome = e.Name or (cl or e.is_a()).capitalize()
-                    raise PropriedadeInvalida(str(err) if str(err).startswith(f"{nome}:") or str(err).startswith(f"{nome} ") else f"{nome}: {err}") from err
-            if problemas and not continuar:
-                raise PrecisaContinuar(problemas)
-            if not (paredes or lajes or estrutura or vaos):
+        with _erros_altura():
+            planos = _planos_altura(f, historico._lat, gs, dz, continuar)
+            if planos is None:
                 return None
-            muros = [p[0] for p in paredes]
-            juntas = juncoes.afetar(f, muros) if muros else set()
+            juntas = _juntas(f, planos)
             with historico.transacao(esc, rotulo="Mover") as t:
-                _gravar_pecas(f, t, paredes, lajes, estrutura, vaos)
-                if muros:
-                    juncoes.resolver(f, t.lado, juntas)
-                    PI.seguir_paredes(f, t.lado, muros)
-                elif vaos:
-                    ES._seguir_rodapes(f, t.lado)
-        except (PropriedadeInvalida, HistoricoQuebrado):
-            raise
-        except _ERROS as err:
-            raise PropriedadeInvalida(str(err)) from err
+                _gravar_altura(f, t, planos, juntas)
     return t.resumo
+
+
+def mover(sessao, historico, guids, vetor, *, desconectar=False, continuar=False):
+    """Lados e altura (m) num passo "Mover" só: `edicao.mover` e depois `mover_altura`. None se nada anda."""
+    if not isinstance(desconectar, bool):
+        raise PropriedadeInvalida("desconectar inválido")
+    if not isinstance(vetor, (list, tuple)) or len(vetor) != 3:
+        raise PropriedadeInvalida("vetor inválido")
+    v = edicao._metros((vetor[0], vetor[1], 0.0))
+    dz = edicao._num(vetor[2], "distância", PropriedadeInvalida)
+    if abs(dz) > 1000:
+        raise PropriedadeInvalida("distância fora da faixa")
+    gs = _guids(guids)
+    if not gs or not any((*v, dz)):
+        return None
+    if not dz:
+        return edicao.mover(sessao, historico, gs, v, desconectar=desconectar)
+    if any(v):
+        with sessao.escrever(espera=0.2) as esc:
+            f = esc.arquivo
+            lados = edicao._planejar_mover(f, historico, gs, v, desconectar)
+            if lados is not None:
+                # a altura é lida depois de gravar os lados, na mesma transação: recusa descarta tudo
+                with historico.transacao(esc, rotulo="Mover") as t:
+                    with edicao._erros_mover():
+                        lados(t)
+                    with _erros_altura():
+                        planos = _planos_altura(f, historico._lat, gs, dz, continuar)
+                        if planos is not None:
+                            _gravar_altura(f, t, planos, _juntas(f, planos))
+        if lados is not None:
+            return t.resumo
+    return mover_altura(sessao, historico, gs, dz, continuar=continuar)
 
 
 def _planejar_altura(f, lat, e, cl, w, dz, paredes, lajes, estrutura, vaos, problemas):
