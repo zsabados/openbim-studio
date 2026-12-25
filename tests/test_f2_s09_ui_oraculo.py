@@ -66,7 +66,7 @@ def test_coluna_modificar_icones_e_atalhos(app):
     ]
     col = ColunaFerramentas()
     chaves = list(col._acoes)
-    assert len(col._divisorias) == 2
+    assert len(col._divisorias) == 3
     idx_medir = chaves.index("medir")
     assert chaves[idx_medir + 1:idx_medir + 7] == [e[0] for e in esperados]
     assert chaves[idx_medir + 7] == "parede"

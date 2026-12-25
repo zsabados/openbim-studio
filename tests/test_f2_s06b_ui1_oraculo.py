@@ -43,7 +43,7 @@ def _malha_caixa(x0, y0, z0, x1, y1, z1, nivel, eh_piso=False, eh_viga=False):
 def test_atalhos_e_botao_estrutura_v4_d5(app):
     assert ATALHOS_FABRICA["pilar"] == "PL" and ATALHOS_FABRICA["viga"] == "VG"
     col = ColunaFerramentas()
-    assert len(col._divisorias) == 2 and "estrutura" in col._acoes
+    assert len(col._divisorias) == 3 and "estrutura" in col._acoes
     escolhidas = []
     col.ferramenta_escolhida.connect(escolhidas.append)
     col.escolher_ferramenta("viga")

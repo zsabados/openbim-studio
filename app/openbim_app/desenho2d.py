@@ -6,6 +6,8 @@ pavimento dela. Pontos (u, v) em metros na API e na unidade do arquivo no IFC. O
 desenho é nosso e guarda o tipo; o estilo IFC gravado é só para os outros programas."""
 import logging
 import math
+import threading
+import time
 from collections import namedtuple
 
 import ifcopenshell.guid
@@ -159,10 +161,19 @@ def eh_desenho(o):
     return o.is_a("IfcAnnotation") and _rel_pset(o) is not None
 
 
+def ceder(itens, lote=64):
+    """Devolve os itens; fora da thread da tela dorme 1 ms a cada `lote`, para a tela pegar o GIL."""
+    # shortcut: só cede entre itens; se uma leitura única passar de ~30 ms, ler em outro processo
+    for i, x in enumerate(itens, 1):
+        yield x
+        if i % lote == 0 and threading.current_thread() is not threading.main_thread():
+            time.sleep(0.001)
+
+
 def desenhos_da_vista(a):
     """Anotações nossas do grupo DRAWING da vista `a` (entidade), na ordem de criação."""
     membros = {o for r in a.HasAssignments if r.is_a("IfcRelAssignsToGroup") and r.RelatingGroup.ObjectType == "DRAWING"
-               for g in r.RelatingGroup.IsGroupedBy for o in g.RelatedObjects if eh_desenho(o)}
+               for g in r.RelatingGroup.IsGroupedBy for o in ceder(g.RelatedObjects) if eh_desenho(o)}
     return sorted(membros, key=lambda o: o.id())
 
 
@@ -183,7 +194,8 @@ def _ler(d, k):
     classe = next((c for c, n in _CLASSE.items() if rel is not None and n == d.ObjectType), None)
     if classe is None:
         return None
-    ps = UE.get_psets(d)[PSET]
+    ps = {p.Name: getattr(getattr(p, "NominalValue", None), "wrappedValue", None)  # get_psets custa 3x isto
+          for p in getattr(rel.RelatingPropertyDefinition, "HasProperties", None) or ()}
     try:
         pts = tuple((float(p.Coordinates[0]) / k, float(p.Coordinates[1]) / k) for p in _itens(d, classe)[1].Points)
     except (IndexError, TypeError):
@@ -205,7 +217,7 @@ def ler_desenhos(arquivo, vista):
     """Desenhos nossos da vista, na ordem de criação. O que não se lê é pulado, com aviso."""
     a, k = V._anotacao(arquivo, vista), 1.0 / UU.calculate_unit_scale(arquivo)
     saida = []
-    for o in desenhos_da_vista(a):
+    for o in ceder(desenhos_da_vista(a)):
         try:
             x = _ler(o, k)
         except ValueError:
@@ -277,21 +289,30 @@ def mover_desenhos(sessao, historico, guids, vetor):
     return t.resumo
 
 
+def juntos(pontos, classe, indice):
+    """Índices que andam com o vértice: na linha fechada, as duas pontas vão juntas."""
+    pontas = (0, len(pontos) - 1)
+    fechada = classe == "linha" and math.dist(pontos[0], pontos[-1]) < 1e-6
+    return pontas if fechada and indice in pontas else (indice,)
+
+
 def mover_vertice(sessao, historico, guid, indice, ponto):
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
         [(d, x)] = _abrir(f, [guid])
         if type(indice) is not int or not 0 <= indice < len(x.pontos):
             raise DesenhoInvalido(f"vértice inexistente: {indice!r}")
-        pts = list(x.pontos)
-        pts[indice] = ponto
+        pts, ids = list(x.pontos), juntos(x.pontos, x.classe, indice)
+        for i in ids:
+            pts[i] = ponto
         pts = _pontos(pts, x.classe == "area")
         if math.dist(pts[indice], x.pontos[indice]) <= 1e-9:
             return None
         k = 1.0 / UU.calculate_unit_scale(f)
         novo = (pts[indice][0] * k, pts[indice][1] * k)
         with historico.transacao(esc, rotulo="Mover vértice") as t:
-            _repontar(f, d, x.classe, lambda nos: [*nos[:indice], f.createIfcCartesianPoint(novo), *nos[indice + 1:]])
+            p = f.createIfcCartesianPoint(novo)
+            _repontar(f, d, x.classe, lambda nos: [p if i in ids else n for i, n in enumerate(nos)])
     return t.resumo
 
 
