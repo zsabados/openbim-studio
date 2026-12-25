@@ -99,6 +99,7 @@ def preparar(
     *,
     caminho_ifc: str | Path | None = None,
     assinatura: tuple[int, int] | list[int] | None = None,
+    texto: str | None = None,
 ) -> Preparado:
     if caminho_ifc is not None and assinatura is not None:
         try:
@@ -146,7 +147,10 @@ def preparar(
         ids = [int(e[0]) for e in p["elementos"]]
         if not ids:
             raise ValueError("pedido sem elementos para o IFC reduzido")
-        escrever_reduzido(ifc, ids, anotacao_id, str(arquivo))
+        if texto is None:
+            escrever_reduzido(ifc, ids, anotacao_id, str(arquivo))
+        else:  # já montado por quem chamou
+            arquivo.write_text(texto, encoding="utf-8", newline="\n")
     except Exception:
         try:
             arquivo.unlink()
