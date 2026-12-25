@@ -132,16 +132,21 @@ def _previa_transformada(camada, alvos, fn) -> list:
     return [("previa", linhas)] if linhas else []
 
 
-def _previa_deslocada(camada, alvos, desenho) -> list:
-    """Deslocamento que o clique (ou o Enter, se ha valor digitado) aplicaria agora."""
+def _vetor_previa(desenho):
+    """Deslocamento que o clique (ou o Enter, se ha valor digitado) aplicaria agora, ou None."""
     if (f := desenho.fantasma()) is None:
-        return []
+        return None
     fim = f[1]
     if (desenho.texto_digitado or desenho.texto_angulo) and (fim := desenho._ponto_enter(fim)) is None:
-        return []
+        return None
     vx, vy = float(fim[0] - f[0][0]), float(fim[1] - f[0][1])
-    if math.hypot(vx, vy) < 1e-6:
+    return (vx, vy) if math.hypot(vx, vy) >= 1e-6 else None
+
+
+def _previa_deslocada(camada, alvos, desenho) -> list:
+    if (v := _vetor_previa(desenho)) is None:
         return []
+    vx, vy = v
 
     def fn(x, y, eixo):
         if eixo is None:
@@ -164,7 +169,24 @@ class FerramentaMover2D(FerramentaPontos2D):
             desenho.ortogonal(barra.restringir())
 
     def previa(self):
-        return _previa_deslocada(self._lig.camada, self._alvos, self.desenho)
+        if not getattr(self._lig.widget, "corte", False):
+            return _previa_deslocada(self._lig.camada, self._alvos, self.desenho)
+        v = _vetor_previa(self.desenho)
+        return [] if v is None else [("previa", self._lig.fantasma(tuple(self._alvos), *v))]
+
+    def cartao_info(self):
+        d = self.desenho
+        if not getattr(self._lig.widget, "corte", False) or d.texto_digitado or d.texto_angulo or (f := d.fantasma()) is None:
+            return super().cartao_info()
+        return (self._lig.cartao(f[1][0] - f[0][0], f[1][1] - f[0][1]), False)
+
+    def _resolver(self, x, y, shift):
+        r = super()._resolver(x, y, shift)
+        ini, w = self.desenho._inicio, self._lig.widget
+        if not getattr(w, "corte", False) or shift or ini is None or r.snap is not None or r.bloqueado:
+            return r
+        dx, dy = w.reto(r.ponto[0] - ini[0], r.ponto[1] - ini[1])
+        return r._replace(ponto=(float(ini[0]) + dx, float(ini[1]) + dy))
 
     def dica(self) -> None:
         self._aviso(self.tr("Clique o destino (Shift ortogonal, digite a distância)") if self.desenho._inicio is not None
@@ -223,6 +245,37 @@ class FerramentaCopiar2D(FerramentaPontos2D):
             self.parar()
         else:
             self.encerrar_cadeia()
+
+
+class FerramentaPontosDesenho2D(FerramentaPontos2D):
+    """MM e CC de desenho 2D: base e destino (ou distancia + Tab + angulo), despacha um vetor (x, y) e sai."""
+
+    def __init__(self, ligacao, copiar, despachar, simbolo="m", parent=None):
+        super().__init__(ligacao, DesenhoMover(0.0, simbolo), self._enviar, None, parent)
+        self._copiar, self._acao = copiar, despachar
+        self.snaps.pecas = ligacao.widget.pecas_snap()
+
+    def previa(self):
+        if (v := _vetor_previa(self.desenho)) is None:
+            return []
+        w = self._lig.widget
+        por = w._indice_des().por
+        return [("previa", [lado for g in w.desenhos_selecionados() for lado in por[g] + (*v, *v)])]
+
+    def dica(self) -> None:
+        if self.desenho._inicio is None:
+            self._aviso(self.tr("Clique o ponto base da cópia") if self._copiar else self.tr("Clique o ponto base do movimento"))
+        else:
+            self._aviso(self.tr("Clique o destino (Shift ortogonal, digite a distância)"))
+
+    def _enviar(self) -> None:
+        pend = list(self.desenho.vetores_pedidos)
+        self.desenho.paredes_pedidas.clear()
+        if not pend:
+            self.dica()
+            return
+        self.parar()  # antes de gravar: parar limpa a barra de estado, onde sai o aviso de erro
+        self._acao(pend[0][:2])
 
 
 class _BaseFerramentaEdicao2D(QObject):
@@ -620,7 +673,7 @@ class FerramentaSelecionar2D(_BaseFerramentaEdicao2D):
             self.parar()
             return True
         if tecla in (Qt.Key_Return, Qt.Key_Enter):
-            if guids := tuple(self._lig._v.guids_selecionados()):
+            if (guids := tuple(self._lig._v.guids_selecionados())) or self._lig.widget.desenhos_selecionados():
                 self.parar()
                 self._continuar(guids)
             else:
@@ -661,7 +714,7 @@ def _face_clicada(peca, x: float, y: float, mpp: float, ref=None):
     """Face/eixo sob o cursor; entre as empatadas (3 px), a paralela a `ref`, com desempate fixo."""
     faces = _fundir(lados_peca(peca))
     if peca.eixo is not None:
-        x0, y0, x1, y1 = (float(v) for v in peca.eixo)
+        x0, y0, x1, y1 = (float(v) for v in np.ravel(peca.eixo))  # eixo da camada e 2x2
         faces.append(((x0, y0), (x1, y1)))
     cands = []
     for (x0, y0), (x1, y1) in faces:
@@ -692,7 +745,8 @@ class FerramentaAlinhar2D(_BaseFerramentaEdicao2D):
     def _sob_cursor(self, x, y):
         """(guid, face) da peca sob o cursor, ou (None, None)."""
         mpp = self._lig.widget.metros_por_px()
-        cands = selecao2d.candidatos(self._lig.camada, float(x), float(y), mpp, self._lig.widget.escondidos())
+        cands = selecao2d.candidatos(  # a referencia (1o clique) aceita a subjacencia; o alvo, que e editado, nao
+            self._lig.camada, float(x), float(y), mpp, self._lig.widget.escondidos(), referencias=self._ref is None)
         peca = self._lig.camada.peca(cands[0].guid) if cands else None
         if peca is None:
             return None, None
@@ -854,7 +908,7 @@ class FerramentaAparar2D(_BaseFerramentaEdicao2D):
             return []
         linhas = [tuple(float(v) for v in s) for s in peca.segmentos]
         if not linhas and peca.eixo is not None:
-            linhas = [tuple(float(v) for v in peca.eixo)]
+            linhas = [tuple(float(v) for v in np.ravel(peca.eixo))]
         return [("fantasma", linhas)] if linhas else []
 
     def mouse_mover(self, x, y, shift=False) -> None:

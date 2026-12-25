@@ -91,6 +91,7 @@ def test_selecionar_e_enter_entrega_a_selecao(app, novo):
     avisos, entregue, sel = [], [], []
     lig = _lig_fake(_cam_paredes(x, _n0(x.f)), avisos)
     lig._v.guids_selecionados = lambda: tuple(sel)
+    lig.widget.desenhos_selecionados = lambda: ()  # VistaPlanta2D tem; o falso comum nao
     ferr = EF.FerramentaSelecionar2D(lig, entregue.append)
     lig.definir_ferramenta(ferr)
     assert not hasattr(ferr, "mouse_clicar") and not ferr.espera_ponto()  # clique/caixa seguem os da vista

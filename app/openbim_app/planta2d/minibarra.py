@@ -78,13 +78,8 @@ class MiniBarra(QFrame):
         self.addAction(acao)
         botao = QToolButton(self)
         botao.setDefaultAction(acao)
+        botao.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.layout().addWidget(botao)
-
-    def _estilo_botoes(self, estilo) -> None:
-        for b in self.findChildren(QToolButton):
-            b.setToolButtonStyle(estilo)
-        self.layout().activate()
-        self.adjustSize()
 
     def atualizar(self, lig, guids, permitida: bool) -> None:
         if self._arrastando and lig is not None and lig.widget is self._canvas:
@@ -92,7 +87,8 @@ class MiniBarra(QFrame):
             return
         self._arrastando = False
         caixas = [] if lig is None or not permitida else [
-            lig.camada.peca(g).caixa for g in guids if g in lig.camada.guids() and g not in lig.widget.escondidos()]
+            lig.camada.peca(g).caixa for g in guids if g in lig.camada.guids() and g not in lig.widget.escondidos()
+        ] + lig.widget.caixas_desenhos()
         canvas = lig.widget if caixas else None  # sem o que mostrar a planta fica sem filhos
         if canvas is None or canvas is not self._canvas:
             self.hide()
@@ -105,10 +101,12 @@ class MiniBarra(QFrame):
         x0, y1 = canvas.mundo_para_tela(min(c[0] for c in caixas), min(c[1] for c in caixas))
         x1, y0 = canvas.mundo_para_tela(max(c[2] for c in caixas), max(c[3] for c in caixas))
         peca = QRect(QPoint(math.floor(x0), math.floor(y0)), QPoint(math.ceil(x1), math.ceil(y1)))
+        corte = getattr(lig, "_tipo", None) == "CORTE"  # no corte so Mover (F2-V2D-B4)
+        for b in self.findChildren(QToolButton):
+            b.setVisible(not corte or b.defaultAction().objectName() == "MiniBarra_mover")
         self.ensurePolished()
-        self._estilo_botoes(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        if self.width() > canvas.width() - 2 * MARGEM:
-            self._estilo_botoes(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.layout().activate()
+        self.adjustSize()
         ponto = posicionar(self.size(), peca, canvas.rects_cotas() + canvas.rects_alcas(), canvas.rect())
         if ponto is None:
             self.hide()

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Abas de vista da janela (spec §4): aba 3D fixa e abas de planta abertas por Vista > Plantas."""
+"""Abas de vista da janela (spec §4): aba 3D fixa e abas de planta e de corte abertas pelo menu Vista."""
 from PySide6.QtCore import QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QMenu, QSizePolicy, QStackedWidget, QTabBar, QToolButton, QVBoxLayout, QWidget
 
@@ -165,7 +165,9 @@ class AbasVistas(QWidget):
         nome = vista.get("nome")
         if not isinstance(nome, str) or not nome.strip():
             nome = gid
-        self.barra.addTab(icone("plan", 16, "repouso"), nome if vista.get("tipo") == "FORRO" else self.tr("Planta: %s") % nome)
+        tipo = vista.get("tipo")
+        self.barra.addTab(icone("cut" if tipo == "CORTE" else "plan", 16, "repouso"),
+                          nome if tipo in ("FORRO", "CORTE") else self.tr("Planta: %s") % nome)
         self._ativar(indice)
         self._botao_fechar(indice)
         self._atualizar_excesso()

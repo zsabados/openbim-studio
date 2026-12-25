@@ -70,6 +70,13 @@ def _silhueta(tri, caixa_so):
     return tuple(_anel(r.exterior) for x in pols for r in _sem_furos(x))
 
 
+def _na_moldura(x0, y0, x1, y1, janela) -> bool:
+    """Sem largura e em cima do limite da janela: so encosta por fora (ou um fio dentro, pelo float32)."""
+    u0, u1, v0, v1 = janela
+    return ((x1 - x0 < 1e-5 and (x1 <= u0 + 1e-5 or x0 >= u1 - 1e-5))
+            or (y1 - y0 < 1e-5 and (y1 <= v0 + 1e-5 or y0 >= v1 - 1e-5)))
+
+
 def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
                    max_triangulos=leve.MAX_TRIANGULOS_CAPTURA) -> dict:
     """guid -> dados, ou None quando a peca nao aparece. Nao muda a entrada; peca ruim vira None."""
@@ -96,7 +103,7 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
             pols = secao_plana(q, t, _Z)
             aneis, aberta = [], np.zeros((0, 4))
             for p in shapely.get_parts(shapely.intersection(pols, janela)):
-                if p.geom_type == "Polygon" and p.area > 1e-12:
+                if p.geom_type == "Polygon" and p.area > 1e-12 and not _na_moldura(*p.bounds, quadro.janela):
                     regioes.append(p)
                     aneis += [_anel(a) for a in (p.exterior, *p.interiors)]
             if not pols and q[:, 2].min() < 0 < q[:, 2].max():  # malha aberta: so a linha
@@ -130,6 +137,8 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
                 if not len(tp):  # so encosta no limite, por fora
                     continue
                 tri = p[tp]
+                if _na_moldura(*tri[..., :2].min((0, 1)), *tri[..., :2].max((0, 1)), quadro.janela):
+                    continue
                 z_topo = float(tri[..., 2].max())
                 jobs[g] = tri, np.size(m.tris) // 3 > max_triangulos
             prontas.append((g, m, aneis, aberta, segs, ar, z_topo))

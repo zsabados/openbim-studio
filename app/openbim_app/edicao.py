@@ -3,6 +3,7 @@
 import math
 import numbers
 from collections import Counter, namedtuple
+from contextlib import contextmanager
 
 import ifcopenshell.api.feature
 import ifcopenshell.api.root
@@ -211,85 +212,103 @@ def mover(sessao, historico, guids, vetor, *, desconectar=False):  # §7.4: pare
     gs = _guids_lista(guids, MoverInvalido)
     if not gs or not any(v):
         return None
-    from openbim_app import esquadrias, estrutura, niveis, pisos, rodapes
     with sessao.escrever(espera=0.2) as esc:
-        f = esc.arquivo
-        gs = rodapes.fora_da_selecao(f, gs, MoverInvalido)
-        forros = [g for g in gs if (e := _por_guid(f, g)) is not None and pisos._eh(e, pisos.FORRO)]  # forro só se move
-        muros, pilares, vigas, lajes, esqs = _classificar(
-            f, [g for g in gs if g not in forros], MoverInvalido, "esta peça não se move: só parede, pilar, viga, piso, forro, porta e janela")
-        lajes += forros
-        pecas = pilares + vigas
-        try:
-            k = paredes._k(f)
-            if muros:
-                paredes._checar_mover(f, muros, v)
-            if pecas:
-                estrutura._checar_mover(f, pecas, "peça")
-            if lajes:
-                pisos._checar_mover(f, lajes, v, None if desconectar else historico)
-            esticar = planejar_esticar(f, historico._lat, muros, v, set(esqs)) if muros and not desconectar else []
-            esticadas = [p[0] for p in esticar]
-            esqs_soltas = []  # [(op_guid, ux*ds*k, uy*ds*k)]
-            if esqs:
-                m_set = set(muros) | set(esticadas)  # a da esticada já vai no plano
-                por_parede = {}
-                for g in esqs:
-                    mot, d = esquadrias._analisar(f, g)
-                    if d is not None and d[3].GlobalId in m_set:
-                        continue  # acompanha a parede hospedeira
-                    if mot is not None:
-                        raise esquadrias.EsquadriaInvalida(f"esquadria travada: {mot}")
-                    por_parede.setdefault(d[3].GlobalId, []).append(d)
-                for itens_w in por_parede.values():
-                    w, base = itens_w[0][3], itens_w[0][4]
-                    ux, uy = esquadrias._eixo_mundo_parede(base)
-                    ds = v[0] * ux + v[1] * uy
-                    if abs(ds) <= 1e-9:
-                        continue
-                    ign = tuple(d[2].GlobalId for d in itens_w)
-                    novos_int = []
-                    for d in itens_w:
-                        pos1 = (d[5] + d[6]) / 2.0 + ds
-                        larg1, alt1, peit1 = d[6] - d[5], d[8], d[7]
-                        esquadrias._checar_limites_e_vaos(f, w, base, pos1, larg1, alt1, peit1,
-                                                          ignorar_ops=ign, outros_novos=novos_int)
-                        novos_int.append((pos1 - larg1 / 2.0, pos1 + larg1 / 2.0))
-                        esqs_soltas.append((d[2].GlobalId, ux * ds * k, uy * ds * k))
-            livres = muros + pecas + lajes
-            if not livres and not esqs_soltas:
-                return None
-            juntas = juncoes.afetar(f, muros + esticadas)
-            with historico.transacao(esc, rotulo="Mover") as t:
-                if livres:
-                    niveis._mover(f, livres, tuple(c * k for c in v))
-                for op_g, dx_u, dy_u in esqs_soltas:
-                    niveis._mover(f, [op_g], (dx_u, dy_u, 0.0))
-                for g, nova, tp_w, abs_ed in esticar:
-                    _regravar_parede(f, f.by_guid(g), nova, tp_w, abs_ed, esquadrias)
-                if juntas:
-                    juncoes.resolver(f, t.lado, juntas)
-                if desconectar:
-                    if lajes:
-                        pisos.limpar_vinculos(t.lado, lajes)
-                    if muros:
-                        m_set, l_set = set(muros), set(lajes)
-                        for col in (pisos.PISO.colecao, pisos.FORRO.colecao):
-                            for i, g, r in pisos.registros(t.lado, col):
-                                if g not in l_set and pisos._reg_ok(r) and not r["solto"] and (set(r["paredes"]) & m_set):
-                                    t.lado.alterar(col, i, {**r, "solto": True})
-                else:
-                    if lajes:
-                        pisos._pos_mover(t.lado, lajes, muros, v)
-                    if muros:
-                        pisos.seguir_paredes(f, t.lado, muros + esticadas, ignorar=lajes)
-                if desconectar or not muros:  # o rodapé é da parede: segue mesmo com piso e forro soltos
-                    rodapes.seguir(f, t.lado)
-        except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, esquadrias.EsquadriaInvalida, HistoricoQuebrado):
-            raise
-        except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
-            raise MoverInvalido("não foi possível mover") from e
+        gravar = _planejar_mover(esc.arquivo, historico, gs, v, desconectar)
+        if gravar is None:
+            return None
+        with _erros_mover(), historico.transacao(esc, rotulo="Mover") as t:
+            gravar(t)
     return t.resumo
+
+
+@contextmanager
+def _erros_mover():
+    from openbim_app import esquadrias, estrutura, pisos
+    try:
+        yield
+    except (paredes.ParedeInvalida, estrutura.EstruturaInvalida, pisos.PisoInvalido, esquadrias.EsquadriaInvalida, HistoricoQuebrado):
+        raise
+    except Exception as e:  # noqa: BLE001  grade, posição 2D, arquivo estragado
+        raise MoverInvalido("não foi possível mover") from e
+
+
+def _planejar_mover(f, historico, gs, v, desconectar):
+    """Valida o movimento para os lados; devolve quem grava (dentro da transação `t`) ou None se nada anda."""
+    from openbim_app import esquadrias, estrutura, niveis, pisos, rodapes
+    gs = rodapes.fora_da_selecao(f, gs, MoverInvalido)
+    forros = [g for g in gs if (e := _por_guid(f, g)) is not None and pisos._eh(e, pisos.FORRO)]  # forro só se move
+    muros, pilares, vigas, lajes, esqs = _classificar(
+        f, [g for g in gs if g not in forros], MoverInvalido, "esta peça não se move: só parede, pilar, viga, piso, forro, porta e janela")
+    lajes += forros
+    pecas = pilares + vigas
+    with _erros_mover():
+        k = paredes._k(f)
+        if muros:
+            paredes._checar_mover(f, muros, v)
+        if pecas:
+            estrutura._checar_mover(f, pecas, "peça")
+        if lajes:
+            pisos._checar_mover(f, lajes, v, None if desconectar else historico)
+        esticar = planejar_esticar(f, historico._lat, muros, v, set(esqs)) if muros and not desconectar else []
+        esticadas = [p[0] for p in esticar]
+        esqs_soltas = []  # [(op_guid, ux*ds*k, uy*ds*k)]
+        if esqs:
+            m_set = set(muros) | set(esticadas)  # a da esticada já vai no plano
+            por_parede = {}
+            for g in esqs:
+                mot, d = esquadrias._analisar(f, g)
+                if d is not None and d[3].GlobalId in m_set:
+                    continue  # acompanha a parede hospedeira
+                if mot is not None:
+                    raise esquadrias.EsquadriaInvalida(f"esquadria travada: {mot}")
+                por_parede.setdefault(d[3].GlobalId, []).append(d)
+            for itens_w in por_parede.values():
+                w, base = itens_w[0][3], itens_w[0][4]
+                ux, uy = esquadrias._eixo_mundo_parede(base)
+                ds = v[0] * ux + v[1] * uy
+                if abs(ds) <= 1e-9:
+                    continue
+                ign = tuple(d[2].GlobalId for d in itens_w)
+                novos_int = []
+                for d in itens_w:
+                    pos1 = (d[5] + d[6]) / 2.0 + ds
+                    larg1, alt1, peit1 = d[6] - d[5], d[8], d[7]
+                    esquadrias._checar_limites_e_vaos(f, w, base, pos1, larg1, alt1, peit1,
+                                                      ignorar_ops=ign, outros_novos=novos_int)
+                    novos_int.append((pos1 - larg1 / 2.0, pos1 + larg1 / 2.0))
+                    esqs_soltas.append((d[2].GlobalId, ux * ds * k, uy * ds * k))
+        livres = muros + pecas + lajes
+        if not livres and not esqs_soltas:
+            return None
+        juntas = juncoes.afetar(f, muros + esticadas)
+
+    def gravar(t):
+        if livres:
+            niveis._mover(f, livres, tuple(c * k for c in v))
+        for op_g, dx_u, dy_u in esqs_soltas:
+            niveis._mover(f, [op_g], (dx_u, dy_u, 0.0))
+        for g, nova, tp_w, abs_ed in esticar:
+            _regravar_parede(f, f.by_guid(g), nova, tp_w, abs_ed, esquadrias)
+        if juntas:
+            juncoes.resolver(f, t.lado, juntas)
+        if desconectar:
+            if lajes:
+                pisos.limpar_vinculos(t.lado, lajes)
+            if muros:
+                m_set, l_set = set(muros), set(lajes)
+                for col in (pisos.PISO.colecao, pisos.FORRO.colecao):
+                    for i, g, r in pisos.registros(t.lado, col):
+                        if g not in l_set and pisos._reg_ok(r) and not r["solto"] and (set(r["paredes"]) & m_set):
+                            t.lado.alterar(col, i, {**r, "solto": True})
+        else:
+            if lajes:
+                pisos._pos_mover(t.lado, lajes, muros, v)
+            if muros:
+                pisos.seguir_paredes(f, t.lado, muros + esticadas, ignorar=lajes)
+        if desconectar or not muros:  # o rodapé é da parede: segue mesmo com piso e forro soltos
+            rodapes.seguir(f, t.lado)
+
+    return gravar
 
 
 def _num(v, o, exc=EdicaoInvalida):
@@ -1366,7 +1385,7 @@ def vizinhas_a_esticar(f, lado, muros, v):
                 if par and par[0] in ("L", "R"):
                     achados.append(par[1:])
                 novos = [(canto, j, tuple(v[:2])) for i, j in achados if not (bm[nomes[i]] or bw[nomes[j]])]
-                if par and par[0] == "T" and par[1] is b and not bw[nomes[par[2]]] and de_lado:
+                if par and par[0] == "T" and par[1] is b and not (bw[nomes[par[2]]] or bm["meio"]) and de_lado:
                     s = float((v[0] * a.n[0] + v[1] * a.n[1]) / (b.u @ a.n))
                     novos.append((te, par[2], (float(b.u[0]) * s, float(b.u[1]) * s)))
                 if novos and not _acompanha(f, g, esquadrias):

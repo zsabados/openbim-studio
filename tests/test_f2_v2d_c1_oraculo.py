@@ -209,7 +209,7 @@ def test_08_import_tardio_sem_geometria_nem_planta2d():
     for nome in ("main_window.py", "vistas_abas.py"):
         caminho = APP / nome
         assert caminho.is_file(), f"módulo ausente: {nome}"
-        topo = [n for n in ast.parse(caminho.read_text()).body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        topo = [n for n in ast.parse(caminho.read_text(encoding="utf-8")).body if isinstance(n, (ast.Import, ast.ImportFrom))]
         assert not [n for n in topo if "planta2d" in ast.dump(n) or "obim_geometria" in ast.dump(n)], nome
     script = """
 import sys
