@@ -334,6 +334,27 @@ class CacheDesenho:
         ctrl.checar()
         return h.hexdigest()
 
+    def chave_texto(self, pedido: dict, texto: str, cancelar: threading.Event | None = None) -> str:
+        """Chave do pedido cujo modelo é o próprio texto da cópia reduzida (nada é relido do IFC)."""
+        ctrl = _ControleChave(cancelar)
+        ctrl.checar()
+        cabeca = json.dumps(
+            {
+                "modo": "texto",
+                "versao": VERSAO_MODULO,
+                "visib_motor": motor_visib_chave(),
+                "pedido": {k: v for k, v in pedido.items() if k not in ("threads", "pasta_cache_geometria")},
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+        h = hashlib.sha256(f"{len(cabeca)}:".encode("ascii") + cabeca)
+        h.update(texto.encode("utf-8"))
+        ctrl.checar()
+        return h.hexdigest()
+
     def obter(self, chave: str) -> dict | None:
         try:
             with open(self._arquivo(chave), "r", encoding="utf-8") as f:
