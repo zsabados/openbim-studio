@@ -261,7 +261,7 @@ class PainelCampos(QWidget):
             w = f.by_guid(guids[0])
             if not w.is_a("IfcWall"):
                 return None
-            editavel = PA.reconhecer_editavel(f, guids[0]).estado == "editavel"
+            editavel = PA._analisar(f, guids[0], permitir_abertura=True)[0] is None  # porta e janela não travam o modo
             niveis = N.ler_niveis(f)
             r = historico._lat.obter("paredes", codificar_guid_id(guids[0]))
             alvo = r["topo_nivel"] if PA.registro_ok(r) else None
@@ -285,7 +285,7 @@ class PainelCampos(QWidget):
         for nome, guid in acima:
             self.cmb_ate.addItem(nome, guid)
         self.cmb_ate.setCurrentIndex(self.cmb_ate.findData(alvo))
-        dica = "" if editavel else self.tr("Tem porta, janela ou forma travada: o modo não troca aqui.")
+        dica = "" if editavel else self.tr("Forma travada: o modo não troca aqui.")
         dica = dica or ("" if acima else self.tr("Não há nível acima."))
         for c in (self.cmb_modo, self.cmb_ate):
             c.setEnabled(editavel)
@@ -306,9 +306,10 @@ class PainelCampos(QWidget):
         except ModeloOcupado:
             self._carregar()
             return self._erro("altura", self.tr("Modelo ocupado, tente de novo."))
-        except PA.ParedeInvalida:
+        except PA.ParedeInvalida as e:
             self._carregar()
-            return self._erro("altura", self.tr("Não foi possível prender o topo neste nível."))
+            return self._erro("altura", self.tr("A porta ou janela não cabe nessa altura.") if "porta ou janela" in str(e)
+                              else self.tr("Não foi possível prender o topo neste nível."))
         self._carregar()
         if r is not None:
             self.editou.emit(r)
