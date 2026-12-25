@@ -52,6 +52,7 @@ class LigacaoCorte(LigacaoPlanta):
     def _iniciar(self) -> None:
         self.widget.corte = True
         self._q, self._desl, self._lendo = None, None, False
+        self._enquadrada = False  # a origem do (u, v) e o canto do bloco: sem enquadrar, o desenho abre fora da tela
         self._pecas = {}  # guid -> (verts, tris, caixa): so quem toca o bloco
         self._ocultos = self._v.escondidos()
         # _rev: toda mudanca; _rev_peca: a ultima de cada peca; _rev_f2: a da ultima fase 2 aplicada
@@ -153,6 +154,8 @@ class LigacaoCorte(LigacaoPlanta):
         self._definir_simplificada(True)
         if q is not None:
             self._t2.start()
+            if not q.vertical:
+                self._j._avisar_edicao(self.tr("Corte inclinado de outro programa: só dá para ver."))
         self.planta_atualizada.emit()
 
     def _pegar(self, g, caixa) -> bool:
@@ -297,5 +300,8 @@ class LigacaoCorte(LigacaoPlanta):
         if unioes is not None:
             self.widget.definir_unioes(unioes)
         if fase == 2:
+            if not self._enquadrada and self.camada.guids():
+                self._enquadrada = True
+                self.widget.enquadrar()
             self._definir_simplificada(False)
         self.planta_atualizada.emit()
