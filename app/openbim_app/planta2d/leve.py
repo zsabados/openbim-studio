@@ -33,7 +33,7 @@ def cortar_malha_no_plano(*args):
     from obim_geometria.corte_plano import cortar_malha_no_plano as f
     return f(*args)
 
-Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga eh_forro eh_rodape", defaults=(None, False, False, False, False))
+Malha = namedtuple("Malha", "verts tris nivel caixa eh_piso eh_viga eh_forro eh_rodape eh_esquadria", defaults=(None, False, False, False, False, False))
 
 
 def escala_denominador(texto) -> float:
