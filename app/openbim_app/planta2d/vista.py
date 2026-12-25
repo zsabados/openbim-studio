@@ -154,6 +154,7 @@ class VistaPlanta(QWidget):
         super().__init__(parent)
         self.camada = camada
         self._unioes, self._uniao_cache = frozenset(), None
+        self.corte = False  # vista de corte: sem hachura na silhueta; uniao so entre cortadas, sem perder o fundo
         self._camadas: dict = {}  # guid -> ((True, linhas), dados da peca quando chegaram)
         self._base = None  # (camada, versao, lote.montar(...), blocos): desenho sem os realces
         self._blocos_de: dict = {}  # guid -> (origem, blocos): editar uma peca refaz so os dela
@@ -333,7 +334,10 @@ class VistaPlanta(QWidget):
             vivos = set(self.camada.guids()) - set(self._esc)
             for g in {g for p in self._unioes if p <= vivos for g in p}:
                 p = self.camada.peca(g)
-                aneis = leve._aneis(self._contorno(p))
+                if self.corte:
+                    aneis = len(p.aneis) and leve._aneis(p.segmentos)
+                else:
+                    aneis = leve._aneis(self._contorno(p))
                 if aneis:
                     info[g], polis[g] = (len(p.segmentos) > 0, p.z_topo), aneis
             pares = [p for p in self._unioes if p <= set(info) and juncoes.mesmo_plano(*(info[g] for g in p))]
@@ -484,14 +488,14 @@ class VistaPlanta(QWidget):
         if p.hachura is not None and len(p.hachura):
             saida += self._bloco("hachura", g, p.hachura, COR_HACHURA, LARGURA_HACHURA, False, op)
         aneis_v, padrao = getattr(p, "aneis_vista", ()), hachura.PADROES["generica"]
-        if aneis_v and leve._estimar_hachura(aneis_v, padrao, 100.0) <= leve.MAX_SEGMENTOS_HACHURA:
+        if aneis_v and not self.corte and leve._estimar_hachura(aneis_v, padrao, 100.0) <= leve.MAX_SEGMENTOS_HACHURA:
             hl = hachura.linhas_hachura(aneis_v, padrao, 100.0)
             if len(hl):
                 saida += self._bloco("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
         segs, arestas = p.segmentos, p.arestas
         if unido is not None:
             cortada, linhas = unido
-            segs, arestas = (linhas, ()) if cortada else ((), linhas)
+            segs, arestas = (linhas, arestas if self.corte else ()) if cortada else ((), linhas)
         saida += self._bloco("corte", g, segs, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
         saida += self._bloco("vista", g, arestas, COR_VISTA, LARGURA_VISTA,
                              p.provisoria or bool(getattr(p, "eh_viga", False)), op)
