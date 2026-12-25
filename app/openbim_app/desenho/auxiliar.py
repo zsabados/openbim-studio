@@ -143,7 +143,7 @@ def preparar(
     try:
         vista = p["vista"]
         anotacao_id = ifc.by_guid(vista["guid"]).id()
-        ids = [int(e[0]) for e in p["elementos"]]
+        ids = [int(e[0]) for e in p.get("elementos", p.get("pecas_vista"))]
         if not ids:
             raise ValueError("pedido sem elementos para o IFC reduzido")
         escrever_reduzido(ifc, ids, anotacao_id, str(arquivo))

@@ -143,3 +143,57 @@ def dividir_elementos(
                     peg_por_id[id_step] = peg
     pegadas = [peg_por_id.get(id_step) for id_step, _guid in elems]
     return [[elems[i] for i in g] for g in agrupar(pegadas, folga=folga)]
+
+
+_LIGAM = ("IfcWall", "IfcColumn", "IfcSlab", "IfcBeam")  # quem barra o motor ou liga a quem barra
+
+
+def pecas_sem_linha(ifc, ids_vista, altura_corte) -> set | None:
+    """Do pavimento inteiro (mexer numa parede solta peca longe, ligada por corrente), as baixas e barradas pelo motor (nao tem linha nenhuma: nem precisam ser desenhadas). None quando
+    alguma peca baixa pode nao estar barrada (junto de parede, pilar, piso ou viga cortados)."""
+    baixas = [el for el in map(ifc.by_id, ids_vista)
+              if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or el.is_a("IfcOpeningElement")
+                      or getattr(el, "HasOpenings", None))]
+    if not baixas:
+        return set()
+    def caixas(els):
+        formas = silhueta.formas_do_mundo(ifc, els)
+        saida = {}
+        for el in els:
+            if (f := formas.get(el.id())) is not None and len(f.geometry.verts):
+                xs, ys, zs = (f.geometry.verts[i::3] for i in range(3))
+                saida[el.id()] = (min(xs), min(ys), max(xs), max(ys), min(zs), max(zs))
+        return formas, saida
+
+    formas, cx = caixas(baixas)
+    baixas = [el for el in baixas if (c := cx.get(el.id())) is not None and c[5] <= altura_corte  # pesada: silhueta,
+              and not silhueta.eh_pesada(len(formas[el.id()].geometry.faces) // 3)]  # vai ao desenho e nao entra no motor
+    if not baixas:
+        return set()
+    # o piso junta o pavimento num grupo so; pecas de forma barata
+    muros = [el for el in map(ifc.by_id, ids_vista) if any(el.is_a(c) for c in _LIGAM)]
+    formas_m, cm = caixas(muros)
+    formas.update(formas_m)
+    pesadas = {i for i in cm if silhueta.eh_pesada(len(formas[i].geometry.faces) // 3)
+               and not getattr(ifc.by_id(i), "HasOpenings", None)}  # saem antes de o motor agrupar: nao ligam nada
+    muros = [el for el in muros if el.id() not in pesadas]
+    cm = {i: c for i, c in cm.items() if i not in pesadas}
+    barram = {i: c for i, c in cm.items()  # o mesmo "nao candidata" do motor, so entre essas
+              if c[4] <= altura_corte and (c[5] > altura_corte or getattr(ifc.by_id(i), "HasOpenings", None))}
+    grupos = dividir_elementos(None, [[el.id(), ""] for el in (*baixas, *muros)], formas=formas, f=ifc)
+    mudas = set()
+    for el in baixas:
+        c = cx[el.id()]
+        perto = {i for i, b in barram.items()
+                 if b[2] + 0.001 >= c[0] and b[0] - 0.001 <= c[2] and b[3] + 0.001 >= c[1] and b[1] - 0.001 <= c[3]}
+        if not any(el.id() in (ids := {i for i, _ in g}) and ids & perto for g in grupos):
+            return None  # num subconjunto nao toca quem barra: nao da para provar
+        mudas.add(el.id())
+    return mudas
+
+
+def processar(pedido: dict) -> dict:
+    """op "pecas_sem_linha": `mudas` = ids sem linha, ou None quando nao da para provar."""
+    f = ifcopenshell.open(pedido.get("arquivo"))
+    mudas = pecas_sem_linha(f, [int(i) for i, _ in pedido.get("pecas_vista", [])], float(pedido["altura_corte_m"]))
+    return {"ok": True, "mudas": None if mudas is None else sorted(mudas)}
