@@ -61,6 +61,7 @@ class LigacaoCorte(LigacaoPlanta):
         self._ocultos = self._v.escondidos()
         # _rev: toda mudanca; _rev_peca: a ultima de cada peca; _rev_f2: a da ultima fase 2 aplicada
         self._rev, self._rev_peca, self._rev_f2, self._rev_pedida = 0, {}, 0, None
+        self._memo = {}  # conta anterior da fase 2 (so a 2a fila mexe)
         self._fila2 = queue.Queue()
         self._f1 = threading.Event()  # ultima fase 1 pedida ja terminou
         self._f1.set()
@@ -280,6 +281,7 @@ class LigacaoCorte(LigacaoPlanta):
         self._t_quadro.stop()
         self._q, self._lendo, self._pecas, self._rev_peca = None, False, {}, {}
         self._rev += 1
+        self._memo = {}  # novo, nao .clear(): conta em andamento escreve no velho
         self._f1.set()  # fase 1 de antes da limpeza nem roda
 
     def eventFilter(self, obj, ev) -> bool:
@@ -306,6 +308,7 @@ class LigacaoCorte(LigacaoPlanta):
         if fase == 1:
             self._f1 = threading.Event()
         f1 = self._f1
+        memo = self._memo if fase == 2 else None
 
         def calcula():
             if velho():
@@ -331,7 +334,8 @@ class LigacaoCorte(LigacaoPlanta):
                 log.warning("corte %s: erro ao ler o modelo", self.gid, exc_info=True)
             com = {g: leve.Malha(v, t, None, c, eh_rodape=g in rod, eh_esquadria=g in esq) for g, (v, t, c) in pecas.items() if v is not None}
             try:
-                prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA) if com else {}
+                prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA,
+                                memo=memo) if com else {}
             except RuntimeError as e:
                 if "interpreter shutdown" not in str(e):
                     raise
