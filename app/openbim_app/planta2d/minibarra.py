@@ -101,9 +101,10 @@ class MiniBarra(QFrame):
         x0, y1 = canvas.mundo_para_tela(min(c[0] for c in caixas), min(c[1] for c in caixas))
         x1, y0 = canvas.mundo_para_tela(max(c[2] for c in caixas), max(c[3] for c in caixas))
         peca = QRect(QPoint(math.floor(x0), math.floor(y0)), QPoint(math.ceil(x1), math.ceil(y1)))
-        corte = getattr(lig, "_tipo", None) == "CORTE"  # no corte so Mover (F2-V2D-B4)
+        corte = getattr(lig, "_tipo", None) == "CORTE"  # no corte so Mover (F2-V2D-B4); desenho 2D tambem copia
+        no_corte = ("MiniBarra_mover", "MiniBarra_copiar") if lig.widget.desenhos_selecionados() else ("MiniBarra_mover",)
         for b in self.findChildren(QToolButton):
-            b.setVisible(not corte or b.defaultAction().objectName() == "MiniBarra_mover")
+            b.setVisible(not corte or b.defaultAction().objectName() in no_corte)
         self.ensurePolished()
         self.layout().activate()
         self.adjustSize()
