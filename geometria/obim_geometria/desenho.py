@@ -1180,7 +1180,7 @@ def _janela_pelo_motor(
 def _motor_planta(
     f, hlr_cands: list, pesadas: dict, moveis_elems: list, caixas_coords: dict,
     altura_corte_m: float, num_threads: int, motor_janelas: bool = False,
-    diag_janelas: dict | None = None,
+    diag_janelas: dict | None = None, formas: dict | None = None,
 ) -> tuple[list[str], list[int], set[int], float, float]:
     """Seleciona peças elegíveis e gera grupos SVG pelo motor de visibilidade."""
     t_g0 = time.perf_counter()
@@ -1192,7 +1192,8 @@ def _motor_planta(
         el for el in hlr_cands + [e for e in moveis_elems if e.id() not in moveis_caixas]
         if getattr(el, "Representation", None) is not None
     ]
-    formas = silhueta.formas_do_mundo(f, para_formas, threads=num_threads) if para_formas else {}
+    if formas is None:  # quem ja leu o pavimento passa as formas
+        formas = silhueta.formas_do_mundo(f, para_formas, threads=num_threads) if para_formas else {}
     geo_s = time.perf_counter() - t_g0
 
     candidatas, janelas_cands, malhas_hlr, excluidas, inel_boxes = [], [], [], set(), []
@@ -1867,10 +1868,122 @@ LIMIAR_MEGAGRUPO_FRACAO = 0.5
 LIMIAR_MEGAGRUPO_PECAS = 200
 
 
+_AJUDANTES = 2  # acima disso nao ajuda: o piso e a peca mais lenta
+_FOLGA_MUDA = 0.01  # cobre curva facetada
+# shortcut: lote + refazer cabem nos 180 s do pai (auxiliar.LIMITE_PADRAO_S); rever se maquina lenta estourar
+_LIMITE_LOTE_S, _LIMITE_REFAZER_S = 90.0, 60.0
+
+
+def _pedidos_pecas(base: dict, pecas) -> dict:
+    """Um pedido por peca, sem o que so o pai usa; o lote abre o IFC uma vez."""
+    fora = ("pesados", "limiar_pesado", "motor_visivel", "por_peca", "caixas_coords")
+    q = {**{k: v for k, v in base.items() if k not in fora}, "threads": 1}
+    return {"protocolo": base.get("protocolo", 1), "op": "desenho_lote", "pedidos": [{**q, "elementos": [list(e)]} for e in pecas]}
+
+
+def _rodar_lote(base: dict, pecas, limite_s: float = _LIMITE_LOTE_S) -> tuple[list, float]:
+    """(uma resposta por peca, relogio); ajudante que cai ou estoura o tempo: o erro dele em cada peca."""
+    t0 = time.perf_counter()
+    try:
+        r = faixas.rodar_filho(_pedidos_pecas(base, pecas), limite_s=limite_s)
+    except Exception as e:
+        r = {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": ""}}
+    itens = r.get("resultados") if isinstance(r, dict) and r.get("ok") else None
+    if not isinstance(itens, list):
+        itens = [r] * len(pecas)
+    return [itens[i] if i < len(itens) else None for i in range(len(pecas))], time.perf_counter() - t0
+
+
+def _motor_por_grupos(f, pedido: dict, grupos, formas: dict) -> tuple[list[str], list[int], set[int], float]:
+    """Motor rapido com o pavimento inteiro: (grupos SVG, ids desenhados, ids acima do corte, segundos)."""
+    svg, ids, fora, s = [], [], set(), 0.0
+    for grupo in grupos:
+        try:
+            els = [e for i, _ in grupo if not (e := f.by_id(i)).is_a("IfcOpeningElement")]
+            g_svg, g_ids, g_fora, geo_s, motor_s = _motor_planta(
+                f, els, {}, [], {}, float(pedido["vista"]["altura_corte_m"]), nucleos.limitar_threads(pedido.get("threads")),
+                motor_janelas=bool(pedido.get("motor_janelas")), formas=formas,
+            )
+        except Exception:  # como no caminho por grupos: essas vao ao motor lento
+            continue
+        svg += g_svg
+        ids += g_ids
+        fora |= g_fora
+        s += geo_s + motor_s
+    return svg, ids, fora, s
+
+
+def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list) -> dict:
+    """Planta da tela: so a peca que pode ter linha vai aos ajudantes, sozinha (spec F2-DESEMP planta rapida).
+    Nada aqui calcula peca no processo pai: a que derruba um derrubaria tudo.
+    shortcut: fila dividida por peso em 2 lotes; fila dinamica se um ajudante ficar parado demais."""
+    h = float(pedido["vista"]["altura_corte_m"])
+    certas, limite = [], []
+    for i, guid in restantes:
+        el = f.by_id(i)
+        if el is None or any(el.is_a(c) for c in ("IfcDoor", "IfcWindow", "IfcOpeningElement")) or el.Representation is None:
+            continue  # a tela mostra o simbolo leve; sem forma nao ha o que desenhar
+        m = _malha_caixa(formas.get(i))
+        if m is None or (m[4] > h and m[3] <= h):
+            certas.append([i, guid])  # o motor rapido nunca fica com estas
+        elif m[4] >= h - _FOLGA_MUDA and m[3] <= h + _FOLGA_MUDA:
+            limite.append([i, guid])  # topo no corte ou logo abaixo: espera o motor, senao sai duas vezes
+
+    resultados, falhas, futuros, relogios = [], set(), [], []
+    motor_svg, motor_ids, fora, motor_s, grupos, agrupar_s = [], [], set(), 0.0, [restantes] if restantes else [], 0.0
+    with ThreadPoolExecutor(max_workers=_AJUDANTES) as ex:
+        def pedir(pecas, n_lotes):
+            grupos_1 = [[e] for e in pecas]
+            for indices in _repartir_lotes(grupos_1, formas, min(n_lotes, len(pecas))) if pecas else []:
+                lote = [pecas[i] for i in indices]
+                futuros.append((lote, ex.submit(_rodar_lote, base, lote)))
+
+        pedir(certas, _AJUDANTES)
+        if pedido.get("motor_visivel") and restantes:
+            from obim_geometria import componentes
+
+            t0 = time.perf_counter()
+            grupos = componentes.dividir_elementos(
+                pedido.get("arquivo"), restantes, threads=pedido.get("threads"), formas=formas, f=f)
+            agrupar_s = time.perf_counter() - t0
+            motor_svg, motor_ids, fora, motor_s = _motor_por_grupos(f, pedido, grupos, formas)
+        pedir([e for e in limite if e[0] not in fora.union(motor_ids)], 1)  # fora: base acima do corte
+
+        refazer = []
+        for lote, futuro in futuros:
+            itens, relogio = futuro.result()
+            relogios.append(relogio)
+            refazer += zip(lote, itens)
+        for tentativa in (1, 2):  # a que falhou volta uma vez, sozinha, em ajudante novo
+            ruins = []
+            for peca, r in refazer:
+                if isinstance(r, dict) and r.get("ok") and r.get("svg"):
+                    resultados.append(r)
+                elif isinstance(r, dict) and (r.get("erro") or {}).get("tipo") == "Divergente":
+                    return r
+                else:
+                    ruins.append(peca)
+            if tentativa == 2:
+                falhas = {i for i, _ in ruins}
+                break
+            refazer = [(p, itens[0]) for p, (itens, _s) in zip(ruins, ex.map(lambda p: _rodar_lote(base, [p], _LIMITE_REFAZER_S), ruins))]
+
+    # as do motor rapido entram como mais um resultado (por ultimo: o esqueleto e o de uma peca, se houver)
+    svg = _injetar_silhuetas(_normalizar_svg_vazio(""), motor_svg)
+    svg = svg.replace("</svg>", '<g class="projection">\n</g>\n</svg>')
+    resultados.append({"ok": True, "svg": svg, "enviados": motor_ids, "motor_pecas": motor_ids, "tempos": {"motor_s": motor_s}})
+    return {
+        "resultados": resultados, "falhas": falhas, "grupos": grupos, "agrupar_s": agrupar_s,
+        "max_lote_s": max(relogios, default=0.0),
+    }
+
+
 def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = None) -> dict:
     from obim_geometria import componentes
 
     base = {k: v for k, v in pedido.items() if k not in ("componentes", "previa_arquivo")}
+    por_peca = bool(pedido.get("por_peca") and pedido.get("sem_projecao") and not pedido.get("moveis_como_caixa"))
+    megagrupos = []
     elementos = pedido.get("elementos") or []
     formas = {}
     pesados_svg, pesados_info, pesadas_ids, pesadas_excluidas = [], [], set(), set()
@@ -1918,6 +2031,91 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
                                     maior_grupo=max((len(g) for g in grupos), default=len(restantes)),
                                     megagrupo_direto=False)
         return r
+
+    def montar() -> dict:
+        nonlocal f, falhas_filhos
+        if falhas_filhos:
+            try:
+                if f is None:
+                    f = _abrir_ifc(pedido.get("arquivo"))
+                falhas_filhos = {i for i in falhas_filhos if not _eh_abertura(f, i)}
+            except Exception:
+                pass
+        faltantes = [i for i, _ in elementos if i in falhas_filhos]
+
+        svgs_ok = [r["svg"] for r in ok_resultados]
+        if any(faixas._PROJ.search(s) for s in svgs_ok):
+            svg = faixas.unir_planta(svgs_ok)
+        else:
+            svg = svgs_ok[0]
+            extras = [m.group(0) for s in svgs_ok[1:] for m in _GRUPO_ELEM.finditer(s)]
+            if extras:
+                idx = svg.rfind("</svg>")
+                bloco = "\n" + "\n".join(extras) + "\n"
+                svg = (svg[:idx] + bloco + svg[idx:]) if idx != -1 else (svg + bloco)
+
+        svg = _injetar_silhuetas(svg, pesados_svg)
+
+        ordem = {guid: idx for idx, (_i, guid) in enumerate(elementos)}
+        matches = list(_GRUPO_ELEM.finditer(svg))
+        if len(matches) > 1:
+            ordenados = [m.group(0) for m in sorted(matches, key=lambda m: ordem.get(m.group(1), len(ordem)))]
+            partes, pos = [], 0
+            for m, novo in zip(matches, ordenados):
+                partes.append(svg[pos : m.start()])
+                partes.append(novo)
+                pos = m.end()
+            partes.append(svg[pos:])
+            svg = "".join(partes)
+        if faltantes:
+            svg = re.sub(r"<svg\b([^>]*?)(/?)>", rf'<svg\1 data-obim-incompleta="{len(faltantes)}"\2>', svg, count=1)
+
+        def junta(chave):
+            return list(dict.fromkeys(x for r in ok_resultados for x in (r.get(chave) or ())))
+
+        enviados = junta("enviados")
+        enviados.extend(info["id"] for info in pesados_info)
+        enviados = list(dict.fromkeys(enviados))
+        falhas_set = falhas_filhos | {i for r in ok_resultados for i in (r.get("falhas_geometria") or ())}
+        falhas = [i for i, _ in elementos if i in falhas_set]
+        tempos = {
+            "abrir_s": 0.0,
+            **{
+                k: float(sum(float((r.get("tempos") or {}).get(k, 0.0)) for r in ok_resultados))
+                for k in ("geo_s", "write_s", "finalize_s")
+            },
+        }
+        if pedido.get("motor_visivel"):
+            tempos["motor_s"] = float(sum(float((r.get("tempos") or {}).get("motor_s", 0.0)) for r in ok_resultados))
+        _aplicar_tempos_relogio(
+            tempos, pesados_s=pesados_s, formas_s=formas_s, agrupar_s=agrupar_s, max_lote_s=max_lote_s,
+            refaz_faixas_s=refaz_faixas_s, n_timeouts=n_timeouts, n_grupos=len(grupos), maior_grupo=max((len(g) for g in grupos), default=0),
+            megagrupo_direto=bool(megagrupos),
+        )
+        if faixas_execs:
+            tempos["n_faixas"] = sum(int(s.get("n_faixas", 0)) for s in faixas_execs)
+            tempos["faixas_s"] = [float(x) for s in faixas_execs for x in (s.get("faixas_s") or ())]
+            tempos["faixas_abrir_s"] = [float(x) for s in faixas_execs for x in (s.get("faixas_abrir_s") or ())]
+            tempos["faixas_total_s"] = float(sum(float(s.get("faixas_total_s", 0.0)) for s in faixas_execs))
+        resp = {
+            "ok": True,
+            "svg": svg,
+            "n_paths": len(re.findall(r"<path\b", svg)),
+            "enviados": enviados,
+            "caixas": junta("caixas"),
+            "em_cache": junta("em_cache"),
+            "pesados": pesados_info,
+            "falhas_geometria": falhas,
+            "tempos": tempos,
+            "grupos": len(grupos),
+            "grupos_ids": [[i for i, _ in g] for g in grupos],
+        }
+        if pedido.get("motor_visivel"):
+            resp["motor_pecas"] = junta("motor_pecas")
+        if faltantes:
+            resp["incompleta"] = True
+            resp["faltantes"] = faltantes
+        return resp
 
     try:
         if not elementos:
@@ -1980,6 +2178,14 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
         pesadas_prontas = True
 
         restantes = [e for e in elementos if e[0] not in (pesadas_ids | pesadas_excluidas)]
+        if por_peca:
+            feito = _planta_por_peca(pedido, base, f, formas, restantes)
+            if "resultados" not in feito:
+                return feito  # Divergente
+            ok_resultados, falhas_filhos = feito["resultados"], feito["falhas"]
+            grupos, agrupar_s, max_lote_s = feito["grupos"], feito["agrupar_s"], feito["max_lote_s"]
+            return montar()
+
         if not restantes:
             return fallback()
 
@@ -2101,90 +2307,11 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
         if not ok_resultados:
             return fallback()
 
-        if falhas_filhos:
-            try:
-                if f is None:
-                    f = _abrir_ifc(pedido.get("arquivo"))
-                falhas_filhos = {i for i in falhas_filhos if not _eh_abertura(f, i)}
-            except Exception:
-                pass
-        faltantes = [i for i, _ in elementos if i in falhas_filhos]
-
-        svgs_ok = [r["svg"] for r in ok_resultados]
-        if any(faixas._PROJ.search(s) for s in svgs_ok):
-            svg = faixas.unir_planta(svgs_ok)
-        else:
-            svg = svgs_ok[0]
-            extras = [m.group(0) for s in svgs_ok[1:] for m in _GRUPO_ELEM.finditer(s)]
-            if extras:
-                idx = svg.rfind("</svg>")
-                bloco = "\n" + "\n".join(extras) + "\n"
-                svg = (svg[:idx] + bloco + svg[idx:]) if idx != -1 else (svg + bloco)
-
-        svg = _injetar_silhuetas(svg, pesados_svg)
-
-        ordem = {guid: idx for idx, (_i, guid) in enumerate(elementos)}
-        matches = list(_GRUPO_ELEM.finditer(svg))
-        if len(matches) > 1:
-            ordenados = [m.group(0) for m in sorted(matches, key=lambda m: ordem.get(m.group(1), len(ordem)))]
-            partes, pos = [], 0
-            for m, novo in zip(matches, ordenados):
-                partes.append(svg[pos : m.start()])
-                partes.append(novo)
-                pos = m.end()
-            partes.append(svg[pos:])
-            svg = "".join(partes)
-        if faltantes:
-            svg = re.sub(r"<svg\b([^>]*?)(/?)>", rf'<svg\1 data-obim-incompleta="{len(faltantes)}"\2>', svg, count=1)
+        return montar()
     except Exception:
+        if por_peca:  # o caminho antigo calcularia tudo no pai
+            raise
         return fallback()
-
-    def junta(chave):
-        return list(dict.fromkeys(x for r in ok_resultados for x in (r.get(chave) or ())))
-
-    enviados = junta("enviados")
-    enviados.extend(info["id"] for info in pesados_info)
-    enviados = list(dict.fromkeys(enviados))
-    falhas_set = falhas_filhos | {i for r in ok_resultados for i in (r.get("falhas_geometria") or ())}
-    falhas = [i for i, _ in elementos if i in falhas_set]
-    tempos = {
-        "abrir_s": 0.0,
-        **{
-            k: float(sum(float((r.get("tempos") or {}).get(k, 0.0)) for r in ok_resultados))
-            for k in ("geo_s", "write_s", "finalize_s")
-        },
-    }
-    if pedido.get("motor_visivel"):
-        tempos["motor_s"] = float(sum(float((r.get("tempos") or {}).get("motor_s", 0.0)) for r in ok_resultados))
-    _aplicar_tempos_relogio(
-        tempos, pesados_s=pesados_s, formas_s=formas_s, agrupar_s=agrupar_s, max_lote_s=max_lote_s,
-        refaz_faixas_s=refaz_faixas_s, n_timeouts=n_timeouts, n_grupos=len(grupos), maior_grupo=max((len(g) for g in grupos), default=0),
-        megagrupo_direto=bool(megagrupos),
-    )
-    if faixas_execs:
-        tempos["n_faixas"] = sum(int(s.get("n_faixas", 0)) for s in faixas_execs)
-        tempos["faixas_s"] = [float(x) for s in faixas_execs for x in (s.get("faixas_s") or ())]
-        tempos["faixas_abrir_s"] = [float(x) for s in faixas_execs for x in (s.get("faixas_abrir_s") or ())]
-        tempos["faixas_total_s"] = float(sum(float(s.get("faixas_total_s", 0.0)) for s in faixas_execs))
-    resp = {
-        "ok": True,
-        "svg": svg,
-        "n_paths": len(re.findall(r"<path\b", svg)),
-        "enviados": enviados,
-        "caixas": junta("caixas"),
-        "em_cache": junta("em_cache"),
-        "pesados": pesados_info,
-        "falhas_geometria": falhas,
-        "tempos": tempos,
-        "grupos": len(grupos),
-        "grupos_ids": [[i for i, _ in g] for g in grupos],
-    }
-    if pedido.get("motor_visivel"):
-        resp["motor_pecas"] = junta("motor_pecas")
-    if faltantes:
-        resp["incompleta"] = True
-        resp["faltantes"] = faltantes
-    return resp
 
 
 @contextlib.contextmanager
