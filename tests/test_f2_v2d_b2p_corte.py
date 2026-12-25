@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-V2D-B2P: os atalhos de velocidade do corte dao exatamente a mesma saida (bit a bit)."""
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from openbim_app.planta2d import corte2d, leve
+from openbim_app.planta2d import corte_ligacao as CL
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_v2d_b2_oraculo import C30, S30, cx, quadro, rodar, solido
 
@@ -80,3 +83,23 @@ def test_silhueta_que_falha_so_tira_a_propria_peca(monkeypatch):
     monkeypatch.setattr(corte2d, "_silhueta", falha)
     r = rodar({"ruim": cx(6, 7, 1, 2, 0, 1), "boa": cx(0, 1, 1, 2, 0, 1)})
     assert r["ruim"] is None and r["boa"]["aneis_vista"]
+
+
+@pytest.mark.parametrize("texto,calado", [("cannot schedule new futures after interpreter shutdown", True), ("outro", False)])
+def test_programa_fechando_no_meio_do_corte(monkeypatch, texto, calado):
+    """So o erro de encerramento vira "sem resultado"; outro RuntimeError continua subindo."""
+    def calcular(*a, **k):
+        raise RuntimeError(texto)
+
+    def ocupado(**k):
+        raise CL.ModeloOcupado
+    monkeypatch.setattr(CL, "calcular", calcular)
+    fila = []
+    lig = SimpleNamespace(_gl=0, _rev=0, _q=None, _escala=100.0, _f1=None, _rev_peca={"g": 0}, _calculado=None,
+                          _pr=SimpleNamespace(sessao=SimpleNamespace(ler=ocupado)), _submeter=lambda fn, *a, **k: fila.append(fn))
+    CL.LigacaoCorte._calculo(lig, 1, {"g": (np.zeros((3, 3)), np.zeros((1, 3), int), None)})
+    if calado:
+        assert fila[0]() is None
+    else:
+        with pytest.raises(RuntimeError, match=texto):
+            fila[0]()
