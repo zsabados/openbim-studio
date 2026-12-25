@@ -12,9 +12,11 @@ import threading
 import numpy as np
 from PySide6.QtCore import QEvent, QTimer
 
-from openbim_app import desenho2d, juncoes, rodapes, vistas_ifc
+from openbim_app import desenho2d, juncoes, propriedades_edicao, rodapes, vistas_ifc
 from openbim_app.planta2d import corte2d, leve, materiais
+from openbim_app.planta2d.edicao_ferramentas import alvos_previa
 from openbim_app.planta2d.ligacao import ESPERA_LER, LigacaoPlanta
+from openbim_app.planta2d.vista import lados_peca
 from openbim_app.sessao_modelo import ModeloOcupado
 
 log = logging.getLogger(__name__)
@@ -51,6 +53,7 @@ def _provisoria(q, caixa, rodape) -> dict:
 class LigacaoCorte(LigacaoPlanta):
     def _iniciar(self) -> None:
         self.widget.corte = True
+        self.widget.fantasma_fn, self._ajuste = self.fantasma, None
         self._q, self._desl, self._lendo = None, None, False
         self._enquadrada = False  # a origem do (u, v) e o canto do bloco: sem enquadrar, o desenho abre fora da tela
         self._pecas = {}  # guid -> (verts, tris, caixa): so quem toca o bloco
@@ -85,6 +88,51 @@ class LigacaoCorte(LigacaoPlanta):
         self._t_quadro.stop()
         self._fila2.put(None)
         super().fechar()
+
+    # --- mover (B6b) ---
+    def mundo(self, du, dv):
+        """(du, dv) da aba -> vetor do modelo, sem ruido de conta (0 e 0 exato). None se o corte nao move."""
+        q = self._q
+        if q is None or not q.vertical:
+            return None
+        z = lambda c: 0.0 if abs(c) < 1e-6 else float(c)
+        du = z(du)
+        return (z(du * q.u[0]), z(du * q.u[1]), z(dv))
+
+    def ajuste(self, guids) -> dict:
+        """{guid: (fator em u, so a base anda)} do que se move; porta solta corre so no eixo da parede."""
+        chave = (tuple(guids), self._rev)
+        if self._ajuste is not None and self._ajuste[0] == chave:
+            return self._ajuste[1]
+        ws = self._j._paredes_de(guids)
+        if ws is None or self._q is None:
+            return {}
+        out, u = {}, self._q.u
+        try:
+            with self._pr.sessao.ler(espera=0.2) as f:
+                for g, eixo in alvos_previa(f, ws).items():
+                    fator = 1.0 if eixo is None else (eixo[0] * u[0] + eixo[1] * u[1]) ** 2
+                    try:
+                        campo = propriedades_edicao._ler_medidas(f, self._pr.historico._lat, g)[2].get("altura")
+                    except Exception:  # peca travada: fantasma inteiro, o motor recusa ao gravar
+                        campo = None
+                    out[g] = (fator, campo is not None and "topo preso" in (campo.motivo or ""))
+        except (ModeloOcupado, RuntimeError):
+            return dict.fromkeys(ws, (1.0, False))
+        self._ajuste = (chave, out)
+        return out
+
+    def fantasma(self, guids, du, dv) -> list:
+        """Linhas (u, v) de como a selecao vai ficar; na peca presa o topo nao sai do lugar."""
+        presentes, linhas = self.camada.guids(), []
+        for g, (fator, presa) in self.ajuste(guids).items():
+            if g not in presentes or g in self._ocultos:
+                continue
+            lados = lados_peca(self.camada.peca(g))
+            topo = max((max(y0, y1) for _x0, y0, _x1, y1 in lados), default=0.0)
+            sobe = lambda y: y if presa and y >= topo - 1e-6 else y + dv
+            linhas += [(x0 + du * fator, sobe(y0), x1 + du * fator, sobe(y1)) for x0, y0, x1, y1 in lados]
+        return linhas
 
     # --- o que o corte nao tem ---
     def pedir_completo(self) -> None:

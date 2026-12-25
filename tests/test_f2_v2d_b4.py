@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-V2D-B4: aba, menu Vista > Cortes, recusa de ferramentas no corte e rodape X, Y, Z.
-Mover no corte so grava no B6b: aqui arrasto e botao avisam e o arquivo fica igual."""
+Mover no corte: test_f2_v2d_b6b.py."""
 import math
 
 import pytest
 from PySide6.QtCore import QPoint, Qt, QTimer
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMenu, QToolButton
 
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
@@ -13,7 +12,6 @@ from test_f2_v2d_b3_oraculo import (  # noqa: F401  (fixtures)
     A_, _aguardar, _pastas_isoladas, base, carregar, completa, erros, gravar, janela7, novo_corte, peca)
 from test_f2_v2d_c7_oraculo import parede
 
-MOVER = "Mover no corte ainda não está pronto."
 RECUSA = "No corte dá para selecionar, mover e apagar. Para desenhar, abra uma planta."
 FERRAMENTAS = ("medir", "copiar", "girar", "espelhar", "alinhar", "aparar_estender", "parede", "porta", "janela",
                "piso", "forro", "rodape", "pilar", "viga", "linha", "area")
@@ -108,25 +106,6 @@ def test_atalhos_do_painel_nao_furam_a_recusa(aba):
                     lambda g: t.w._pedir_no_forro("iniciar_furo", g)):
         chamada(laje)
         intacto(t)
-
-
-def test_mover_nao_grava_pelo_botao_arrasto_nem_cota(aba):
-    t = aba
-    t.v.definir_selecao((t.A,))
-    t.w.coluna_ferramentas.escolher_ferramenta("mover")
-    intacto(t)
-    # arrasto de verdade sobre a peca selecionada (A: u 2..6, v 5..7,8)
-    p, q = (QPoint(*map(round, t.lig.widget.mundo_para_tela(u, 6.0))) for u in (4.0, 5.5))
-    QTest.mousePress(t.lig.widget, Qt.MouseButton.LeftButton, pos=p)
-    QTest.mouseMove(t.lig.widget, q)
-    t.avisos.clear()
-    QTest.mouseRelease(t.lig.widget, Qt.MouseButton.LeftButton, pos=q)
-    assert MOVER in t.avisos  # o arrasto de verdade chegou a janela
-    intacto(t)
-    t.avisos.clear()
-    t.w._mover_arrastado((t.A,), (1.0, 0.5))
-    assert MOVER in t.avisos
-    intacto(t)
 
 
 def test_minibarra_e_botao_direito_so_mover_e_apagar(aba):
