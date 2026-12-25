@@ -149,7 +149,7 @@ _LIGAM = ("IfcWall", "IfcColumn", "IfcSlab", "IfcBeam")  # quem barra o motor ou
 
 
 def pecas_sem_linha(ifc, ids_vista, altura_corte) -> set | None:
-    """Do pavimento inteiro (mexer numa parede solta peca longe, ligada por corrente), as baixas e barradas pelo motor (nao tem linha nenhuma: nem precisam ser desenhadas). None quando
+    """Do pavimento inteiro (mexer numa parede solta peca longe, ligada por corrente), as baixas e barradas pelo motor (nao tem linha nenhuma: nem precisam ser desenhadas). Toda baixa precisa de prova, mas a de topo a 1 cm ou menos do corte sai do conjunto: pode ter linha. None quando
     alguma peca baixa pode nao estar barrada (junto de parede, pilar, piso ou viga cortados)."""
     baixas = [el for el in map(ifc.by_id, ids_vista)
               if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or el.is_a("IfcOpeningElement")
@@ -188,5 +188,6 @@ def pecas_sem_linha(ifc, ids_vista, altura_corte) -> set | None:
                  if b[2] + 0.001 >= c[0] and b[0] - 0.001 <= c[2] and b[3] + 0.001 >= c[1] and b[1] - 0.001 <= c[3]}
         if not any(el.id() in (ids := {i for i, _ in g}) and ids & perto for g in grupos):
             return None  # num subconjunto nao toca quem barra: nao da para provar
-        mudas.add(el.id())
+        if c[5] < altura_corte - 0.01:  # topo junto do corte pode ter contorno: vai ao desenho
+            mudas.add(el.id())
     return mudas
