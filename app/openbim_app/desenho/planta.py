@@ -329,7 +329,7 @@ def gerar_planta(
         mexidos = tuple(i for i in sel.ids if ifc.by_id(i).GlobalId in so)
         mudas = set() if not motor_visivel else _pecas_sem_linha(
             ifc, sel.ids, altura_corte, vista=gid_vista, caminho=caminho_ifc, assinatura=assinatura_ifc,
-            executar=lambda p: auxiliar.executar(p, limite_s=limite_s, cancelar=cancelar, executor=executor, filho=filho))
+            executar=lambda p: auxiliar.executar(p, limite_s=limite_s, cancelar=cancelar, executor=executor, fila=False))
         if mudas is None:
             so = None  # o motor esconde conforme as vizinhas: inteiro no mesmo pedido
         else:
