@@ -16,7 +16,7 @@ from test_f2_v2d_c7_oraculo import parede
 MOVER = "Mover no corte ainda não está pronto."
 RECUSA = "No corte dá para selecionar, mover e apagar. Para desenhar, abra uma planta."
 FERRAMENTAS = ("medir", "copiar", "girar", "espelhar", "alinhar", "aparar_estender", "parede", "porta", "janela",
-               "piso", "forro", "rodape", "pilar", "viga")
+               "piso", "forro", "rodape", "pilar", "viga", "linha", "area")
 
 
 def menu_cortes(t):
@@ -66,7 +66,7 @@ def test_aba_nome_icone_e_uma_por_corte(aba):
     assert not t.w.abas.barra.tabIcon(i).isNull()
     n = t.w.abas.barra.count()
     assert abrir(t) is t.lig and t.w.abas.barra.count() == n
-    assert not t.w.acao_nivel_baixo.isEnabled()
+    assert t.w._linha_subjacencia() is None  # corte nao oferece subjacencia
     assert t.w.fechar_aba(i) and t.w.ligacao_planta(t.gid) is None
 
 

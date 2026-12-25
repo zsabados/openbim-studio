@@ -289,7 +289,7 @@ def _paredes_previa(f, passos, lateral):  # (invertidas, soltas) depois do plano
         alt = P._topo(r, z[g], cota)
         if alt is None:  # solta (registro ou parede ruim) ou topo apagado: como no aplicar
             soltas.append((g, f.by_guid(g).Name))
-        elif P.invertida(f, alt):
+        elif P.invertida(f, alt) or not P._cabe(f, g, alt):
             inv.append((g, f.by_guid(g).Name))
     return tuple(sorted(inv)), tuple(sorted(soltas))
 
