@@ -293,14 +293,15 @@ def test_3_peca_barrada_que_se_afasta_passa_a_ter_linha(monkeypatch, tmp_path):
     conferir(("na caixa da diagonal", "so na porta"))
 
 
-@pytest.mark.parametrize("falha", ["uma vez", "ajudante cai", "sempre", "todas sempre"])
+@pytest.mark.parametrize("falha", ["uma vez", "ajudante cai", "sempre", "ajudante cai sempre", "todas sempre"])
 def test_4_falha_nunca_some_em_silencio(monkeypatch, falha):
-    """Refaz a peca que falhou, tambem em ajudante; se falha de novo, `faltantes`. As outras ficam prontas."""
+    """Refaz a peca que falhou, sozinha e em ajudante; se falha de novo, `faltantes`. As outras ficam prontas, mesmo as que
+    dividiam o ajudante com a peca que o derruba."""
     c = Casa("baixo")
     ref, _ = referencia(monkeypatch, c.f, c.gid, **OP)
     ruins = cortadas("baixo") if falha == "todas sempre" else {"armario"}
     vezes = {"uma vez": 1, "ajudante cai": 0}.get(falha, 99)
-    aj = Ajudantes({c.n[n].GlobalId: vezes for n in ruins}, morto=int(falha == "ajudante cai"))
+    aj = Ajudantes({c.n[n].GlobalId: vezes for n in ruins}, morto={"ajudante cai": 1, "ajudante cai sempre": 99}.get(falha, 0))
     p, r, _ = rapida(monkeypatch, c.f, c.gid, aj, **OP)
     if vezes < 2:
         assert not p.incompleta and not r["falhas_geometria"]
