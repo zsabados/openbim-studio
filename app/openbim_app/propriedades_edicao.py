@@ -680,7 +680,7 @@ def mover_altura(sessao, historico, guids, dz, *, continuar=False):
                     _planejar_altura(f, historico._lat, e, cl, w, dz, paredes, lajes, estrutura, vaos, problemas)
                 except (PropriedadeInvalida, *_ERROS) as err:
                     nome = e.Name or (cl or e.is_a()).capitalize()
-                    raise PropriedadeInvalida(str(err) if nome in str(err) else f"{nome}: {err}") from err
+                    raise PropriedadeInvalida(str(err) if str(err).startswith(f"{nome}:") or str(err).startswith(f"{nome} ") else f"{nome}: {err}") from err
             if problemas and not continuar:
                 raise PrecisaContinuar(problemas)
             if not (paredes or lajes or estrutura or vaos):
@@ -706,8 +706,8 @@ def _planejar_altura(f, lat, e, cl, w, dz, paredes, lajes, estrutura, vaos, prob
     if cl is None:
         raise PropriedadeInvalida("esta peça não se move na altura")
     hospede = f.by_guid(w) if cl in ("porta", "janela") and w else e
-    nivel = UE.get_container(hospede)
-    if nivel is None or not nivel.is_a("IfcBuildingStorey"):
+    rels = hospede.ContainedInStructure  # direta: peça dentro de um conjunto não muda de altura
+    if len(rels) != 1 or not rels[0].RelatingStructure.is_a("IfcBuildingStorey"):
         raise PropriedadeInvalida("peça sem nível")
     g = e.GlobalId
     _cl, dados, campos = _ler_medidas(f, lat, g)
@@ -732,4 +732,11 @@ def _planejar_altura(f, lat, e, cl, w, dz, paredes, lajes, estrutura, vaos, prob
         if plano := _planejar_estrutura(f, cl, dados, soma(geo.deslocamento if cl == "viga" else geo.base)):
             estrutura.append((g, cl == "viga", *plano))
     else:  # porta ou janela: o rodapé já saiu em `fora_da_selecao`
-        vaos += _planejar_vaos(f, [dados], soma(dados[7], "peitoril"), problemas)
+        pedido = soma(dados[7], "peitoril")
+        antes = len(problemas)
+        plano = _planejar_vaos(f, [dados], pedido, problemas)
+        vaos += plano
+        if not plano and len(problemas) == antes:  # já no topo: não sobe, mas pergunta
+            base = dados[4]
+            prob = _caber(e, pedido["peitoril"], dados[8], float(base[4].Depth) / base[0])[2]
+            problemas.extend([prob] if prob else [])
