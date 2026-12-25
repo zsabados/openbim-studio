@@ -561,7 +561,7 @@ class LigacaoPlanta(QObject):
     def niveis_abaixo(self) -> list:
         """[(gid, nome)] dos niveis de baixo, do mais proximo ao mais fundo."""
         from openbim_app.sessao_modelo import ModeloOcupado
-        if self._params is None or self._tipo == "FORRO":
+        if self._params is None or self._tipo in ("FORRO", "CORTE"):
             return []
         try:
             with self._pr.sessao.ler(espera=0.5) as a:
