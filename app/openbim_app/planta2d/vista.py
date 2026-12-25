@@ -703,8 +703,18 @@ class VistaPlanta(QWidget):
         return cotas
 
     def alcas(self) -> list:
-        """Alças da única parede selecionada, sem ferramenta nem arrasto; some se ela fica pequena demais na tela."""
-        if self._ferramenta() is not None or len(self._sel) != 1 or self._mv is not None or self._prover_alcas is None:
+        """Alças da única parede selecionada (ou os vértices do único desenho), sem ferramenta nem arrasto; some se
+        a peça fica pequena demais na tela."""
+        if self._ferramenta() is not None or self._mv is not None:
+            return []
+        if len(self._sel_des) == 1:
+            guid = self._sel_des[0]
+            d = next((d for d in self._desenhos if d.guid == guid), None)
+            if d is None:
+                return []
+            x0, y0, x1, y1 = self._indice_des().caixa_de(guid)
+            return list(d.pontos) if math.hypot(x1 - x0, y1 - y0) >= 4 * LADO_ALCA * self._mpp else []
+        if len(self._sel) != 1 or self._prover_alcas is None:
             return []
         guid = self._sel[0]
         if guid in self._esc:
@@ -723,11 +733,12 @@ class VistaPlanta(QWidget):
                 for x, y in (self.mundo_para_tela(*p) for p in self.alcas())]
 
     def _hit_alca(self, pos):
+        perto = []  # vértices juntos: vale o mais perto do cursor
         for i, p in enumerate(self.alcas()):
             x, y = self.mundo_para_tela(*p)
             if max(abs(pos.x() - x), abs(pos.y() - y)) <= LADO_ALCA / 2 + 2:
-                return i
-        return None
+                perto.append((math.hypot(pos.x() - x, pos.y() - y), i))
+        return min(perto)[1] if perto else None
 
     def _rect_cota(self, cota, fm):
         sx0, sy0 = self.mundo_para_tela(*cota.p0)
@@ -910,7 +921,7 @@ class VistaPlanta(QWidget):
             if (i := self._hit_alca(pos)) is not None and not ev.modifiers() & Qt.KeyboardModifier.ControlModifier:
                 self._fechar_editor_cota()
                 self.setFocus()
-                self.alca_pedida.emit(self._sel[0], i, *self.tela_para_mundo(pos.x(), pos.y()))
+                self.alca_pedida.emit((self._sel_des or self._sel)[0], i, *self.tela_para_mundo(pos.x(), pos.y()))
                 return
             if (f := self._ferramenta_mouse()) is not None:
                 self._fechar_editor_cota()
