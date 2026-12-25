@@ -46,7 +46,7 @@ def pedido_peca(pedido: dict, id_step) -> dict:
             except (TypeError, ValueError):
                 continue
         q["caixas_coords"] = filtradas
-    for chave in ("faixas", "pesados", "limiar_pesado"):
+    for chave in ("faixas", "pesados", "limiar_pesado", "por_peca"):
         q.pop(chave, None)
     q["threads"] = 1
     return q
