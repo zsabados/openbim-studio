@@ -9,11 +9,14 @@ relacionado é descartada. Não carrega geometria no app (ADR-004 regra 9).
 """
 from __future__ import annotations
 
+import contextlib
 import locale
 import os
 import time
 
 import ifcopenshell
+
+from openbim_app.desenho.cache import _ControleChave
 
 ET = ifcopenshell.entity_instance
 
@@ -26,6 +29,9 @@ _RELS = frozenset({
     "IfcRelDefinesByType",
     "IfcRelProjectsElement",
 })
+# Classes com muitas faces: atributo que guarda as faces.
+_FACES = {"IfcClosedShell": "CfsFaces", "IfcOpenShell": "CfsFaces", "IfcConnectedFaceSet": "CfsFaces",
+          "IfcPolygonalFaceSet": "Faces"}
 # Lado escalar ("um") das relações 1:N: só entram pelo lado do relacionado.
 _RELATING_DE = {
     "IfcRelAggregates": "RelatingObject",
@@ -80,7 +86,7 @@ def _linha_rel(rel, incl: set[int]) -> str | None:
     return s
 
 
-def _coletar(ifc, ids, anotacao_id: int) -> tuple[list[int], dict[int, str]]:
+def _coletar(ifc, ids, anotacao_id: int, ctrl: _ControleChave) -> tuple[list[int], dict[int, str]]:
     proj = ifc.by_type("IfcProject")[0]
     anot = ifc.by_id(anotacao_id)
     selecionados = {int(i) for i in ids}
@@ -89,10 +95,22 @@ def _coletar(ifc, ids, anotacao_id: int) -> tuple[list[int], dict[int, str]]:
     fila: list[object] = []
     inspecionados: set[int] = set()
 
+    linhas: dict[int, str] = {}
+
+    def escrever(e, i):
+        incl.add(i)
+        linhas[i] = e.to_string()
+        ctrl.passo_no()
+
     def refs(valor, pilha):
         if isinstance(valor, ET):
             pilha.append(valor)
-        elif isinstance(valor, tuple):
+        elif isinstance(valor, tuple) and valor:
+            folha = valor[0]
+            while isinstance(folha, tuple) and folha:
+                folha = folha[0]
+            if isinstance(folha, (int, float)):  # lista de números: nada a seguir
+                return
             for item in valor:
                 refs(item, pilha)
 
@@ -103,11 +121,22 @@ def _coletar(ifc, ids, anotacao_id: int) -> tuple[list[int], dict[int, str]]:
             i = e.id()
             if i == 0 or i in incl:
                 continue
-            incl.add(i)
+            escrever(e, i)
             if e.is_a("IfcObjectDefinition"):
                 fila.append(e)
-            for a in e:
-                refs(a, pilha)
+            faces = _FACES.get(e.is_a())
+            if faces is None:
+                for a in e:
+                    refs(a, pilha)
+                continue
+            if faces == "Faces":
+                refs(e.Coordinates, pilha)
+            # uma face por chamada: a peça inteira numa só prenderia a tela
+            for face in getattr(e, faces):
+                for x in ifc.traverse(face):
+                    j = x.id()
+                    if j and j not in incl:
+                        escrever(x, j)
 
     def incluir_rel(rel):
         if rel.id() in rels:
@@ -136,43 +165,52 @@ def _coletar(ifc, ids, anotacao_id: int) -> tuple[list[int], dict[int, str]]:
                 continue
             incluir_rel(rel)
 
-    linhas: dict[int, str] = {}
-    for i in incl:
-        linhas[i] = ifc.by_id(i).to_string()
     for i, rel in rels.items():
+        ctrl.passo_no()
         s = _linha_rel(rel, incl)
         if s is not None:
             linhas[i] = s
     return sorted(linhas), linhas
 
 
-def _executar(ifc, ids, anotacao_id: int, saida) -> dict:
-    tempos: dict[str, float] = {}
-    t = time.perf_counter()
-    ordem, linhas = _coletar(ifc, ids, anotacao_id)
-    tempos["coleta_s"] = time.perf_counter() - t
+@contextlib.contextmanager
+def _numeros_c():
+    anterior = locale.setlocale(locale.LC_NUMERIC)
+    try:
+        locale.setlocale(locale.LC_NUMERIC, "C")
+        yield
+    finally:
+        locale.setlocale(locale.LC_NUMERIC, anterior)
 
-    t = time.perf_counter()
-    texto = ";\n".join(linhas[i] for i in ordem)
-    tempos["texto_s"] = time.perf_counter() - t
 
-    t = time.perf_counter()
-    with open(saida, "w", encoding="utf-8", newline="\n") as fp:
-        fp.write(_cabecalho(ifc))
-        fp.write(texto)
-        fp.write(";\nENDSEC;\nEND-ISO-10303-21;\n")
-    tempos["grava_s"] = time.perf_counter() - t
+def _montar(ifc, ids, anotacao_id: int, cancelar, tempos: dict) -> str:
+    ctrl = _ControleChave(cancelar)
+    ctrl.checar()
+    with _numeros_c():
+        t = time.perf_counter()
+        ordem, linhas = _coletar(ifc, ids, anotacao_id, ctrl)
+        tempos["coleta_s"] = time.perf_counter() - t
 
+        t = time.perf_counter()
+        texto = _cabecalho(ifc) + ";\n".join(linhas[i] for i in ordem) + ";\nENDSEC;\nEND-ISO-10303-21;\n"
+        tempos["texto_s"] = time.perf_counter() - t
     tempos["n_entidades"] = len(ordem)
-    tempos["mb"] = os.path.getsize(saida) / 1e6
-    return tempos
+    ctrl.checar()
+    return texto
+
+
+def texto_reduzido(ifc, ids, anotacao_id, cancelar=None) -> str:
+    """Texto do IFC reduzido; levanta `CacheCancelado` se `cancelar` for acionado."""
+    return _montar(ifc, ids, anotacao_id, cancelar, {})
 
 
 def escrever_reduzido(ifc, ids, anotacao_id, saida) -> dict:
     """Escreve `saida` com o IFC reduzido e devolve tempos (s), `n_entidades` e `mb`."""
-    anterior = locale.setlocale(locale.LC_NUMERIC)
-    try:
-        locale.setlocale(locale.LC_NUMERIC, "C")
-        return _executar(ifc, ids, anotacao_id, saida)
-    finally:
-        locale.setlocale(locale.LC_NUMERIC, anterior)
+    tempos: dict[str, float] = {}
+    texto = _montar(ifc, ids, anotacao_id, None, tempos)
+    t = time.perf_counter()
+    with open(saida, "w", encoding="utf-8", newline="\n") as fp:
+        fp.write(texto)
+    tempos["grava_s"] = time.perf_counter() - t
+    tempos["mb"] = os.path.getsize(saida) / 1e6
+    return tempos
