@@ -242,7 +242,7 @@ CORTE = re.compile(r"from obim_geometria\.visibilidade import\b")  # ADR-004 eme
 
 def proibidos(raiz):
     return [f"{p.relative_to(raiz)}:{i}" for p in Path(raiz).rglob("*.py")
-            for i, x in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if PROIBIDO.search(CORTE.sub("", x) if p.name == "corte2d.py" else x)]
+            for i, x in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if PROIBIDO.search(CORTE.sub("", x) if p.name == "corte2d.py" and p.parent.name == "planta2d" else x)]
 
 
 def test_caso10_app_sem_geometria_nem_serializador_nem_iterator():
@@ -259,9 +259,11 @@ def test_caso10_o_verificador_pega_e_deixa_passar(tmp_path, linha, barra):
     assert len(proibidos(tmp_path)) == barra
 
 
-@pytest.mark.parametrize("nome,linha,barra", [("corte2d.py", "from obim_geometria.visibilidade import secao_plana", 0), ("a.py", "from obim_geometria.visibilidade import secao_plana", 1),
-                                              ("corte2d.py", "from obim_geometria.visibilidadex import x", 1), ("corte2d.py", "from obim_geometria.visib_base import x", 1),
-                                              ("corte2d.py", "from obim_geometria.visibilidade import x; import ifcopenshell.geom", 1)])
+@pytest.mark.parametrize("nome,linha,barra", [("planta2d/corte2d.py", "from obim_geometria.visibilidade import secao_plana", 0), ("a.py", "from obim_geometria.visibilidade import secao_plana", 1),
+                                              ("corte2d.py", "from obim_geometria.visibilidade import secao_plana", 1),
+                                              ("planta2d/corte2d.py", "from obim_geometria.visibilidadex import x", 1), ("planta2d/corte2d.py", "from obim_geometria.visib_base import x", 1),
+                                              ("planta2d/corte2d.py", "from obim_geometria.visibilidade import x; import ifcopenshell.geom", 1)])
 def test_caso10_emenda3_visibilidade_so_no_corte2d(tmp_path, nome, linha, barra):
+    (tmp_path / nome).parent.mkdir(exist_ok=True)
     (tmp_path / nome).write_text(linha + "\n", encoding="utf-8")
     assert len(proibidos(tmp_path)) == barra
