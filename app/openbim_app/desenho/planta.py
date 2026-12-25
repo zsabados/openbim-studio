@@ -6,6 +6,7 @@ import contextlib
 import dataclasses
 import functools
 import math
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable
@@ -16,7 +17,7 @@ import ifcopenshell.util.placement
 import ifcopenshell.util.unit
 
 from openbim_app import registro, vistas_ifc
-from openbim_app.desenho import auxiliar, selecao
+from openbim_app.desenho import auxiliar, reduzido, selecao
 from openbim_app.desenho.cache import (
     CacheCancelado,
     assinatura_arquivo,
@@ -382,6 +383,18 @@ def gerar_planta(
     else:
         arq_cache, sig_chave = resolver_assinatura(caminho_ifc)
 
+    # tela, modelo em memória: o IFC é lido uma vez só; o texto da cópia também é a chave do cache
+    texto, texto_s = None, 0.0
+    if por_peca and caminho_ifc is None:
+        t0 = time.perf_counter()
+        try:
+            texto = reduzido.texto_reduzido(ifc, [i for i, _g in pedido["elementos"]], anotacao.id(), cancelar)
+        except CacheCancelado as exc:
+            raise auxiliar.DesenhoCancelado("Operação cancelada na cópia do modelo") from exc
+        except Exception:  # noqa: BLE001  caminho antigo: chave pelo modelo e, se preciso, IFC inteiro
+            registro.log.warning("planta: cópia reduzida não montada", exc_info=True)
+        texto_s = time.perf_counter() - t0
+
     def _preparar_planta(caminho_atual, sig_atual):
         ped_exec = dict(pedido)
         if caminho_atual is not None and sig_atual is not None and pasta_geo_str:
@@ -393,7 +406,11 @@ def gerar_planta(
             if (caminho_atual is not None and sig_atual is not None)
             else {}
         )
+        if texto is not None:
+            kw_prep["texto"] = texto
         p = _pilha.enter_context(auxiliar.preparar(ifc, ped_exec, **kw_prep))
+        if texto is not None:
+            p.copia_s += texto_s
         return p, (getattr(p, "pedido", None) or {}).get("assinatura")
 
     def _chave(**kw):
@@ -444,7 +461,13 @@ def gerar_planta(
             if (arq_cache is not None and sig_chave is not None)
             else {}
         )
-        ch = _chave(**kw_chave)
+        if texto is None:
+            ch = _chave(**kw_chave)
+        else:
+            try:
+                ch = cache.chave_texto(pedido, texto, cancelar=cancelar)
+            except CacheCancelado as exc:
+                raise auxiliar.DesenhoCancelado("Operação cancelada no cálculo da chave do cache") from exc
         r = cache.obter(ch)
         if r is None:
             r, sig_prep, divergente, ch_grafo = _executar_com_retry(_preparar_planta(arq_cache, sig_chave))
