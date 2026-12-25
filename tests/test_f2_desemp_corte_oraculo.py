@@ -137,12 +137,19 @@ def vao(*na_frente):
     return rodar({**pecas, **{f"f{i}": p for i, p in enumerate(na_frente)}})["janela"]
 
 
+def tapada(esq, dir_, *cortes):
+    """Janela à vista de esq a dir_. O lado em `cortes` é da peça da frente (PR 320, cartao-janela-corte.md, regra 2):
+    recua 0,1 mm para dentro do que se vê e para a 0,2 mm do contorno próprio, que fica no lugar."""
+    lados = [(x, 1, x, 2) if x not in cortes else (x + d, 1.0002, x + d, 1.9998) for x, d in ((esq, 1e-4), (dir_, -1e-4))]
+    return [(esq, 1, dir_, 1), (esq, 2, dir_, 2), *lados]
+
+
 def test_c1_contorno_da_janela_no_vao():
     iguais(vao()["ar"], ret(0, 1, 1, 2))
     for tampa in (cx(-.5, .5, 1, 1.1, .5, 2.5), folha((-.5, .5, .5, 2.5), y=1)):
-        iguais(vao(tampa)["ar"], ret(.5, 1, 1, 2))
+        iguais(vao(tampa)["ar"], tapada(.5, 1, .5))
     # duas tampas, uma pesada, que só juntas deixam a faixa do meio
-    iguais(vao(folha((-.5, .25, .5, 2.5), y=1), cx(.75, 1.5, 1.2, 1.3, .5, 2.5))["ar"], ret(.25, 1, .75, 2))
+    iguais(vao(folha((-.5, .25, .5, 2.5), y=1), cx(.75, 1.5, 1.2, 1.3, .5, 2.5))["ar"], tapada(.25, .75, .25, .75))
     assert vao(cx(-.5, 1.5, 1, 1.1, .5, 2.5), folha((-.5, .5, .5, 2.5), y=1.5)) is None
 
 
