@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-VERSAO_MODULO = "1"
+VERSAO_MODULO = "2"
 VERSAO_VISIB_NATIVO = "1"
 
 
