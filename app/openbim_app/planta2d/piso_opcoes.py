@@ -60,7 +60,7 @@ class BarraOpcoesPiso(QWidget):
         self._desl = 0.0
         self._forma, self._borda = "comodo", "face_interna"
         self._vincular, self._solo = True, False
-        self._pode_confirmar = False
+        self._pode_confirmar = self._furo = False
         self._cb_n, self._cb_t = QComboBox(), QComboBox()
         self._ed_topo = QLineEdit()
         self._cb_forma, self._cb_borda = QComboBox(), QComboBox()
@@ -141,9 +141,7 @@ class BarraOpcoesPiso(QWidget):
         self._cb_borda.setEnabled(eh_comodo)
         self._ck_vinc.setEnabled(eh_comodo)
         self._ck_vinc.setVisible(eh_comodo)
-        self._btn_confirmar.setVisible(eh_contorno)
-        self._btn_cancelar.setVisible(eh_contorno)
-        self._btn_confirmar.setEnabled(eh_contorno and self._pode_confirmar)
+        self._sync_confirmar()
         self._ck_vinc.setChecked(self._vincular)
         self._ck_solo.setChecked(self._solo)
         if self._desl is not None:
@@ -151,7 +149,18 @@ class BarraOpcoesPiso(QWidget):
 
     def definir_pode_confirmar(self, ok: bool) -> None:
         self._pode_confirmar = bool(ok)
-        self._btn_confirmar.setEnabled(self._forma == "contorno" and self._pode_confirmar)
+        self._sync_confirmar()
+
+    def definir_furo(self, ligado: bool) -> None:
+        """Furo em desenho: Confirmar/Cancelar aparecem em qualquer forma, sem trocá-la."""
+        self._furo = bool(ligado)
+        self._sync_confirmar()
+
+    def _sync_confirmar(self):
+        desenha = self._forma == "contorno" or self._furo
+        self._btn_confirmar.setVisible(desenha)
+        self._btn_cancelar.setVisible(desenha)
+        self._btn_confirmar.setEnabled(desenha and self._pode_confirmar)
 
     def _emitir(self):
         self._sync()
