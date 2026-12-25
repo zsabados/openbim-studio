@@ -3,7 +3,8 @@
 completo na tela e IGUAL ao inteiro do zero, e a parede longe (Z) nao foi recalculada.
 Contrato: docs/state/reports/F2-DESEMP/spec-mover.md. Hoje: test_1 falha porque Z e recalculada em todo passo (a igualdade ja
 vale) e test_5 porque `so_guids` e `motor_pecas` nao existem; test_2, test_3 e test_4 sao guardas e passam.
-test_6 e test_7: buracos achados na revisao Opus (corrente que se abre longe do movel; passo so do tipo seguido de outro)."""
+test_6 e test_7: buracos achados na revisao Opus (corrente que se abre longe do movel; passo so do tipo seguido de outro).
+test_8: quarta revisao (parcial esperando a fila do processo de desenho com o modelo preso)."""
 import threading
 
 import numpy as np
@@ -92,7 +93,8 @@ def casa(janela7, monkeypatch, erros):
     original = auxiliar.executar
 
     def executar(prep, **k):
-        t.calculadas += [e[1] for e in prep.pedido.get("elementos") or ()]
+        if prep.pedido.get("op") == "desenho":  # analisar (provar quem nao tem linha) nao e desenhar
+            t.calculadas += [e[1] for e in prep.pedido.get("elementos") or ()]
         return original(prep, **k)
     monkeypatch.setattr(auxiliar, "executar", executar)
 
@@ -376,3 +378,36 @@ def test_7_passo_so_do_tipo_nao_se_perde_no_acumulado(casa, outro):
     zero = do_zero(t)
     assert zero[t.E1] != antes[t.E1] and zero[t.E2] != antes[t.E2], "pre-condicao: as linhas de camada andam"
     conferir(t)
+
+
+def test_8_parcial_na_fila_do_desenho_nao_segura_o_modelo(casa, monkeypatch):
+    """Outra vista ocupa a fila dos desenhos: o parcial espera, mas com a leitura solta (regra da C8a) e a edicao entra."""
+    from openbim_app.desenho import auxiliar
+    from openbim_app.sessao_modelo import ModeloOcupado
+    t = casa
+    antes = na_tela(t)
+    preparou, original = threading.Event(), auxiliar.preparar
+
+    def preparar(*a, **k):
+        preparou.set()  # o pedido ja esta com o modelo na mao
+        return original(*a, **k)
+    monkeypatch.setattr(auxiliar, "preparar", preparar)
+    assert auxiliar._TRAVA_FILHO.acquire(timeout=10.0)
+    try:
+        _mover(t, [t.N], (0.5, 0.0, 0.0))
+        assert _aguardar(preparou.is_set, 15.0), "pre-condicao: o parcial comecou"
+        for i in range(5):
+            try:
+                with t.pr.sessao.escrever(espera=3.0):  # folga para a janela normal, que dura menos de 1 s
+                    pass
+            except ModeloOcupado:
+                pytest.fail(f"tentativa {i}: o parcial espera a fila com o modelo preso; a edicao e recusada")
+            _aguardar(lambda: False, 0.3)
+        assert t.lig._chave is not None and t.lig._completo[0] < t.pr.historico.revisao, "pre-condicao: ainda na fila"
+        _andar_movel(t, t.K, 0.1, 0.0)
+    finally:
+        auxiliar._TRAVA_FILHO.release()
+    assentar(t)
+    agora = conferir(t)
+    assert agora[t.N] != antes[t.N] and agora[t.K] != antes[t.K]
+    assert t.Z not in t.calculadas
