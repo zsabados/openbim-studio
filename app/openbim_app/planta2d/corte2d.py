@@ -90,10 +90,16 @@ def _sobra(tri, outras, z_topo, tapado, moldura):
         p, t = _recortar_semi_espaco(q, t, q[:, 2])
         p, t = _recortar_semi_espaco(p, t, z_topo + 1e-4 - p[:, 2])
         frente.append(p[t])
-    resto = shapely.difference(shapely.difference(uniao(tri), tapado), uniao(np.concatenate(frente)))
+    silhueta = uniao(tri)
+    resto = shapely.difference(shapely.difference(silhueta, tapado), uniao(np.concatenate(frente)))
     partes = shapely.get_parts(resto)
     partes = partes[~shapely.is_empty(shapely.buffer(partes, -1e-3))]  # lasca de borda coincidente nao conta
-    return _linhas(shapely.difference(shapely.boundary(partes), moldura))  # borda da vista nao vira linha
+    # sempre as duas familias: contorno proprio no lugar e cortes recuados (cercam cada pedaco)
+    proprias = shapely.intersection(shapely.boundary(partes), shapely.buffer(shapely.boundary(silhueta), 1e-5))
+    recuo = shapely.boundary(shapely.buffer(partes, -1e-4))  # onde a da frente corta: 0,1 mm para dentro
+    cortes = shapely.difference(recuo, shapely.buffer(shapely.boundary(silhueta), 2e-4))
+    return np.vstack([_linhas(shapely.difference(proprias, moldura)),  # borda da vista nao vira linha
+                      _linhas(shapely.difference(cortes, shapely.buffer(moldura, 2e-4)))])
 
 
 def _na_moldura(x0, y0, x1, y1, janela) -> bool:
@@ -189,7 +195,10 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
         try:
             vista = silhuetas[g].result() if g in silhuetas else ()
             if g in sobras:
-                ar = np.vstack([ar, sobras[g].result()])
+                try:
+                    ar = np.vstack([ar, sobras[g].result()])
+                except Exception:  # fica com as linhas do motor
+                    _log.warning("peca %s: contorno da esquadria falhou", g, exc_info=True)
                 if not len(ar):
                     continue
             saida[g] = {"nivel": m.nivel, "outro": False, "eixo": None, "prov": False, "eh_viga": False,
