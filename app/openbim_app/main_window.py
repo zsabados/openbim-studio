@@ -2113,6 +2113,70 @@ class MainWindow(QMainWindow):
         self.abrir_planta(vista)
         return True
 
+    def _abrir_corte(self, gid) -> None:
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                vista = vistas_ifc.ler_vista(a, gid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except KeyError:  # sumiu entre o desenho e o clique
+            return
+        self.abrir_planta(vista)
+
+    def _menu_linha_corte(self, gid, pos_global, x, y) -> None:
+        if not self._edicao_ligada():
+            return
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        menu.addAction(self.tr("Alterar profundidade"), lambda: self._alterar_profundidade(gid, x, y))
+        menu.exec(pos_global)
+
+    def _alterar_profundidade(self, gid, x, y) -> None:
+        """Mesmo campo do Novo corte (B7), com a profundidade atual; (x, y) = clique local na planta."""
+        lig = self.ligacao_ativa()
+        linha = next((c for c in lig.widget.cortes() if c.gid == gid), None) if lig is not None else None
+        if linha is None:
+            return
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                q = vistas_ifc.ler_quadro(a, gid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (KeyError, ValueError):
+            return
+        self._desarmar_no_corte()  # antes do aviso: parar() limpa a barra de estado
+        if not q.vertical:
+            return self._avisar_edicao(self.tr("Corte de outro programa: só dá para ver."))
+        from openbim_app.planta2d.corte_ferramenta import FerramentaCorte  # tardio: regra 9
+        simbolo = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"][0]
+        f = FerramentaCorte(lig, lambda *a: self._gravar_profundidade(gid, a[-1]), simbolo,
+                            q.profundidade, self.viewport_3d._caixa_total())
+        lig.definir_ferramenta(f)
+        k = 40 * lig.widget.metros_por_px()  # o campo fica junto do clique, do lado para onde o corte olha
+        f.editar((linha.p1, linha.p2), (x + linha.olhar[0] * k, y + linha.olhar[1] * k))
+
+    def _gravar_profundidade(self, gid, profundidade) -> bool:
+        """False mantém o campo aberto (modelo ocupado ou erro); True fecha."""
+        pr = self.projeto
+        try:
+            with pr.sessao.escrever(espera=1.0) as esc:
+                with pr.historico.transacao(esc, rotulo="Mudar profundidade do corte") as t:
+                    vistas_ifc.mudar_profundidade(esc.arquivo, gid, profundidade)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        except ValueError as exc:  # volume girado ou sumido: tentar de novo não adianta
+            registro.log.warning("Profundidade recusada: %s", exc)
+            self._parar_ferramentas_planta()
+            self._avisar_edicao(self.tr("Este corte veio de outro programa: só dá para ver."))
+            return False
+        except Exception as exc:
+            registro.log.warning("Falha ao mudar a profundidade: %s", exc)
+            self._avisar_edicao(self.tr("Não foi possível mudar a profundidade."))
+            return False
+        self._aplicar_resumo(t.resumo)
+        return True
+
     def abrir_planta(self, vista):
         i = self.abas.abrir_planta(vista)
         if self.projeto is not None and self.ligacao_planta(vista["gid"]) is None:
@@ -2131,6 +2195,8 @@ class MainWindow(QMainWindow):
             lig.widget.desenhos_mudaram.connect(self._tb_selecao.agendar)
             lig.widget.vista_mudou.connect(self._atualizar_barra_desenho_sel)  # desfazer troca o tipo sem mudar a seleção
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
+            lig.widget.corte_pedido.connect(self._abrir_corte)
+            lig.widget.menu_corte_pedido.connect(self._menu_linha_corte)
             hab = self.barra_estado.snaps_habilitados()
             for tipo in ("final", "meio", "intersecao", "perpendicular"):
                 lig.widget.definir_snap_habilitado(tipo, tipo in hab)
