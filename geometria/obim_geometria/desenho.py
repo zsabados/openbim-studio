@@ -1918,20 +1918,19 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list)
     Nada aqui calcula peca no processo pai: a que derruba um derrubaria tudo.
     shortcut: fila dividida por peso em 2 lotes; fila dinamica se um ajudante ficar parado demais."""
     h = float(pedido["vista"]["altura_corte_m"])
-    certas, limite, quem = [], [], {}
+    certas, limite = [], []
     for i, guid in restantes:
         el = f.by_id(i)
         if el is None or any(el.is_a(c) for c in ("IfcDoor", "IfcWindow", "IfcOpeningElement")) or el.Representation is None:
             continue  # a tela mostra o simbolo leve; sem forma nao ha o que desenhar
         m = _malha_caixa(formas.get(i))
-        if m is None or (m[4] > h and m[3] <= h + _FOLGA_MUDA):
+        if m is None or (m[4] > h and m[3] <= h):
             certas.append([i, guid])  # o motor rapido nunca fica com estas
         elif m[4] >= h - _FOLGA_MUDA and m[3] <= h + _FOLGA_MUDA:
             limite.append([i, guid])  # topo no corte ou logo abaixo: espera o motor, senao sai duas vezes
-        quem[i] = guid
 
     resultados, falhas, futuros, relogios = [], set(), [], []
-    motor_svg, motor_ids, motor_s, grupos, agrupar_s = [], [], 0.0, [restantes] if restantes else [], 0.0
+    motor_svg, motor_ids, fora, motor_s, grupos, agrupar_s = [], [], set(), 0.0, [restantes] if restantes else [], 0.0
     with ThreadPoolExecutor(max_workers=_AJUDANTES) as ex:
         def pedir(pecas, n_lotes):
             grupos_1 = [[e] for e in pecas]
@@ -1947,8 +1946,8 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list)
             grupos = componentes.dividir_elementos(
                 pedido.get("arquivo"), restantes, threads=pedido.get("threads"), formas=formas, f=f)
             agrupar_s = time.perf_counter() - t0
-            motor_svg, motor_ids, _fora, motor_s = _motor_por_grupos(f, pedido, grupos, formas)
-        pedir([e for e in limite if e[0] not in set(motor_ids)], 1)
+            motor_svg, motor_ids, fora, motor_s = _motor_por_grupos(f, pedido, grupos, formas)
+        pedir([e for e in limite if e[0] not in fora.union(motor_ids)], 1)  # fora: base acima do corte
 
         refazer = []
         for lote, futuro in futuros:
