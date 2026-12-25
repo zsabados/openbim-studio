@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from openbim_app import unidades
-from openbim_app.planta2d import desenho2d_estilo, ferramentas, hachura, leve, lote, selecao2d, snaps2d
+from openbim_app.planta2d import corte_linha, desenho2d_estilo, ferramentas, hachura, leve, lote, selecao2d, snaps2d
 
 MPP_INICIAL = 0.01
 MPP_MIN = 1e-4
@@ -149,6 +149,8 @@ class VistaPlanta(QWidget):
     snap_capturado = Signal(object, bool)
     cota_editada = Signal(str, str, float, object)
     alca_pedida = Signal(str, int, float, float)  # guid, 0|1|2, cursor local
+    corte_pedido = Signal(str)  # duplo clique na linha do corte (B7)
+    menu_corte_pedido = Signal(str, object, float, float)  # gid, pos global, clique local
 
     def __init__(self, camada, parent=None):
         super().__init__(parent)
@@ -167,6 +169,7 @@ class VistaPlanta(QWidget):
         self._completo: dict = {}  # guid -> completo.Grupo ja filtrado pela ligacao (C8c)
         self._hach_comp: dict = {}  # guid -> (grupo, material, escala, linhas ou None): cache do C7d
         self._desenhos: tuple = ()  # desenho2d_estilo.Desenho, na ordem de criacao (F2-S11)
+        self._cortes, self._corte_pre = (), None  # corte_linha.LinhaCorte (B7) e o gid sob o cursor
         self._desenhos_prontos = None  # (escala, desenhos, preparados, pendente)
         self._desenhos_pixmap = None  # (preparados, (vista), QPixmap)
         self._sel_des: tuple = ()
@@ -366,6 +369,25 @@ class VistaPlanta(QWidget):
                 self.definir_desenhos_selecionados(novos)
             else:
                 self.vista_mudou.emit()  # mudou de lugar: a mini-barra acompanha
+
+    def cortes(self) -> tuple:
+        return self._cortes
+
+    def definir_cortes(self, cortes):
+        if tuple(cortes) != self._cortes:
+            self._cortes = tuple(cortes)
+            if self._corte_pre not in {c.gid for c in self._cortes}:
+                self._soltar_corte()
+            self.update()
+
+    def _soltar_corte(self):
+        if self._corte_pre is not None:
+            self._corte_pre = None
+            self.unsetCursor()
+            self.update()
+
+    def _corte_em(self, pos):
+        return corte_linha.acertar(self._cortes, self.mundo_para_tela, pos.x(), pos.y())
 
     # --- vista ---
     def definir_vista(self, centro, metros_por_px):
@@ -581,6 +603,7 @@ class VistaPlanta(QWidget):
         pt.fillRect(self.rect(), Qt.white)
         lote.pintar(pt, self._desenho_base()[2], self.width(), self.height(), self._centro, self._mpp)
         self._pintar_desenhos(pt)  # entre o modelo e os realces/cotas
+        corte_linha.pintar(pt, self._cortes, self.mundo_para_tela, self._corte_pre, COR_CORTE, COR_REALCE)
         lote.pintar(pt, lote.montar(self._blocos_realce()), self.width(), self.height(), self._centro, self._mpp)
         if self._caixa:
             x0, y0, x1, y1 = self._caixa
@@ -848,7 +871,12 @@ class VistaPlanta(QWidget):
     def _hover(self, px, py):
         x, y = self.tela_para_mundo(px, py)
         self._ciclo.atualizar(self.camada, x, y, self._mpp, self._esc, self._indice_des())
-        self.definir_preselecao(self._ciclo.atual)
+        c = self._corte_em(QPointF(px, py))
+        if (gid := None if c is None else c.gid) != self._corte_pre:
+            self._corte_pre = gid
+            self.setCursor(Qt.CursorShape.PointingHandCursor) if gid else self.unsetCursor()
+            self.update()
+        self.definir_preselecao(None if gid else self._ciclo.atual)
         return x, y
 
     def _snap(self, x, y):
@@ -907,6 +935,8 @@ class VistaPlanta(QWidget):
             self._fechar_editor_cota()
             self.setFocus()
             self._hover(pos.x(), pos.y())
+            if self._corte_em(pos) is not None:
+                return  # aperto na linha do corte: não seleciona, não arrasta a peça de baixo (B7)
             cand, ctrl = self._ciclo.atual, bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
             # desenho marcado sob o cursor move mesmo com piso ou parede por cima dele (PO, 24/12)
             des = not ctrl and any(c.guid in self._sel_des for c in self._ciclo.candidatos)
@@ -921,6 +951,8 @@ class VistaPlanta(QWidget):
     def mouseDoubleClickEvent(self, ev):
         f = self._ferramenta_mouse() if ev.button() == Qt.LeftButton else None
         if f is None:
+            if ev.button() == Qt.LeftButton and (c := self._corte_em(ev.position())) is not None:
+                return self.corte_pedido.emit(c.gid)  # sem super(): ele repetiria o aperto
             return super().mouseDoubleClickEvent(ev)
         x, y = self.tela_para_mundo(ev.position().x(), ev.position().y())
         f.mouse_duplo(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
@@ -933,6 +965,7 @@ class VistaPlanta(QWidget):
             return
         if (f := self._ferramenta_mouse()) is not None:
             x, y = self.tela_para_mundo(pos.x(), pos.y())
+            self._soltar_corte()
             f.mouse_mover(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
             self.cursor_movido.emit(x, y)
             return
@@ -961,6 +994,8 @@ class VistaPlanta(QWidget):
         super().focusOutEvent(ev)
 
     def contextMenuEvent(self, ev):
+        if self._ferramenta_mouse() is None and (c := self._corte_em(ev.pos())) is not None:
+            return self.menu_corte_pedido.emit(c.gid, ev.globalPos(), *self.tela_para_mundo(ev.pos().x(), ev.pos().y()))
         self.menu_contexto_pedido.emit(ev.globalPos(), tuple(self._sel))
 
     def mouseReleaseEvent(self, ev):

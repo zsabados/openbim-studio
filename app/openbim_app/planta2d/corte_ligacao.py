@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import itertools
 import logging
+import math
 import queue
 import threading
 
@@ -115,6 +116,9 @@ class LigacaoCorte(LigacaoPlanta):
     def _desl_desenhos(self) -> tuple:
         return (0.0, 0.0)
 
+    def _ler_cortes(self, a) -> tuple:
+        return ()  # a aba está em (u, v): linha em (x, y) cairia no lugar errado
+
     # --- quadro e carga ---
     def _pedir_quadro(self) -> None:
         if not self._aberta:
@@ -156,8 +160,10 @@ class LigacaoCorte(LigacaoPlanta):
         self._definir_simplificada(True)
         if q is not None:
             self._t2.start()
-            if not q.vertical:
-                self._j._avisar_edicao(self.tr("Corte inclinado de outro programa: só dá para ver."))
+            if not q.vertical:  # v em pé = o que impede é o giro do volume
+                self._j._avisar_edicao(
+                    self.tr("O volume deste corte está girado; o desenho pode não bater.") if math.dist(q.v, (0, 0, 1)) < 1e-6
+                    else self.tr("Corte inclinado de outro programa: só dá para ver."))
         self.planta_atualizada.emit()
 
     def _pegar(self, g, caixa) -> bool:
