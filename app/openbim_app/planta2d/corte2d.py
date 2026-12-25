@@ -70,6 +70,32 @@ def _silhueta(tri, caixa_so):
     return tuple(_anel(r.exterior) for x in pols for r in _sem_furos(x))
 
 
+def _sobra(tri, outras, z_topo, tapado, moldura):
+    """Contorno (linhas) do que se ve de uma porta ou janela: a silhueta menos as faces na frente dela.
+    A esquadria recuada no vao tem as arestas coincidentes com a borda da parede, que o motor da por tapadas."""
+    # shortcut: "na frente" e alem do ponto mais saliente (macaneta, folha aberta); o que fica entre ele e o
+    # caixilho nao tapa. Usar profundidade por face se aparecer contorno atraves de peca.
+    import shapely
+    from obim_geometria.visibilidade import _recortar_semi_espaco
+
+    def uniao(f):
+        f = shapely.polygons(f[..., :2])
+        return shapely.union_all(f[shapely.area(f) > 1e-9], grid_size=1e-6)
+
+    mn, mx = tri[..., :2].min((0, 1)), tri[..., :2].max((0, 1))
+    frente = [np.zeros((0, 3, 3))]
+    for q, t in outras:
+        f = q[t]
+        t = t[(f[..., :2].max(1) > mn).all(1) & (f[..., :2].min(1) < mx).all(1) & (f[..., 2].max(1) > z_topo + 1e-4)]
+        p, t = _recortar_semi_espaco(q, t, q[:, 2])
+        p, t = _recortar_semi_espaco(p, t, z_topo + 1e-4 - p[:, 2])
+        frente.append(p[t])
+    resto = shapely.difference(shapely.difference(uniao(tri), tapado), uniao(np.concatenate(frente)))
+    partes = shapely.get_parts(resto)
+    partes = partes[~shapely.is_empty(shapely.buffer(partes, -1e-3))]  # lasca de borda coincidente nao conta
+    return _linhas(shapely.difference(shapely.boundary(partes), moldura))  # borda da vista nao vira linha
+
+
 def _na_moldura(x0, y0, x1, y1, janela) -> bool:
     """Sem largura e em cima do limite da janela: so encosta por fora (ou um fio dentro, pelo float32)."""
     u0, u1, v0, v1 = janela
@@ -119,7 +145,8 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
                                    profundidade=quadro.profundidade, janela=quadro.janela)
     partes = shapely.get_parts(tapado)
     arvore = shapely.STRtree(partes)
-    prontas, jobs = [], {}
+    prontas, jobs, sobras = [], {}, {}
+    moldura, nomes, caixas = shapely.buffer(shapely.boundary(janela), 1e-5), list(boas), None
     for (g, (m, q, t, aneis, aberta)), polis in zip(boas.items(), vistas):
         try:
             ar = shapely.multilinestrings(shapely.linestrings(
@@ -127,7 +154,8 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
             perto = partes[np.sort(arvore.query(ar, predicate="intersects"))]  # so o tapado que encosta na peca
             ar = _linhas(shapely.difference(shapely.intersection(ar, janela), shapely.multipolygons(perto)))
             segs = np.vstack([aberta, *(np.hstack([a, np.roll(a, -1, axis=0)]) for a in aneis)])
-            if not len(segs) and not len(ar):
+            esq = not len(segs) and getattr(m, "eh_esquadria", False)
+            if not len(segs) and not len(ar) and not esq:
                 continue
             z_topo = 0.0
             if not len(segs):
@@ -141,15 +169,29 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
                     continue
                 z_topo = float(tri[..., 2].max())
                 jobs[g] = tri, np.size(m.tris) // 3 > max_triangulos
+                if esq:  # so porta e janela pagam esta conta
+                    if caixas is None:  # caixas (u, v, w) min e max de todas as pecas, uma vez
+                        caixas = np.array([(*b[1].min(0), *b[1].max(0)) for b in boas.values()])
+                    perto_uv = ((caixas[:, 5] > z_topo + 1e-4) & (caixas[:, 3:5] > tri[..., :2].min((0, 1))).all(1)
+                                & (caixas[:, :2] < tri[..., :2].max((0, 1))).all(1))
+                    outras = [boas[nomes[i]][1:3] for i in np.flatnonzero(perto_uv) if nomes[i] != g]
+                    atras = shapely.multipolygons(partes[arvore.query(shapely.box(
+                        *tri[..., :2].min((0, 1)), *tri[..., :2].max((0, 1))), predicate="intersects")])
+                    sobras[g] = tri, outras, z_topo, atras, moldura
             prontas.append((g, m, aneis, aberta, segs, ar, z_topo))
         except Exception:
             _log.warning("peca %s: vista falhou, fica fora", g, exc_info=True)
 
     with ThreadPoolExecutor(4) as ex:  # as maiores primeiro
         silhuetas = {g: ex.submit(_silhueta, *jobs[g]) for g in sorted(jobs, key=lambda g: -len(jobs[g][0]))}
+        sobras = {g: ex.submit(_sobra, *a) for g, a in sobras.items()}
     for g, m, aneis, aberta, segs, ar, z_topo in prontas:
         try:
             vista = silhuetas[g].result() if g in silhuetas else ()
+            if g in sobras:
+                ar = np.vstack([ar, sobras[g].result()])
+                if not len(ar):
+                    continue
             saida[g] = {"nivel": m.nivel, "outro": False, "eixo": None, "prov": False, "eh_viga": False,
                         "eh_rodape": bool(m.eh_rodape), "z_topo": z_topo, "segs": segs, "aneis": aneis, "ar": ar,
                         "caixa": leve._caixa_de(segs, ar), "aneis_vista": vista, "aberta": bool(len(aberta)),
