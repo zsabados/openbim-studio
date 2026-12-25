@@ -223,12 +223,13 @@ def _expandir(ifc, so_guids, gid_vista) -> set | None:
     return alvo | afetados(ifc, Resumo((), presentes, (), (), (), ())).refazer
 
 
-def _motor_pode_desenhar(ifc, ids_mexidos, ids_vista, altura_corte) -> bool:
-    """True quando alguma peca mexida, baixa, pode nao estar barrada (encostada em parede ou pilar cortado)."""
+def _pecas_sem_linha(ifc, ids_mexidos, ids_vista, altura_corte) -> set | None:
+    """Das mexidas, as baixas e barradas pelo motor (nao tem linha nenhuma: nem precisam ser desenhadas). None quando
+    alguma peca baixa pode nao estar barrada (junto de parede, pilar, piso ou viga cortados)."""
     baixas = [el for el in map(ifc.by_id, ids_mexidos)
               if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or getattr(el, "HasOpenings", None))]
     if not baixas:
-        return False
+        return set()
     from obim_geometria import componentes, silhueta  # tardios (regra 9)
 
     def caixas(els):
@@ -243,23 +244,25 @@ def _motor_pode_desenhar(ifc, ids_mexidos, ids_vista, altura_corte) -> bool:
     formas, cx = caixas(baixas)
     baixas = [el for el in baixas if (c := cx.get(el.id())) is not None and c[5] <= altura_corte]
     if not baixas:
-        return False
-    muros = [el for el in map(ifc.by_id, ids_vista) if el.is_a("IfcWall") or el.is_a("IfcColumn")]
+        return set()
+    # quem barra ou liga a quem barra (o piso junta o pavimento num grupo so); pecas de forma barata
+    muros = [el for el in map(ifc.by_id, ids_vista) if any(el.is_a(c) for c in ("IfcWall", "IfcColumn", "IfcSlab", "IfcBeam"))]
     formas_m, cm = caixas(muros)
     formas.update(formas_m)
-    barram = {i: c for i, c in cm.items()  # o mesmo "nao candidata" do motor, so entre paredes e pilares
+    barram = {i: c for i, c in cm.items()  # o mesmo "nao candidata" do motor, so entre essas
               if c[4] <= altura_corte and (c[5] > altura_corte or getattr(ifc.by_id(i), "HasOpenings", None))}
+    grupos = componentes.dividir_elementos(None, [[el.id(), ""] for el in (*baixas, *muros)], formas=formas, f=ifc)
+    mudas = set()
     for el in baixas:
         c = cx[el.id()]
+        if silhueta.eh_pesada(len(formas[el.id()].geometry.faces) // 3):
+            continue  # sai por silhueta, nunca pelo motor: vai ao desenho
         perto = {i for i, b in barram.items()
                  if b[2] + 0.001 >= c[0] and b[0] - 0.001 <= c[2] and b[3] + 0.001 >= c[1] and b[1] - 0.001 <= c[3]}
-        grupos = componentes.dividir_elementos(None, [[i, ""] for i in (el.id(), *perto)], formas=formas, f=ifc) if perto else []
-        if any(el.id() in (ids := {i for i, _ in g}) and ids & perto for g in grupos):
-            continue  # num subconjunto ja toca quem barra: no pavimento inteiro tambem
-        n_faces = silhueta.faces_e_silhueta(el, z_corte=altura_corte)[0]
-        if not silhueta.eh_pesada(n_faces):  # pesada sai por silhueta, nunca pelo motor
-            return True
-    return False
+        if not any(el.id() in (ids := {i for i, _ in g}) and ids & perto for g in grupos):
+            return None  # num subconjunto nao toca quem barra: nao da para provar
+        mudas.add(el.id())
+    return mudas
 
 
 def _com_pilha(fn):
@@ -352,10 +355,11 @@ def gerar_planta(
         so = _expandir(ifc, so_guids, gid_vista)
     if so is not None:
         mexidos = tuple(i for i in sel.ids if ifc.by_id(i).GlobalId in so)
-        if motor_visivel and _motor_pode_desenhar(ifc, mexidos, sel.ids, altura_corte):
+        mudas = _pecas_sem_linha(ifc, mexidos, sel.ids, altura_corte) if motor_visivel else set()
+        if mudas is None:
             so = None  # o motor esconde conforme as vizinhas: inteiro no mesmo pedido
         else:
-            sel = dataclasses.replace(sel, ids=mexidos)
+            sel = dataclasses.replace(sel, ids=tuple(i for i in mexidos if i not in mudas))
             motor_visivel = False
     refeitas = None if so is None else tuple(sorted(so))
 
