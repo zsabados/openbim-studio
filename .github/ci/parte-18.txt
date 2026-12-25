@@ -1,0 +1,12 @@
+tests/test_f2_s06_c4e_oraculo.py
+tests/test_f2_s06_c4d_oraculo.py
+tests/test_f2_desemp_mover_oraculo_b.py
+tests/test_f2_v2d_b3_revisao.py
+tests/test_f2_s06_c4b_oraculo.py
+tests/test_f2_v2d_b6a2_oraculo.py
+tests/test_f2_v2d_b6a1_oraculo.py
+tests/test_f2_s06_c4a_oraculo.py
+tests/test_f2_s06_c6c_oraculo.py
+tests/test_f2_s06_c6d_oraculo.py
+tests/test_f2_s10_h_nome_oraculo.py
+tests/test_f2_v2d_b3_oraculo_b.py
