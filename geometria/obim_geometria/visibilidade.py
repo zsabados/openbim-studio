@@ -97,7 +97,7 @@ _MEMO_CHAVE_LOCKS: dict[tuple[int, tuple], list] = {}
 
 
 def _visibilidade_hibrida(
-    P, Tw, a, b, ea, eb, tol_z: float, d_eps: float, min_len: float, prep=None, memo=None
+    P, Tw, a, b, ea, eb, tol_z: float, d_eps: float, min_len: float, prep=None, memo=None, celula_min=0.002
 ) -> np.ndarray:
     """Combina z-buffer conservador em grade adaptativa com recorte analitico exato em blocos."""
     A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, tv, area2 = (
@@ -109,7 +109,7 @@ def _visibilidade_hibrida(
     mx_y = float(max(a[:, 1].max(), b[:, 1].max(), ty1.max() if len(A) else -math.inf))
     dx_dom = max(mx_x - mn_x, 0.0)
     dy_dom = max(mx_y - mn_y, 0.0)
-    g = max(0.002, math.sqrt(dx_dom * dy_dom / 5_500_000.0), (dx_dom + dy_dom) / 2_900_000.0)
+    g = max(celula_min, math.sqrt(dx_dom * dy_dom / 5_500_000.0), (dx_dom + dy_dom) / 2_900_000.0)
     while (math.ceil(dx_dom / g) + 2) * (math.ceil(dy_dom / g) + 2) > 6_000_000:
         g *= 1.05
     chave = (mn_x, mn_y, mx_x, mx_y, g)
@@ -379,6 +379,12 @@ def linhas_visiveis_multi(
     oclusores_extra: list[np.ndarray] | None = None,
 ) -> list[list[np.ndarray]]:
     """Calcula polilinhas visiveis de cada peca com oclusao mutua por todas as pecas."""
+    return _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores, oclusores_extra)
+
+
+def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_extra=None, celula_min=0.002, so=None):
+    """linhas_visiveis_multi com grade escolhida; `so` (indices): so calcula as linhas dessas, todas soldam e tapam."""
+    grade = {} if celula_min == 0.002 else {"celula_min": celula_min}  # planta: chamada como sempre
     n_trab = _validar_trabalhadores(trabalhadores)
     extra_tris = _validar_oclusores_extra(oclusores_extra)
     for nome, val in (("angulo_graus", angulo_graus), ("tol_z", tol_z), ("min_len", min_len)):
@@ -423,7 +429,8 @@ def linhas_visiveis_multi(
             cands[i] = (a[m], b[m], ea[m], eb[m])
     if not tw_oks:
         return [[] for _ in pecas_l]
-    ativos = [(i, c) for i, c in enumerate(cands) if c is not None]
+    so = None if so is None else set(so)
+    ativos = [(i, c) for i, c in enumerate(cands) if c is not None and (so is None or i in so)]
     if not ativos:
         return [[] for _ in pecas_l]
     d_eps = -1e-6
@@ -439,12 +446,12 @@ def linhas_visiveis_multi(
     res: list[list[np.ndarray]] = [[] for _ in pecas_l]
     if n_trab == 1:
         for i, c in ativos:
-            res[i] = list(_visibilidade_hibrida(P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo))
+            res[i] = list(_visibilidade_hibrida(P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo, **grade))
         return res
     with ThreadPoolExecutor(max_workers=n_trab) as pool:
         try:
             futs = [
-                (i, pool.submit(_visibilidade_hibrida, P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo))
+                (i, pool.submit(_visibilidade_hibrida, P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo, **grade))
                 for i, c in ativos
             ]
             for i, fut in futs:
@@ -575,6 +582,8 @@ def linhas_visiveis_vista(
     angulo_graus: float = 0.001,
     tol_z: float = 1e-4,
     min_len: float = 1e-4,
+    celula_min: float = 0.002,
+    so=None,
 ) -> list[list[np.ndarray]]:
     """Calcula polilinhas visiveis em (u, v) no quadro dentro de -profundidade <= w <= 0."""
     if isinstance(profundidade, bool):
@@ -620,6 +629,4 @@ def linhas_visiveis_vista(
                 s = (V2[:, eixo] - lim) if eh_max else (lim - V2[:, eixo])
                 V2, T2 = _recortar_semi_espaco(V2, T2, s)
         recortadas.append((V2, T2) if len(T2) else vazia)
-    return linhas_visiveis_multi(
-        recortadas, angulo_graus=angulo_graus, tol_z=tol_z, min_len=min_len
-    )
+    return _multi(recortadas, angulo_graus, tol_z, min_len, celula_min=celula_min, so=so)
