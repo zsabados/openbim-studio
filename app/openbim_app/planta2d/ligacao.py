@@ -210,6 +210,7 @@ class LigacaoPlanta(QObject):
         self._simpl, self._chave, self._completo, self._rev_leve = self._tipo != "FORRO", None, None, {}  # completo: (revisao, grupos)
         self._hach, self._hach_pedida = {}, None  # hachura do completo (fundo); completo com pedido em voo
         self._parcial_em_voo, self._base_em_voo = False, None
+        self._corte = None  # (pavimento, altura do corte) relidos a cada passo
         self._devendo, self._base = {}, None  # guid -> revisao do passo ainda sem desenho; base do completo (None = pedir inteiro)
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
@@ -252,6 +253,8 @@ class LigacaoPlanta(QObject):
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
                     lidos = self._ler_desenhos(a)
+                    if passos and self._params is not None:
+                        self._corte = self._ler_params(a, self._params[3])[:2]  # storey movido: nenhuma peca avisa
             except ModeloOcupado:
                 return gl, passos, False, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
@@ -325,17 +328,11 @@ class LigacaoPlanta(QObject):
             self._definir_simplificada(True)
 
     def _base_de_agora(self):
-        """Pavimento, altura do corte e deslocamento, lidos agora: se mudam, o completo anterior nao serve de base.
-        None (modelo ocupado, ainda sem parametros): pedido inteiro."""
-        from openbim_app.sessao_modelo import ModeloOcupado
+        """Pavimento, altura do corte e deslocamento: se mudam, o completo anterior nao serve de base. Os dois primeiros
+        vem da ultima leitura de um passo (_pedir_desenhos, no fundo); antes dela, dos parametros."""
         if self._params is None:
             return None
-        try:
-            with self._pr.sessao.ler(espera=0.1) as a:
-                p = self._ler_params(a, self._params[3])
-        except (ModeloOcupado, RuntimeError):
-            return None
-        return (p[0], p[1], *p[3])
+        return (*(self._corte or self._params[:2]), *self._params[3])
 
     def _anotar_passo(self, resumo) -> None:
         """Antes de a leve e o completo mudarem: guarda as pecas do passo e quem, ao lado delas, pode mudar junto."""
