@@ -607,7 +607,7 @@ class MainWindow(QMainWindow):
         return getattr(self.ligacao_ativa(), "_tipo", None) == "CORTE"
 
     def _desarmar_no_corte(self) -> None:
-        """No corte nada fica armado: as ferramentas 2D gravariam (u, v) como (x, y)."""
+        """Desarma ao chegar no corte ou recusar: ferramenta feita para a planta gravaria (u, v) como (x, y)."""
         self._parar_ferramentas_planta()
         self.viewport_3d.parar_parede()
         self._ocultar_barras_opcoes()
@@ -620,12 +620,16 @@ class MainWindow(QMainWindow):
         if not self._corte_ativo():
             return False
         self._desarmar_no_corte()  # antes do aviso: parar() limpa a barra de estado
-        self._avisar_edicao(msg or self.tr("No corte dá para selecionar, mover e apagar. Para desenhar, abra uma planta."))
+        self._avisar_edicao(msg or self.tr(
+            "No corte dá para selecionar, mover, apagar e desenhar linha e área. Para o resto, abra uma planta."))
         return True
 
     def _ferramenta_escolhida(self, nome):
         self._forro_pendente = None  # trocou de ferramenta: o furo/contorno pedido no painel morre
-        if nome not in ("selecionar", "mover") and self._recusar_no_corte():
+        livres = ("selecionar", "mover", "linha", "area")
+        if nome == "copiar" and self._desenhos_marcados()[1] and not self.viewport_3d.guids_selecionados():
+            livres += ("copiar",)  # copiar desenho 2D vale no corte (spec §1); copiar peça não
+        if nome not in livres and self._recusar_no_corte():
             return False
         self._parar_desenho2d()  # quem recusa a seguir não pode deixar Linha/Área armada
         if nome in ("linha", "area"):
@@ -816,7 +820,7 @@ class MainWindow(QMainWindow):
                 self._parar_ferramentas_planta()
                 self._barra_desenho2d_visivel(False)
                 self.coluna_ferramentas.definir_ferramenta("selecionar")
-                self._avisar_edicao(self.tr("Abra uma planta para desenhar linha ou área."))
+                self._avisar_edicao(self.tr("Abra uma planta ou um corte para desenhar linha ou área."))
             elif not armada:
                 self._iniciar_desenho2d(coluna)
         elif coluna in ("porta", "janela"):
@@ -979,7 +983,7 @@ class MainWindow(QMainWindow):
         lig = self.ligacao_ativa()  # planta comum ou de forro
         msg = None
         if lig is None:
-            msg = self.tr("Abra uma planta para desenhar linha ou área.")
+            msg = self.tr("Abra uma planta ou um corte para desenhar linha ou área.")
         elif not self._edicao_ligada():
             msg = self.tr("Ligue a edição para desenhar linhas e áreas.")
         if msg:
@@ -1484,8 +1488,6 @@ class MainWindow(QMainWindow):
             return sair(self.tr("Ligue a edição para mover paredes."))
         lig, des = self._desenhos_marcados()
         if des and not guids:
-            if self._recusar_no_corte():  # desenho 2D no corte fica fora (spec §1)
-                return False
             return self._iniciar_pontos_desenho(lig, "mover", des)
         ws = self._paredes_de(guids)
         if ws is None:
@@ -1691,8 +1693,6 @@ class MainWindow(QMainWindow):
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
         lig, des = self._desenhos_marcados()
         if des:
-            if self._recusar_no_corte():  # desenho 2D no corte fica fora (spec §1)
-                return
             return self._editar_desenhos(lig, "mover", des, vetor)
         if not self._edicao_ligada():
             return self._avisar_edicao(self.tr("Ligue a edição para mover paredes."))
@@ -2746,7 +2746,7 @@ class MainWindow(QMainWindow):
         from openbim_app.planta2d.ferramentas import desl_xy
         self._parar_ferramentas_planta()
         self.viewport_3d.parar_parede()
-        dx, dy = desl_xy(lig)
+        dx, dy = (0.0, 0.0) if lig._tipo == "CORTE" else desl_xy(lig)  # no corte a aba já é (u, v)
         f = FerramentaVerticeDesenho2D(
             lig, guid, indice, cursor,
             lambda p: self._editar_desenhos(lig, "vertice", (guid,), (indice, (p[0] + dx, p[1] + dy))))
@@ -2790,6 +2790,7 @@ class MainWindow(QMainWindow):
         from openbim_app import desenho2d
         from openbim_app.planta2d import desenho2d_camada
         pr = self.projeto
+        corte = lig._tipo == "CORTE"  # ponto e vetor já vêm em (u, v)
         try:
             if acao == "apagar":
                 r = desenho2d.apagar_desenhos(pr.sessao, pr.historico, guids)
@@ -2802,12 +2803,18 @@ class MainWindow(QMainWindow):
                     r = desenho2d.trocar_area(pr.sessao, pr.historico, guids, **{campo: valor})
             elif acao == "vertice":
                 indice, ponto = vetor
-                with pr.sessao.ler(espera=0.2) as a:
-                    [uv] = desenho2d_camada.para_vista(a, lig.gid, [ponto])
+                if corte:
+                    uv = ponto
+                else:
+                    with pr.sessao.ler(espera=0.2) as a:
+                        [uv] = desenho2d_camada.para_vista(a, lig.gid, [ponto])
                 r = desenho2d.mover_vertice(pr.sessao, pr.historico, guids[0], indice, uv)
             else:
-                with pr.sessao.ler(espera=0.2) as a:
-                    uv = desenho2d_camada.vetor_para_vista(a, lig.gid, vetor)
+                if corte:
+                    uv = (float(vetor[0]), float(vetor[1]))
+                else:
+                    with pr.sessao.ler(espera=0.2) as a:
+                        uv = desenho2d_camada.vetor_para_vista(a, lig.gid, vetor)
                 if acao == "copiar":
                     if novos := desenho2d.copiar_desenhos(pr.sessao, pr.historico, guids, uv):
                         self._ao_criar_piso(novos)
