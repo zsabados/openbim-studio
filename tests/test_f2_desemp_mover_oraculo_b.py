@@ -2,7 +2,8 @@
 """Oraculo F2-DESEMP mover, parte b (so o autor do oraculo edita): gerador real, janela real. Depois de cada passo o desenho
 completo na tela e IGUAL ao inteiro do zero, e a parede longe (Z) nao foi recalculada.
 Contrato: docs/state/reports/F2-DESEMP/spec-mover.md. Hoje: test_1 falha porque Z e recalculada em todo passo (a igualdade ja
-vale) e test_5 porque `so_guids` e `motor_pecas` nao existem; test_2, test_3 e test_4 sao guardas e passam."""
+vale) e test_5 porque `so_guids` e `motor_pecas` nao existem; test_2, test_3 e test_4 sao guardas e passam.
+test_6 e test_7: buracos achados na revisao Opus (corrente que se abre longe do movel; passo so do tipo seguido de outro)."""
 import threading
 
 import numpy as np
@@ -320,3 +321,58 @@ def test_5_gerador_diz_o_que_refez_e_quem_e_do_motor(casa):
         assert gerar().get("motor_pecas") == [f.by_guid(t.M).id()]
     d = gerar(so_guids=[t.M])
     assert d.get("so_guids") is None and t.Z in t.calculadas, "o motor entra: faz o inteiro no mesmo pedido"
+
+
+@pytest.mark.parametrize("passo", ["mover", "trocar de pavimento", "apagar"])
+def test_6_corrente_solta_o_movel_longe_da_parede_mexida(casa, passo):
+    """Movel baixo so barrado por X atraves da corrente piso-W1-W2-W3-X. Mexer em W2 abre a corrente: o motor passa a desenhar
+    o movel, que o passo nao tocou e que esta longe de W2."""
+    t = casa
+    t.parede((13.4, -0.9), (20.0, -0.9))
+    w2 = t.parede((20.0, -0.9), (20.0, 6.0))
+    t.parede((20.0, 6.0), (14.0, 4.0))
+
+    def movel_e_piso(f):
+        k = PA._k(f)
+        m = S7.caixa(f, "IfcFurniture", "Banco", 13.0 * k, 0.3 * k, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        p = S7.caixa(f, "IfcSlab", "Piso", 13.2 * k, -1.0 * k, 0.0, 0.4 * k, 1.5 * k, 0.1 * k)
+        S7.conter(f, f.by_guid(t.niveis["Térreo"]), m, p)
+        return m.GlobalId
+    m = t.bruto(movel_e_piso)
+    assentar(t)
+    antes = conferir(t)
+    assert m not in antes, "pre-condicao: barrado pela corrente"
+    {"mover": lambda: _mover(t, [w2], (3.0, 0.0, 0.0), desconectar=True),
+     "trocar de pavimento": lambda: _trocar_de_nivel(t, w2, "Cobertura"), "apagar": lambda: _apagar(t, [w2])}[passo]()
+    assentar(t)
+    assert m in do_zero(t), "pre-condicao: corrente aberta, o motor desenha o movel"
+    conferir(t)
+    t.w.desfazer_global()
+    assentar(t)
+    assert conferir(t) == antes
+
+
+@pytest.mark.parametrize("outro", [False, True], ids=["so o tipo", "tipo e logo outro passo"])
+def test_7_passo_so_do_tipo_nao_se_perde_no_acumulado(casa, outro):
+    """Trocar as camadas so na relacao do tipo muda E1 e E2 sem que elas entrem no resumo."""
+    t = casa
+    antes = na_tela(t)
+
+    def trocar(f):
+        tipo = next(x for x in f.by_type("IfcWallType") if x.Name == "Externa 19")
+        rel = next(r for r in tipo.HasAssociations if r.is_a("IfcRelAssociatesMaterial"))
+        k, velho = PA._k(f), rel.RelatingMaterial
+        novas = []
+        for c, e in zip(velho.MaterialLayers, (0.05, 0.11, 0.03)):  # mesma espessura total, divisa em outro lugar
+            dados = {n: v for n, v in c.get_info().items() if n not in ("id", "type")}
+            novas.append(f.create_entity("IfcMaterialLayer", **{**dados, "LayerThickness": e * k}))
+        rel.RelatingMaterial = f.create_entity("IfcMaterialLayerSet", MaterialLayers=novas, LayerSetName=velho.LayerSetName)
+    t.bruto(trocar)
+    r = t.pr.historico.ultimo_resumo
+    assert not {t.E1, t.E2} & {*r.criados, *r.alterados}, "pre-condicao: o passo so avisa o tipo"
+    if outro:
+        _mover(t, [t.N], (0.5, 0.0, 0.0))  # sem esperar o desenho do primeiro
+    assentar(t)
+    zero = do_zero(t)
+    assert zero[t.E1] != antes[t.E1] and zero[t.E2] != antes[t.E2], "pre-condicao: as linhas de camada andam"
+    conferir(t)
