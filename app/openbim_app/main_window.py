@@ -4,6 +4,7 @@
 import logging
 import math
 import dataclasses
+import itertools
 import os
 import tempfile
 import threading
@@ -135,6 +136,18 @@ def icone_aplicacao() -> QIcon:
     return QIcon(str(caminho)) if caminho is not None else QIcon()
 
 
+FOLGA_CORTE_M = 5.0  # o corte novo passa do prédio em cima e embaixo
+
+
+def _letras(n: int) -> str:
+    """1 = A, 26 = Z, 27 = AA."""
+    s = ""
+    while n:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
 class MainWindow(QMainWindow):
     _pavimento_ativo = None  # GlobalId do pavimento clicado na árvore; a seleção do 3D o desfaz
     _grav_fim = Signal(object)  # resultado da gravação da cópia (thread de trabalho -> interface)
@@ -147,6 +160,7 @@ class MainWindow(QMainWindow):
         if not icone.isNull():
             self.setWindowIcon(icone)
         self.resize(1024, 700)
+        self._profundidade_corte = None  # F2-V2D-B5: a última usada, em metros
         self.setAcceptDrops(True)
         self.show_error_dialogs = True  # testes desligam para não abrir diálogo
         self.last_error = None
@@ -2023,7 +2037,11 @@ class MainWindow(QMainWindow):
             for gid, nome in sem:  # IFC de fora: a planta nasce no primeiro clique
                 acao = menu.addAction(nome)
                 acao.triggered.connect(lambda _c=False, g=gid, n=nome, t=tipo: self._criar_planta_do_pavimento(g, n, t))
-            menu.setEnabled(bool(vistas or sem))
+            if tipo == "CORTE":  # depois da lista: os cortes prontos ficam em cima
+                if vistas:
+                    menu.addSeparator()
+                menu.addAction(self.tr("Novo corte"), self.novo_corte)
+            menu.setEnabled(bool(vistas or sem) or tipo == "CORTE")
         except Exception as exc:
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
 
@@ -2046,6 +2064,54 @@ class MainWindow(QMainWindow):
             return self._avisar_edicao(self.tr("Não foi possível criar a planta deste pavimento."))
         self._aplicar_resumo(t.resumo)
         self.abrir_planta(vista)
+
+    def novo_corte(self) -> bool:
+        """Vista > Cortes > Novo corte (F2-V2D-B5): só na planta, com a edição ligada."""
+        lig = self.ligacao_ativa()
+        msg = None
+        if lig is None or getattr(lig, "_tipo", None) in ("FORRO", "CORTE"):
+            msg = self.tr("Abra uma planta para criar um corte.")
+        elif not self._edicao_ligada():
+            msg = self.tr("Ligue a edição para criar cortes.")
+        self._desarmar_no_corte()  # antes do aviso: parar() limpa a barra de estado
+        if msg:
+            self._avisar_edicao(msg)
+            return False
+        from openbim_app.planta2d.corte_ferramenta import FerramentaCorte  # tardio: regra 9
+        simbolo = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"][0]
+        f = FerramentaCorte(lig, partial(self._gravar_corte, lig), simbolo, self._profundidade_corte,
+                            self.viewport_3d._caixa_total())
+        lig.definir_ferramenta(f)
+        lig.widget.setFocus()
+        f.dica()
+        return True
+
+    def _gravar_corte(self, lig, p1, p2, lado, profundidade) -> bool:
+        from openbim_app.planta2d.ferramentas import desl_xy  # tardio: regra 9
+        pr, desl, caixa = self.projeto, lig._desl_3d(), self.viewport_3d._caixa_total()
+        dx, dy = desl_xy(lig)
+        mundo = [(p[0] + dx, p[1] + dy) for p in (p1, p2, lado)]
+        z0, z1 = (0.0, 0.0) if caixa is None else (float(caixa[0][2]) + desl[2], float(caixa[1][2]) + desl[2])
+        try:
+            with pr.sessao.escrever(espera=1.0) as esc:
+                with pr.historico.transacao(esc, rotulo="Criar corte") as t:
+                    usados = {v["nome"] for v in vistas_ifc.listar_vistas(esc.arquivo)}
+                    nome = next(n for i in itertools.count(1) if (n := self.tr("Corte %s") % _letras(i)) not in usados)
+                    gid = vistas_ifc.criar_corte(esc.arquivo, nome, *mundo, profundidade,
+                                                 (z0 - FOLGA_CORTE_M, z1 + FOLGA_CORTE_M))
+                    vista = vistas_ifc.ler_vista(esc.arquivo, gid)  # sem 2ª leitura: falhar aqui não deixa corte gravado
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        except Exception as exc:
+            registro.log.warning("Falha ao criar o corte: %s", exc)
+            self._avisar_edicao(self.tr("Não foi possível criar o corte."))
+            return False
+        self._profundidade_corte = profundidade
+        self._aplicar_resumo(t.resumo)
+        self._parar_ferramentas_planta(alvo=lig)  # antes de trocar de aba
+        self.abrir_planta(vista)
+        return True
 
     def abrir_planta(self, vista):
         i = self.abas.abrir_planta(vista)
@@ -2115,6 +2181,7 @@ class MainWindow(QMainWindow):
             self._parar_ferramentas_planta(alvo=lig)  # troca de projeto: nada armado sobre ligacao morta
             lig.fechar()
         self._ligacoes.clear()
+        self._profundidade_corte = None  # troca de projeto
 
     def fechar_aba(self, indice):
         return self.abas.fechar_aba(indice)  # o sinal aba_fechada cuida do desarme e da ligacao
