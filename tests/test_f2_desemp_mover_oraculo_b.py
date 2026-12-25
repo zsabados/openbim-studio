@@ -4,7 +4,8 @@ completo na tela e IGUAL ao inteiro do zero, e a parede longe (Z) nao foi recalc
 Contrato: docs/state/reports/F2-DESEMP/spec-mover.md. Hoje: test_1 falha porque Z e recalculada em todo passo (a igualdade ja
 vale) e test_5 porque `so_guids` e `motor_pecas` nao existem; test_2, test_3 e test_4 sao guardas e passam.
 test_6 e test_7: buracos achados na revisao Opus (corrente que se abre longe do movel; passo so do tipo seguido de outro).
-test_8: quarta revisao (parcial esperando a fila do processo de desenho com o modelo preso)."""
+test_8: quarta revisao (parcial esperando a fila do processo de desenho com o modelo preso).
+test_9: quinta revisao (leitura presa enquanto o processo prova ou desenha). Contrato: spec-prova.md."""
 import threading
 
 import numpy as np
@@ -93,9 +94,17 @@ def casa(janela7, monkeypatch, erros):
     original = auxiliar.executar
 
     def executar(prep, **k):
-        if prep.pedido.get("op") == "desenho":  # analisar (provar quem nao tem linha) nao e desenhar
-            t.calculadas += [e[1] for e in prep.pedido.get("elementos") or ()]
-        return original(prep, **k)
+        ped = prep.pedido
+        if ped.get("op") != "desenho":
+            return original(prep, **k)
+        guid = dict(ped.get("elementos") or ())
+        if "so_ids" not in ped:  # pedido inteiro: conta mesmo se for cancelado
+            t.calculadas += guid.values()
+            return original(prep, **k)
+        # parcial leva o pavimento todo so para a prova: contam as pecas que o processo desenhou de fato
+        r = original(prep, **k)
+        t.calculadas += [g for i, g in guid.items() if i in set(r["enviados"]) or g in r["svg"]]
+        return r
     monkeypatch.setattr(auxiliar, "executar", executar)
 
     t.fazer = lambda r: t.w._aplicar_resumo(pr.historico.ultimo_resumo)  # resumo do passo que acabou de fechar
@@ -411,3 +420,41 @@ def test_8_parcial_na_fila_do_desenho_nao_segura_o_modelo(casa, monkeypatch):
     agora = conferir(t)
     assert agora[t.N] != antes[t.N] and agora[t.K] != antes[t.K]
     assert t.Z not in t.calculadas
+
+
+@pytest.mark.parametrize("passo", ["parcial", "sem prova: vira inteiro", "apagar: nada a desenhar"])
+def test_9_edicao_entra_com_o_processo_da_prova_parado(casa, monkeypatch, passo):
+    """O processo de geometria parado logo no comeco, com a fila livre: a leitura ja esta solta, e a edicao com o prazo das
+    ferramentas (0,2 s) entra sempre."""
+    from openbim_app.desenho import auxiliar
+    from openbim_app.sessao_modelo import ModeloOcupado
+    t = casa
+    antes = na_tela(t)
+    parado, soltar, original = threading.Event(), threading.Event(), auxiliar._executar_filho
+
+    def executar_filho(*a, **k):
+        parado.set()
+        assert soltar.wait(30.0)
+        return original(*a, **k)
+    monkeypatch.setattr(auxiliar, "_executar_filho", executar_filho)
+    try:
+        {"parcial": lambda: _mover(t, [t.N], (0.5, 0.0, 0.0)), "sem prova: vira inteiro": lambda: _andar_movel(t, t.M, 8.0, 0.0),
+         "apagar: nada a desenhar": lambda: _apagar(t, [t.N])}[passo]()
+        assert _aguardar(parado.is_set, 15.0), "pre-condicao: o pedido chegou ao processo de geometria"
+        for i in range(5):
+            try:
+                with t.pr.sessao.escrever(espera=0.2):
+                    pass
+            except ModeloOcupado:
+                pytest.fail(f"tentativa {i}: a leitura fica presa enquanto o processo calcula; a edicao e recusada")
+        assert t.lig._chave is not None and t.lig._completo[0] < t.pr.historico.revisao, "pre-condicao: ainda calculando"
+        _mover(t, [t.D], (0.0, 0.5, 0.0))  # edicao de verdade, com o pedido anterior no meio
+    finally:
+        soltar.set()
+    assentar(t)
+    agora = conferir(t)
+    assert agora[t.D] != antes[t.D]
+    assert {"parcial": agora.get(t.N) != antes[t.N], "sem prova: vira inteiro": t.M in agora,
+            "apagar: nada a desenhar": t.N not in agora}[passo], "o primeiro passo tambem chegou a tela"
+    if passo != "sem prova: vira inteiro":
+        assert t.Z not in t.calculadas, "a parede longe foi recalculada (pedido do pavimento inteiro)"
