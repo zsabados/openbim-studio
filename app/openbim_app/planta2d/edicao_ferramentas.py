@@ -169,7 +169,24 @@ class FerramentaMover2D(FerramentaPontos2D):
             desenho.ortogonal(barra.restringir())
 
     def previa(self):
-        return _previa_deslocada(self._lig.camada, self._alvos, self.desenho)
+        if not getattr(self._lig.widget, "corte", False):
+            return _previa_deslocada(self._lig.camada, self._alvos, self.desenho)
+        v = _vetor_previa(self.desenho)
+        return [] if v is None else [("previa", self._lig.fantasma(tuple(self._alvos), *v))]
+
+    def cartao_info(self):
+        d = self.desenho
+        if not getattr(self._lig.widget, "corte", False) or d.texto_digitado or d.texto_angulo or (f := d.fantasma()) is None:
+            return super().cartao_info()
+        return (self._lig.cartao(f[1][0] - f[0][0], f[1][1] - f[0][1]), False)
+
+    def _resolver(self, x, y, shift):
+        r = super()._resolver(x, y, shift)
+        ini, w = self.desenho._inicio, self._lig.widget
+        if not getattr(w, "corte", False) or shift or ini is None or r.snap is not None or r.bloqueado:
+            return r
+        dx, dy = w.reto(r.ponto[0] - ini[0], r.ponto[1] - ini[1])
+        return r._replace(ponto=(float(ini[0]) + dx, float(ini[1]) + dy))
 
     def dica(self) -> None:
         self._aviso(self.tr("Clique o destino (Shift ortogonal, digite a distância)") if self.desenho._inicio is not None

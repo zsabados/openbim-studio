@@ -1299,26 +1299,59 @@ class MainWindow(QMainWindow):
         cx.exec()
         return cx.clickedButton() is btn_ok
 
-    def _mover_paredes(self, guids, vetor, *, desconectar: bool = False):
-        from openbim_app import edicao, esquadrias, estrutura, pisos
-        if not desconectar and not self._confirmar_destravar_pisos(guids):
-            return
+    def _mover_no_corte(self, guids, vetor, *, desconectar: bool = False) -> None:
+        """F2-V2D-B6b: (du, dv) da aba vira lados e altura no modelo; avisa o que nao anda."""
+        lig = self.ligacao_ativa()
+        ws = self._paredes_de(guids)
+        if ws is None:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        if not ws:
+            return self._avisar_edicao(self.tr("Móvel, escada e telhado não se movem."))
+        v = lig.mundo(float(vetor[0]), float(vetor[1]))
+        if v is None:
+            return self._avisar_edicao(self.tr("Este corte não permite mover."))
+        avisos = []
+        if len(ws) < len(guids):
+            avisos.append(self.tr("Móvel, escada e telhado não se movem."))
+        if (v[0] or v[1]) and any(fator < 1e-6 for fator, _presa in lig.ajuste(ws).values()):
+            avisos.append(self.tr("Porta ou janela em parede atravessada ao corte: ali não anda para os lados, só sobe e desce."))
+        if any(v) and self._mover_paredes(ws, v, desconectar=desconectar, no_corte=True) is not False and avisos:
+            self._avisar_edicao(" ".join(avisos))
+
+    def _mover_paredes(self, guids, vetor, *, desconectar: bool = False, no_corte: bool = False):
+        """False se cancelou ou recusou (o aviso ja saiu)."""
+        from openbim_app import edicao, esquadrias, estrutura, pisos, propriedades_edicao as PE, rodapes
+        altura = no_corte and bool(vetor[2])  # so o corte muda altura: na planta o motor recusa z
+        lados = not no_corte or bool(vetor[0] or vetor[1])
+        if lados and not desconectar and not self._confirmar_destravar_pisos(guids):  # so altura nao destrava
+            return False
         pr = self.projeto
         try:
             so_paredes = aberto = False
-            if not desconectar:
+            if lados and not desconectar:
                 with pr.sessao.ler(espera=0.5) as a:
                     muros = [g for g in guids if a.by_guid(g).is_a("IfcWall")]
                     so_paredes = len(muros) == len(guids)
-                    aberto = edicao.canto_aberto_ao_mover(a, pr.historico, muros, vetor)
-            if so_paredes:
+                    aberto = edicao.canto_aberto_ao_mover(a, pr.historico, muros, vetor if not no_corte else (vetor[0], vetor[1], 0.0))
+            if altura:
+                args = (pr.sessao, pr.historico, guids, vetor)
+                try:
+                    r = PE.mover(*args, desconectar=bool(desconectar))
+                except PE.PrecisaContinuar as e:
+                    if not self.painel_propriedades.painel_campos.confirmar(e.problemas):
+                        return False
+                    r = PE.mover(*args, desconectar=bool(desconectar), continuar=True)
+            elif so_paredes:
                 r = paredes.mover(pr.sessao, pr.historico, guids, vetor)
             else:
                 r = edicao.mover(pr.sessao, pr.historico, guids, vetor, desconectar=bool(desconectar))
         except ModeloOcupado:
-            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-        except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido, estrutura.EstruturaInvalida, esquadrias.EsquadriaInvalida) as e:
-            return self._avisar_edicao(str(e))
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        except (paredes.ParedeInvalida, edicao.MoverInvalido, pisos.PisoInvalido, estrutura.EstruturaInvalida, esquadrias.EsquadriaInvalida,
+                PE.PropriedadeInvalida, rodapes.RodapeInvalido) as e:
+            self._avisar_edicao(str(e))
+            return False
         if r is not None:
             self._aplicar_resumo(r)
             if aberto:
@@ -1447,12 +1480,12 @@ class MainWindow(QMainWindow):
         sair = lambda msg: (self._avisar_edicao(msg), self._ocultar_barras_opcoes(),
                               self.coluna_ferramentas.definir_ferramenta("selecionar"),
                               self._atualizar_barra_selecao(), False)[-1]  # noqa: E731
-        if self._recusar_no_corte(self.tr("Mover no corte ainda não está pronto.")):  # F2-V2D-B6b
-            return False
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para mover paredes."))
         lig, des = self._desenhos_marcados()
         if des and not guids:
+            if self._recusar_no_corte():  # desenho 2D no corte fica fora (spec §1)
+                return False
             return self._iniciar_pontos_desenho(lig, "mover", des)
         ws = self._paredes_de(guids)
         if ws is None:
@@ -1467,7 +1500,8 @@ class MainWindow(QMainWindow):
         simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
         lig = self.ligacao_ativa()  # aba da planta na frente: mover na planta, o 3D nao fica armado atras
         if lig is not None:
-            ok = self._iniciar_mover_planta(lig, ws, simbolo)
+            # no corte vai a selecao inteira: e ao gravar que se avisa o que nao anda
+            ok = self._iniciar_mover_planta(lig, list(guids) if self._corte_ativo() else ws, simbolo)
         else:
             ok = self.viewport_3d._parede_ctrl.iniciar_mover(
                 ws, lambda v: self._mover_paredes(ws, v, desconectar=self.barra_mover.desconectar()), simbolo,
@@ -1524,7 +1558,8 @@ class MainWindow(QMainWindow):
             return
         desconectar = self.barra_mover.desconectar()
         f.parar()
-        self._mover_paredes(guids, pend[0], desconectar=desconectar)
+        mover = self._mover_no_corte if self._corte_ativo() else self._mover_paredes
+        mover(guids, pend[0], desconectar=desconectar)
         lig.widget.update()
 
     def _iniciar_edicao_selecao(self, nome: str, guids=None) -> bool:
@@ -1654,13 +1689,15 @@ class MainWindow(QMainWindow):
 
     def _mover_arrastado(self, guids, vetor) -> None:
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
-        if self._recusar_no_corte(self.tr("Mover no corte ainda não está pronto.")):  # F2-V2D-B6b
-            return
         lig, des = self._desenhos_marcados()
         if des:
+            if self._recusar_no_corte():  # desenho 2D no corte fica fora (spec §1)
+                return
             return self._editar_desenhos(lig, "mover", des, vetor)
         if not self._edicao_ligada():
             return self._avisar_edicao(self.tr("Ligue a edição para mover paredes."))
+        if self._corte_ativo():
+            return self._mover_no_corte(guids, vetor)
         ws = self._paredes_de(guids)
         if ws is None:
             return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
@@ -2113,6 +2150,70 @@ class MainWindow(QMainWindow):
         self.abrir_planta(vista)
         return True
 
+    def _abrir_corte(self, gid) -> None:
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                vista = vistas_ifc.ler_vista(a, gid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except KeyError:  # sumiu entre o desenho e o clique
+            return
+        self.abrir_planta(vista)
+
+    def _menu_linha_corte(self, gid, pos_global, x, y) -> None:
+        if not self._edicao_ligada():
+            return
+        from PySide6.QtWidgets import QMenu
+        menu = QMenu(self)
+        menu.addAction(self.tr("Alterar profundidade"), lambda: self._alterar_profundidade(gid, x, y))
+        menu.exec(pos_global)
+
+    def _alterar_profundidade(self, gid, x, y) -> None:
+        """Mesmo campo do Novo corte (B7), com a profundidade atual; (x, y) = clique local na planta."""
+        lig = self.ligacao_ativa()
+        linha = next((c for c in lig.widget.cortes() if c.gid == gid), None) if lig is not None else None
+        if linha is None:
+            return
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                q = vistas_ifc.ler_quadro(a, gid)
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (KeyError, ValueError):
+            return
+        self._desarmar_no_corte()  # antes do aviso: parar() limpa a barra de estado
+        if not q.vertical:
+            return self._avisar_edicao(self.tr("Corte de outro programa: só dá para ver."))
+        from openbim_app.planta2d.corte_ferramenta import FerramentaCorte  # tardio: regra 9
+        simbolo = unidades.escolhas(self._prefs_unidades(), self.projeto.arquivo)["comprimento"][0]
+        f = FerramentaCorte(lig, lambda *a: self._gravar_profundidade(gid, a[-1]), simbolo,
+                            q.profundidade, self.viewport_3d._caixa_total())
+        lig.definir_ferramenta(f)
+        k = 40 * lig.widget.metros_por_px()  # o campo fica junto do clique, do lado para onde o corte olha
+        f.editar((linha.p1, linha.p2), (x + linha.olhar[0] * k, y + linha.olhar[1] * k))
+
+    def _gravar_profundidade(self, gid, profundidade) -> bool:
+        """False mantém o campo aberto (modelo ocupado ou erro); True fecha."""
+        pr = self.projeto
+        try:
+            with pr.sessao.escrever(espera=1.0) as esc:
+                with pr.historico.transacao(esc, rotulo="Mudar profundidade do corte") as t:
+                    vistas_ifc.mudar_profundidade(esc.arquivo, gid, profundidade)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+            return False
+        except ValueError as exc:  # volume girado ou sumido: tentar de novo não adianta
+            registro.log.warning("Profundidade recusada: %s", exc)
+            self._parar_ferramentas_planta()
+            self._avisar_edicao(self.tr("Este corte veio de outro programa: só dá para ver."))
+            return False
+        except Exception as exc:
+            registro.log.warning("Falha ao mudar a profundidade: %s", exc)
+            self._avisar_edicao(self.tr("Não foi possível mudar a profundidade."))
+            return False
+        self._aplicar_resumo(t.resumo)
+        return True
+
     def abrir_planta(self, vista):
         i = self.abas.abrir_planta(vista)
         if self.projeto is not None and self.ligacao_planta(vista["gid"]) is None:
@@ -2131,6 +2232,8 @@ class MainWindow(QMainWindow):
             lig.widget.desenhos_mudaram.connect(self._tb_selecao.agendar)
             lig.widget.vista_mudou.connect(self._atualizar_barra_desenho_sel)  # desfazer troca o tipo sem mudar a seleção
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
+            lig.widget.corte_pedido.connect(self._abrir_corte)
+            lig.widget.menu_corte_pedido.connect(self._menu_linha_corte)
             hab = self.barra_estado.snaps_habilitados()
             for tipo in ("final", "meio", "intersecao", "perpendicular"):
                 lig.widget.definir_snap_habilitado(tipo, tipo in hab)
