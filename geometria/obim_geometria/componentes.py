@@ -9,7 +9,6 @@ import ifcopenshell
 import ifcopenshell.geom
 import numpy as np
 from obim_geometria import nucleos, silhueta
-from obim_geometria.caixas import _conferir_assinatura
 from shapely import STRtree
 
 FOLGA = 0.002
@@ -191,12 +190,3 @@ def pecas_sem_linha(ifc, ids_vista, altura_corte) -> set | None:
             return None  # num subconjunto nao toca quem barra: nao da para provar
         mudas.add(el.id())
     return mudas
-
-
-def processar(pedido: dict) -> dict:
-    """op "pecas_sem_linha": `mudas` = ids sem linha, ou None quando nao da para provar."""
-    if _conferir_assinatura(pedido) is not None:  # arquivo salvo mudou: sem prova
-        return {"ok": True, "mudas": None}
-    f = ifcopenshell.open(pedido.get("arquivo"))
-    mudas = pecas_sem_linha(f, [int(i) for i, _ in pedido.get("pecas_vista", [])], float(pedido["altura_corte_m"]))
-    return {"ok": True, "mudas": None if mudas is None else sorted(mudas)}
