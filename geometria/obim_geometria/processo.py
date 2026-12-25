@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Ponto de entrada do processo auxiliar de geometria."""
 import json
+import multiprocessing
 import os
 import threading
 import time
@@ -93,8 +94,16 @@ def anotar_telemetria_visib(pedido: dict, resp: dict) -> dict:
     return resp
 
 
+def _morrer_com_o_pai():
+    """Pai morto por `kill` (desenho cancelado): o ajudante nao segue calculando."""
+    pai = multiprocessing.parent_process()
+    if pai is not None:
+        threading.Thread(target=lambda: (pai.join(), os._exit(1)), name="obim-pai", daemon=True).start()
+
+
 def entrada(tx, pedido_json):
     """Executado no processo filho (spawn)."""
+    _morrer_com_o_pai()
     tx.send_bytes(json.dumps({"tipo": "pronto", "pid": os.getpid(), "protocolo": PROTOCOLO}).encode("utf-8"))
     if os.environ.get("OBIM_TESTE_AUX_SEGV") == "1":
         import faulthandler
