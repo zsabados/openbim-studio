@@ -49,8 +49,8 @@ def intacto(t):
     assert not t.v.parede_ativa()
 
 
-def test_menu_cinza_sem_corte(janela7):
-    assert not menu_cortes(janela7).isEnabled() and not menu_cortes(janela7).actions()
+def test_menu_sem_corte_so_tem_novo_corte(janela7):
+    assert [a.text() for a in menu_cortes(janela7).actions()] == ["Novo corte"]
 
 
 def test_aba_nome_icone_e_uma_por_corte(aba):
