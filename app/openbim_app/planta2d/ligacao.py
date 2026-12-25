@@ -247,12 +247,23 @@ class LigacaoPlanta(QObject):
             guids = {*r.criados, *r.alterados, *r.apagados}
             return not guids or any(r[3:]) or not guids <= self._des_guids
 
+        def so_tipo(a, r):  # edicao so de tipo: as pecas dele nao vem no resumo (por passo, nao no acumulado)
+            es = {g: a.by_guid(g) for g in {*r.criados, *r.alterados} - {*r.so_vista, *r.apagados}}
+            return (not r.apagados and all(e.is_a("IfcTypeObject") or e.is_a("IfcSpatialStructureElement") for e in es.values())
+                    and any(es[g].is_a("IfcTypeObject") for g in set(es) - set(r.criados)))  # tipo novo nao tem peca
+
         def fn():
             from openbim_app.sessao_modelo import ModeloOcupado
+            inteiro = False
             try:
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
                     lidos = self._ler_desenhos(a)
+                    try:
+                        inteiro = any([so_tipo(a, r) for r in passos])
+                    except Exception:  # noqa: BLE001  na duvida, pedido inteiro
+                        log.warning("planta %s: passo nao classificado", self.gid, exc_info=True)
+                        inteiro = True
                     if passos and self._params is not None:
                         try:
                             self._corte = self._ler_params(a, self._params[3])[:2]  # storey movido: nenhuma peca avisa
@@ -260,16 +271,18 @@ class LigacaoPlanta(QObject):
                             log.warning("planta %s: altura do corte nao relida", self.gid, exc_info=True)
                             self._corte = (None, None)
             except ModeloOcupado:
-                return gl, passos, False, None
+                return gl, passos, False, None, False
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
                 log.warning("planta %s: leitura do desenho 2D falhou", self.gid, exc_info=True)
-                return gl, passos, bool(passos), ()
-            return gl, passos, any(map(de_peca, passos)), (lidos,)
+                return gl, passos, bool(passos), (), bool(passos)
+            return gl, passos, any(map(de_peca, passos)), (lidos,), inteiro
         if self._aberta:
             self._submeter(fn, self._desenhos_lidos, sempre=True)  # nao depende da cena: a limpeza nao descarta
 
     def _desenhos_lidos(self, r) -> None:
-        gl, passos, completo, lidos = r
+        gl, passos, completo, lidos, inteiro = r
+        if inteiro:  # invalida tambem o que esta em voo
+            self._base = self._base_em_voo = None
         if completo and gl == self._gl:  # limpeza nao pede desenho sozinha
             self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
         if lidos is None:
