@@ -226,17 +226,10 @@ def _expandir(ifc, so_guids, gid_vista) -> set | None:
 _LIGAM = ("IfcWall", "IfcColumn", "IfcSlab", "IfcBeam")  # quem barra o motor ou liga a quem barra
 
 
-def _a_provar(ifc, so, mexidos, ids_vista):
-    """Apagar pode soltar uma peca longe (ligada a quem barra por corrente): prova o pavimento todo.
-    shortcut: MOVER uma parede do meio da corrente nao revisa a peca distante (2 a 4 s a mais em todo passo, medido);
-    rever se aparecer movel sem linha depois de mover parede."""
-    return ids_vista if any(_ent(ifc, g) is None for g in so) else mexidos
-
-
-def _pecas_sem_linha(ifc, ids_mexidos, ids_vista, altura_corte) -> set | None:
-    """Das mexidas, as baixas e barradas pelo motor (nao tem linha nenhuma: nem precisam ser desenhadas). None quando
+def _pecas_sem_linha(ifc, ids_vista, altura_corte) -> set | None:
+    """Do pavimento inteiro (mexer numa parede solta peca longe, ligada por corrente), as baixas e barradas pelo motor (nao tem linha nenhuma: nem precisam ser desenhadas). None quando
     alguma peca baixa pode nao estar barrada (junto de parede, pilar, piso ou viga cortados)."""
-    baixas = [el for el in map(ifc.by_id, ids_mexidos)
+    baixas = [el for el in map(ifc.by_id, ids_vista)
               if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or el.is_a("IfcOpeningElement")
                       or getattr(el, "HasOpenings", None))]
     if not baixas:
@@ -369,7 +362,7 @@ def gerar_planta(
         so = _expandir(ifc, so_guids, gid_vista)
     if so is not None:
         mexidos = tuple(i for i in sel.ids if ifc.by_id(i).GlobalId in so)
-        mudas = _pecas_sem_linha(ifc, _a_provar(ifc, so, mexidos, sel.ids), sel.ids, altura_corte) if motor_visivel else set()
+        mudas = _pecas_sem_linha(ifc, sel.ids, altura_corte) if motor_visivel else set()
         if mudas is None:
             so = None  # o motor esconde conforme as vizinhas: inteiro no mesmo pedido
         else:
