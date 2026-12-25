@@ -254,7 +254,11 @@ class LigacaoPlanta(QObject):
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
                     lidos = self._ler_desenhos(a)
                     if passos and self._params is not None:
-                        self._corte = self._ler_params(a, self._params[3])[:2]  # storey movido: nenhuma peca avisa
+                        try:
+                            self._corte = self._ler_params(a, self._params[3])[:2]  # storey movido: nenhuma peca avisa
+                        except Exception:  # noqa: BLE001  sem saber o corte: o proximo pedido e inteiro
+                            log.warning("planta %s: altura do corte nao relida", self.gid, exc_info=True)
+                            self._corte = (None, None)
             except ModeloOcupado:
                 return gl, passos, False, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
