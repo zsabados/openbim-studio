@@ -94,13 +94,12 @@ def _sobra(tri, outras, z_topo, tapado, moldura):
     resto = shapely.difference(shapely.difference(silhueta, tapado), uniao(np.concatenate(frente)))
     partes = shapely.get_parts(resto)
     partes = partes[~shapely.is_empty(shapely.buffer(partes, -1e-3))]  # lasca de borda coincidente nao conta
-    # so o contorno da propria peca: onde a da frente a corta, o clique e da peca da frente
+    # sempre as duas familias: contorno proprio no lugar e cortes recuados (cercam cada pedaco)
     proprias = shapely.intersection(shapely.boundary(partes), shapely.buffer(shapely.boundary(silhueta), 1e-5))
-    linhas = _linhas(shapely.difference(proprias, moldura))  # borda da vista nao vira linha
-    if len(linhas):
-        return linhas
-    dentro = shapely.boundary(shapely.buffer(partes, -1e-4))  # so miolo a vista: 0,1 mm para dentro
-    return _linhas(shapely.difference(dentro, shapely.buffer(moldura, 2e-4)))  # moldura alargada: recuou 1e-4
+    recuo = shapely.boundary(shapely.buffer(partes, -1e-4))  # onde a da frente corta: 0,1 mm para dentro
+    cortes = shapely.difference(recuo, shapely.buffer(shapely.boundary(silhueta), 2e-4))
+    return np.vstack([_linhas(shapely.difference(proprias, moldura)),  # borda da vista nao vira linha
+                      _linhas(shapely.difference(cortes, shapely.buffer(moldura, 2e-4)))])
 
 
 def _na_moldura(x0, y0, x1, y1, janela) -> bool:
