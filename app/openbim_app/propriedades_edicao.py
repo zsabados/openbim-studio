@@ -346,7 +346,9 @@ def _planejar_parede(f, dados, pedido, problemas):
     registro = None
     if topo and (nova.base != geo.base or nova.nivel != geo.nivel):  # o topo fica no nível
         cotas = ET._niveis(f)
-        alvo = topo if nova.nivel == geo.nivel else _acima(cotas, nova.nivel)
+        alvo = topo
+        if nova.nivel != geo.nivel and (topo == _acima(cotas, geo.nivel) or cotas[topo] <= cotas[nova.nivel]):
+            alvo = _acima(cotas, nova.nivel)  # nível escolhido de propósito (não o de cima) fica
         if alvo is None:  # sem nível acima: solta e a altura fica
             registro = (i, None)
         else:

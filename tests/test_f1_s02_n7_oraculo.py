@@ -26,7 +26,7 @@ from openbim_app.localidade import criar_aplicacao
 # 19 com pilar, viga, porta e janela (decisoes do PO na F2-S06b e F2-S07)
 TABELA = {"enquadrar_tudo": "ZE", "enquadrar_selecao": "ZS", "voar": "VO", "parede": "WA", "mover": "MM",
           "espelhar": "MI", "girar": "RR", "copiar": "CC", "alinhar": "AL", "aparar_estender": "TR",
-          "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME", "pilar": "PL", "viga": "VG", "porta": "PO", "janela": "JA"}
+          "tag": "TG", "piso": "PI", "forro": "FO", "rodape": "RD", "medir": "ME", "pilar": "PL", "viga": "VG", "porta": "PO", "janela": "JA", "linha": "LI", "area": "HA"}
 SEM = Qt.KeyboardModifier.NoModifier
 
 
@@ -66,7 +66,7 @@ def test_conflito_imutavel_e_igual():
 
 
 def test_tabela_fabrica_15_sem_duplicata():
-    assert len(TABELA) == 19 and len(set(TABELA.values())) == 19
+    assert len(TABELA) == 21 and len(set(TABELA.values())) == 21
     assert all(validar_codigo_duas_letras(v) == v for v in TABELA.values())
 
 
@@ -101,7 +101,7 @@ def test_atribuir_trocar_permuta():
     novo, conf = atribuir_atalho(m, "enquadrar_tudo", "ZS", trocar_em_conflito=True)
     assert conf is None
     assert novo["enquadrar_tudo"] == "ZS" and novo["enquadrar_selecao"] == "ZE"
-    assert len(set(novo.values())) == 19 and m == TABELA
+    assert len(set(novo.values())) == 21 and m == TABELA
 
 
 @pytest.mark.parametrize("ruim", ["Z", "1A", "zt", "ZEE", ""])

@@ -26,6 +26,7 @@ class FerramentaForro2D(FerramentaPiso2D):
     def iniciar_contorno(self, guid):
         self.limpar_rascunho()
         self._furo_guid = None
+        self._sincronizar_confirmar()
         self._barra.definir_forma("contorno")
         self._contorno_guid = guid
         self.dica()
