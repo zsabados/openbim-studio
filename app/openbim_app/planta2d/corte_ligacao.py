@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-V2D-B3: ligacao da aba de corte com o 3D. Contrato: docs/state/reports/F2-V2D/spec-b3.md.
-Fase 1 (fila da mae): so as pecas mexidas. Fase 2 (2a fila, ATRASO_VISTA_MS depois): todas as visiveis do bloco.
+Fase 1 (fila da mae): so as pecas mexidas. Fase 2 (2a fila, ATRASO_VISTA_MS depois e com a fase 1 pronta): todas as visiveis do bloco.
 Malhas, quadro e revisoes pertencem a thread da tela; o fundo recebe copias dos dicionarios e devolve o resultado."""
 from __future__ import annotations
 
@@ -58,6 +58,8 @@ class LigacaoCorte(LigacaoPlanta):
         # _rev: toda mudanca; _rev_peca: a ultima de cada peca; _rev_f2: a da ultima fase 2 aplicada
         self._rev, self._rev_peca, self._rev_f2, self._rev_pedida = 0, {}, 0, None
         self._fila2 = queue.Queue()
+        self._f1 = threading.Event()  # ultima fase 1 pedida ja terminou
+        self._f1.set()
         self._t2, self._t_quadro = QTimer(self), QTimer(self)
         for t, ms, fn in ((self._t2, ATRASO_VISTA_MS, self._fase_2), (self._t_quadro, 150, self._pedir_quadro)):
             t.setSingleShot(True)
@@ -215,6 +217,7 @@ class LigacaoCorte(LigacaoPlanta):
         self._t_quadro.stop()
         self._q, self._lendo, self._pecas, self._rev_peca = None, False, {}, {}
         self._rev += 1
+        self._f1.set()  # fase 1 de antes da limpeza nem roda
 
     def eventFilter(self, obj, ev) -> bool:
         if (ev.type() == QEvent.Type.Show and self._aberta and self._q is not None and self._simpl
@@ -237,7 +240,11 @@ class LigacaoCorte(LigacaoPlanta):
                 return rev != self._rev
             return all(self._rev_peca.get(g) != rev for g in pecas)
 
-        def fn():
+        if fase == 1:
+            self._f1 = threading.Event()
+        f1 = self._f1
+
+        def calcula():
             if velho():
                 return None
             mats, rod, unioes = {}, set(), None
@@ -260,6 +267,15 @@ class LigacaoCorte(LigacaoPlanta):
             prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA) if com else {}
             prep.update({g: _provisoria(q, c, g in rod) for g, (v, _, c) in pecas.items() if v is None})
             return gl, rev, fase, prep, {g: mats.get(g) for g in pecas}, unioes
+
+        def fn():
+            if fase == 2:  # junto com a fase 1 so atrasaria a peca mexida
+                f1.wait(5.0)
+                return calcula()
+            try:
+                return calcula()
+            finally:
+                f1.set()
         self._submeter(fn, self._calculado, fila=self._fila2 if fase == 2 else None)
 
     def _calculado(self, r) -> None:

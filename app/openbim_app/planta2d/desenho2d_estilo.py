@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S11-C4: tipos de linha e de preenchimento do desenho 2D (linha de detalhe e area) e a pintura deles.
 Medidas em mm no papel; valores proprios. Chave desconhecida: linha media, ou area so com o contorno."""
+import time
 from dataclasses import dataclass
+from itertools import islice
 
 import numpy as np
 from PySide6.QtCore import QPointF, Qt
@@ -60,28 +62,45 @@ def hachura_area(pontos, preenchimento, escala):
     return np.concatenate(partes)
 
 
-def preparar(desenhos, escala, antes=()):
+def preparar(desenhos, escala, antes=(), orcamento_s=None):
     """Parte cara, uma vez por lista e escala: areas antes de linhas, na ordem recebida (o mais novo por cima).
-    antes: saida anterior na mesma escala; area igual nao e recalculada."""
-    # shortcut: a 1a vez roda na tela (500 areas "solo": ~140 ms); preparar no fundo se algum projeto passar disso
+    antes: saida anterior na mesma escala; area igual nao e recalculada.
+    Devolve (saida, pendente). Estourado o orcamento, o resto fica sem hachura (so contorno) e pendente=True:
+    quem chama repinta e chama de novo passando a saida em `antes`."""
+    fim = None if orcamento_s is None else time.perf_counter() + orcamento_s
+    pendente = calculou = False
     feitos = {des: montado for des, montado in antes if montado is not None}
     saida = []
     for des in sorted(desenhos, key=lambda x: x.classe != "area"):
         montado = feitos.get(des)
-        if montado is None and des.classe == "area":
+        if montado is None and des.classe == "area" and calculou and fim is not None and time.perf_counter() > fim:
+            pendente = pendente or isinstance(PREENCHIMENTOS.get(des.preenchimento), tuple)
+        elif montado is None and des.classe == "area":
             h = hachura_area(des.pontos, des.preenchimento, escala)
             if h is not None:
+                calculou = True  # ao menos 1 por chamada: sempre avança, por lenta que seja a máquina
                 montado = lote.montar([("hachura", des.guid, h, COR_TRACO, LARGURA_HACHURA, False, 1.0, "leve")])
         saida.append((des, montado))
-    return saida
+    return saida, pendente
+
+
+def _caneta(linha, escala, mpp):
+    caneta = QPen(QColor(COR_TRACO), linha.largura_px, Qt.SolidLine, Qt.FlatCap, Qt.MiterJoin)
+    if linha.traco_mm:
+        px = [mm * escala / 1000.0 / mpp for mm in linha.traco_mm]
+        if sum(px) >= 3.0:  # muito longe: o tracejado vira borrao, pinta cheia
+            caneta.setDashPattern([v / linha.largura_px for v in px])
+    return caneta
 
 
 def pintar(pt, preparado, escala, largura_px, altura_px, centro, mpp):
     pt.save()
+    todos = [p for des, _ in preparado for p in des.pontos]
+    px = (np.array(todos, float).reshape(-1, 2) - centro) / (mpp, -mpp) + (largura_px / 2, altura_px / 2)
+    pontos = iter([QPointF(x, y) for x, y in px.tolist()])
+    canetas = {}
     for des, montado in preparado:
-        a = np.asarray(des.pontos, float)
-        poli = QPolygonF([QPointF(x, y) for x, y in np.column_stack(
-            (largura_px / 2 + (a[:, 0] - centro[0]) / mpp, altura_px / 2 - (a[:, 1] - centro[1]) / mpp)).tolist()])
+        poli = QPolygonF(list(islice(pontos, len(des.pontos))))
         area = des.classe == "area"
         chave = None if area and des.tipo == "sem" else des.tipo
         if area:
@@ -96,12 +115,9 @@ def pintar(pt, preparado, escala, largura_px, altura_px, centro, mpp):
                 chave = "fina"
             if chave is None:
                 continue
-        linha = LINHAS.get(chave, LINHAS["media"])
-        caneta = QPen(QColor(COR_TRACO), linha.largura_px, Qt.SolidLine, Qt.FlatCap, Qt.MiterJoin)
-        if linha.traco_mm:
-            px = [mm * escala / 1000.0 / mpp for mm in linha.traco_mm]
-            if sum(px) >= 3.0:  # muito longe: o tracejado vira borrao, pinta cheia
-                caneta.setDashPattern([v / linha.largura_px for v in px])
+        caneta = canetas.get(chave)
+        if caneta is None:
+            caneta = canetas[chave] = _caneta(LINHAS.get(chave, LINHAS["media"]), escala, mpp)
         pt.setPen(caneta)
         pt.setBrush(Qt.NoBrush)
         (pt.drawPolygon if area else pt.drawPolyline)(poli)

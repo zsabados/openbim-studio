@@ -43,6 +43,8 @@ def mapa_partes(modelo, guids: Iterable[str]) -> dict[str, str]:
 class ControladorVisibilidade:
     """Liga o motor Visibilidade a arvore do modelo, menu de contexto, popover Camadas e viewport."""
 
+    linha_extra: Callable[[], QWidget | None] | None = None  # a janela pendura a subjacencia no popover Camadas
+
     def __init__(self, painel_modelo, viewport) -> None:
         self._painel = painel_modelo
         self._viewport = viewport
@@ -269,6 +271,8 @@ class ControladorVisibilidade:
         pop = self.popover(parent=parent)
         if pop is None:
             return None
+        if self.linha_extra is not None and (linha := self.linha_extra()) is not None:
+            pop.layout().insertWidget(1, linha)  # logo abaixo do titulo
         pop.adjustSize()
         if ancora is not None:
             canto_inf_dir = ancora.mapToGlobal(QPoint(ancora.width(), ancora.height()))

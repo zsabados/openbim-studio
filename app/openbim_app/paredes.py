@@ -199,7 +199,7 @@ def _gravar(f, parede, geo, tp):  # posição, Axis, Body e usage (§2.1 a §2.3
                                                             off + t * k if vira else off))
 
 
-def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None):
+def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None, topo_nivel=None):
     if not isinstance(topo_preso, bool):
         raise ParedeInvalida("topo_preso inválido")
     if juntar is not None and not isinstance(juntar, bool):
@@ -237,7 +237,7 @@ def criar(sessao, historico, geo, topo_preso=False, *, fabrica=None, juntar=None
             geo = geo._replace(invertida=False)
         topo = None
         if topo_preso:  # a altura do geo é validada acima mas não usada
-            topo, alt = _acima(f, geo.nivel, geo.base)
+            topo, alt = _acima(f, geo.nivel, geo.base, topo_nivel)
             geo = geo._replace(altura=alt / _k(f))
         with historico.transacao(esc, rotulo="Criar parede") as t:
             tp = tp or _novo_tipo(f, fabrica[0], geo.espessura, fabrica[1])
@@ -265,7 +265,7 @@ def _registro(topo, invertida=False):
     return {"versao": 1, "topo_nivel": topo, "invertida": invertida}
 
 
-def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura até ele na unidade do arquivo); base em m
+def _acima(f, nivel, base, topo=None):  # (GlobalId do nível `topo` ou do imediatamente acima, altura até ele em unidade do arquivo)
     if not N.niveis_ok(f):  # portão do C3, antes de ler_niveis
         raise ParedeInvalida("nível sem posição, singular ou inclinado")
     try:
@@ -273,8 +273,8 @@ def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura a
     except N.NivelInvalido as e:
         raise ParedeInvalida(str(e)) from e
     c = next(n.cota for n in ns if n.guid == nivel)
-    t = next((n for n in ns if n.cota > c), None)  # ler_niveis ordena por cota
-    if t is None:
+    t = next((n for n in ns if (n.cota > c if topo is None else n.guid == topo)), None)  # ler_niveis ordena por cota
+    if t is None or t.cota <= c:
         raise ParedeInvalida("sem nível acima")
     alt = round(t.cota - (c + base * _k(f)), 6)
     if invertida(f, alt):
@@ -282,16 +282,23 @@ def _acima(f, nivel, base):  # (GlobalId do nível imediatamente acima, altura a
     return t.guid, alt
 
 
-def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, linha=None, inverter=False):
+def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, linha=None, inverter=False, topo_nivel=None):
     if any(x is not None and not isinstance(x, bool) for x in (topo_preso,)) or not isinstance(inverter, bool):
         raise ParedeInvalida("topo_preso ou inverter inválido")
     if (tipo is not None and not isinstance(tipo, str)) or (linha is not None and (not isinstance(linha, str) or linha not in LINHAS)):
         raise ParedeInvalida("tipo ou linha inválido")
+    if topo_nivel is not None:  # escolher o nível já prende o topo
+        if not isinstance(topo_nivel, str) or topo_preso is False:
+            raise ParedeInvalida("topo_nivel inválido")
+        topo_preso = True
     if altura is not None and not 0 < _num(altura, "altura") <= 100:
         raise ParedeInvalida("altura fora de 0 a 100 m")
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        g = ler(f, guid)  # recusa inexistente e travada
+        so_topo = topo_preso is not None and tipo is None and altura is None and linha is None and not inverter
+        mot, g = _analisar(f, guid, permitir_abertura=so_topo)  # porta e janela só deixam trocar o topo
+        if mot:
+            raise ParedeInvalida(f"parede travada: {mot}")
         try:
             i = _cod(guid)
         except EstadoProjetoInvalido:  # GlobalId de fora: sem registro possível
@@ -318,7 +325,7 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
             if not round(altura * _k(f), 6) > 0:
                 raise ParedeInvalida("altura some na unidade do arquivo")
             n = n._replace(altura=altura)
-        topo = topo_preso is not None and topo_preso != presa
+        topo = topo_preso is not None and (topo_preso != presa or topo_nivel not in (None, r and r.get("topo_nivel")))
         if n == g and not topo:
             return None
         if n != g:  # sem tipo de 1 camada não há espessura para regravar
@@ -328,7 +335,9 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
             _camadas(f, tp)
         if topo and i is None:
             raise ParedeInvalida("GlobalId fora do padrão: não prende")
-        t_, alt = _acima(f, g.nivel, g.base) if topo and topo_preso else (None, None)
+        t_, alt = _acima(f, g.nivel, g.base, topo_nivel) if topo and topo_preso else (None, None)
+        if t_ and not _cabe(f, guid, alt):
+            raise ParedeInvalida("porta ou janela não cabe nesta altura, ou o vão não se lê")
         from openbim_app import juncoes
         juntas = juncoes.afetar(f, [guid])
         with historico.transacao(esc, rotulo="Editar parede") as t:
@@ -458,9 +467,26 @@ def _presa(f, guid, r):  # (extrusão, Geo) da parede presa; None = solta. Não 
     try:  # limite de confiança: arquivo e .obim editados fora
         if not registro_ok(r) or not f.by_guid(r["topo_nivel"]).is_a("IfcBuildingStorey"):
             return None
-        return _corpo(f, guid), ler(f, guid)
+        mot, g = _analisar(f, guid, permitir_abertura=True)  # com porta ou janela continua presa
+        return None if mot else (_corpo(f, guid), g)
     except Exception:
         return None
+
+
+def _cabe(f, guid, alt):  # todo vão cabe na altura nova (unidade do arquivo)? altura igual sempre cabe
+    from openbim_app import esquadrias
+    w, k = f.by_guid(guid), _k(f)
+    if not w.HasOpenings or abs(alt - _corpo(f, guid).Depth) / k <= 1e-6:
+        return True
+    base = _base_parede(f, w)[1]
+    for r in w.HasOpenings:
+        try:  # vão de fora pode estar quebrado
+            iv = esquadrias._intervalo_vao_na_parede(f, w, base, r.RelatedOpeningElement)
+        except Exception:
+            return False
+        if iv is None or iv[2] + iv[3] > alt / k + 1e-6:  # peitoril + altura
+            return False
+    return True
 
 
 def _z(f, p, cotas):  # z da base no edifício (a conta de `ler`), ou None
@@ -509,7 +535,7 @@ def recalcular_topos(f, lado, antes=None):  # dentro da transação do plano de 
         if alt is None:  # solta (parede, topo ou registro ruim): vira fixa, o Depth fica
             lado.apagar("paredes", i)
             continue
-        ruim = invertida(f, alt)
+        ruim = invertida(f, alt) or not _cabe(f, g, alt)  # fica a altura de antes, ainda presa
         if ruim:
             inv.append(g)
         elif p[0].Depth != alt:

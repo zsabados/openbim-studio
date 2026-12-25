@@ -62,25 +62,27 @@ class BarraOpcoesParede(QWidget):
         self._niveis, self._tipos, self._simbolo = [], [], "m"
         self._nivel = self._tipo = self._travado = None
         self._linha, self._topo, self._enc, self._juntar = "eixo", False, True, True
+        self._ate, self._acima = None, []  # nível do topo escolhido; os que estão acima do da parede
         self._altura = ALTURA_PADRAO
         self._cb_n, self._cb_t, self._cb_l = QComboBox(), QComboBox(), QComboBox()
-        self._cb_topo = QComboBox()
+        self._cb_topo, self._cb_ate = QComboBox(), QComboBox()
         self._ed = QLineEdit()
         self._ck = QCheckBox(self.tr("Encadear"))
         self._ck_j = QCheckBox(self.tr("Juntar paredes"))
         lay = QHBoxLayout(self)
-        for rot, w in ((self.tr("Nível"), self._cb_n), (self.tr("Tipo"), self._cb_t), (self.tr("Topo"), self._cb_topo), ("", self._ed),
+        for rot, w in ((self.tr("Nível"), self._cb_n), (self.tr("Tipo"), self._cb_t), (self.tr("Altura"), self._cb_topo), ("", self._ed), ("", self._cb_ate),
                        (self.tr("Linha"), self._cb_l), ("", self._ck), ("", self._ck_j)):
             if rot:
                 lay.addWidget(QLabel(rot))
             lay.addWidget(w)
-        self._cb_topo.addItems([self.tr("Altura fixa"), self.tr("Até o nível de cima")])
+        self._cb_topo.addItems([self.tr("Altura fixa"), self.tr("Até nível")])
         self._cb_l.addItems([self.tr(_ROT[k]) for k in _TODAS])
         self._ck.setChecked(True)
         self._cb_n.activated.connect(lambda i: self.definir_nivel(self._niveis[i].guid))
         self._cb_t.activated.connect(lambda i: self.definir_tipo(self._tipos[i].guid))
         self._cb_l.activated.connect(lambda i: self.definir_linha(_TODAS[i]))
         self._cb_topo.activated.connect(lambda i: self.definir_topo_preso(i == 1))
+        self._cb_ate.activated.connect(lambda i: self.definir_topo_nivel(self._acima[i].guid))
         self._ck.clicked.connect(self.definir_encadear)
         self._ck_j.clicked.connect(self.definir_juntar)
         self._ed.editingFinished.connect(lambda: self.digitar_altura(self._ed.text()))
@@ -111,7 +113,14 @@ class BarraOpcoesParede(QWidget):
         self._cb_topo.setEnabled(self.topo_preso_disponivel())
         self._cb_topo.setToolTip(self.motivo_topo())
         self._ed.setText(unidades.numero(self._altura / unidades.metros_por(self._simbolo), self._simbolo) if self._altura is not None else self._ed.text())
-        self._ed.setEnabled(not self.topo_preso())
+        preso = self.topo_preso()
+        self._ed.setEnabled(not preso)
+        self._ed.setVisible(not preso)
+        self._cb_ate.setVisible(preso)
+        self._acima = [n for n in self._niveis if n.cota > self.cota()] if self._nivel else []
+        self._cb_ate.clear()
+        self._cb_ate.addItems([n.nome for n in self._acima])
+        self._cb_ate.setCurrentIndex(next((i for i, n in enumerate(self._acima) if n.guid == self.topo_nivel()), -1))
 
     def _emitir(self):
         self._sync()
@@ -172,6 +181,20 @@ class BarraOpcoesParede(QWidget):
 
     def definir_topo_preso(self, b):
         self._topo = bool(b)
+        self._emitir()
+
+    def topo_nivel(self):
+        """Guid do nível do topo, ou None (altura fixa). Sem escolha válida: o de cima."""
+        acima = [n.guid for n in self._niveis if n.cota > self.cota()] if self.topo_preso() else []
+        return self._ate if self._ate in acima else next(iter(acima), None)
+
+    def opcoes_criar(self):
+        """kwargs de `paredes.criar` que vêm da barra."""
+        n = self.topo_nivel()
+        return {"juntar": self.juntar(), **({"topo_nivel": n} if n else {})}
+
+    def definir_topo_nivel(self, g):
+        self._ate = g
         self._emitir()
 
     def altura(self):
