@@ -384,6 +384,7 @@ def linhas_visiveis_multi(
 
 def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_extra=None, celula_min=0.002, so=None):
     """linhas_visiveis_multi com grade escolhida; `so` (indices): so calcula as linhas dessas, todas soldam e tapam."""
+    grade = {} if celula_min == 0.002 else {"celula_min": celula_min}  # planta: chamada como sempre
     n_trab = _validar_trabalhadores(trabalhadores)
     extra_tris = _validar_oclusores_extra(oclusores_extra)
     for nome, val in (("angulo_graus", angulo_graus), ("tol_z", tol_z), ("min_len", min_len)):
@@ -445,13 +446,12 @@ def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_ex
     res: list[list[np.ndarray]] = [[] for _ in pecas_l]
     if n_trab == 1:
         for i, c in ativos:
-            res[i] = list(_visibilidade_hibrida(P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo, celula_min=celula_min))
+            res[i] = list(_visibilidade_hibrida(P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo, **grade))
         return res
     with ThreadPoolExecutor(max_workers=n_trab) as pool:
         try:
             futs = [
-                (i, pool.submit(_visibilidade_hibrida, P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo,
-                                celula_min=celula_min))
+                (i, pool.submit(_visibilidade_hibrida, P, Tw_comb, *c, tol_z, d_eps, min_len, prep=prep, memo=memo, **grade))
                 for i, c in ativos
             ]
             for i, fut in futs:
