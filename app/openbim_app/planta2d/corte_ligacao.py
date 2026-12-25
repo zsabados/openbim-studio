@@ -327,7 +327,12 @@ class LigacaoCorte(LigacaoPlanta):
             except Exception:  # relacao estragada: desenha sem material
                 log.warning("corte %s: erro ao ler o modelo", self.gid, exc_info=True)
             com = {g: leve.Malha(v, t, None, c, eh_rodape=g in rod) for g, (v, t, c) in pecas.items() if v is not None}
-            prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA) if com else {}
+            try:
+                prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA) if com else {}
+            except RuntimeError as e:
+                if "interpreter shutdown" not in str(e):
+                    raise
+                return None  # programa fechando: sem resultado e sem aviso
             prep.update({g: _provisoria(q, c, g in rod) for g, (v, _, c) in pecas.items() if v is None})
             return gl, rev, fase, prep, {g: mats.get(g) for g in pecas}, unioes
 

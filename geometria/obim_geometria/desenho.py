@@ -2627,7 +2627,7 @@ def _tentar_planta_pelo_cache(
     return None, motivo_final, 0, cache_s
 
 
-def processar(pedido: dict, fase=None) -> dict:
+def _processar(pedido: dict, fase=None) -> dict:
     erro = _conferir_assinatura(pedido)
     if erro is not None:
         return erro
@@ -2690,6 +2690,44 @@ def processar(pedido: dict, fase=None) -> dict:
         _anexar_telemetria_cache(
             resp, via_cache=False, queda=motivo_queda, n_faltantes=n_faltantes, cache_s=cache_s
         )
+    return resp
+
+
+def processar(pedido: dict, fase=None) -> dict:
+    """Com `so_ids` (parcial): prova quais mexidas não têm linha e desenha só o resto; sem prova, o inteiro (sem `parcial`)."""
+    if "so_ids" not in pedido:
+        return _processar(pedido, fase)
+    erro = _conferir_assinatura(pedido)
+    if erro is not None:
+        return erro
+    so_ids = set(pedido["so_ids"])
+    # sem so_ids nos subpedidos; a prova não roda em arquivo lazy (cache)
+    pedido = {k: v for k, v in pedido.items() if k not in ("so_ids", "pasta_cache_geometria")}
+    mudas = set()
+    if pedido.get("motor_visivel"):
+        from obim_geometria import componentes
+
+        try:
+            f = _abrir_ifc(pedido.get("arquivo"))
+            with _sem_rastro(f):
+                erro = _conferir_elementos(pedido, f)
+                if erro is not None:
+                    return erro
+                mudas = componentes.pecas_sem_linha(f, [i for i, _ in pedido["elementos"]], pedido["vista"]["altura_corte_m"])
+            f = None  # solta antes de o desenho reabrir
+        except Exception as e:
+            return {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
+    if mudas is None:
+        return _processar(pedido, fase)
+    pedido.pop("motor_visivel", None)
+    pedido["elementos"] = [e for e in pedido["elementos"] if e[0] in so_ids and e[0] not in mudas]
+    parcial = [i for i, _ in pedido["elementos"]]
+    if not parcial:
+        return {"ok": True, "svg": _normalizar_svg_vazio(""), "n_paths": 0, "enviados": [], "parcial": [],
+                "tempos": {"abrir_s": 0.0, "geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0}}
+    resp = _processar(pedido, fase)
+    if resp.get("ok"):
+        resp["parcial"] = parcial
     return resp
 
 
