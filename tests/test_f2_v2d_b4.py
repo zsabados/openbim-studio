@@ -12,9 +12,9 @@ from test_f2_v2d_b3_oraculo import (  # noqa: F401  (fixtures)
     A_, _aguardar, _pastas_isoladas, base, carregar, completa, erros, gravar, janela7, novo_corte, peca)
 from test_f2_v2d_c7_oraculo import parede
 
-RECUSA = "No corte dá para selecionar, mover e apagar. Para desenhar, abra uma planta."
+RECUSA = "No corte dá para selecionar, mover, apagar e desenhar linha e área. Para o resto, abra uma planta."
 FERRAMENTAS = ("medir", "copiar", "girar", "espelhar", "alinhar", "aparar_estender", "parede", "porta", "janela",
-               "piso", "forro", "rodape", "pilar", "viga", "linha", "area")
+               "piso", "forro", "rodape", "pilar", "viga")
 
 
 def menu_cortes(t):
