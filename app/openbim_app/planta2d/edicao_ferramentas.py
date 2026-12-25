@@ -174,6 +174,12 @@ class FerramentaMover2D(FerramentaPontos2D):
         v = _vetor_previa(self.desenho)
         return [] if v is None else [("previa", self._lig.fantasma(tuple(self._alvos), *v))]
 
+    def cartao_info(self):
+        d = self.desenho
+        if not getattr(self._lig.widget, "corte", False) or d.texto_digitado or d.texto_angulo or (f := d.fantasma()) is None:
+            return super().cartao_info()
+        return (self._lig.cartao(f[1][0] - f[0][0], f[1][1] - f[0][1]), False)
+
     def _resolver(self, x, y, shift):
         r = super()._resolver(x, y, shift)
         ini, w = self.desenho._inicio, self._lig.widget

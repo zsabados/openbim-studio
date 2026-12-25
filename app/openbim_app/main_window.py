@@ -1301,14 +1301,13 @@ class MainWindow(QMainWindow):
             avisos.append(self.tr("Móvel, escada e telhado não se movem."))
         if (v[0] or v[1]) and any(fator < 1e-6 for fator, _presa in lig.ajuste(ws).values()):
             avisos.append(self.tr("Porta ou janela em parede atravessada ao corte: ali não anda para os lados, só sobe e desce."))
-        if any(v) and self._mover_paredes(ws, v, desconectar=desconectar) is not False and avisos:
+        if any(v) and self._mover_paredes(ws, v, desconectar=desconectar, no_corte=True) is not False and avisos:
             self._avisar_edicao(" ".join(avisos))
 
-    def _mover_paredes(self, guids, vetor, *, desconectar: bool = False):
+    def _mover_paredes(self, guids, vetor, *, desconectar: bool = False, no_corte: bool = False):
         """False se cancelou ou recusou (o aviso ja saiu)."""
         from openbim_app import edicao, esquadrias, estrutura, pisos, propriedades_edicao as PE, rodapes
-        no_corte = self._corte_ativo()  # so o corte muda altura: na planta o motor recusa z
-        altura = no_corte and bool(vetor[2])
+        altura = no_corte and bool(vetor[2])  # so o corte muda altura: na planta o motor recusa z
         lados = not no_corte or bool(vetor[0] or vetor[1])
         if lados and not desconectar and not self._confirmar_destravar_pisos(guids):  # so altura nao destrava
             return False
@@ -1487,7 +1486,8 @@ class MainWindow(QMainWindow):
         simbolo = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"][0]
         lig = self.ligacao_ativa()  # aba da planta na frente: mover na planta, o 3D nao fica armado atras
         if lig is not None:
-            ok = self._iniciar_mover_planta(lig, ws, simbolo)
+            # no corte vai a selecao inteira: e ao gravar que se avisa o que nao anda
+            ok = self._iniciar_mover_planta(lig, list(guids) if self._corte_ativo() else ws, simbolo)
         else:
             ok = self.viewport_3d._parede_ctrl.iniciar_mover(
                 ws, lambda v: self._mover_paredes(ws, v, desconectar=self.barra_mover.desconectar()), simbolo,

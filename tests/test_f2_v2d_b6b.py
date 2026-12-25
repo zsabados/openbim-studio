@@ -52,8 +52,11 @@ def onde(t, g=None):
     return (*geo.p1[:2], geo.base)
 
 
-def esperado(t, antes, du, dv):
-    u = t.lig.quadro().u
+U = {0: (1.0, 0.0), 90: (0.0, 1.0), 180: (-1.0, 0.0), 30: (0.8660254, 0.5)}
+
+
+def esperado(antes, angulo, du, dv):
+    u = U[angulo]
     return (antes[0] + du * u[0], antes[1] + du * u[1], antes[2] + dv)
 
 
@@ -78,7 +81,7 @@ def test_mover_grava_no_mundo_num_passo(base, angulo, caminho):
         t.v.definir_selecao((t.g,))
         antes, n = onde(t), len(t.w.projeto.historico._lh)
         caminho(t, du, dv)
-        assert onde(t) == pytest.approx(esperado(t, antes, du, dv), abs=1e-5), (du, dv, t.avisos)
+        assert onde(t) == pytest.approx(esperado(antes, angulo, du, dv), abs=1e-5), (du, dv, t.avisos)
         assert len(t.w.projeto.historico._lh) == n + 1
         if not dv:
             assert onde(t)[2] == antes[2], "so lados: z exato"
@@ -199,3 +202,68 @@ def test_corte_inclinado_nao_move(base):
     n = len(t.w.projeto.historico._lh)
     pelo_arrasto(t, 0.5, 0.2)
     assert len(t.w.projeto.historico._lh) == n and "Este corte não permite mover." in t.avisos
+
+
+def test_aperto_perto_do_canto_arrasta_de_lado_sem_subir(base):
+    t = montar(base)
+    p = px(t, 3.0, 5.0) + QPoint(0, -7)  # sobre a borda, 7 px acima do canto: o ima pega o canto
+    assert t.lig.widget._snap(*t.lig.widget.tela_para_mundo(p.x(), p.y())) == pytest.approx((3.0, 5.0))
+    du, dv = arrastar(t, p, p + QPoint(60, 0))
+    assert du and dv == 0.0
+
+
+@pytest.mark.parametrize("dx,dy,reto", [(60, 5, "u"), (60, 6, None), (5, 60, "v"), (6, 60, None), (60, 30, "shift")])
+def test_mm_por_clique_5_px_e_shift(base, dx, dy, reto):
+    t = montar(base)
+    assert t.w._iniciar_mover((t.g,))
+    f, mpp = t.lig.ferramenta, t.lig.widget.metros_por_px()
+    f.snaps.ativos = ()  # sem ima: so o desvio do cursor
+    antes, shift = onde(t), reto == "shift"
+    f.mouse_clicar(2.0, 6.0)
+    f.mouse_mover(2.0 + dx * mpp, 6.0 + dy * mpp, shift)
+    assert "Lados" in f.cartao_info()[0] and "Altura" in f.cartao_info()[0]
+    f.mouse_clicar(2.0 + dx * mpp, 6.0 + dy * mpp, shift)
+    x, _y, z = onde(t)
+    assert (x == antes[0], z == antes[2]) == (reto == "v", reto in ("u", "shift"))
+
+
+def test_mm_sem_selecao_e_mistura_com_movel(base):
+    t = montar(base)
+    m = peca(t, "IfcFurniture", nivel="Térreo")
+    t.v.definir_selecao(())
+    assert t.w._iniciar_mover(())
+    assert t.lig.ferramenta is not None
+    t.lig.ferramenta.parar()
+    t.v.definir_selecao((t.g, m))
+    antes = onde(t)
+    assert t.w._iniciar_mover((t.g, m))
+    f = t.lig.ferramenta
+    f.mouse_clicar(2.0, 6.0)
+    for tecla, txt in [(0, "1"), (Qt.Key_Tab, ""), (0, "9"), (0, "0"), (Qt.Key_Return, "")]:
+        f.tecla(tecla, txt)
+    assert onde(t)[2] == pytest.approx(antes[2] + 1.0) and "Móvel, escada e telhado não se movem." in t.avisos[-1]
+
+
+def test_cancelar_e_continuar_de_verdade(base, monkeypatch):
+    t = montar(base)
+    from openbim_app import paredes as PA
+    from openbim_app.estado_projeto import codificar_guid_id
+    pr = t.w.projeto
+    n1 = t.niveis[[n for n in t.niveis if n != "Térreo"][0]]
+    with pr.sessao.escrever() as esc, pr.historico.transacao(esc, rotulo="prende") as tx:
+        tx.lado.criar("paredes", codificar_guid_id(t.g), PA._registro(n1))
+    PE.mudar(pr.sessao, pr.historico, [t.g], deslocamento=0.1)  # o motor acerta a altura pelo nivel
+    PE.mudar(pr.sessao, pr.historico, [t.g], deslocamento=0.0)
+    fab = ES.FABRICA_PORTAS[1]
+    tipo = ES.criar_tipo(pr.sessao, pr.historico, "porta", *fab)
+    ES.criar(pr.sessao, pr.historico, ES.GeoEsquadria("porta", t.g, 1.5, fab[1], fab[2], None, True, False, tipo))
+    with pr.sessao.ler() as f:
+        altura = ED._ler_parede(f, t.g, ES)[0].altura
+    dv, dlg = altura - fab[2] + 0.3, t.w.painel_propriedades.painel_campos  # a porta deixa de caber
+    pedidos, n, antes = [], len(pr.historico._lh), onde(t)
+    monkeypatch.setattr(dlg, "confirmar", lambda p: pedidos.append(p) or False)
+    pelo_arrasto(t, 0.0, dv)
+    assert pedidos and len(pr.historico._lh) == n and onde(t) == antes, t.avisos
+    monkeypatch.setattr(dlg, "confirmar", lambda _p: True)
+    pelo_arrasto(t, 0.0, dv)
+    assert len(pr.historico._lh) == n + 1 and onde(t)[2] == pytest.approx(dv), t.avisos

@@ -12,7 +12,7 @@ import threading
 import numpy as np
 from PySide6.QtCore import QEvent, QTimer
 
-from openbim_app import desenho2d, juncoes, propriedades_edicao, rodapes, vistas_ifc
+from openbim_app import desenho2d, juncoes, propriedades_edicao, rodapes, unidades, vistas_ifc
 from openbim_app.planta2d import corte2d, leve, materiais
 from openbim_app.planta2d.edicao_ferramentas import alvos_previa
 from openbim_app.planta2d.ligacao import ESPERA_LER, LigacaoPlanta
@@ -53,7 +53,7 @@ def _provisoria(q, caixa, rodape) -> dict:
 class LigacaoCorte(LigacaoPlanta):
     def _iniciar(self) -> None:
         self.widget.corte = True
-        self.widget.fantasma_fn, self._ajuste = self.fantasma, None
+        self.widget.fantasma_fn, self.widget.cartao_fn, self._ajuste = self.fantasma, self.cartao, None
         self._q, self._desl, self._lendo = None, None, False
         self._enquadrada = False  # a origem do (u, v) e o canto do bloco: sem enquadrar, o desenho abre fora da tela
         self._pecas = {}  # guid -> (verts, tris, caixa): so quem toca o bloco
@@ -99,6 +99,11 @@ class LigacaoCorte(LigacaoPlanta):
         du = z(du)
         return (z(du * q.u[0]), z(du * q.u[1]), z(dv))
 
+    def cartao(self, du, dv) -> str:
+        """Os dois valores do movimento, para nao subir a peca sem querer (spec §4, risco 6)."""
+        s = unidades.escolhas(self._j._prefs_unidades(), self._pr.arquivo)["comprimento"][0]
+        return self.tr("Lados {a} · Altura {b}").format(a=unidades.formatar(du, s), b=unidades.formatar(dv, s))
+
     def ajuste(self, guids) -> dict:
         """{guid: (fator em u, so a base anda)} do que se move; porta solta corre so no eixo da parede."""
         chave = (tuple(guids), self._rev)
@@ -129,8 +134,9 @@ class LigacaoCorte(LigacaoPlanta):
             if g not in presentes or g in self._ocultos:
                 continue
             lados = lados_peca(self.camada.peca(g))
-            topo = max((max(y0, y1) for _x0, y0, _x1, y1 in lados), default=0.0)
-            sobe = lambda y: y if presa and y >= topo - 1e-6 else y + dv
+            # o topo e o da peca, nao o da linha visivel mais alta (tapada ou aparada)
+            topo = _uvw(self._q, self._pecas[g][2])[:, 1].max() if presa and g in self._pecas else float("inf")
+            sobe = lambda y: y if y >= topo - 1e-3 else y + dv
             linhas += [(x0 + du * fator, sobe(y0), x1 + du * fator, sobe(y1)) for x0, y0, x1, y1 in lados]
         return linhas
 
@@ -218,6 +224,7 @@ class LigacaoCorte(LigacaoPlanta):
     def passo(self, resumo) -> None:
         if not self._aberta or resumo is None:
             return
+        self._ajuste = None  # "topo preso" muda sem peca nova no 3D
         self._pedir_desenhos(resumo)
         self._pedir_quadro()  # profundidade nao traz lote do 3D
 
