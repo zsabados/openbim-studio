@@ -143,7 +143,7 @@ def preparar(
     try:
         vista = p["vista"]
         anotacao_id = ifc.by_guid(vista["guid"]).id()
-        ids = [int(e[0]) for e in p.get("elementos", p.get("pecas_vista"))]
+        ids = [int(e[0]) for e in p["elementos"]]
         if not ids:
             raise ValueError("pedido sem elementos para o IFC reduzido")
         escrever_reduzido(ifc, ids, anotacao_id, str(arquivo))
@@ -199,7 +199,7 @@ def _acrescentar_tempos(resposta: dict, preparado: Preparado, auxiliar_s: float)
     return resposta
 
 
-def executar(preparado: Preparado, *, limite_s: float = LIMITE_PADRAO_S, cancelar: threading.Event | None = None, executor=None, previa=None, filho=None, fila=True) -> dict:
+def executar(preparado: Preparado, *, limite_s: float = LIMITE_PADRAO_S, cancelar: threading.Event | None = None, executor=None, previa=None, filho=None) -> dict:
     """Executa pedido no processo auxiliar; com `filho` persistente, entrega a `previa` por arquivo enquanto ele trabalha."""
     if preparado.pedido.get("protocolo") != PROTOCOLO:
         raise ProtocoloInvalido(f"Protocolo inválido: {preparado.pedido.get('protocolo')}")
@@ -240,10 +240,6 @@ def executar(preparado: Preparado, *, limite_s: float = LIMITE_PADRAO_S, cancela
             parar.set()
             if vigia is not None:
                 vigia.join(timeout=5.0)
-
-    if not fila:  # pedido curto feito com o modelo em leitura: nao espera o desenho de ninguem
-        t0 = time.perf_counter()
-        return _acrescentar_tempos(_executar_filho(preparado, limite_s, cancelar), preparado, time.perf_counter() - t0)
 
     while not _TRAVA_FILHO.acquire(timeout=0.05):
         if cancelar is not None and cancelar.is_set():

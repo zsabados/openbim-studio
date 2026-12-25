@@ -223,20 +223,6 @@ def _expandir(ifc, so_guids, gid_vista) -> set | None:
     return alvo | afetados(ifc, Resumo((), presentes, (), (), (), ())).refazer
 
 
-def _pecas_sem_linha(ifc, ids_vista, altura_corte, **kw_exec) -> set | None:
-    """Pecas do pavimento sem linha no motor (nem precisam ser desenhadas); None quando nao da para provar.
-    Pede ao processo de desenho (ADR-004: o app nao calcula geometria)."""
-    vista, caminho, sig, executar = (kw_exec[k] for k in ("vista", "caminho", "assinatura", "executar"))
-    pedido = {"protocolo": 1, "op": "pecas_sem_linha", "vista": {"guid": vista}, "altura_corte_m": altura_corte,
-              "pecas_vista": [[i, ifc.by_id(i).GlobalId] for i in ids_vista]}  # analisadas, nao desenhadas
-    preparado = auxiliar.preparar(ifc, pedido, caminho_ifc=caminho, assinatura=sig)
-    try:
-        mudas = executar(preparado).get("mudas")
-    finally:
-        preparado.fechar()
-    return None if mudas is None else set(mudas)
-
-
 def _com_pilha(fn):
     """Entrega `_pilha` (ExitStack) a fn: janela de leitura e IFC reduzido fecham aqui, mesmo com erro."""
     @functools.wraps(fn)
@@ -325,16 +311,6 @@ def gerar_planta(
     so = None
     if so_guids is not None:
         so = _expandir(ifc, so_guids, gid_vista)
-    if so is not None:
-        mexidos = tuple(i for i in sel.ids if ifc.by_id(i).GlobalId in so)
-        mudas = set() if not motor_visivel else _pecas_sem_linha(
-            ifc, sel.ids, altura_corte, vista=gid_vista, caminho=caminho_ifc, assinatura=assinatura_ifc,
-            executar=lambda p: auxiliar.executar(p, limite_s=limite_s, cancelar=cancelar, executor=executor, fila=False))
-        if mudas is None:
-            so = None  # o motor esconde conforme as vizinhas: inteiro no mesmo pedido
-        else:
-            sel = dataclasses.replace(sel, ids=tuple(i for i in mexidos if i not in mudas))
-            motor_visivel = False
     refeitas = None if so is None else tuple(sorted(so))
 
     if not sel.ids:
@@ -392,6 +368,9 @@ def gerar_planta(
         pedido["motor_visivel"] = True
     if sem_projecao:  # so para quem descarta linha sem guid (tela); entra na chave do cache
         pedido["sem_projecao"] = True
+    if so is not None:  # o filho prova e desenha num pedido so; a chave do cache leria o pavimento todo com o modelo preso
+        pedido["so_ids"] = [i for i, g in pedido["elementos"] if g in so]
+        cache = None
 
     if caminho_ifc is None:
         arq_cache, sig_chave = None, None
@@ -477,6 +456,16 @@ def gerar_planta(
     else:
         r, _, divergente, _ = _executar_com_retry(_preparar_planta(arq_cache, sig_chave))
     janela.close()  # acerto de cache: nao ha filho, a janela fecha aqui
+
+    if pedido.pop("so_ids", None) is not None:  # nao segue para o refino das pesadas (repetiria a prova)
+        parcial = r.get("parcial")
+        if parcial is None:  # sem prova: veio o inteiro
+            refeitas = None
+        else:
+            sel = dataclasses.replace(sel, ids=tuple(parcial))
+            pedido["elementos"] = [e for e in pedido["elementos"] if e[0] in set(parcial)]
+            pedido.pop("motor_visivel", None)
+            motor_visivel = False
 
     _registrar_telemetria("planta", r)
     return Planta(
