@@ -260,6 +260,7 @@ def gerar_planta(
     pasta_cache_geometria: str | Path | None = None,
     sem_projecao: bool = False,
     so_guids: Iterable[str] | None = None,
+    por_peca: bool = False,
     leitura=None,
     _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
@@ -368,6 +369,8 @@ def gerar_planta(
         pedido["motor_visivel"] = True
     if sem_projecao:  # so para quem descarta linha sem guid (tela); entra na chave do cache
         pedido["sem_projecao"] = True
+    if por_peca:  # tela: so as pecas com linha, uma por vez
+        pedido["por_peca"] = True
     if so is not None:  # o filho prova e desenha num pedido so; a chave do cache leria o pavimento todo com o modelo preso
         pedido["so_ids"] = [i for i, g in pedido["elementos"] if g in so]
         cache = None
