@@ -209,6 +209,8 @@ class LigacaoPlanta(QObject):
         self.ferramenta = None
         self._simpl, self._chave, self._completo, self._rev_leve = self._tipo != "FORRO", None, None, {}  # completo: (revisao, grupos)
         self._hach, self._hach_pedida = {}, None  # hachura do completo (fundo); completo com pedido em voo
+        self._parcial_em_voo, self._base_em_voo = False, None
+        self._devendo, self._base = {}, None  # guid -> revisao do passo ainda sem desenho; base do completo (None = pedir inteiro)
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -310,47 +312,100 @@ class LigacaoPlanta(QObject):
         if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
             return
         pr = self._pr
+        agora = self._base_de_agora()
+        parcial = self._completo is not None and self._base is not None and self._base == agora
+        so = {"so_guids": sorted(self._devendo)} if parcial else {}
         try:
             self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
                                           revisao=pr.historico.revisao, leitura=pr.sessao.ler,
-                                          sem_projecao=True)
+                                          sem_projecao=True, **so)
+            self._parcial_em_voo, self._base_em_voo = parcial, agora
         except Exception:  # tambem e slot do QTimer: nao pode levantar
             log.warning("planta %s: pedido do completo falhou", self.gid, exc_info=True)
             self._definir_simplificada(True)
+
+    def _base_de_agora(self):
+        """Pavimento, altura do corte e deslocamento, lidos agora: se mudam, o completo anterior nao serve de base.
+        None (modelo ocupado, ainda sem parametros): pedido inteiro."""
+        from openbim_app.sessao_modelo import ModeloOcupado
+        if self._params is None:
+            return None
+        try:
+            with self._pr.sessao.ler(espera=0.1) as a:
+                p = self._ler_params(a, self._params[3])
+        except (ModeloOcupado, RuntimeError):
+            return None
+        return (p[0], p[1], *p[3])
+
+    def _anotar_passo(self, resumo) -> None:
+        """Antes de a leve e o completo mudarem: guarda as pecas do passo e quem, ao lado delas, pode mudar junto."""
+        rev = self._pr.historico.revisao
+        tocadas = {*resumo.criados, *resumo.alterados, *resumo.apagados} - set(resumo.so_vista)
+        antes = {} if self._completo is None else self._completo[1]
+        juntas = set()
+        for g in tocadas:
+            velhas = [x.caixa for x in (antes.get(g), self.camada.peca(g)) if x is not None and x.caixa is not None]
+            for x0, y0, x1, y1 in velhas:
+                caixa = (x0 - 0.002, y0 - 0.002, x1 + 0.002, y1 + 0.002)
+                perto = set(self.camada.consultar_caixa(*caixa))
+                perto |= {h for h, x in antes.items() if (c := x.caixa) is not None
+                          and c[0] <= caixa[2] and c[2] >= caixa[0] and c[1] <= caixa[3] and c[3] >= caixa[1]}
+                # sem linha no completo (barrada pelo motor) ou unida: a mudanca da vizinha mexe nela
+                juntas |= {h for h in perto if h not in antes or antes[h].tracos is not None}
+        self._devendo.update(dict.fromkeys(tocadas | juntas, rev))
 
     @Slot(str, object)
     def _ao_pronto(self, chave, dados) -> None:
         if not self._aberta or chave != self._chave:
             return
-        self._chave, gl = None, self._gl
+        self._chave, gl, parcial = None, self._gl, self._parcial_em_voo
         desl = (self._params[3] if self._params is not None else self._desl_3d())[:2]
         mats, esc = dict(self.materiais), self.camada.escala_denominador  # copias: o fundo nao le o que a tela muda
 
         def ler():
             from openbim_app.planta2d import completo  # pelo modulo: o teste troca
             try:
-                rev = dados.get("revisao")
+                rev, refeitas, motor = dados.get("revisao"), dados.get("so_guids"), dados.get("motor_pecas")
                 if rev is None:
                     raise ValueError("completo sem revisao")
                 p = completo.ler(dados["svg"], desl)
                 hach = calcular_hachuras(p.grupos, mats, esc)
             except Exception:
                 log.warning("planta %s: SVG do completo invalido", self.gid, exc_info=True)
-                return gl, None
-            return gl, (rev, p.grupos, bool(dados.get("incompleta") or p.incompleta), hach)
+                return gl, None, parcial
+            return gl, (rev, p.grupos, bool(dados.get("incompleta") or p.incompleta), hach, refeitas, motor), parcial
         self._submeter(ler, self._completo_lido)
 
     @Slot(str, str)
     def _ao_falhou(self, chave, _msg) -> None:
         if self._aberta and chave == self._chave:
             self._chave = None
-            self._completo_lido((self._gl, None))
+            self._completo_lido((self._gl, None, self._parcial_em_voo))
 
     def _completo_lido(self, r) -> None:
-        gl, c = r
+        gl, c, parcial = r
         if not self._aberta or gl != self._gl:
             return
-        self._completo, self._hach, self._hach_pedida = c and c[:2], c[3] if c else {}, None
+        refeitas = c[4] if c else None
+        # parcial que falhou, veio incompleto ou perdeu a base: fica o leve com aviso e sai um inteiro na hora
+        if (c is None and parcial) or (refeitas is not None and (c[2] or self._base is None)):
+            self._base = None
+            self._definir_simplificada(True)
+            self._timer.stop()
+            self.pedir_completo()
+            return
+        if c is None:
+            self._completo, self._hach, self._base = None, {}, None
+        else:
+            rev, grupos, incompleta, hach, refeitas, motor = c
+            if refeitas is not None:
+                fora = set(refeitas)
+                grupos = {**{g: x for g, x in self._completo[1].items() if g not in fora}, **grupos}
+                hach = {**{g: x for g, x in self._hach.items() if g not in fora}, **hach}
+            self._completo, self._hach = (rev, grupos), hach
+            self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
+            self._base = self._base_em_voo if motor == [] and not incompleta else None
+        self._hach_pedida = None
         self._definir_simplificada(c is None or c[2])
         self._trocar()
 
@@ -883,6 +938,7 @@ class LigacaoPlanta(QObject):
         self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
         self._completo, self._rev_leve, self._hach = None, {}, {}
+        self._devendo, self._base = {}, None
         self.materiais.clear()
         self._eixos.clear()
         with self._tr:
@@ -900,6 +956,7 @@ class LigacaoPlanta(QObject):
         """Sem cena (reserva): parcial proprio. Com cena o lote vem pelo pecas_mudaram e aqui nao se faz nada."""
         if not self._aberta or resumo is None:
             return
+        self._anotar_passo(resumo)
         self._pedir_desenhos(resumo)  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
         if self._v._cena is not None:
             return

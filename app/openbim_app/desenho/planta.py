@@ -71,6 +71,8 @@ class Planta:
     queda: str | None = None
     n_faltantes: int = 0
     secoes_parciais: int = 0
+    so_guids: tuple[str, ...] | None = None  # parcial: tudo o que foi refeito; None = desenho inteiro
+    motor_pecas: tuple[int, ...] | None = None  # None = desconhecido
 
     @property
     def incompleta(self) -> bool:
@@ -184,6 +186,82 @@ def _unir_svg(svg: str, pares, contornos, camadas={}) -> str:
     return ET.tostring(raiz, encoding="unicode")
 
 
+def _ent(ifc, guid):
+    try:
+        return ifc.by_guid(guid)
+    except RuntimeError:
+        return None
+
+
+def _expandir(ifc, so_guids, gid_vista) -> set | None:
+    """Guids a refazer num pedido parcial; None quando o passo pede o desenho inteiro (vista, ou edicao so de tipo)."""
+    alvo = set(so_guids)
+    ents = [e for g in alvo if (e := _ent(ifc, g)) is not None]
+    if gid_vista in alvo or (any(e.is_a("IfcTypeObject") for e in ents)
+                             and len(alvo) == sum(e.is_a("IfcTypeObject") or e.is_a("IfcSpatialStructureElement") for e in ents)):
+        return None  # tipo junto de pecas e so a relacao que mudou (apagar, criar): as pecas bastam
+    paredes = []
+    for e in ents:  # porta, janela ou vao mexido: a parede hospedeira
+        vaos = [e] if e.is_a("IfcOpeningElement") else [r.RelatingOpeningElement for r in getattr(e, "FillsVoids", None) or ()]
+        ents_vao = [r.RelatingBuildingElement for v in vaos for r in v.VoidsElements or ()]
+        paredes += [w for w in (e, *ents_vao) if w.is_a("IfcWall")]
+        alvo.update(w.GlobalId for w in ents_vao)
+    vistas = set()
+    while paredes:  # grupo de juncao e camadas inteiro: os tracos sao calculados por grupo
+        w = paredes.pop()
+        if w.id() in vistas:
+            continue
+        vistas.add(w.id())
+        alvo.add(w.GlobalId)
+        for r in (*(getattr(w, "ConnectedTo", None) or ()), *(getattr(w, "ConnectedFrom", None) or ())):
+            paredes += [x for x in (r.RelatingElement, r.RelatedElement) if x.is_a("IfcWall")]
+        alvo.update(x.RelatedBuildingElement.GlobalId for v in getattr(w, "HasOpenings", None) or ()
+                    for x in v.RelatedOpeningElement.HasFillings or ())
+    from openbim_app.transacao import Resumo
+    from openbim_app.viewport.atualizacao_3d import afetados  # tardio: puxa obim_geometria
+    presentes = tuple(g for g in alvo if _ent(ifc, g) is not None)
+    return alvo | afetados(ifc, Resumo((), presentes, (), (), (), ())).refazer
+
+
+def _motor_pode_desenhar(ifc, ids_mexidos, ids_vista, altura_corte) -> bool:
+    """True quando alguma peca mexida, baixa, pode nao estar barrada (encostada em parede ou pilar cortado)."""
+    baixas = [el for el in map(ifc.by_id, ids_mexidos)
+              if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or getattr(el, "HasOpenings", None))]
+    if not baixas:
+        return False
+    from obim_geometria import componentes, silhueta  # tardios (regra 9)
+
+    def caixas(els):
+        formas = silhueta.formas_do_mundo(ifc, els)
+        saida = {}
+        for el in els:
+            if (f := formas.get(el.id())) is not None and len(f.geometry.verts):
+                xs, ys, zs = (f.geometry.verts[i::3] for i in range(3))
+                saida[el.id()] = (min(xs), min(ys), max(xs), max(ys), min(zs), max(zs))
+        return formas, saida
+
+    formas, cx = caixas(baixas)
+    baixas = [el for el in baixas if (c := cx.get(el.id())) is not None and c[5] <= altura_corte]
+    if not baixas:
+        return False
+    muros = [el for el in map(ifc.by_id, ids_vista) if el.is_a("IfcWall") or el.is_a("IfcColumn")]
+    formas_m, cm = caixas(muros)
+    formas.update(formas_m)
+    barram = {i: c for i, c in cm.items()  # o mesmo "nao candidata" do motor, so entre paredes e pilares
+              if c[4] <= altura_corte and (c[5] > altura_corte or getattr(ifc.by_id(i), "HasOpenings", None))}
+    for el in baixas:
+        c = cx[el.id()]
+        perto = {i for i, b in barram.items()
+                 if b[2] + 0.001 >= c[0] and b[0] - 0.001 <= c[2] and b[3] + 0.001 >= c[1] and b[1] - 0.001 <= c[3]}
+        grupos = componentes.dividir_elementos(None, [[i, ""] for i in (el.id(), *perto)], formas=formas, f=ifc) if perto else []
+        if any(el.id() in (ids := {i for i, _ in g}) and ids & perto for g in grupos):
+            continue  # num subconjunto ja toca quem barra: no pavimento inteiro tambem
+        n_faces = silhueta.faces_e_silhueta(el, z_corte=altura_corte)[0]
+        if not silhueta.eh_pesada(n_faces):  # pesada sai por silhueta, nunca pelo motor
+            return True
+    return False
+
+
 def _com_pilha(fn):
     """Entrega `_pilha` (ExitStack) a fn: janela de leitura e IFC reduzido fecham aqui, mesmo com erro."""
     @functools.wraps(fn)
@@ -220,6 +298,7 @@ def gerar_planta(
     filho=None,
     pasta_cache_geometria: str | Path | None = None,
     sem_projecao: bool = False,
+    so_guids: Iterable[str] | None = None,
     leitura=None,
     _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
@@ -268,6 +347,18 @@ def gerar_planta(
     ox, oy, oz = _origem_pavimento(ifc, pav)
     altura_corte = float(oz * scale + h)
 
+    so = None
+    if so_guids is not None:
+        so = _expandir(ifc, so_guids, gid_vista)
+    if so is not None:
+        mexidos = tuple(i for i in sel.ids if ifc.by_id(i).GlobalId in so)
+        if motor_visivel and _motor_pode_desenhar(ifc, mexidos, sel.ids, altura_corte):
+            so = None  # o motor esconde conforme as vizinhas: inteiro no mesmo pedido
+        else:
+            sel = dataclasses.replace(sel, ids=mexidos)
+            motor_visivel = False
+    refeitas = None if so is None else tuple(sorted(so))
+
     if not sel.ids:
         return Planta(
             svg=_SVG_VAZIO,
@@ -278,6 +369,8 @@ def gerar_planta(
             altura_corte=altura_corte,
             caixas=(),
             em_cache=(),
+            so_guids=refeitas,
+            motor_pecas=(),
         )
 
     # lido já, com a janela aberta: depois do filho o modelo não está travado
@@ -425,4 +518,6 @@ def gerar_planta(
         queda=r.get("queda"),
         n_faltantes=int(r.get("n_faltantes") or 0),
         secoes_parciais=int(r.get("secoes_parciais") or 0),
+        so_guids=refeitas,
+        motor_pecas=() if not motor_visivel else None if r.get("motor_pecas") is None else tuple(r["motor_pecas"]),
     )
