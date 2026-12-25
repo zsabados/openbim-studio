@@ -124,8 +124,23 @@ def calcular_hachuras(grupos, materiais, esc, *caches, calcular=True) -> dict:
     return saida
 
 
+class _PecasComVertices(ferramentas.PecasDaCamada):
+    """Snap com desenho marcado: os vertices dos desenhos entram junto com as pecas."""
+
+    def __init__(self, camada, vertices):
+        super().__init__(camada)
+        self._vertices, self._junto = vertices, (None, None)
+
+    def segmentos(self, ocultos=()):
+        base = super().segmentos(ocultos)
+        if self._junto[0] is not base:
+            self._junto = base, np.vstack([base, self._vertices])
+        return self._junto[1]
+
+
 class VistaPlanta(QWidget):
     selecao_pedida = Signal(tuple)
+    desenhos_mudaram = Signal()  # selecao de desenhos 2D; separada da de pecas (o 3D nao conhece desenho)
     mover_pedido = Signal(tuple, tuple)
     realce_mudou = Signal(object)
     cursor_movido = Signal(float, float)
@@ -153,6 +168,8 @@ class VistaPlanta(QWidget):
         self._desenhos: tuple = ()  # desenho2d_estilo.Desenho, na ordem de criacao (F2-S11)
         self._desenhos_prontos = None  # (escala, desenhos, preparados, pendente)
         self._desenhos_pixmap = None  # (preparados, (vista), QPixmap)
+        self._sel_des: tuple = ()
+        self._des_indice = None  # (desenhos, selecao2d.Desenhos)
         self._ciclo = selecao2d.Ciclo()
         self._caixa = None  # (x0, y0, x1, y1) em px
         self._press = None  # (pos QPointF, ctrl, candidato) do botao esquerdo
@@ -174,6 +191,31 @@ class VistaPlanta(QWidget):
     # --- estado ---
     def selecionados(self):
         return self._sel
+
+    def desenhos_selecionados(self):
+        return self._sel_des
+
+    def definir_desenhos_selecionados(self, guids):
+        if (novos := tuple(guids)) != self._sel_des:
+            self._sel_des = novos
+            self.update()
+            self.desenhos_mudaram.emit()
+
+    def caixas_desenhos(self) -> list:
+        """Caixas (x0, y0, x1, y1) dos desenhos selecionados, em metros."""
+        return [self._indice_des().caixa_de(g) for g in self._sel_des]
+
+    def _indice_des(self):
+        if self._des_indice is None or self._des_indice[0] is not self._desenhos:
+            self._des_indice = self._desenhos, selecao2d.Desenhos(self._desenhos)
+        return self._des_indice[1]
+
+    def pecas_snap(self):
+        if self._sel_des:
+            return _PecasComVertices(self.camada, self._indice_des().vertices)
+        if self._pecas is None:
+            self._pecas = ferramentas.PecasDaCamada(self.camada)
+        return self._pecas
 
     def preselecionado(self):
         return self._pre
@@ -313,6 +355,13 @@ class VistaPlanta(QWidget):
     def definir_desenhos(self, desenhos):
         self._desenhos = tuple(desenhos)
         self.update()
+        if self._sel_des:  # o que sumiu (desfazer, apagar) sai da selecao
+            vivos = {d.guid for d in self._desenhos}
+            novos = tuple(g for g in self._sel_des if g in vivos)
+            if novos != self._sel_des:
+                self.definir_desenhos_selecionados(novos)
+            else:
+                self.vista_mudou.emit()  # mudou de lugar: a mini-barra acompanha
 
     # --- vista ---
     def definir_vista(self, centro, metros_por_px):
@@ -481,9 +530,12 @@ class VistaPlanta(QWidget):
 
     def _blocos_realce(self):
         """O que muda sem a planta mudar: preselecao, selecao, fantasma, ferramenta e previa."""
-        esc, saida = set(self._esc), []
-        for tipo, guids in (("preselecao", (self._pre,) if self._pre else ()), ("selecao", self._sel)):
+        esc, saida, des = set(self._esc), [], self._indice_des().por
+        for tipo, guids in (("preselecao", (self._pre,) if self._pre else ()), ("selecao", (*self._sel, *self._sel_des))):
             for g in guids:
+                if g in des:
+                    saida += self._bloco(tipo, g, des[g], COR_REALCE, LARGURA_REALCE)
+                    continue
                 if g in esc or g not in self.camada.guids():
                     continue
                 if tipo == "selecao":
@@ -493,6 +545,8 @@ class VistaPlanta(QWidget):
                 saida += self._bloco(tipo, g, self._contorno(self.camada.peca(g)), COR_REALCE, LARGURA_REALCE)
         if self._mv is not None and self._mv["ativo"]:  # fantasma do arrasto: contorno transladado pelo destino
             dx, dy = self._mv["delta"]
+            for g in self._sel_des:
+                saida += self._bloco("fantasma", g, des[g] + (dx, dy, dx, dy), COR_FANTASMA, LARGURA_FANTASMA)
             for g in self._sel:
                 if g in esc or g not in self.camada.guids():
                     continue
@@ -778,15 +832,13 @@ class VistaPlanta(QWidget):
     # --- entrada ---
     def _hover(self, px, py):
         x, y = self.tela_para_mundo(px, py)
-        self._ciclo.atualizar(self.camada, x, y, self._mpp, self._esc)
+        self._ciclo.atualizar(self.camada, x, y, self._mpp, self._esc, self._indice_des())
         self.definir_preselecao(self._ciclo.atual)
         return x, y
 
     def _snap(self, x, y):
         """Ponto do snap sob o cursor (prioridade do C3), senao o proprio ponto."""
-        if self._pecas is None:
-            self._pecas = ferramentas.PecasDaCamada(self.camada)
-        cands = snaps2d.candidatos(self._pecas, (x, y), self._mpp, None, set(self._esc), ativos=self._snaps_ativos)
+        cands = snaps2d.candidatos(self.pecas_snap(), (x, y), self._mpp, None, set(self._esc), ativos=self._snaps_ativos)
         return tuple(cands[0].ponto) if cands else (float(x), float(y))
 
     def _delta_mover(self, x, y, shift):
@@ -804,7 +856,7 @@ class VistaPlanta(QWidget):
 
     def event(self, ev):
         if ev.type() == QEvent.KeyPress and ev.key() == Qt.Key_Escape and self._mv is not None:
-            self._mv = None  # Esc cancela o arrasto: nada grava e o fantasma some
+            self._mv = self._press = None  # Esc cancela o arrasto: nada grava e o fantasma some
             self.update()
             return True
         if ev.type() == QEvent.KeyPress and not ev.isAutoRepeat():
@@ -841,10 +893,15 @@ class VistaPlanta(QWidget):
             self.setFocus()
             self._hover(pos.x(), pos.y())
             cand, ctrl = self._ciclo.atual, bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
-            self._press = (pos, ctrl, cand)
-            if cand is not None and cand in self._sel and not ctrl:  # peca ja selecionada: o arrasto pode mover (C10b)
+            # desenho marcado sob o cursor move mesmo com piso ou parede por cima dele (PO, 24/12)
+            des = not ctrl and any(c.guid in self._sel_des for c in self._ciclo.candidatos)
+            if des or (cand is not None and cand in self._sel and not ctrl):  # ja selecionado: o arrasto move (C10b)
                 x, y = self.tela_para_mundo(pos.x(), pos.y())
-                self._mv = {"base": self._snap(x, y), "delta": (0.0, 0.0), "ativo": False}
+                self._mv = {"base": self._snap(x, y), "delta": (0.0, 0.0), "ativo": False, "des": des}
+            # caixa: no vazio ou por dentro de area de desenho nao marcada (PO, 24/12)
+            dentro = self._ciclo.dentro  # com peca embaixo da area tambem; borda de outro desenho nao abre
+            abre = self._mv is None and (cand is None or bool(dentro) and (cand in dentro or cand not in self._indice_des().por))
+            self._press = (pos, ctrl, cand, abre)
 
     def mouseDoubleClickEvent(self, ev):
         f = self._ferramenta_mouse() if ev.button() == Qt.LeftButton else None
@@ -868,7 +925,7 @@ class VistaPlanta(QWidget):
         self.cursor_movido.emit(x, y)
         if not self._press:
             return
-        p0, cand = self._press[0], self._press[2]
+        p0, abre_caixa = self._press[0], self._press[3]
         longe = math.hypot(pos.x() - p0.x(), pos.y() - p0.y()) > LIMITE_ARRASTO_PX
         if self._mv is not None:  # arrasto de mover iniciado no aperto
             if longe:
@@ -876,7 +933,7 @@ class VistaPlanta(QWidget):
                 self._mv["delta"] = self._delta_mover(x, y, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
                 self.update()
             return
-        if cand is None and (self._caixa or longe):  # no vazio continua a caixa de selecao (C6)
+        if abre_caixa and (self._caixa or longe):  # no vazio continua a caixa de selecao (C6)
             self._caixa = (p0.x(), p0.y(), pos.x(), pos.y())
             self.update()
 
@@ -901,21 +958,34 @@ class VistaPlanta(QWidget):
                 f.mouse_soltar(*self.tela_para_mundo(p.x(), p.y()), bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
         elif ev.button() == Qt.LeftButton and self._press:
             mv, self._mv = self._mv, None
-            (p0, ctrl, cand), self._press, self._caixa = self._press, None, None
+            (p0, ctrl, cand, abre_caixa), self._press, self._caixa = self._press, None, None
             pos = ev.position()
             if mv is not None and mv["ativo"]:  # soltar grava UM passo pela mesma via do MM; a selecao nao muda
                 dx, dy = mv["delta"]
                 self.update()
                 if math.hypot(dx, dy) > 0:
-                    self.mover_pedido.emit(tuple(self._sel), (dx, dy))
+                    self.mover_pedido.emit(tuple(self._sel_des if mv["des"] else self._sel), (dx, dy))
                 return
+            sel, des = self._sel, self._sel_des  # pecas e desenhos nunca juntos (PO, 23/12)
             if math.hypot(pos.x() - p0.x(), pos.y() - p0.y()) <= LIMITE_ARRASTO_PX:
-                self._sel = selecao2d.clique(self._sel, cand, ctrl)
-            elif cand is None:
-                self._sel = selecao2d.caixa(self.camada, self.tela_para_mundo(p0.x(), p0.y()),
-                                            self.tela_para_mundo(pos.x(), pos.y()), self._esc, self._sel, ctrl)
+                if cand is None:
+                    if not ctrl:
+                        sel = des = ()
+                elif cand in self._indice_des().por:
+                    sel, des = (), selecao2d.clique(des, cand, ctrl)
+                else:
+                    sel, des = selecao2d.clique(sel, cand, ctrl), ()
+            elif abre_caixa:
+                a, b = self.tela_para_mundo(p0.x(), p0.y()), self.tela_para_mundo(pos.x(), pos.y())
+                if selecao2d.caixa(self.camada, a, b, self._esc):  # com peca na caixa, so pecas
+                    sel, des = selecao2d.caixa(self.camada, a, b, self._esc, sel, ctrl), ()
+                elif (novos := self._indice_des().na_caixa(a, b)) or not ctrl:
+                    sel, des = (), tuple(dict.fromkeys((*des, *novos))) if ctrl else novos
             else:
                 self.update()
                 return  # arrasto comecado em peca nao selecionada nao move (C6)
+            mudou, self._sel, self._sel_des = des != self._sel_des, sel, des
             self.selecao_pedida.emit(self._sel)
+            if mudou:
+                self.desenhos_mudaram.emit()
             self.update()
