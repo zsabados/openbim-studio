@@ -106,7 +106,7 @@ jobs:
           - {grupo: g2, partes: "8 9 10", principal: false}
           - {grupo: g3, partes: "2 11 12 13", principal: false}
           - {grupo: g4, partes: "14 15 16", principal: false}
-          - {grupo: g5, partes: "17", principal: false}
+          - {grupo: g5, partes: "17 18", principal: false}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
