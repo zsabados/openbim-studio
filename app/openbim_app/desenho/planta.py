@@ -71,6 +71,8 @@ class Planta:
     queda: str | None = None
     n_faltantes: int = 0
     secoes_parciais: int = 0
+    so_guids: tuple[str, ...] | None = None  # parcial: tudo o que foi refeito; None = desenho inteiro
+    motor_pecas: tuple[int, ...] | None = None  # None = desconhecido
 
     @property
     def incompleta(self) -> bool:
@@ -184,6 +186,43 @@ def _unir_svg(svg: str, pares, contornos, camadas={}) -> str:
     return ET.tostring(raiz, encoding="unicode")
 
 
+def _ent(ifc, guid):
+    try:
+        return ifc.by_guid(guid)
+    except RuntimeError:
+        return None
+
+
+def _expandir(ifc, so_guids, gid_vista) -> set | None:
+    """Guids a refazer num pedido parcial; None quando o passo pede o desenho inteiro (vista, ou edicao so de tipo)."""
+    alvo = set(so_guids)
+    ents = [e for g in alvo if (e := _ent(ifc, g)) is not None]
+    if gid_vista in alvo or (any(e.is_a("IfcTypeObject") for e in ents)
+                             and len(alvo) == sum(e.is_a("IfcTypeObject") or e.is_a("IfcSpatialStructureElement") for e in ents)):
+        return None  # tipo junto de pecas e so a relacao que mudou (apagar, criar): as pecas bastam
+    paredes = []
+    for e in ents:  # porta, janela ou vao mexido: a parede hospedeira
+        vaos = [e] if e.is_a("IfcOpeningElement") else [r.RelatingOpeningElement for r in getattr(e, "FillsVoids", None) or ()]
+        ents_vao = [r.RelatingBuildingElement for v in vaos for r in v.VoidsElements or ()]
+        paredes += [w for w in (e, *ents_vao) if w.is_a("IfcWall")]
+        alvo.update(w.GlobalId for w in ents_vao)
+    vistas = set()
+    while paredes:  # grupo de juncao e camadas inteiro: os tracos sao calculados por grupo
+        w = paredes.pop()
+        if w.id() in vistas:
+            continue
+        vistas.add(w.id())
+        alvo.add(w.GlobalId)
+        for r in (*(getattr(w, "ConnectedTo", None) or ()), *(getattr(w, "ConnectedFrom", None) or ())):
+            paredes += [x for x in (r.RelatingElement, r.RelatedElement) if x.is_a("IfcWall")]
+        alvo.update(x.RelatedBuildingElement.GlobalId for v in getattr(w, "HasOpenings", None) or ()
+                    for x in v.RelatedOpeningElement.HasFillings or ())
+    from openbim_app.transacao import Resumo
+    from openbim_app.viewport.atualizacao_3d import afetados  # tardio: puxa obim_geometria
+    presentes = tuple(g for g in alvo if _ent(ifc, g) is not None)
+    return alvo | afetados(ifc, Resumo((), presentes, (), (), (), ())).refazer
+
+
 def _com_pilha(fn):
     """Entrega `_pilha` (ExitStack) a fn: janela de leitura e IFC reduzido fecham aqui, mesmo com erro."""
     @functools.wraps(fn)
@@ -220,6 +259,7 @@ def gerar_planta(
     filho=None,
     pasta_cache_geometria: str | Path | None = None,
     sem_projecao: bool = False,
+    so_guids: Iterable[str] | None = None,
     leitura=None,
     _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
@@ -268,6 +308,11 @@ def gerar_planta(
     ox, oy, oz = _origem_pavimento(ifc, pav)
     altura_corte = float(oz * scale + h)
 
+    so = None
+    if so_guids is not None:
+        so = _expandir(ifc, so_guids, gid_vista)
+    refeitas = None if so is None else tuple(sorted(so))
+
     if not sel.ids:
         return Planta(
             svg=_SVG_VAZIO,
@@ -278,6 +323,8 @@ def gerar_planta(
             altura_corte=altura_corte,
             caixas=(),
             em_cache=(),
+            so_guids=refeitas,
+            motor_pecas=(),
         )
 
     # lido já, com a janela aberta: depois do filho o modelo não está travado
@@ -321,6 +368,9 @@ def gerar_planta(
         pedido["motor_visivel"] = True
     if sem_projecao:  # so para quem descarta linha sem guid (tela); entra na chave do cache
         pedido["sem_projecao"] = True
+    if so is not None:  # o filho prova e desenha num pedido so; a chave do cache leria o pavimento todo com o modelo preso
+        pedido["so_ids"] = [i for i, g in pedido["elementos"] if g in so]
+        cache = None
 
     if caminho_ifc is None:
         arq_cache, sig_chave = None, None
@@ -407,6 +457,16 @@ def gerar_planta(
         r, _, divergente, _ = _executar_com_retry(_preparar_planta(arq_cache, sig_chave))
     janela.close()  # acerto de cache: nao ha filho, a janela fecha aqui
 
+    if pedido.pop("so_ids", None) is not None:  # nao segue para o refino das pesadas (repetiria a prova)
+        parcial = r.get("parcial")
+        if parcial is None:  # sem prova: veio o inteiro
+            refeitas = None
+        else:
+            sel = dataclasses.replace(sel, ids=tuple(parcial))
+            pedido["elementos"] = [e for e in pedido["elementos"] if e[0] in set(parcial)]
+            pedido.pop("motor_visivel", None)
+            motor_visivel = False
+
     _registrar_telemetria("planta", r)
     return Planta(
         svg=_unir_svg(r["svg"], *unioes, camadas),
@@ -425,4 +485,6 @@ def gerar_planta(
         queda=r.get("queda"),
         n_faltantes=int(r.get("n_faltantes") or 0),
         secoes_parciais=int(r.get("secoes_parciais") or 0),
+        so_guids=refeitas,
+        motor_pecas=() if not motor_visivel else None if r.get("motor_pecas") is None else tuple(r["motor_pecas"]),
     )
