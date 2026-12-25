@@ -295,7 +295,10 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
         raise ParedeInvalida("altura fora de 0 a 100 m")
     with sessao.escrever(espera=0.2) as esc:
         f = esc.arquivo
-        g = ler(f, guid)  # recusa inexistente e travada
+        so_topo = topo_preso is not None and tipo is None and altura is None and linha is None and not inverter
+        mot, g = _analisar(f, guid, permitir_abertura=so_topo)  # porta e janela só deixam trocar o topo
+        if mot:
+            raise ParedeInvalida(f"parede travada: {mot}")
         try:
             i = _cod(guid)
         except EstadoProjetoInvalido:  # GlobalId de fora: sem registro possível
@@ -333,6 +336,8 @@ def mudar(sessao, historico, guid, *, tipo=None, altura=None, topo_preso=None, l
         if topo and i is None:
             raise ParedeInvalida("GlobalId fora do padrão: não prende")
         t_, alt = _acima(f, g.nivel, g.base, topo_nivel) if topo and topo_preso else (None, None)
+        if t_ and not _cabe(f, guid, alt):
+            raise ParedeInvalida("porta ou janela não cabe nesta altura, ou o vão não se lê")
         from openbim_app import juncoes
         juntas = juncoes.afetar(f, [guid])
         with historico.transacao(esc, rotulo="Editar parede") as t:
@@ -462,9 +467,26 @@ def _presa(f, guid, r):  # (extrusão, Geo) da parede presa; None = solta. Não 
     try:  # limite de confiança: arquivo e .obim editados fora
         if not registro_ok(r) or not f.by_guid(r["topo_nivel"]).is_a("IfcBuildingStorey"):
             return None
-        return _corpo(f, guid), ler(f, guid)
+        mot, g = _analisar(f, guid, permitir_abertura=True)  # com porta ou janela continua presa
+        return None if mot else (_corpo(f, guid), g)
     except Exception:
         return None
+
+
+def _cabe(f, guid, alt):  # todo vão cabe na altura nova (unidade do arquivo)? altura igual sempre cabe
+    from openbim_app import esquadrias
+    w, k = f.by_guid(guid), _k(f)
+    if not w.HasOpenings or abs(alt - _corpo(f, guid).Depth) / k <= 1e-6:
+        return True
+    base = _base_parede(f, w)[1]
+    for r in w.HasOpenings:
+        try:  # vão de fora pode estar quebrado
+            iv = esquadrias._intervalo_vao_na_parede(f, w, base, r.RelatedOpeningElement)
+        except Exception:
+            return False
+        if iv is None or iv[2] + iv[3] > alt / k + 1e-6:  # peitoril + altura
+            return False
+    return True
 
 
 def _z(f, p, cotas):  # z da base no edifício (a conta de `ler`), ou None
@@ -513,7 +535,7 @@ def recalcular_topos(f, lado, antes=None):  # dentro da transação do plano de 
         if alt is None:  # solta (parede, topo ou registro ruim): vira fixa, o Depth fica
             lado.apagar("paredes", i)
             continue
-        ruim = invertida(f, alt)
+        ruim = invertida(f, alt) or not _cabe(f, g, alt)  # fica a altura de antes, ainda presa
         if ruim:
             inv.append(g)
         elif p[0].Depth != alt:
