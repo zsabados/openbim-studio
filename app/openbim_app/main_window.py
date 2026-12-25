@@ -589,8 +589,30 @@ class MainWindow(QMainWindow):
         self.coluna_ferramentas.definir_ferramenta("selecionar")
         self._atualizar_barra_selecao()
 
+    def _corte_ativo(self) -> bool:
+        return getattr(self.ligacao_ativa(), "_tipo", None) == "CORTE"
+
+    def _desarmar_no_corte(self) -> None:
+        """No corte nada fica armado: as ferramentas 2D gravariam (u, v) como (x, y)."""
+        self._parar_ferramentas_planta()
+        self.viewport_3d.parar_parede()
+        self._ocultar_barras_opcoes()
+        if hasattr(self.viewport_3d, "definir_ferramenta"):
+            self.viewport_3d.definir_ferramenta("selecionar")
+        self.coluna_ferramentas.definir_ferramenta("selecionar")
+        self._atualizar_barra_selecao()
+
+    def _recusar_no_corte(self, msg: str | None = None) -> bool:
+        if not self._corte_ativo():
+            return False
+        self._desarmar_no_corte()  # antes do aviso: parar() limpa a barra de estado
+        self._avisar_edicao(msg or self.tr("No corte dá para selecionar, mover e apagar. Para desenhar, abra uma planta."))
+        return True
+
     def _ferramenta_escolhida(self, nome):
         self._forro_pendente = None  # trocou de ferramenta: o furo/contorno pedido no painel morre
+        if nome not in ("selecionar", "mover") and self._recusar_no_corte():
+            return False
         self._parar_desenho2d()  # quem recusa a seguir não pode deixar Linha/Área armada
         if nome in ("linha", "area"):
             self._parar_ferramentas_planta()  # antes dos avisos: parar() limpa a barra de estado
@@ -744,7 +766,9 @@ class MainWindow(QMainWindow):
             return  # aba de planta recem-aberta, pagina ainda vazia: abrir_planta chama de novo com a ligacao
         armada = self.viewport_3d.parede_ativa() if lig is None else lig.ferramenta is not None
         coluna = self.coluna_ferramentas.ferramenta()
-        if not armada and coluna == "medir":  # Medir marcado: a medicao arma na aba que chega (REV-C11 §3)
+        if getattr(lig, "_tipo", None) == "CORTE":
+            self._desarmar_no_corte()
+        elif not armada and coluna == "medir":  # Medir marcado: a medicao arma na aba que chega (REV-C11 §3)
             if lig is not None:
                 self._iniciar_medicao_planta(lig)
             else:
@@ -863,6 +887,9 @@ class MainWindow(QMainWindow):
         sair = lambda msg: (self._avisar_edicao(msg), self._barra_piso_visivel(False), self._barra_parede_visivel(False),
                               self.coluna_ferramentas.definir_ferramenta("selecionar"), False)[-1]  # noqa: E731
         lig = self.ligacao_ativa()
+        if getattr(lig, "_tipo", None) == "CORTE":
+            self._recusar_no_corte()
+            return False
         if lig is None:
             return sair(self.tr("Abra uma planta para desenhar piso."))
         if getattr(lig, "_tipo", None) == "FORRO":  # o piso nasceria invisivel
@@ -986,6 +1013,9 @@ class MainWindow(QMainWindow):
             self.coluna_ferramentas.definir_ferramenta("selecionar")
             return False
         lig = self.ligacao_ativa()
+        if getattr(lig, "_tipo", None) == "CORTE":
+            self._recusar_no_corte()
+            return False
         if lig is None:
             return sair(self.tr("Abra uma planta para desenhar forro."))
         if not self._edicao_ligada():
@@ -1196,6 +1226,11 @@ class MainWindow(QMainWindow):
     def _xy_da_planta(self, lig, x: float, y: float) -> None:
         """Rodape em coordenada do modelo (a planta usa local), a mesma dos campos X/Y."""
         from openbim_app.planta2d.ferramentas import desl_xy
+        if getattr(lig, "_tipo", None) == "CORTE":  # (x, y) da aba e (u, v) do quadro, ja sem o deslocamento
+            if (q := lig.quadro()) is not None:
+                d = lig._desl_3d()
+                self.barra_estado.definir_xy(*(q.origem[i] + x * q.u[i] + y * q.v[i] + d[i] for i in range(3)))
+            return
         dx, dy = desl_xy(lig)
         self.barra_estado.definir_xy(x + dx, y + dy)
 
@@ -1329,10 +1364,14 @@ class MainWindow(QMainWindow):
                 forro = any(_eh_forro(a.by_guid(g)) for g in guids)
         except (ModeloOcupado, RuntimeError):
             return
-        if not muros and not lajes and not forro:
+        if not muros and not lajes and not forro and not self._corte_ativo():
             return
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
+        if self._corte_ativo():
+            menu.addAction(self.tr("Mover"), lambda: self._iniciar_mover(tuple(guids)))
+            menu.addAction(self.tr("Apagar"), lambda: self.apagar_guids(tuple(guids)))
+            return menu.exec(pos_global)
         if len(lajes) >= 2:
             menu.addAction(self.tr("Juntar pisos"), lambda: self._juntar_pisos(lajes))
         if len(lajes) == 1:
@@ -1394,6 +1433,8 @@ class MainWindow(QMainWindow):
         sair = lambda msg: (self._avisar_edicao(msg), self._ocultar_barras_opcoes(),
                               self.coluna_ferramentas.definir_ferramenta("selecionar"),
                               self._atualizar_barra_selecao(), False)[-1]  # noqa: E731
+        if self._recusar_no_corte(self.tr("Mover no corte ainda não está pronto.")):  # F2-V2D-B6b
+            return False
         if not self._edicao_ligada():
             return sair(self.tr("Ligue a edição para mover paredes."))
         lig, des = self._desenhos_marcados()
@@ -1599,6 +1640,8 @@ class MainWindow(QMainWindow):
 
     def _mover_arrastado(self, guids, vetor) -> None:
         """Arrasto na planta (C10b): as paredes da selecao andam pelo vetor do fantasma, em 1 passo."""
+        if self._recusar_no_corte(self.tr("Mover no corte ainda não está pronto.")):  # F2-V2D-B6b
+            return
         lig, des = self._desenhos_marcados()
         if des:
             return self._editar_desenhos(lig, "mover", des, vetor)
@@ -1932,6 +1975,8 @@ class MainWindow(QMainWindow):
         self.menu_plantas.aboutToShow.connect(lambda: self._atualizar_menu_plantas("PLANTA"))
         self.menu_plantas_forro = view_menu.addMenu(self.tr("Plantas de forro"))
         self.menu_plantas_forro.aboutToShow.connect(lambda: self._atualizar_menu_plantas("FORRO"))
+        self.menu_cortes = view_menu.addMenu(self.tr("Cortes"))
+        self.menu_cortes.aboutToShow.connect(lambda: self._atualizar_menu_plantas("CORTE"))
         view_menu.aboutToShow.connect(lambda: self._atualizar_menu_plantas())  # submenu cinza nunca se atualizaria sozinho
 
         help_menu = self.menuBar().addMenu(self.tr("A&juda"))
@@ -1950,10 +1995,10 @@ class MainWindow(QMainWindow):
 
     def _atualizar_menu_plantas(self, tipo=None):
         if tipo is None:
-            for t in ("PLANTA", "FORRO"):
+            for t in ("PLANTA", "FORRO", "CORTE"):
                 self._atualizar_menu_plantas(t)
             return
-        menu = self.menu_plantas_forro if tipo == "FORRO" else self.menu_plantas
+        menu = {"FORRO": self.menu_plantas_forro, "CORTE": self.menu_cortes}.get(tipo, self.menu_plantas)
         try:
             pr = self.projeto
             if pr is None:
@@ -1963,7 +2008,7 @@ class MainWindow(QMainWindow):
             try:
                 with pr.sessao.ler(espera=0.05) as arq:
                     vistas = [v for v in vistas_ifc.listar_vistas(arq) if v.get("tipo") == tipo]
-                    sem = [] if not self._edicao_ligada() else [(p.GlobalId, p.Name or p.GlobalId)
+                    sem = [] if tipo == "CORTE" or not self._edicao_ligada() else [(p.GlobalId, p.Name or p.GlobalId)
                                                          for p in vistas_ifc.pavimentos_sem_planta(arq, tipo)]
             except ModeloOcupado as exc:
                 registro.log.warning("Menu de plantas adiado, sessão ocupada: %s", exc)
@@ -2005,8 +2050,9 @@ class MainWindow(QMainWindow):
     def abrir_planta(self, vista):
         i = self.abas.abrir_planta(vista)
         if self.projeto is not None and self.ligacao_planta(vista["gid"]) is None:
-            from openbim_app.planta2d.ligacao import LigacaoPlanta  # tardio: puxa obim_geometria (regra 9)
-            lig = LigacaoPlanta(self, vista, parent=self)
+            from openbim_app.planta2d.corte_ligacao import LigacaoCorte  # tardio: puxa obim_geometria (regra 9)
+            from openbim_app.planta2d.ligacao import LigacaoPlanta
+            lig = (LigacaoCorte if vista.get("tipo") == "CORTE" else LigacaoPlanta)(self, vista, parent=self)
             lig.simplificada_mudou.connect(self._atualizar_aviso_planta)
             for sinal in (lig.ferramenta_trocada, lig.planta_atualizada, lig.widget.vista_mudou):
                 sinal.connect(self._tb_selecao.agendar)

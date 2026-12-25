@@ -35,10 +35,10 @@ def _icone_cor(codigo: str, cor: str, tamanho: int = 14) -> QPixmap:
     return QPixmap.fromImage(img)
 
 
-def formatar_xy(x: float | None, y: float | None) -> str:
+def formatar_xy(x: float | None, y: float | None, z: float | None = None) -> str:
     if x is None or y is None:
         return "X —  Y —"
-    return f"X {x:.2f}  Y {y:.2f}".replace(".", ",")
+    return (f"X {x:.2f}  Y {y:.2f}" + ("" if z is None else f"  Z {z:.2f}")).replace(".", ",")
 
 
 def _tr_etapa(texto: str) -> str:
@@ -209,8 +209,8 @@ class BarraEstadoStudio(QObject):
                             " QStatusBar QToolButton { border: none; border-radius: 4px; background: transparent; padding: 0px; }"
                             f" QStatusBar QToolButton:checked {{ background: {TOKENS['accent-tint']}; }}")
 
-    def definir_xy(self, x: float | None, y: float | None) -> None:
-        self._xy.setText(formatar_xy(x, y))
+    def definir_xy(self, x: float | None, y: float | None, z: float | None = None) -> None:
+        self._xy.setText(formatar_xy(x, y, z))
 
     def definir_escala(self, texto: str) -> None:
         self._escala.setText(texto)
