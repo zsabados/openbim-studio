@@ -6,15 +6,17 @@ import threading
 import time
 
 import numpy as np
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QApplication
 
+import openbim_app.vistas_ifc as V
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
-from test_f2_v2d_b2_oraculo import cx, ret
+from test_f2_v2d_b2_oraculo import ret
 from test_f2_v2d_b3_oraculo import (  # noqa: F401  (fixtures)
-    A2_, A_, B_, B_ATRAS_DE_A, B_ATRAS_DE_A2, B_LIVRE, K_, _aguardar, _pastas_isoladas, abrir_corte, base, carregar,
-    completa, corte, erros, janela7, malhas, nova_ligacao, peca, trocar, vista,
+    A2_, A_, B_, B_ATRAS_DE_A2, K_, _aguardar, _pastas_isoladas, base, carregar,
+    completa, corte, erros, esperar, janela7, malhas, nova_ligacao, peca, trocar, vista, abrir_corte,
 )
 from test_f2_v2d_b3_oraculo_b import gravar
-import openbim_app.vistas_ifc as V
 
 
 def test_b5_zero_geometria_e_copia_caixas_na_ui(base, erros, monkeypatch):
@@ -25,6 +27,7 @@ def test_b5_zero_geometria_e_copia_caixas_na_ui(base, erros, monkeypatch):
     chamadas_gp_ui = []
     chamadas_geo_ui = []
     chamadas_geo_bg = []
+    camada_fora_ui = []
     orig_gp = t.v.geometria_peca
     orig_geo = t.cena.geometria
 
@@ -44,15 +47,136 @@ def test_b5_zero_geometria_e_copia_caixas_na_ui(base, erros, monkeypatch):
     monkeypatch.setattr(t.cena, "geometria", spy_geo)
 
     assert hasattr(t.v, "_caixas_lock")
-    lig = abrir_corte(t)
+    lig = nova_ligacao(t, t.gid)
+    orig_aplicar, orig_remover = lig.camada.aplicar, lig.camada.remover
+
+    def spy_aplicar(*args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            camada_fora_ui.append("aplicar")
+        return orig_aplicar(*args, **kwargs)
+
+    def spy_remover(*args, **kwargs):
+        if threading.current_thread() is not threading.main_thread():
+            camada_fora_ui.append("remover")
+        return orig_remover(*args, **kwargs)
+
+    monkeypatch.setattr(lig.camada, "aplicar", spy_aplicar)
+    monkeypatch.setattr(lig.camada, "remover", spy_remover)
+
+    assert _aguardar(lig.pronta, 15.0)
+    completa(lig)
     trocar(t, {a: A2_})
+    trocar(t, {}, [k])
     completa(lig)
     vista(lig, a, ret(4, 5, 8, 7.8))
     vista(lig, b, B_ATRAS_DE_A2)
 
     assert chamadas_gp_ui == []
     assert chamadas_geo_ui == []
+    assert camada_fora_ui == []
     assert {a, b, k} <= set(chamadas_geo_bg)
+    assert erros == []
+
+
+def test_b5_bug1_nao_ressuscita_removida_antes_da_coleta_terminar(base, erros, monkeypatch):
+    t = base
+    a, x = peca(t), peca(t)
+    carregar(t, {a: A_, x: B_})
+    orig_geo = t.cena.geometria
+    ev_in = threading.Event()
+    ev_go = threading.Event()
+
+    def geo_bloqueada(g, m):
+        res = orig_geo(g, m)
+        if g == x:
+            ev_in.set()
+            ev_go.wait(10.0)
+        return res
+
+    monkeypatch.setattr(t.cena, "geometria", geo_bloqueada)
+    lig = nova_ligacao(t, t.gid)
+    try:
+        assert _aguardar(ev_in.is_set, 10.0)
+        # Remove x enquanto ainda nao entrou em lig._pecas nem lig.camada (nao muda _rev)
+        trocar(t, {}, [x])
+        assert x not in t.v._caixas
+    finally:
+        ev_go.set()
+
+    completa(lig)
+    assert x not in lig._pecas
+    assert x not in lig.camada.guids()
+    vista(lig, a, ret(2, 5, 6, 7.8))
+    assert erros == []
+
+
+def test_b5_bug2_fase_0_aba_oculta_com_show_e_fase2_rearma_t2(corte, erros, monkeypatch):
+    t, lig, w = corte, corte.lig, corte.w
+    orig_geo = t.cena.geometria
+    ev_in = threading.Event()
+    ev_go = threading.Event()
+
+    def geo_bloqueada(g, m):
+        if g == t.A and not ev_go.is_set():
+            ev_in.set()
+            ev_go.wait(10.0)
+        return orig_geo(g, m)
+
+    monkeypatch.setattr(t.cena, "geometria", geo_bloqueada)
+    w.abas.barra.setCurrentIndex(0)
+    assert not lig.widget.isVisible()
+
+    trocar(t, {t.A: A2_})
+    try:
+        assert ev_in.wait(10.0)
+        # Volta para a aba enquanto fase 0 ainda coleta t.A; Show arma _t2 -> _fase_2 define _rev_pedida = _rev
+        w.abas.barra.setCurrentIndex(w.abas.indice_da_vista(t.gid))
+        assert _aguardar(lambda: lig._rev_pedida == lig._rev, 5.0)
+    finally:
+        ev_go.set()
+
+    completa(lig)
+    vista(lig, t.A, ret(4, 5, 8, 7.8))
+    vista(lig, t.B, B_ATRAS_DE_A2)
+    assert erros == []
+
+
+def test_b5_limpar_e_fechar_com_coleta_em_voo(base, erros, monkeypatch):
+    t = base
+    a = peca(t)
+    carregar(t, {a: A_})
+    orig_geo = t.cena.geometria
+    ev_in = threading.Event()
+    ev_go = threading.Event()
+
+    def geo_bloqueada(g, m):
+        ev_in.set()
+        ev_go.wait(10.0)
+        return orig_geo(g, m)
+
+    monkeypatch.setattr(t.cena, "geometria", geo_bloqueada)
+    lig = nova_ligacao(t, t.gid)
+    try:
+        assert _aguardar(ev_in.is_set, 10.0)
+        t.v.limpar()
+        QApplication.processEvents()
+    finally:
+        ev_go.set()
+    esperar(0.3)
+    assert lig.camada.guids() == [] and lig._pecas == {}
+
+    ev_in.clear()
+    ev_go.clear()
+    carregar(t, {a: A_})
+    try:
+        assert _aguardar(ev_in.is_set, 10.0)
+        assert t.w.fechar_aba(t.w.abas.indice_da_vista(t.gid))
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        QApplication.processEvents()
+    finally:
+        ev_go.set()
+    esperar(0.3)
+    assert not lig.aberta()
     assert erros == []
 
 
@@ -65,8 +189,6 @@ def test_b5_stress_concorrente_sem_runtime_error_e_sem_ressuscitar(corte, erros,
         return orig_geo(g, m)
 
     monkeypatch.setattr(t.cena, "geometria", geo_lenta)
-
-    # Dispara releitura de quadro para rodar _coletar_tudo enquanto _caixas sofre mutacoes concorrentes.
     t.w._aplicar_resumo(gravar(t, lambda f: V.mudar_profundidade(f, t.gid, 6.0), "Profundidade")[1])
 
     parar = threading.Event()
@@ -89,7 +211,7 @@ def test_b5_stress_concorrente_sem_runtime_error_e_sem_ressuscitar(corte, erros,
     th.start()
     try:
         trocar(t, {t.A: A2_})
-        trocar(t, {}, [t.B])  # B removida nao pode ressuscitar por coleta em voo
+        trocar(t, {}, [t.B])
         completa(lig)
     finally:
         parar.set()
@@ -104,7 +226,7 @@ def test_b5_stress_concorrente_sem_runtime_error_e_sem_ressuscitar(corte, erros,
 
 def test_b5_compativel_duble_sem_cena_e_sem_lock(base, erros, monkeypatch):
     from types import SimpleNamespace
-    from test_f2_v2d_b3_oraculo import DESL, nova_ligacao
+    from test_f2_v2d_b3_oraculo import DESL
     t = base
     a = peca(t)
     carregar(t, {a: A_})

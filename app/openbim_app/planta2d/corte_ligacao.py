@@ -208,7 +208,7 @@ class LigacaoCorte(LigacaoPlanta):
             return
         if q is None and self._desl is None:  # primeira leitura: não é corte que o programa saiba medir
             self._j._avisar_edicao(self.tr("Não dá para abrir este corte: o volume dele veio de outro programa."))
-        self._q, self._desl, self._pecas, self._rev_peca = q, desl, {}, {}
+        self._q, self._desl, self._pecas, self._rev_peca, self._rev_pedida = q, desl, {}, {}, None
         self._rev += 1
         self._definir_simplificada(True)
         if q is None:
@@ -260,7 +260,7 @@ class LigacaoCorte(LigacaoPlanta):
             self._iniciar_coleta_tudo(self._q)
             return
         if rev == self._rev:
-            self._pecas = coletadas
+            self._pecas = {g: val for g, val in coletadas.items() if g in self._v._caixas}
         else:
             for g, val in coletadas.items():
                 if self._rev_peca.get(g, 0) <= rev and g in self._v._caixas:
@@ -322,7 +322,7 @@ class LigacaoCorte(LigacaoPlanta):
         super()._ao_limpar()
         self._t2.stop()
         self._t_quadro.stop()
-        self._q, self._lendo, self._pecas, self._rev_peca = None, False, {}, {}
+        self._q, self._lendo, self._pecas, self._rev_peca, self._rev_pedida = None, False, {}, {}, None
         self._rev += 1
         self._memo = {}  # novo, nao .clear(): conta em andamento escreve no velho
         self._f1.set()  # fase 1 de antes da limpeza nem roda
@@ -424,12 +424,15 @@ class LigacaoCorte(LigacaoPlanta):
                 if self._rev_peca.get(g) == rev:
                     self._pecas[g] = val
                     atualizou = True
+            if atualizou and (self._rev_pedida == rev or rev <= self._rev_f2):
+                self._rev_pedida = None
+                self._definir_simplificada(True)
+                if self.widget.isVisible():
+                    self._t2.start()
             if fase == 0:
                 return
-            if atualizou and rev <= self._rev_f2 and self.widget.isVisible():
-                self._t2.start()
         if fase == 2:
-            if rev != self._rev:
+            if rev != self._rev or self._rev_pedida != rev:
                 return
             if prep is None:
                 self._rev_pedida = None
