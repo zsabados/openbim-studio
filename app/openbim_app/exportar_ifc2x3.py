@@ -199,8 +199,7 @@ def _adaptar(f, avisos):  # o que o 2x3 não aceita: recusar se mudaria a forma,
             if nome.endswith(("FlangeSlope", "FlangeEdgeRadius")) and valor:
                 raise _sem_equivalente(f"{p.is_a()} com {nome}")
     for aspecto in f.by_type("IfcShapeAspect"):
-        de = aspecto.PartOfProductDefinitionShape
-        if not (de and de.is_a("IfcProductDefinitionShape")):  # no 2x3 o aspecto só serve à peça
+        if not ((de := aspecto.PartOfProductDefinitionShape) and de.is_a("IfcProductDefinitionShape")):  # no 2x3 o aspecto só serve à peça
             formas = aspecto.ShapeRepresentations
             f.remove(aspecto)
             for forma in formas:
@@ -239,8 +238,7 @@ def _perdas(f, g, m, avisos):  # atributos da peça que o 2x3 não tem
     for e in f.by_type("IfcObject"):
         valor = getattr(e, "PredefinedType", None)
         if valor not in (None, "NOTDEFINED"):
-            n = m.migrate(e, g)
-            if valor not in [getattr(n, a, None) for a in ("PredefinedType", "ShapeType", "InteriorOrExteriorSpace")]:
+            if valor not in [getattr(m.migrate(e, g), a, None) for a in ("PredefinedType", "ShapeType", "InteriorOrExteriorSpace")]:
                 avisos[f"PredefinedType de {e.is_a()} retirado"] += 1
 
 
