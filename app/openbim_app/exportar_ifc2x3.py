@@ -193,6 +193,53 @@ def _malhas(f, avisos):
             r.RepresentationType = "Brep"
 
 
+def _adaptar(f, avisos):  # o que o 2x3 não aceita: recusar se mudaria a forma, senão tirar e avisar
+    for p in f.by_type("IfcIShapeProfileDef") + f.by_type("IfcAsymmetricIShapeProfileDef"):
+        for nome, valor in p.get_info().items():  # o 2x3 não tem esses atributos: a forma mudaria calada
+            if nome.endswith(("FlangeSlope", "FlangeEdgeRadius")) and valor:
+                raise _sem_equivalente(f"{p.is_a()} com {nome}")
+    for aspecto in f.by_type("IfcShapeAspect"):
+        de = aspecto.PartOfProductDefinitionShape
+        if de and de.is_a("IfcRepresentationMap"):  # no 2x3 o aspecto só serve à peça
+            formas = aspecto.ShapeRepresentations
+            f.remove(aspecto)
+            for forma in formas:
+                if all(i.is_a("IfcPresentationLayerAssignment") for i in f.get_inverse(forma)):
+                    f.remove(forma)
+            avisos["aspecto de forma do tipo retirado"] += 1
+    for ref in f.by_type("IfcClassificationReference"):
+        raiz, vistos = ref.ReferencedSource, {ref}
+        while raiz and raiz.is_a("IfcClassificationReference") and raiz not in vistos:
+            vistos.add(raiz)
+            raiz = raiz.ReferencedSource
+        if raiz != ref.ReferencedSource:
+            ref.ReferencedSource = raiz
+            avisos["classificação em níveis ligada direto à tabela"] += 1
+    for r in f.by_type("IfcRelDeclares"):  # só de tipos: o 2x3 dispensa; com outra coisa, a conversão recusa
+        if all(d.is_a("IfcTypeObject") for d in r.RelatedDefinitions):
+            f.remove(r)
+            avisos["declaração de tipos no projeto (IfcRelDeclares) retirada"] = 1
+
+
+def _perdas(f, g, m, avisos):  # atributos da peça que o 2x3 não tem
+    for e in f.by_type("IfcStairFlight"):
+        m.migrate(e, g).NumberOfRiser = e.NumberOfRisers  # só o nome muda
+    if any(p.SetPointValue is not None for p in f.by_type("IfcPropertyBoundedValue")):
+        avisos["valor de ajuste (SetPointValue) de propriedade retirado"] = 1
+    for classe, attr in (("IfcDoor", "OperationType"), ("IfcWindow", "PartitioningType")):
+        for e in f.by_type(classe):
+            if getattr(e, attr) not in (None, "NOTDEFINED") and not UE.get_type(e):
+                avisos[f"{attr} de {classe} sem tipo retirado"] += 1
+    for e in f.by_type("IfcObject"):
+        valor = getattr(e, "PredefinedType", None)
+        if valor not in (None, "NOTDEFINED"):
+            n = m.migrate(e, g)
+            if valor not in [getattr(n, a, None) for a in ("PredefinedType", "ShapeType", "InteriorOrExteriorSpace")]:
+                avisos[f"PredefinedType de {e.is_a()} retirado"] += 1
+    for e in f.by_type("IfcExternalSpatialElement"):
+        avisos[f"{e.is_a()} virou {m.migrate(e, g).is_a()}"] += 1
+
+
 def _preparar_4(f, avisos):  # muda só a cópia IFC4, antes de migrar
     for classe in _RECUSADAS + _ABSTRATAS:
         if f.by_type(classe, include_subtypes=classe not in _ABSTRATAS):
@@ -200,6 +247,7 @@ def _preparar_4(f, avisos):  # muda só a cópia IFC4, antes de migrar
     for e in f.by_type("IfcCoordinateOperation") + f.by_type("IfcCoordinateReferenceSystem"):
         avisos["georreferência retirada (o IFC 2x3 não tem)"] = 1
         f.remove(e)
+    _adaptar(f, avisos)
     oh, operacoes = _autoria(f), _esquadrias(f)
     _materiais(f, oh)
     _curvas(f, avisos)
@@ -281,6 +329,7 @@ def _converter(f, avisos):
         except (TypeError, ValueError, RuntimeError):  # fora da lista do 2x3
             s.OperationType = "NOTDEFINED"
     g.header.file_description.description = ("ViewDefinition [CoordinationView_V2.0]",)
+    _perdas(f, g, m, avisos)
     _enums(f, g, m)
     for item in g.by_type("IfcStyledItem", include_subtypes=False):  # no 2x3 o estilo vem sempre dentro de um Assignment
         if not all(s.is_a("IfcPresentationStyleAssignment") for s in item.Styles):
