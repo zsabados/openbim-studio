@@ -871,9 +871,12 @@ class LigacaoPlanta(QObject):
             else:
                 prep[g] = d_esq
         if type(self) is LigacaoPlanta:
-            for d in prep.values():
+            for g, d in prep.items():
                 if d is not None:
-                    leve._hachura_vista_de(d)
+                    try:
+                        leve._hachura_vista_de(d)
+                    except Exception:
+                        log.warning("planta %s: hachura_vista falhou em %s", self.gid, g, exc_info=True)
         return Calculo(gl, gp, params, prep, (*remover, *fora), refs, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
 
     def calcular(self, malhas, remover=(), materiais=None) -> Calculo:

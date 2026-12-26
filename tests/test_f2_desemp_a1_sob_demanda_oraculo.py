@@ -28,9 +28,12 @@ def _pode_janela():
     return None
 
 
-def _rodar(caso, limite=120):
+def _rodar(caso, limite=120, continuo=False):
     env = dict(os.environ)
-    env.pop("OBIM_RENDER_CONTINUO", None)  # garante modo padrão sob demanda
+    if continuo:
+        env["OBIM_RENDER_CONTINUO"] = "1"
+    else:
+        env.pop("OBIM_RENDER_CONTINUO", None)  # garante modo padrão sob demanda
     env["LC_ALL"] = "C"
     win = sys.platform == "win32"
     if win:
@@ -168,6 +171,25 @@ def _executar_subproc(caso):
         res["cresceu_escondida"] = len(c.relogio()) - n_hid0
         res["expose_ms"], _ = medir_acordar(w.show)
 
+        # soltar_superficie (destruicao da QWindow nativa interna)
+        from PySide6.QtGui import QGuiApplication, QSurface
+        js = [x for x in QGuiApplication.allWindows() if x.parent() is not None and x.surfaceType() != QSurface.SurfaceType.RasterSurface]
+        assert len(js) == 1
+        ss0 = c.estatisticas()["superficies_soltas"]
+        js[0].destroy()
+        assert bombear_ate(lambda: c.estatisticas()["superficies_soltas"] > ss0, 2.0)
+        res["solta_viva"] = c.viva()
+        n_sol0 = len(c.relogio())
+        bombear_ate(lambda: False, 0.3)
+        res["cresceu_solta"] = len(c.relogio()) - n_sol0
+        w.hide()
+        n_rec0 = len(c.relogio())
+        t_rec = time.perf_counter()
+        w.show()
+        cont.setVisible(True)
+        res["recriou_ok"] = bombear_ate(lambda: len(c.relogio()) > n_rec0, 2.0)
+        res["recriou_ms"] = (time.perf_counter() - t_rec) * 1000.0
+
         # perder_contexto
         ctx0 = c.estatisticas()["contextos"]
         t_ctx = time.perf_counter()
@@ -189,10 +211,12 @@ def _executar_subproc(caso):
     elif caso == "corte_tampa_e_animacao":
         # corte + tampa (debounce 200 ms)
         res["tampa_on_ms"], _ = medir_acordar(lambda: c.definir_tampa_corte(True))
+        t_corte0 = time.perf_counter()
         res["corte_ms"], _ = medir_acordar(lambda: c.definir_corte([(1.0, 0.0, 0.0, 2.0)]))
         # durante debounce (< 180 ms) nao deve disparar tampa ainda nem rodar a 60 Hz
         n_deb0 = len(c.relogio())
         ok_tampa = bombear_ate(lambda: (st := c.estatisticas())["tampa_versao"] == st["versao_corte"] and st["triangulos_tampa"] > 0, 2.0)
+        res["tampa_pronta_ms"] = (time.perf_counter() - t_corte0) * 1000.0
         st = c.estatisticas()
         res["tampa_ok"] = ok_tampa
         res["tampa_tri"] = st["triangulos_tampa"]
@@ -202,6 +226,28 @@ def _executar_subproc(caso):
         n_est0 = len(c.relogio())
         bombear_ate(lambda: False, 0.6)
         res["cresceu_apos_tampa"] = len(c.relogio()) - n_est0
+
+        # desligar tampa + toggle True -> False -> True
+        res["tampa_off_ms"], _ = medir_acordar(lambda: c.definir_tampa_corte(False))
+        res["tampa_off_tri"] = c.estatisticas()["triangulos_tampa"]
+        c.definir_tampa_corte(True)
+        c.definir_tampa_corte(False)
+        c.definir_tampa_corte(True)
+        res["tampa_toggle_ok"] = bombear_ate(
+            lambda: (s2 := c.estatisticas())["tampa_versao"] == s2["versao_corte"] and s2["triangulos_tampa"] > 0,
+            2.0,
+        )
+
+        # troca dinamica definir_sob_demanda(False / True)
+        n_dyn0 = len(c.relogio())
+        c.definir_sob_demanda(False)
+        bombear_ate(lambda: False, 0.4)
+        res["dyn_continuo_quadros"] = len(c.relogio()) - n_dyn0
+        c.definir_sob_demanda(True)
+        bombear_ate(lambda: False, 0.1)
+        n_dyn1 = len(c.relogio())
+        bombear_ate(lambda: False, 0.6)
+        res["dyn_sob_demanda_cresceu"] = len(c.relogio()) - n_dyn1
 
         # animar_orbita + parar_animacao
         n_an0 = len(c.relogio())
@@ -213,6 +259,12 @@ def _executar_subproc(caso):
         n_ap0 = len(c.relogio())
         bombear_ate(lambda: False, 0.6)
         res["cresceu_apos_parar_anim"] = len(c.relogio()) - n_ap0
+        c.parar()
+
+    elif caso == "continuo":
+        n0 = len(c.relogio())
+        bombear_ate(lambda: False, 0.6)
+        res["quadros_continuo"] = len(c.relogio()) - n0
         c.parar()
 
     print("RESULTADO " + json.dumps(res), flush=True)
@@ -229,11 +281,13 @@ def test_a1_parado_zero_quadros_e_acordar_rapido():
     r = _rodar("parado_e_acordar")
     assert r["cresceu_parado"] == 0, f"desenhou parado: {r['cresceu_parado']}"
     assert r["cresceu_escondida"] == 0, f"desenhou escondida: {r['cresceu_escondida']}"
+    assert r["cresceu_solta"] == 0, f"desenhou solta: {r['cresceu_solta']}"
+    assert r["solta_viva"] and r["recriou_ok"]
     chaves = (
         "camera_def_ms", "orbitar_ms", "mover_ms", "aproximar_ms", "enquadrar_ms",
         "selecao_ms", "estilo_ms", "ocultos_ms", "transp_ms", "ocultos_limpa_ms",
         "transp_limpa_ms", "selecao_limpa_ms", "linhas_ms", "add_lote_ms",
-        "atualizar_ms", "resize_ms", "capturar_ms", "expose_ms", "perder_ctx_ms",
+        "atualizar_ms", "resize_ms", "capturar_ms", "expose_ms", "recriou_ms", "perder_ctx_ms",
         "limpar_ms", "parar_ms",
     )
     for k in chaves:
@@ -243,12 +297,19 @@ def test_a1_parado_zero_quadros_e_acordar_rapido():
 
 def test_a1_corte_tampa_debounce_e_animacao():
     r = _rodar("corte_tampa_e_animacao")
-    assert r["corte_ms"] < 150.0
-    assert r["tampa_ok"] and r["tampa_tri"] > 0
+    assert r["tampa_on_ms"] < 150.0 and r["corte_ms"] < 150.0 and r["tampa_off_ms"] < 150.0
+    assert r["tampa_ok"] and r["tampa_tri"] > 0 and r["tampa_off_tri"] == 0 and r["tampa_toggle_ok"]
+    assert 180.0 <= r["tampa_pronta_ms"] < 1000.0, f"tampa_pronta_ms fora da faixa: {r['tampa_pronta_ms']}"
     assert r["quadros_ate_tampa"] <= 4, f"busy-wait no debounce: {r['quadros_ate_tampa']} quadros"
     assert r["cresceu_apos_tampa"] == 0, f"desenhou apos tampa pronta: {r['cresceu_apos_tampa']}"
+    assert r["dyn_continuo_quadros"] >= 10 and r["dyn_sob_demanda_cresceu"] == 0
     assert r["quadros_animacao"] >= 10, f"animacao lenta/parada: {r['quadros_animacao']} quadros"
     assert r["cresceu_apos_parar_anim"] == 0, f"animacao nao parou: {r['cresceu_apos_parar_anim']}"
+
+
+def test_a1_obim_render_continuo_env():
+    r = _rodar("continuo", continuo=True)
+    assert r["quadros_continuo"] >= 20, f"OBIM_RENDER_CONTINUO=1 gerou so {r['quadros_continuo']} quadros"
 
 
 if __name__ == "__main__":

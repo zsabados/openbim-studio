@@ -596,22 +596,23 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         continue;
       }
       // O que vale é o tamanho REAL do backbuffer; refaz a swapchain quando ele diverge do tamanho atual da superfície (padrão do QRhi).
+      uint64_t pedido_antes = 0;
+      if (sob_demanda) { std::lock_guard<std::mutex> l(m_acorda_); pedido_antes = pedido_; }
       if (g.sc->surfacePixelSize().isEmpty()) {
         prox = Rel::now();
         if (sob_demanda) {
           std::unique_lock<std::mutex> l(m_acorda_);
-          const uint64_t v = pedido_;
-          cv_acorda_.wait_for(l, std::chrono::milliseconds(250), [&] {
-            return parar_.load() || !exposta.load() || soltar.load() || perder.load() || pedido_ != v;
-          });
+          if (pedido_ == pedido_antes && !parar_ && exposta && !soltar && !perder) {
+            cv_acorda_.wait_for(l, std::chrono::milliseconds(250), [&] {
+              return parar_.load() || !exposta.load() || soltar.load() || perder.load() || pedido_ != pedido_antes;
+            });
+          }
           dormiu = true;
         }
         continue;
       }
       const uint64_t ev = expose_v_.load();
       if (sob_demanda) {
-        uint64_t pedido_antes;
-        { std::lock_guard<std::mutex> l(m_acorda_); pedido_antes = pedido_; }
         bool cap_pedida = false;
         { std::lock_guard<std::mutex> l(m_); cap_pedida = cap_pedida_; }
         const auto cv = cena_.versao();

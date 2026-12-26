@@ -6,7 +6,7 @@ from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from openbim_app.planta2d import hachura, leve, lote, vista
+from openbim_app.planta2d import completo, desenho2d_estilo, hachura, leve, ligacao, lote, vista
 
 
 def _caixa(x0, y0, x1, y1, z0=0.0, z1=3.0, nivel="N1", **extra):
@@ -83,13 +83,22 @@ def test_hover_e_arraste_reutilizam_pixmap_fundo_e_invalidam_em_mudancas(qapp, m
     assert len(fundo_calls) == 0, f"arraste repintou o fundo {len(fundo_calls)}x"
     assert tracos_calls[0] == 0, "arraste rodou _tracos_unidos/_tracos_sem_escondida"
 
-    # Invalida ao dar pan, zoom, resize e mudar camada
+    # Invalida ao dar pan, zoom, resize e mudar camada/desenhos/completo/camadas/unioes/escala
+    linha_comp = np.array([(0.0, 0.0), (4.0, 0.2)])
+    des = (desenho2d_estilo.Desenho("d1", "linha", ((0.0, 0.0), (2.0, 2.0)), "fina"),)
     for acao in (
         lambda: v.arrastar(15.0, 10.0),
         lambda: v.aplicar_zoom(1.2, QPointF(240, 180)),
         lambda: v.setFixedSize(520, 380),
         lambda: cam.transladar(["p2"], (0.1, 0.0)),
         lambda: v.definir_escondidos(("p2",)),
+        lambda: v.definir_escondidos(()),
+        lambda: v.definir_desenhos(des),
+        lambda: v.definir_completo({"p1": completo.Grupo("p1", "IfcWall", (linha_comp,), (), (), (0, 0, 4, 0.2))}),
+        lambda: v.definir_completo({}),
+        lambda: v.definir_camadas({"p1": np.array([[0.0, 0.1, 4.0, 0.1]])}),
+        lambda: v.definir_unioes(()),
+        lambda: setattr(cam, "escala_denominador", 50.0),
     ):
         fundo_calls.clear()
         acao()
@@ -98,12 +107,10 @@ def test_hover_e_arraste_reutilizam_pixmap_fundo_e_invalidam_em_mudancas(qapp, m
     v.close()
 
 
-def test_hachura_vista_cacheada_na_camada_entre_reconstrucoes(qapp, monkeypatch):
+def test_hachura_vista_cacheada_transladar_e_ligacao_calcula_fora_ui(qapp, monkeypatch):
     cam = leve.CamadaLeve("N1", 1.2, (0.0, 3.0))
-    cam.adicionar({
-        "piso": _caixa(0.0, 0.0, 4.0, 3.0, z0=-0.2, z1=0.0, eh_piso=True),
-        "p1": _caixa(0.0, 0.0, 4.0, 0.2),
-    })
+    piso = _caixa(0.0, 0.0, 4.0, 3.0, z0=-0.2, z1=0.0, eh_piso=True)
+    cam.adicionar({"piso": piso, "p1": _caixa(0.0, 0.0, 4.0, 0.2)})
     v = vista.VistaPlanta(cam)
     v.setFixedSize(400, 300)
 
@@ -117,9 +124,23 @@ def test_hachura_vista_cacheada_na_camada_entre_reconstrucoes(qapp, monkeypatch)
     monkeypatch.setattr(hachura, "linhas_hachura", spy)
     v._desenho_base()
     assert n[0] == 1
-    # reconstruir _blocos_leve da mesma peca (ex: mudar esconder outra peca) reutiliza cache
+    hv_antes = cam.hachura_vista("piso").copy()
+    # reconstruir _blocos_leve da mesma peca reutiliza cache
     v.definir_escondidos(("p1",))
     v._blocos_de.clear()
     v._desenho_base()
     assert n[0] == 1
+    # transladar desloca hachura_vista sem recalcular linhas_hachura
+    cam.transladar(["piso"], (1.0, 2.0))
+    hv_depois = cam.hachura_vista("piso")
+    assert n[0] == 1
+    assert np.allclose(hv_depois, hv_antes + (1.0, 2.0, 1.0, 2.0))
     v.close()
+
+    # LigacaoPlanta._calcular() pre-calcula hachura_vista no calculo (fora da UI)
+    lig = ligacao.LigacaoPlanta.__new__(ligacao.LigacaoPlanta)
+    lig.gid, lig._tipo, lig._ligado, lig._escala = "planta", "PLANTA", False, 100.0
+    calc = ligacao.LigacaoPlanta._calcular(lig, {"piso": piso}, (), ("N1", 1.2, (0.0, 3.0), (0.0, 0.0, 0.0)), 1, None)
+    assert n[0] == 2
+    assert "hachura_vista" in calc.preparado["piso"] and len(calc.preparado["piso"]["hachura_vista"])
+    assert np.allclose(calc.preparado["piso"]["hachura_vista"], hv_antes)
