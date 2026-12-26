@@ -236,7 +236,9 @@ def _liberar_memoria() -> None:
     if sys.platform.startswith("linux"):
         try:
             import ctypes
-            ctypes.CDLL("libc.so.6").malloc_trim(0)
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim.argtypes = [ctypes.c_size_t]
+            libc.malloc_trim(0)
         except Exception:
             pass
 
