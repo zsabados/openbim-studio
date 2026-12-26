@@ -102,6 +102,19 @@ class Peca:
     eh_rodape: bool = False  # aparece na planta, mas não atrai o ímã
 
 
+def _hachura_vista_de(d):
+    aneis_v = d.get("aneis_vista", ())
+    if not aneis_v:
+        return None
+    if "hachura_vista" in d and d.get("_hv_teto") == MAX_SEGMENTOS_HACHURA:
+        return d["hachura_vista"]
+    padrao = H.PADROES["generica"]
+    hl = H.linhas_hachura(aneis_v, padrao, ESCALA_PADRAO) if _estimar_hachura(aneis_v, padrao, ESCALA_PADRAO) <= MAX_SEGMENTOS_HACHURA else None
+    d["hachura_vista"] = hl if hl is not None and len(hl) else None
+    d["_hv_teto"] = MAX_SEGMENTOS_HACHURA
+    return d["hachura_vista"]
+
+
 def _limpar_colineares(anel: np.ndarray, tol: float = 1e-6) -> np.ndarray:
     while len(anel) > 3:
         a, b = np.roll(anel, 1, axis=0), np.roll(anel, -1, axis=0)
@@ -310,6 +323,8 @@ class CamadaLeve:
             d["eixo"] = None if d["eixo"] is None else d["eixo"] + (dx, dy)
             if d.get("hachura") is not None:
                 d["hachura"] = d["hachura"] + (dx, dy, dx, dy)
+            if d.get("hachura_vista") is not None:
+                d["hachura_vista"] = d["hachura_vista"] + (dx, dy, dx, dy)
             d["prov"] = True
             self._por(g, d)
 
@@ -335,6 +350,10 @@ class CamadaLeve:
                     None if hach is None else hach.copy(),
                     float(d.get("z_topo", 0.0)), tuple(a.copy() for a in d.get("aneis_vista", ())),
                     bool(d.get("eh_viga", False)), bool(d.get("eh_rodape", False)))
+
+    def hachura_vista(self, guid):
+        d = self._p.get(guid)
+        return None if d is None else _hachura_vista_de(d)
 
     def guids(self):
         return list(self._p)

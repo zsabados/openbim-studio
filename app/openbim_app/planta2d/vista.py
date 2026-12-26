@@ -173,7 +173,7 @@ class VistaPlanta(QWidget):
         self._desenhos: tuple = ()  # desenho2d_estilo.Desenho, na ordem de criacao (F2-S11)
         self._cortes, self._corte_pre = (), None  # corte_linha.LinhaCorte (B7) e o gid sob o cursor
         self._desenhos_prontos = None  # (escala, desenhos, preparados, pendente)
-        self._desenhos_pixmap = None  # (preparados, (vista), QPixmap)
+        self._fundo_pixmap = None  # (base_montado, des_prontos, (w, h, dpr, centro, mpp, esc, corte), QPixmap)
         self._sel_des: tuple = ()
         self._des_indice = None  # (desenhos, selecao2d.Desenhos)
         self._ciclo = selecao2d.Ciclo()
@@ -269,7 +269,7 @@ class VistaPlanta(QWidget):
             self.update()
 
     def definir_escondidos(self, guids):
-        self._esc, self._base = tuple(guids), None
+        self._esc, self._base, self._fundo_pixmap = tuple(guids), None, None
         self._cotas_cache = None
         self.update()
 
@@ -307,7 +307,7 @@ class VistaPlanta(QWidget):
         """{frozenset({g1, g2})} das paredes que se desenham como um sólido só na camada leve."""
         pares = frozenset(pares)
         if pares != self._unioes:
-            self._unioes, self._uniao_cache, self._base = pares, None, None
+            self._unioes, self._uniao_cache, self._base, self._fundo_pixmap = pares, None, None, None
             self.update()
 
     def definir_camadas(self, tracos):
@@ -317,7 +317,7 @@ class VistaPlanta(QWidget):
         for g, s in tracos.items():
             p, e = self.camada._p.get(g), antes.get(g)
             self._camadas[g] = e if e is not None and e[0][1] is s and e[1] is p else ((True, s), p)
-        self._base = None
+        self._base = self._fundo_pixmap = None
         self.update()
         vazio = np.zeros((0, 4))
         return {g for g in {*antes, *tracos}
@@ -353,7 +353,7 @@ class VistaPlanta(QWidget):
 
     def definir_completo(self, grupos, materiais=None, pronto=None, calcular=True):
         """pronto: saida de calcular_hachuras feita no fundo; o que faltar ou mudou e calculado aqui (se calcular)."""
-        self._completo, self._sem_cache, self._base = dict(grupos), None, None
+        self._completo, self._sem_cache, self._base, self._fundo_pixmap = dict(grupos), None, None, None
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
         self._hach_comp = calcular_hachuras(self._completo, materiais, esc, self._hach_comp, pronto or {}, calcular=calcular)
         if materiais and not calcular:  # ate a hachura chegar, a peca fica na camada leve (com a hachura dela)
@@ -362,7 +362,7 @@ class VistaPlanta(QWidget):
         self.update()
 
     def definir_desenhos(self, desenhos):
-        self._desenhos = tuple(desenhos)
+        self._desenhos, self._fundo_pixmap = tuple(desenhos), None
         self.update()
         if self._sel_des:  # o que sumiu (desfazer, apagar) sai da selecao
             vivos = {d.guid for d in self._desenhos}
@@ -395,6 +395,7 @@ class VistaPlanta(QWidget):
     def definir_vista(self, centro, metros_por_px):
         self._centro = (float(centro[0]), float(centro[1]))
         self._mpp = min(max(float(metros_por_px), MPP_MIN), MPP_MAX)
+        self._fundo_pixmap = None
         self.update()
         self.vista_mudou.emit()
 
@@ -511,11 +512,8 @@ class VistaPlanta(QWidget):
         saida = []
         if p.hachura is not None and len(p.hachura):
             saida += self._bloco("hachura", g, p.hachura, COR_HACHURA, LARGURA_HACHURA, False, op)
-        aneis_v, padrao = getattr(p, "aneis_vista", ()), hachura.PADROES["generica"]
-        if aneis_v and not self.corte and leve._estimar_hachura(aneis_v, padrao, 100.0) <= leve.MAX_SEGMENTOS_HACHURA:
-            hl = hachura.linhas_hachura(aneis_v, padrao, 100.0)
-            if len(hl):
-                saida += self._bloco("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
+        if not self.corte and (hl := self.camada.hachura_vista(g)) is not None and len(hl):
+            saida += self._bloco("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35 * op)
         segs, arestas = p.segmentos, p.arestas
         if unido is not None:
             cortada, linhas = unido
@@ -602,11 +600,13 @@ class VistaPlanta(QWidget):
         return tuple(cmds)
 
     def paintEvent(self, ev):
+        pm = self._obter_fundo_pixmap()
         pt = QPainter(self)
         pt.setRenderHint(QPainter.Antialiasing)
-        pt.fillRect(self.rect(), Qt.white)
-        lote.pintar(pt, self._desenho_base()[2], self.width(), self.height(), self._centro, self._mpp)
-        self._pintar_desenhos(pt)  # entre o modelo e os realces/cotas
+        if pm is not None:
+            pt.drawPixmap(0, 0, pm)
+        else:
+            pt.fillRect(self.rect(), Qt.white)
         corte_linha.pintar(pt, self._cortes, self.mundo_para_tela, self._corte_pre, COR_CORTE, COR_REALCE)
         lote.pintar(pt, lote.montar(self._blocos_realce()), self.width(), self.height(), self._centro, self._mpp)
         if self._caixa:
@@ -624,9 +624,9 @@ class VistaPlanta(QWidget):
             pt.drawRoundedRect(r, 2.0, 2.0)
         pt.end()
 
-    def _pintar_desenhos(self, pt):
+    def _preparar_desenhos(self):
         if not self._desenhos:
-            return
+            return None
         esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
         ant = self._desenhos_prontos
         if ant is None or ant[0] != esc or ant[1] is not self._desenhos or ant[3]:
@@ -635,19 +635,30 @@ class VistaPlanta(QWidget):
             self._desenhos_prontos = esc, self._desenhos, prontos, pendente
             if pendente:
                 self.update()  # o resto da hachura vem no proximo quadro
-        # camada em pixmap: repintar sem mudar lista nem vista (mouse, leitura no fundo) não repete o laço em Python
-        prontos, dpr = self._desenhos_prontos[2], self.devicePixelRatioF()
-        chave = self.width(), self.height(), dpr, tuple(self._centro), self._mpp
-        if self._desenhos_pixmap is None or self._desenhos_pixmap[0] is not prontos or self._desenhos_pixmap[1] != chave:
-            pm = QPixmap(self.size() * dpr)
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
-            p = QPainter(pm)
-            p.setRenderHints(pt.renderHints())
-            desenho2d_estilo.pintar(p, prontos, esc, self.width(), self.height(), self._centro, self._mpp)
-            p.end()
-            self._desenhos_pixmap = prontos, chave, pm
-        pt.drawPixmap(0, 0, self._desenhos_pixmap[2])
+        return self._desenhos_prontos[2]
+
+    def _obter_fundo_pixmap(self):
+        base_montado = self._desenho_base()[2]
+        des_prontos = self._preparar_desenhos()
+        w, h, dpr = self.width(), self.height(), self.devicePixelRatioF()
+        if w <= 0 or h <= 0:
+            return None
+        esc = getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO)
+        chave = (w, h, dpr, tuple(self._centro), self._mpp, esc, self.corte)
+        c = self._fundo_pixmap
+        if c is not None and c[0] is base_montado and c[1] is des_prontos and c[2] == chave:
+            return c[3]
+        pm = QPixmap(self.size() * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.white)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        lote.pintar(p, base_montado, w, h, self._centro, self._mpp)
+        if des_prontos is not None:
+            desenho2d_estilo.pintar(p, des_prontos, esc, w, h, self._centro, self._mpp)
+        p.end()
+        self._fundo_pixmap = base_montado, des_prontos, chave, pm
+        return pm
 
     def _pintar_ferramenta(self, pt):
         f = self._ferramenta()

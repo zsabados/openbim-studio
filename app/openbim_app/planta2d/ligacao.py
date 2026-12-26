@@ -870,6 +870,10 @@ class LigacaoPlanta(QObject):
                 fora.append(g)
             else:
                 prep[g] = d_esq
+        if type(self) is LigacaoPlanta:
+            for d in prep.values():
+                if d is not None:
+                    leve._hachura_vista_de(d)
         return Calculo(gl, gp, params, prep, (*remover, *fora), refs, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
 
     def calcular(self, malhas, remover=(), materiais=None) -> Calculo:

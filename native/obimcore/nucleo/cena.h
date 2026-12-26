@@ -10,6 +10,7 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace obim {
@@ -46,6 +47,7 @@ class DadosCena {
   int64_t atualizar(const LoteBruto* lote_novo, std::set<std::string> guids);
   void limpar();
   int64_t geracao() { std::lock_guard<std::mutex> l(m_); return ger_; }
+  std::pair<int64_t, int64_t> versao() { std::lock_guard<std::mutex> l(m_); return {ger_, ver_}; }
   bool caixa(double mn[3], double mx[3]);     // false se a cena está vazia
   Totais totais();
   Instantaneo instantaneo() { std::lock_guard<std::mutex> l(m_); return {lotes_, ger_, ver_}; }  // T30b1: o único caminho que lê ponteiros, ger_ e ver_ juntos
