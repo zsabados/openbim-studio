@@ -8,6 +8,7 @@ Durante a carga o pai não abre o arquivo (`manter_arquivo=True` abre depois que
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import multiprocessing
 import os
@@ -142,10 +143,26 @@ class VigiaProgresso:
         return self.limite_s is not None and self._agora() - self._ultimo >= self.limite_s
 
 
+_AUTO = object()
+
+
+def _limites_adaptativos(caminho: str) -> tuple[int, int]:
+    """(tamanho_bloco, teto_threads) conforme tamanho do IFC; erro de leitura cai no padrao."""
+    try:
+        mb = os.path.getsize(caminho) / (1024 * 1024)
+    except OSError:
+        mb = 0.0
+    if mb >= 150.0:
+        return 32, 2
+    if mb >= 50.0:
+        return 64, 4
+    return 250, 8
+
+
 class CarregadorMalhas:
     # a híbrida tenta a biblioteca rápida e cai na "opencascade" nos recortes de abertura.
     # Curiosidade: has_geometry_library() responde falso para esse nome, mas o iterador o aceita.
-    def __init__(self, caminho, threads=None, tamanho_bloco=250, fila_max=4,
+    def __init__(self, caminho, threads=None, tamanho_bloco=_AUTO, fila_max=4,
                  excluir=("IfcFeatureElementSubtraction", "IfcSpace", "IfcAnnotation", "IfcGrid"),
                  biblioteca="hybrid-cgal-simple-opencascade", max_bytes_lote=MAX_BYTES_LOTE, manter_arquivo=False,
                  limite_peca_s=20.0, limite_abrir_s=600.0, max_pecas_condenadas=20, max_espera_s=120.0):
@@ -158,9 +175,10 @@ class CarregadorMalhas:
         # orçamento da carga (peças mostradas como caixa por lentidão ou queda; segundos gastos em esperas)
         self.max_pecas_condenadas = int(max_pecas_condenadas)
         self.max_espera_s = float(max_espera_s)
-        # no máximo 8 fios por padrão (cada fio a mais custa ~70 MB no filho e quase não ganha tempo)
-        self.threads = int(threads) if threads else max(1, min(8, (os.cpu_count() or 2) - 1))
-        self.tamanho_bloco = int(tamanho_bloco)
+        bloco_auto, teto_threads = _limites_adaptativos(self.caminho)
+        # teto adaptativo de fios por padrão (cada fio a mais custa ~70 MB no filho e quase não ganha tempo)
+        self.threads = int(threads) if threads else max(1, min(teto_threads, (os.cpu_count() or 2) - 1))
+        self.tamanho_bloco = bloco_auto if (tamanho_bloco is _AUTO or tamanho_bloco is None) else int(tamanho_bloco)
         self.excluir = tuple(excluir)
         self._fila = queue.Queue(maxsize=max(1, int(fila_max)))
         self._cancelar = threading.Event()
@@ -186,6 +204,13 @@ class CarregadorMalhas:
         self._base_mb = None  # memória do filho no início do bloco em curso (None = vigia desarmado)
         self._prox_vigia = 0.0
         self._isolado = False  # o filho atual está em modo isolado (o reinício planejado só vale no modo normal)
+
+    _sig = inspect.signature(__init__)
+    __init__.__signature__ = _sig.replace(parameters=[
+        p.replace(default=250) if p.name == "tamanho_bloco" else p
+        for p in _sig.parameters.values()
+    ])
+    del _sig
 
     # ---- interface pública ----
     @property

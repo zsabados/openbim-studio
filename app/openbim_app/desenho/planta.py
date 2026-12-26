@@ -5,7 +5,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import gc
 import math
+import sys
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -228,12 +230,26 @@ def _expandir(ifc, so_guids, gid_vista) -> set | None:
     return alvo | afetados(ifc, Resumo((), presentes, (), (), (), ())).refazer
 
 
+def _liberar_memoria() -> None:
+    """Libera ciclos e devolve arenas livres ao SO ao encerrar planta/corte (Linux)."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
 def _com_pilha(fn):
     """Entrega `_pilha` (ExitStack) a fn: janela de leitura e IFC reduzido fecham aqui, mesmo com erro."""
     @functools.wraps(fn)
     def f(*a, **k):
-        with contextlib.ExitStack() as pilha:
-            return fn(*a, _pilha=pilha, **k)
+        try:
+            with contextlib.ExitStack() as pilha:
+                return fn(*a, _pilha=pilha, **k)
+        finally:
+            _liberar_memoria()
     return f
 
 
