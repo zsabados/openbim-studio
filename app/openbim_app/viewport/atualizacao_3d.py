@@ -36,18 +36,17 @@ def afetados(arquivo, resumo) -> Afetados:
         raise ValueError("resumo inválido")
     mudados = {e for e in (_achar(arquivo, g) for g in (*resumo.criados, *resumo.alterados)
                                        if g not in resumo.so_vista) if e is not None}
-    postos = {e.ObjectPlacement.id() for e in mudados if e.is_a("IfcProduct") and e.ObjectPlacement is not None}
-    ids = {e.id() for e in mudados}
-    refazer = set()
-    for p in arquivo.by_type("IfcProduct"):
-        if not _com_malha(p):
-            continue
-        pl, vistos = p.ObjectPlacement, set()
-        while p.id() not in ids and pl is not None and pl.id() not in postos and pl.id() not in vistos:
-            vistos.add(pl.id())
-            pl = pl.PlacementRelTo if pl.is_a("IfcLocalPlacement") else None
-        if p.id() in ids or pl is not None:
-            refazer.add(p.GlobalId)
+    refazer = {e.GlobalId for e in mudados if e.is_a("IfcProduct") and _com_malha(e)}
+    fila = [e.ObjectPlacement for e in mudados if e.is_a("IfcProduct") and e.ObjectPlacement is not None]
+    vistos = {pl.id() for pl in fila}
+    while fila:
+        cur = fila.pop()
+        for inv in arquivo.get_inverse(cur):
+            if inv.is_a("IfcProduct") and inv.ObjectPlacement == cur and _com_malha(inv):
+                refazer.add(inv.GlobalId)
+            elif inv.is_a("IfcLocalPlacement") and inv.PlacementRelTo == cur and inv.id() not in vistos:
+                vistos.add(inv.id())
+                fila.append(inv)
     remover = set(resumo.apagados) | set(resumo.alterados) | (refazer - set(resumo.criados))
     return Afetados(frozenset(refazer), frozenset(remover))
 

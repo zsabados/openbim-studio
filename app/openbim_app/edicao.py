@@ -186,6 +186,13 @@ def apagar(sessao, historico, guids):
             return ResultadoApagar(None, {}, recusados)
         feitas = {}
         _cascata([a.by_guid(g) for g in alvos], feitas)
+        hospedeiras = {
+            r.RelatingBuildingElement.GlobalId
+            for g in feitas
+            if (e := _por_guid(a, g)) is not None and e.is_a("IfcOpeningElement")
+            for r in getattr(e, "VoidsElements", ()) or ()
+            if r.RelatingBuildingElement is not None
+        }
         contagem = Counter(c for g, c in feitas.items() if not a.by_guid(g).is_a("IfcFeatureElement"))
         juntas = juncoes.vizinhas(a, feitas) - feitas.keys()
         with historico.transacao(esc, rotulo=rotulo_apagar(contagem) if contagem else None) as t:
@@ -201,7 +208,7 @@ def apagar(sessao, historico, guids):
             _remover(a, feitas)
             if juntas:
                 juncoes.resolver(a, t.lado, juntas, tinham=juntas)
-            soltos = pisos.seguir_paredes(a, t.lado, list(feitas))
+            soltos = pisos.seguir_paredes(a, t.lado, list(feitas.keys() | hospedeiras))
     return ResultadoApagar(t.resumo, dict(contagem), recusados, tuple(soltos))
 
 

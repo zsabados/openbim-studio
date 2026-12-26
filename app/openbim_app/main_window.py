@@ -10,6 +10,7 @@ import re
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from datetime import datetime
 from functools import partial
 import sys
@@ -316,6 +317,7 @@ class MainWindow(QMainWindow):
         self._grav_pendente = None
         self._grav_cancel = None  # Event da gravação da cópia em curso (thread de trabalho)
         self._ligacoes = {}  # gid da vista -> LigacaoPlanta (F2-V2D-A-C7)
+        self._cache_completo = OrderedDict()  # cache LRU em memoria da planta detalhada (F2-DESEMP-F1)
         self._gerente_planta = None  # GerenteDesenho da janela, criado na 1a planta (C8c)
         self._aviso_planta = QLabel(self.tr("Planta simplificada"), self)
         self._aviso_planta.setObjectName("aviso_planta_simplificada")
@@ -2293,6 +2295,7 @@ class MainWindow(QMainWindow):
             self._parar_ferramentas_planta(alvo=lig)  # troca de projeto: nada armado sobre ligacao morta
             lig.fechar()
         self._ligacoes.clear()
+        self._cache_completo.clear()
         self._profundidade_corte = None  # troca de projeto
 
     def fechar_aba(self, indice):
@@ -2347,29 +2350,60 @@ class MainWindow(QMainWindow):
     def _aplicar_resumo(self, resumo=None, *, cancelar: bool = False, _tentativa: int = 0) -> None:
         """Reflete a sessão no 3D sem rereler o arquivo: peças do 3D que não existem mais somem."""
         pr = self.projeto
-        arvore = mapa_elementos(self.painel_modelo._raiz_original) if self.painel_modelo._raiz_original else {}
-        if pr is not None and (self._produtos_3d or arvore):
+        raiz = self.painel_modelo._raiz_original
+        if pr is not None and (self._produtos_3d or raiz is not None):
+            alvos = None if resumo is None else {*resumo.criados, *resumo.alterados, *resumo.apagados}
             try:
-                with pr.sessao.ler(espera=0) as a:
-                    apagados, nomes = set(), {}
-                    for g in self._produtos_3d:
-                        try:
-                            a.by_guid(g)
-                        except RuntimeError:
-                            apagados.add(g)
-                    raiz = self.painel_modelo._raiz_original
-                    if raiz is not None and raiz.guid:  # nome do projeto (no raiz)
-                        novo = a.by_guid(raiz.guid).Name or "Sem nome"
-                        if novo != raiz.nome:
-                            nomes[raiz.guid] = novo
-                    for g, (nome, classe) in arvore.items():  # arvore, pastas, ficha e camadas
-                        try:
-                            novo = a.by_guid(g).Name or classe
-                        except RuntimeError:
-                            apagados.add(g)
+                if alvos is not None and not alvos:
+                    apagados = set(self.viewport_3d.guids_apagados()) | set(self.painel_modelo._apagados)
+                    nomes = dict(self.painel_modelo._nomes_novos)
+                else:
+                    arvore = mapa_elementos(raiz) if raiz is not None else {}
+                    with pr.sessao.ler(espera=0) as a:
+                        if alvos is None:
+                            apagados, nomes = set(), {}
+                            for g in self._produtos_3d:
+                                try:
+                                    a.by_guid(g)
+                                except RuntimeError:
+                                    apagados.add(g)
+                            if raiz is not None and raiz.guid:  # nome do projeto (no raiz)
+                                novo = a.by_guid(raiz.guid).Name or "Sem nome"
+                                if novo != raiz.nome:
+                                    nomes[raiz.guid] = novo
+                            for g, (nome, classe) in arvore.items():  # arvore, pastas, ficha e camadas
+                                try:
+                                    novo = a.by_guid(g).Name or classe
+                                except RuntimeError:
+                                    apagados.add(g)
+                                else:
+                                    if novo != nome:
+                                        nomes[g] = novo
                         else:
-                            if novo != nome:
-                                nomes[g] = novo
+                            apagados = set(self.viewport_3d.guids_apagados()) | set(self.painel_modelo._apagados)
+                            nomes = dict(self.painel_modelo._nomes_novos)
+                            for g in alvos:
+                                try:
+                                    ent = a.by_guid(g)
+                                except RuntimeError:
+                                    if g in self._produtos_3d or g in arvore:
+                                        apagados.add(g)
+                                    nomes.pop(g, None)
+                                    continue
+                                apagados.discard(g)
+                                if raiz is not None and g == raiz.guid:
+                                    novo = ent.Name or "Sem nome"
+                                    if novo != raiz.nome:
+                                        nomes[g] = novo
+                                    else:
+                                        nomes.pop(g, None)
+                                elif g in arvore:
+                                    nome, classe = arvore[g]
+                                    novo = ent.Name or classe
+                                    if novo != nome:
+                                        nomes[g] = novo
+                                    else:
+                                        nomes.pop(g, None)
             except ModeloOcupado:  # autosave ou gravação segurando a trava: tenta de novo logo
                 apagados = None
                 if _tentativa < 10:

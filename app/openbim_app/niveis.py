@@ -365,50 +365,82 @@ def _mover(f, movem, v):  # invariante §2.3: v (dx, dy, dz no mundo, unidade do
     v = numpy.array(v, float)
     mexe = set(movem).union(*(dependentes(f, g) for g in movem))
     grade = NivelInvalido("posição em grade (IfcGridPlacement) não suportada")
-    por_pl = {}
-    for p in f.by_type("IfcProduct"):
-        if p.ObjectPlacement:
-            por_pl.setdefault(p.ObjectPlacement.id(), []).append(p)
-    for ps in por_pl.values():  # posição compartilhada por quem move e quem fica: quem move ganha uma cópia
-        if len({p.GlobalId in mexe for p in ps}) > 1:
-            pl = ps[0].ObjectPlacement
+    movidos = [f.by_guid(g) for g in mexe]
+    donos = lambda pl: [q for q in f.get_inverse(pl) if q.is_a("IfcProduct") and q.ObjectPlacement == pl]
+
+    vistos_pl = {}
+    for p in movidos:
+        if (pl := getattr(p, "ObjectPlacement", None)) is not None:
+            vistos_pl[pl.id()] = pl
+    for pl in vistos_pl.values():  # posição compartilhada por quem move e quem fica: quem move ganha uma cópia
+        if not pl.is_a("IfcLocalPlacement"):
+            raise grade
+        ps = donos(pl)
+        if any(q.GlobalId not in mexe for q in ps):
+            nova = f.createIfcLocalPlacement(pl.PlacementRelTo, pl.RelativePlacement)
+            for q in ps:
+                if q.GlobalId in mexe:
+                    q.ObjectPlacement = nova
+
+    pls_movidos = {}
+    for p in movidos:
+        if (pl := getattr(p, "ObjectPlacement", None)) is not None:
             if not pl.is_a("IfcLocalPlacement"):
                 raise grade
-            nova = f.createIfcLocalPlacement(pl.PlacementRelTo, pl.RelativePlacement)
-            for p in ps:
-                if p.GlobalId in mexe:
-                    p.ObjectPlacement = nova
-    donos = {p.ObjectPlacement.id(): p for p in f.by_type("IfcProduct") if p.ObjectPlacement}
+            pls_movidos[pl.id()] = pl
 
-    def real(pl):  # deslocamento no mundo depois das correções: o desejado se tem dono, senão herdado
-        if pl is None:
-            return numpy.zeros(3)
-        d = donos.get(pl.id())
-        if d is None and not pl.is_a("IfcLocalPlacement"):
-            raise grade
-        return real(pl.PlacementRelTo) if d is None else (v if d.GlobalId in mexe else numpy.zeros(3))
+    reais_v, bloqueados, fila = dict(pls_movidos), {}, list(pls_movidos.values())
+    while fila:
+        cur = fila.pop()
+        for inv in f.get_inverse(cur):
+            if not inv.is_a("IfcLocalPlacement") or inv.PlacementRelTo != cur:
+                continue
+            pid = inv.id()
+            if pid in reais_v or pid in bloqueados:
+                continue
+            ps = donos(inv)
+            if not ps or any(q.GlobalId in mexe for q in ps):
+                reais_v[pid] = inv
+                fila.append(inv)
+            else:
+                bloqueados[pid] = inv
+
+    grids_mov = {p.id(): p for p in movidos if p.is_a("IfcGrid")}
+    if numpy.abs(v).max() > 1e-12:
+        for pl in reais_v.values():
+            for q in donos(pl):
+                if q.is_a("IfcGrid"):
+                    grids_mov[q.id()] = q
+    for gr in grids_mov.values():  # peça parada: a grade dos eixos não pode andar
+        for ax in (*(gr.UAxes or ()), *(gr.VAxes or ()), *(gr.WAxes or ())):
+            for vgi in f.get_inverse(ax):
+                if vgi.is_a("IfcVirtualGridIntersection"):
+                    for gp in f.get_inverse(vgi):
+                        if gp.is_a("IfcGridPlacement") and donos(gp):
+                            raise grade
 
     def local(pl):  # cadeia inteira em IfcLocalPlacement
         return pl is None or (pl.is_a("IfcLocalPlacement") and local(pl.PlacementRelTo))
 
-    edicoes = []
-    for p in donos.values():
-        pl = p.ObjectPlacement
-        if not pl.is_a("IfcLocalPlacement"):
-            if p.GlobalId in mexe:
+    def real_is_v(pl):
+        while pl is not None:
+            if pl.id() in reais_v:
+                return True
+            if not pl.is_a("IfcLocalPlacement"):
                 raise grade
-            if pl.is_a("IfcGridPlacement"):  # peça parada: a grade dos eixos não pode andar
-                ref = pl.PlacementRefDirection
-                eixos = [*pl.PlacementLocation.IntersectingAxes, *(ref.IntersectingAxes if ref and ref.is_a("IfcVirtualGridIntersection") else ())]
-                for gr in {g for e in eixos for g in (*e.PartOfU, *e.PartOfV, *e.PartOfW)}:
-                    if gr.GlobalId in mexe or numpy.abs(real(gr.ObjectPlacement)).max() > 1e-12:
-                        raise grade
-            continue
-        corr = real(pl) - real(pl.PlacementRelTo)
-        if numpy.abs(corr).max() > 1e-12 and not local(pl):
-            raise grade
+            if donos(pl):
+                return False
+            pl = pl.PlacementRelTo
+        return False
+
+    edicoes = []
+    for pl in (*pls_movidos.values(), *bloqueados.values()):
+        pai = pl.PlacementRelTo
+        corr = (numpy.zeros(3) if real_is_v(pai) else v) if pl.id() in pls_movidos else -v
         if numpy.abs(corr).max() > 1e-12:
-            r = U.get_local_placement(pl.PlacementRelTo)[:3, :3] if pl.PlacementRelTo else numpy.eye(3)
+            if not local(pl):
+                raise grade
+            r = U.get_local_placement(pai)[:3, :3] if pai else numpy.eye(3)
             edicoes.append((pl, r.T @ corr))
     for pl, d in edicoes:
         _somar(f, pl, d)
