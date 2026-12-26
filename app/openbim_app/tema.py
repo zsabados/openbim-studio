@@ -1,9 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tema global v4 (docs/design/s09/v4/DESIGN.md): tokens, paleta, QSS e fontes opcionais."""
+from functools import lru_cache
+from html import unescape
 from pathlib import Path
+import re
 
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QPainter, QPalette
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 TOKENS = {
     "bg-canvas": "#FFFFFF", "bg-panel": "#FFFFFF", "bg-subtle": "#FAFAFA", "bg-field": "#F5F5F5",
@@ -85,6 +89,39 @@ def carregar_fontes(pasta: Path = _PASTA_FONTES) -> list[str]:
         if ident >= 0:
             familias += QFontDatabase.applicationFontFamilies(ident)
     return familias
+
+
+@lru_cache(maxsize=1)
+def _linhas_ascii() -> tuple[str, ...]:
+    svg = (Path(__file__).parent / "recursos" / "ascii-art-01.svg").read_text(encoding="utf-8")
+    return tuple(unescape(m) for m in re.findall(r"<text[^>]*>(.*?)</text>", svg))
+
+
+class CabecalhoAscii(QWidget):
+    """Faixa superior com recorte 1:1 da arte ASCII oficial e borda inferior v4."""
+
+    def __init__(self, parent=None, altura: int = 48):
+        super().__init__(parent)
+        self.setFixedHeight(altura)
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(TOKENS["bg-canvas"]))
+        fonte = QFont(FONTE_MONO)
+        fonte.setPixelSize(12)
+        p.setFont(fonte)
+        cor = QColor(TOKENS["accent-solid"])
+        cor.setAlphaF(0.55)
+        p.setPen(cor)
+        ascent = p.fontMetrics().ascent()
+        for i, linha in enumerate(_linhas_ascii()[23:]):
+            y = ascent + i * 12
+            if y - ascent >= self.height():
+                break
+            p.drawText(0, y, linha)
+        p.setPen(QColor(TOKENS["border-frame"]))
+        p.drawLine(0, self.height() - 1, self.width() - 1, self.height() - 1)
+        p.end()
 
 
 def aplicar_tema(app: QApplication) -> None:
