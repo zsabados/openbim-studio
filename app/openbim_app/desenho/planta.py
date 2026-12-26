@@ -322,6 +322,24 @@ def gerar_planta(
     refeitas = None if so is None else tuple(sorted(so))
 
     if not sel.ids:
+        if so is not None and pegadas_cache is not None:
+            rem_peg = tuple(sorted(pegadas_cache))
+            rem_mot = tuple(sorted(g for g, ent in pegadas_cache.items() if ent[3] & 32))
+            return Planta(
+                svg=_SVG_VAZIO,
+                n_paths=0,
+                selecao=sel,
+                tempos={"geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0},
+                unidade_escala=scale,
+                altura_corte=altura_corte,
+                caixas=(),
+                em_cache=(),
+                so_guids=tuple(sorted(set(refeitas or ()) | set(rem_peg))),
+                motor_pecas=(),
+                pegadas_atualizadas={},
+                pegadas_removidas=rem_peg,
+                motor_removidos=rem_mot,
+            )
         return Planta(
             svg=_SVG_VAZIO,
             n_paths=0,
@@ -333,6 +351,7 @@ def gerar_planta(
             em_cache=(),
             so_guids=refeitas,
             motor_pecas=(),
+            pegadas={} if (so is None and por_peca) else None,
         )
 
     # lido já, com a janela aberta: depois do filho o modelo não está travado
@@ -378,9 +397,10 @@ def gerar_planta(
         pedido["sem_projecao"] = True
     if por_peca:  # tela: so as pecas com linha, uma por vez
         pedido["por_peca"] = True
+    usar_peg_cache = (pegadas_cache is not None and sem_projecao and not moveis_como_caixa)
     if so is not None:  # o filho prova e desenha num pedido so; a chave do cache leria o pavimento todo com o modelo preso
         pedido["so_ids"] = [i for i, g in pedido["elementos"] if g in so]
-        if pegadas_cache is not None:
+        if usar_peg_cache:
             pedido["pegadas_cache"] = pegadas_cache
         cache = None
 
@@ -397,7 +417,7 @@ def gerar_planta(
         t0 = time.perf_counter()
         try:
             ids_para_texto = None
-            if so is not None and pegadas_cache is not None:
+            if so is not None and usar_peg_cache:
                 try:
                     from obim_geometria.pecas import ids_reduzido_parcial
                     ids_para_texto = ids_reduzido_parcial(
@@ -406,6 +426,7 @@ def gerar_planta(
                         usar_silhueta=(pesados == "silhueta"),
                         limiar_pesado=limiar_pesado,
                         motor_visivel=bool(motor_visivel),
+                        motor_janelas=bool(pedido.get("motor_janelas")),
                         threads=threads,
                     )
                     pedido["reduzido_ids"] = ids_para_texto

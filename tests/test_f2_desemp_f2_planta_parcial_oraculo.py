@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Oraculo F2-DESEMP F2: parcial com motor_pecas != [], cache de pegadas por guid,
 copia reduzida minima, sem extracao dupla em pecas_sem_linha e fila dinamica."""
+import json
+import os
 import threading
 import time
+from pathlib import Path
 
 import ifcopenshell.api
+import ifcopenshell.guid
 import numpy as np
 import pytest
 
@@ -20,7 +24,7 @@ from openbim_app.desenho.planta import gerar_planta
 from openbim_app.planta2d import completo
 from openbim_app.vistas_ifc import criar_vista
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
-from test_f2_desemp_mover_oraculo_b import _andar_movel, assentar, casa, conferir, do_zero, na_tela  # noqa: F401
+from test_f2_desemp_mover_oraculo_b import _andar_movel, _corte_alto, assentar, casa, conferir, do_zero, na_tela  # noqa: F401
 from test_f2_desemp_planta_oraculo import Ajudantes, Casa, OP, _girar, _iguais, _lido, rapida
 from test_f2_v2d_c7_oraculo import _pastas_isoladas, erros, janela7  # noqa: F401
 
@@ -240,3 +244,180 @@ def test_04_fila_dinamica_deterministica_e_retry(monkeypatch):
     assert not p.incompleta
     assert p.svg == ref_p.svg or _resumo_grupos(completo.ler(p.svg).grupos) == _resumo_grupos(completo.ler(ref_p.svg).grupos)
     _iguais(_lido(p.svg), _lido(ref_p.svg), c.nome)
+
+
+def test_05_ajudante_pecas_real_pipes_erro_e_sem_vazamento_fd(monkeypatch, tmp_path):
+    f, gid, e = _cena_motor()
+    arq = tmp_path / "aj.ifc"
+    f.write(str(arq))
+    pav = f.by_type("IfcBuildingStorey")[0]
+    base_json = json.dumps({
+        "protocolo": 1, "op": "desenho", "arquivo": str(arq),
+        "vista": {"tipo": "PLANTA", "guid": gid, "altura_corte_m": 1.2, "escala": 1.0, "pavimento": pav.GlobalId},
+        "sem_projecao": True, "threads": 1,
+    })
+
+    fds_antes = len(os.listdir("/proc/self/fd")) if Path("/proc/self/fd").is_dir() else 0
+    aj = D._AjudantePecas(base_json, 10.0)
+    try:
+        r1, _ = aj.rodar([e["w"].id(), e["w"].GlobalId])
+        assert r1["ok"] and e["w"].GlobalId in r1["svg"]
+        # Simula queda do processo filho no pedido seguinte
+        monkeypatch.setenv("OBIM_TESTE_AUX_SAIR", "2")
+        aj.fechar()
+        r_crash, _ = aj.rodar([e["w"].id(), e["w"].GlobalId])
+        assert not r_crash.get("ok")
+    finally:
+        monkeypatch.delenv("OBIM_TESTE_AUX_SAIR", raising=False)
+        aj.fechar()
+
+    # Falha ao iniciar nao pode vazar descritor de pipe
+    monkeypatch.setenv("OBIM_TESTE_AUX_SAIR", "3")
+    try:
+        aj_err = D._AjudantePecas(base_json, 5.0)
+        r_err, _ = aj_err.rodar([e["w"].id(), e["w"].GlobalId])
+        assert not r_err.get("ok")
+        aj_err.fechar()
+    finally:
+        monkeypatch.delenv("OBIM_TESTE_AUX_SAIR", raising=False)
+
+    if Path("/proc/self/fd").is_dir():
+        fds_depois = len(os.listdir("/proc/self/fd"))
+        assert fds_depois <= fds_antes + 2, f"possivel vazamento de FD: {fds_antes} -> {fds_depois}"
+
+    # Erro em dividir_elementos interrompe fila sem drenar todas as pecas
+    chamadas_fila = []
+
+    def rodar_lote_espiao(base, pecas, limite_s=10.0):
+        chamadas_fila.extend(pecas)
+        time.sleep(0.05)
+        return [{"ok": True, "svg": '<svg xmlns="http://www.w3.org/2000/svg"></svg>'}], 0.05
+
+    monkeypatch.setattr(D, "_rodar_lote", rodar_lote_espiao)
+    monkeypatch.setattr(C, "dividir_elementos", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("erro agrupamento")))
+    elementos = [[el.id(), el.GlobalId] for el in (e["w"], e["longe"], e["muro_a"], e["livre"])]
+    formas = S.formas_do_mundo(f, [e["w"], e["longe"], e["muro_a"], e["livre"]])
+    with pytest.raises(RuntimeError, match="erro agrupamento"):
+        D._planta_por_peca(
+            {"vista": {"altura_corte_m": 1.2}, "motor_visivel": True},
+            {"protocolo": 1, "op": "desenho", "arquivo": str(arq), "vista": {"tipo": "PLANTA", "guid": gid, "altura_corte_m": 1.2, "escala": 1.0, "pavimento": pav.GlobalId}},
+            f, formas, elementos,
+        )
+
+
+def test_06_apagar_criar_esvaziar_pavimento_e_id_mudou():
+    f, gid, e = _cena_motor()
+    pav = f.by_type("IfcBuildingStorey")[0]
+    p0 = gerar_planta(f, gid, **TELA)
+    grupos = completo.ler(p0.svg).grupos
+    peg, motor = p0.pegadas, p0.motor_pecas
+
+    # Criar peca nova
+    nova = S7.caixa(f, "IfcFurniture", "Nova", 40.0, 40.0, 0.0, 0.8, 0.6, 0.7)
+    S7.conter(f, pav, nova)
+    p1 = gerar_planta(f, gid, so_guids=[nova.GlobalId], pegadas_cache=peg, motor_pecas_anterior=motor, **TELA)
+    grupos, peg, motor = _mesclar(grupos, p1), _mesclar_pegadas(peg, p1), p1.motor_pecas
+    assert nova.id() in motor and nova.GlobalId in peg and nova.GlobalId in grupos
+
+    # Peca removida fora de so_guids (removida direto do IFC, so_guids=[]): sai de grupos, pegadas e motor_pecas
+    nova_gid, nova_id = nova.GlobalId, nova.id()
+    ifcopenshell.api.run("root.remove_product", f, product=nova)
+    p2 = gerar_planta(f, gid, so_guids=[], pegadas_cache=peg, motor_pecas_anterior=motor, **TELA)
+    grupos, peg, motor = _mesclar(grupos, p2), _mesclar_pegadas(peg, p2), p2.motor_pecas
+    assert nova_gid in (p2.so_guids or ()) and nova_gid in p2.pegadas_removidas
+    assert nova_id not in motor and nova_gid not in peg and nova_gid not in grupos
+
+    # id_mudou: simula step_id diferente no cache mantendo mesmo GlobalId
+    g_livre = e["livre"].GlobalId
+    ent_velha = list(peg[g_livre])
+    id_fantasma = 999999
+    peg[g_livre] = [*ent_velha[:4], id_fantasma]
+    motor_com_fantasma = tuple(id_fantasma if x == e["livre"].id() else x for x in motor)
+    p3 = gerar_planta(f, gid, so_guids=[], pegadas_cache=peg, motor_pecas_anterior=motor_com_fantasma, **TELA)
+    peg, motor = _mesclar_pegadas(peg, p3), p3.motor_pecas
+    assert id_fantasma not in motor and e["livre"].id() in motor
+    assert peg[g_livre][4] == e["livre"].id()
+
+    # Esvaziar pavimento (not sel.ids): limpa pegadas e motor_pecas
+    for prod in list(f.by_type("IfcElement")):
+        if not prod.is_a("IfcAnnotation"):
+            ifcopenshell.api.run("root.remove_product", f, product=prod)
+    p_vazio = gerar_planta(f, gid, so_guids=[e["w"].GlobalId], pegadas_cache=peg, motor_pecas_anterior=motor, **TELA)
+    grupos, peg, motor = _mesclar(grupos, p_vazio), _mesclar_pegadas(peg, p_vazio), p_vazio.motor_pecas
+    assert peg == {} and motor == () and grupos == {}
+
+
+def test_07_reverso_mureta_nao_tocada_e_pesada_no_parcial():
+    # Mureta com topo 1.20 inicialmente barrada pela parede longe que esta encostada; afastar parede libera mureta para motor
+    f, gid, e = _cena_motor()
+    _mover_el(e["longe"], -14.0, -30.0)  # longe (16..19, 0..0.25) encosta em mureta (15..16, 0..0.4)
+    p0 = gerar_planta(f, gid, **TELA)
+    grupos, peg, motor = completo.ler(p0.svg).grupos, p0.pegadas, p0.motor_pecas
+    assert e["mureta"].id() not in motor and e["mureta"].GlobalId in grupos
+
+    _mover_el(e["longe"], 14.0, 30.0)  # afasta parede longe; mureta NAO esta em so_guids!
+    pp = gerar_planta(f, gid, so_guids=[e["longe"].GlobalId], pegadas_cache=peg, motor_pecas_anterior=motor, **TELA)
+    grupos, peg, motor = _mesclar(grupos, pp), _mesclar_pegadas(peg, pp), pp.motor_pecas
+    assert e["mureta"].id() in motor
+    ref = gerar_planta(f, gid, **TELA)
+    _iguais(_resumo_grupos(grupos), _resumo_grupos(completo.ler(ref.svg).grupos))
+    assert set(motor) == set(ref.motor_pecas)
+
+    # Pesada no parcial: retorna em p.pesados
+    from test_f2_desemp_planta_oraculo import _malha
+    pav = f.by_type("IfcBuildingStorey")[0]
+    pes = _malha(f, "Pesada", 25.0, 25.0, 0.0, 0.5, 1.5, n=20)
+    S7.conter(f, pav, pes)
+    p_full = gerar_planta(f, gid, limiar_pesado=50, **TELA)
+    assert any(d["guid"] == pes.GlobalId for d in p_full.pesados)
+    _mover_el(pes, 1.0, 0.0)
+    p_pes = gerar_planta(f, gid, limiar_pesado=50, so_guids=[pes.GlobalId],
+                         pegadas_cache=p_full.pegadas, motor_pecas_anterior=p_full.motor_pecas, **TELA)
+    assert p_pes.so_guids is not None and [d["guid"] for d in p_pes.pesados] == [pes.GlobalId]
+
+
+def test_08_flags_incompatibilidade_e_inval_corte_e_so_guids_vazio(casa, tmp_path):  # noqa: F811
+    # 1) so_guids=[] na arvore real nao chama desenho completo
+    f, gid, e = _cena_motor()
+    p0 = gerar_planta(f, gid, **TELA)
+    p_vazio = gerar_planta(f, gid, so_guids=[], pegadas_cache=p0.pegadas, motor_pecas_anterior=p0.motor_pecas, **TELA)
+    assert p_vazio.so_guids == () and set(p_vazio.motor_pecas) == set(p0.motor_pecas)
+
+    # 2) moveis_como_caixa=True ou sem_projecao=False com pegadas_cache cai no caminho seguro sem quebrar
+    p_cx = gerar_planta(f, gid, pesados="silhueta", componentes=True, motor_visivel=True,
+                        sem_projecao=True, moveis_como_caixa=True,
+                        so_guids=[e["w"].GlobalId], pegadas_cache=p0.pegadas)
+    assert p_cx.so_guids is None or e["w"].GlobalId in p_cx.so_guids
+
+    # 2b) motor_janelas=True em planejar_parcial / ids_reduzido_parcial e processar com pegadas_cache
+    from obim_geometria.pecas import ids_reduzido_parcial
+    win = S7.caixa(f, "IfcWindow", "Jan", 0.5, 0.0, 0.8, 1.0, 0.25, 1.0)
+    S7.conter(f, f.by_type("IfcBuildingStorey")[0], win)
+    ids_red = ids_reduzido_parcial(f, [[el.id(), el.GlobalId] for el in (e["w"], win, e["barrada"])],
+                                   [e["w"].id()], p0.pegadas, 1.2, motor_visivel=True, motor_janelas=True)
+    assert e["w"].id() in ids_red
+    ifcopenshell.api.run("root.remove_product", f, product=win)
+
+    # 3) processar(..., so_ids=...) sem pegadas_cache mantem contrato antigo (motor entra -> inteiro)
+    arq = tmp_path / "sem_cache.ifc"
+    f.write(str(arq))
+    elementos = [[el.id(), el.GlobalId] for el in f.by_type("IfcProduct")
+                 if getattr(el, "Representation", None) and not el.is_a("IfcAnnotation")]
+    pav = f.by_type("IfcBuildingStorey")[0]
+    r_leg = D.processar({
+        "protocolo": 1, "op": "desenho", "arquivo": str(arq), "elementos": elementos,
+        "vista": {"tipo": "PLANTA", "guid": gid, "altura_corte_m": 1.2, "escala": 1.0, "pavimento": pav.GlobalId},
+        "motor_visivel": True, "sem_projecao": True, "so_ids": [e["livre"].id()],
+    })
+    assert r_leg["ok"] and "parcial" not in r_leg
+
+    # 4) Mudanca de altura de corte na LigacaoPlanta invalida _base e pede inteiro (descarta pegadas velhas)
+    t = casa
+    assert t.lig._base is not None and t.lig._pegadas is not None
+    t.calculadas.clear()
+
+    t.bruto(_corte_alto)
+    assentar(t)
+    assert t.Z in t.calculadas, "mudanca de corte deve forcar desenho inteiro"
+    conferir(t)
+

@@ -351,7 +351,9 @@ def planejar_parcial(
                 continue
             eh_esq = bool(fl & _F_ESQUADRIA)
             tem_ab = bool(fl & _F_TEM_ABERT)
-            if not eh_esq and not tem_ab and z1 <= altura_corte_m:
+            if moveis_como_caixa and (fl & _F_MOVEL):
+                inel_boxes_g.append(box_xy)
+            elif not eh_esq and not tem_ab and z1 <= altura_corte_m:
                 cands_g.append((id_step, g, box_xy))
             else:
                 inel_boxes_g.append(box_xy)

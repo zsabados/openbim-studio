@@ -476,7 +476,7 @@ class LigacaoPlanta(QObject):
         else:
             rev, grupos, incompleta, hach, refeitas, motor, motor_rem, peg, peg_at, peg_rem = c
             if refeitas is not None:
-                fora = set(refeitas) | set(motor_rem)
+                fora = set(refeitas) | set(motor_rem) | set(peg_rem) | set(grupos)
                 grupos = {**{g: x for g, x in self._completo[1].items() if g not in fora}, **grupos}
                 hach = {**{g: x for g, x in self._hach.items() if g not in fora}, **hach}
                 if self._pegadas is not None:
