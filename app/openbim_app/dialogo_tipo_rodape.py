@@ -1,32 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Janela de tipo de rodapé (F2-S07b C3b): nome, perfil, medidas, material e prévia da seção."""
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QPainter, QPolygonF
-from PySide6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit, QWidget
+"""Janela de tipo de rodapé (F2-S07b C3b, v4 Prancha 15 B): perfil, medidas, material e seção 2D."""
+import weakref
 
-from openbim_app import rodapes, unidades
+from PySide6.QtWidgets import QComboBox, QDialog
+
+from openbim_app import previa_tipo as PT, rodapes, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
 
 NOMES_PERFIL = {"reto": "Reto", "boleado": "Boleado", "chanfrado": "Chanfrado", "friso": "Com friso"}
-
-
-class _Previa(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.pontos = []
-        self.setMinimumSize(80, 120)
-
-    def paintEvent(self, _ev):
-        if not self.pontos:
-            return
-        larg, alt = (max(p[i] for p in self.pontos) for i in (0, 1))
-        k = min((self.width() - 8) / larg, (self.height() - 8) / alt)
-        x0, y0 = (self.width() - larg * k) / 2, (self.height() + alt * k) / 2
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(self.palette().text().color())
-        p.setBrush(self.palette().mid())
-        p.drawPolygon(QPolygonF([QPointF(x0 + x * k, y0 - y * k) for x, y in self.pontos]))
 
 
 class DialogoTipoRodape(QDialog):
@@ -36,35 +17,30 @@ class DialogoTipoRodape(QDialog):
         super().__init__(parent)
         simbolo, mpu, casas = unidade or ("m", 1.0, 2)
         casas = None if casas is None else casas + 1  # 1,5 cm não vira "0,02 m"
-        self._s, self._h, self._tipo, self._simbolo, self._mpu = sessao, historico, tipo, simbolo, mpu
+        self._s, self._h, self._tipo, self._simbolo, self._mpu, self._casas = sessao, historico, tipo, simbolo, mpu, casas
         self.resumo = self.guid_tipo = None
         self.valido = True
         self.setWindowTitle(self.tr("Editar tipo de rodapé") if tipo else self.tr("Novo tipo de rodapé"))
-        self.edt_nome = QLineEdit(self)
-        self.cmb_perfil = QComboBox(self)
+        prev = PT.PreviaPerfilRodape()
+        prev._ico = "rd"
+        cab, corpo, _bl, ed_col, ref = PT.montar_painel_tipo(self, "vertical", [self.tr("Perfil reto")], self.tr("Seção do perfil"), prev, 176, (720, 420))
+
+        self.cmb_perfil = QComboBox(corpo)
+        self.cmb_perfil.setFixedSize(176, 28)
         for chave, nome in NOMES_PERFIL.items():
             self.cmb_perfil.addItem(self.tr(nome), chave)
-        self.edt_altura, self.edt_espessura, self.edt_raio = (
-            QLineEdit(unidades.numero(v / mpu, simbolo, casas), self) for v in (0.07, 0.015, 0.01))
-        self.cmb_material = QComboBox(self)
-        self.cmb_material.setEditable(True)
-        self.previa = _Previa(self)
-        self.lbl_erro = QLabel(self)
-        self.lbl_erro.setStyleSheet("color:#C92A2A")
-        botoes = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self)
+        self.edt_altura, self.edt_espessura, self.edt_raio = (PT.edt_mono_v4(corpo, unidades.numero(v / mpu, simbolo, casas), 96) for v in (0.07, 0.015, 0.01))
 
-        botoes.button(QDialogButtonBox.StandardButton.Cancel).setText(self.tr("Cancelar"))
-
-        lay = QFormLayout(self)
-        for rotulo, w in ((self.tr("Nome"), self.edt_nome), (self.tr("Perfil"), self.cmb_perfil),
-                          (self.tr("Altura ({u})"), self.edt_altura), (self.tr("Espessura ({u})"), self.edt_espessura),
-                          (self.tr("Raio ({u})"), self.edt_raio), (self.tr("Material"), self.cmb_material)):
-            lay.addRow(rotulo.format(u=simbolo), w)
-        lay.addRow(self.previa)
-        lay.addRow(self.lbl_erro)
-        lay.addRow(botoes)
-        lay.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        lay.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
+        for rotulo, w in (
+            (self.tr("Nome"), self.edt_nome), (self.tr("Perfil"), self.cmb_perfil),
+            (self.tr("Altura ({u})").format(u=simbolo), self.edt_altura),
+            (self.tr("Espessura ({u})").format(u=simbolo), self.edt_espessura),
+            (self.tr("Raio ({u})").format(u=simbolo), self.edt_raio),
+            (self.tr("Material"), self.cmb_material),
+        ):
+            ed_col.addWidget(PT.pref_row_v4(rotulo, "", w, sem_borda=w is self.cmb_material))
+        ed_col.addWidget(self._err_row)
+        ed_col.addStretch(1)
 
         try:
             with sessao.ler(espera=0.5) as f:
@@ -73,6 +49,8 @@ class DialogoTipoRodape(QDialog):
                 if tipo is not None:
                     t = next(t for t in rodapes.listar_tipos(f) if t.guid == tipo and t.editavel)
                     self.edt_nome.setText(t.nome)
+                    if t.nome:
+                        PT.definir_cabecalho_tipo(cab, f"{self.tr('Tipo de rodapé')} · {t.nome}")
                     self.cmb_perfil.setCurrentIndex(self.cmb_perfil.findData(t.perfil))
                     self.cmb_material.setCurrentText(t.material)
                     medidas = [(self.edt_altura, t.altura), (self.edt_espessura, t.espessura)]
@@ -80,15 +58,13 @@ class DialogoTipoRodape(QDialog):
                         w.setText(unidades.numero(v / mpu, simbolo, casas))
         except (ModeloOcupado, StopIteration):
             self.valido = False
-            self.lbl_erro.setText(self.tr("Não foi possível abrir este tipo."))
-            botoes.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+            self._erro(self.tr("Não foi possível abrir este tipo."))
+            self.btn_ok.setEnabled(False)
 
         self._inicial = self._valores()  # só o que mudar é gravado: abrir e dar OK não arredonda
-        botoes.accepted.connect(self.ok)
-        botoes.rejected.connect(self.reject)
-        self.cmb_perfil.currentIndexChanged.connect(self._sync)
+        PT.ligar_fraco(self.cmb_perfil.currentIndexChanged, ref, lambda s: s._sync())
         for w in (self.edt_altura, self.edt_espessura, self.edt_raio):
-            w.textChanged.connect(self._sync)
+            PT.ligar_fraco(w.textChanged, ref, lambda s: s._sync())
         self._sync()
 
     def _valores(self):
@@ -98,14 +74,26 @@ class DialogoTipoRodape(QDialog):
     def _metros(self, texto):
         return unidades.ler_comprimento(texto, self._simbolo) * self._mpu
 
+    _erro = PT.erro_v4
+
     def _sync(self):
         self.edt_raio.setEnabled(self.cmb_perfil.currentData() != "reto")
+        alt = esp = 0.0
         try:
-            medidas = (self._metros(w.text()) for w in (self.edt_altura, self.edt_espessura, self.edt_raio))
-            self.previa.pontos = rodapes.perfil_pontos(self.cmb_perfil.currentData(), *medidas)
+            alt, esp, raio = (self._metros(w.text()) for w in (self.edt_altura, self.edt_espessura, self.edt_raio))
+            self.previa.pontos = rodapes.perfil_pontos(self.cmb_perfil.currentData(), alt, esp, raio)
         except (ValueError, rodapes.RodapeInvalido):
             self.previa.pontos = []
-        self.previa.update()
+        t_alt, t_esp = (unidades.formatar(v / self._mpu, self._simbolo, self._casas) if v > 0 else "—" for v in (alt, esp))
+        self.previa.definir_cotas(t_alt, t_esp)
+        ok_d = alt > 0 and esp > 0
+        self.cartao_previa.lbl_total.setText("—" if not ok_d else (
+            f"{unidades.numero(alt / 0.01, 'cm', 1)} × {unidades.numero(esp / 0.01, 'cm', 1)} cm" if self._simbolo == "m"
+            else f"{unidades.numero(alt / self._mpu, self._simbolo, self._casas)} × {t_esp}"
+        ))
+        rot_p = self.cmb_perfil.currentText()
+        self.cartao_previa.definir_legenda(self.tr("Perfil {p}").format(p=rot_p.lower()))
+        self.lbl_resumo.setText(f"{rot_p} · {unidades.numero(alt / self._mpu, self._simbolo, self._casas)} × {t_esp}" if ok_d else rot_p)
 
     def ok(self):
         v = self._valores()
@@ -113,8 +101,8 @@ class DialogoTipoRodape(QDialog):
         try:
             medidas = [self._metros(t) for t in v[2:5]]
         except ValueError:
-            self.lbl_erro.setText(self.tr("Medida inválida."))
-            return False
+            return self._erro(self.tr("Medida inválida."))
+        self._erro("")
         try:
             if self._tipo is None:
                 self.guid_tipo = rodapes.criar_tipo(self._s, self._h, nome, perfil, *medidas, material)
@@ -127,7 +115,6 @@ class DialogoTipoRodape(QDialog):
                 self.resumo = rodapes.editar_tipo(self._s, self._h, self._tipo, **kw)
                 self.guid_tipo = self._tipo
         except (ModeloOcupado, rodapes.RodapeInvalido) as e:
-            self.lbl_erro.setText(str(e))
-            return False
+            return self._erro(str(e))
         self.accept()
         return True

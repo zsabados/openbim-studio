@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Janela de tipo de porta/janela (F2-S07-UI, v4): nome, largura x altura, material opcional e TipoComTravadas."""
-import ifcopenshell.util.element as E
-from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout
+"""Janela de tipo de porta/janela (F2-S07-UI, v4 Prancha 15 B): elevação 2D, dimensões, material opcional."""
+import weakref
 
-from openbim_app import esquadrias as ES, unidades
+import ifcopenshell.util.element as E
+from PySide6.QtWidgets import QDialog, QLabel, QMessageBox
+
+from openbim_app import esquadrias as ES, previa_tipo as PT, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
 
 
@@ -12,47 +14,36 @@ class DialogoTipoEsquadria(QDialog):
 
     def __init__(self, sessao, historico, categoria="porta", unidade=("m", 1.0, 2), *, tipo=None, parent=None, avisar=None, confirmar=None):
         super().__init__(parent)
-        self._s, self._h = sessao, historico
+        self._s, self._h, self._tipo = sessao, historico, tipo
         self._cat = "janela" if categoria == "janela" else "porta"
         self._u = unidade or ("m", 1.0, 2)
-        self._tipo = tipo
         self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Tipo de esquadria"), t))
         self._conf = confirmar or self._caixa
         self.resumo = self.guid_tipo = None
         eh_porta = self._cat == "porta"
-        self.setWindowTitle(
-            (self.tr("Editar tipo de porta") if tipo else self.tr("Novo tipo de porta")) if eh_porta
-            else (self.tr("Editar tipo de janela") if tipo else self.tr("Novo tipo de janela"))
-        )
+        self.setWindowTitle((self.tr("Editar tipo de porta") if tipo else self.tr("Novo tipo de porta")) if eh_porta
+                            else (self.tr("Editar tipo de janela") if tipo else self.tr("Novo tipo de janela")))
+        prev = PT.PreviaVaoEsquadria()
+        prev._ico = "po" if eh_porta else "ja"
+        leg = [self.tr("Porta de abrir · 1 folha") if eh_porta else self.tr("Janela · 2 folhas")]
+        cab, corpo, _bl, ed_col, ref = PT.montar_painel_tipo(self, "horizontal", leg, self.tr("Elevação do vão"), prev, tam=(720, 370))
+
         simbolo, mpu, casas = self._u
-        self.edt_nome = QLineEdit(self)
-        self.lbl_larg = QLabel(self.tr("Largura (%1)").replace("%1", simbolo), self)
-        self.edt_larg = QLineEdit(unidades.numero((0.80 if eh_porta else 1.20) / mpu, simbolo, casas), self)
-        self.lbl_alt = QLabel(self.tr("Altura (%1)").replace("%1", simbolo), self)
-        self.edt_alt = QLineEdit(unidades.numero((2.10 if eh_porta else 1.20) / mpu, simbolo, casas), self)
-        self.cmb_material = QComboBox(self)
-        self.cmb_material.setEditable(True)
-        self.lbl_erro = QLabel(self)
-        self.lbl_erro.setStyleSheet("color:#C92A2A")
-        self.btn_ok = QPushButton(self.tr("OK"), self)
-        self.btn_cancelar = QPushButton(self.tr("Cancelar"), self)
-
-        lay = QVBoxLayout(self)
+        self.edt_larg, self.edt_alt = (PT.edt_mono_v4(corpo, unidades.numero(v / mpu, simbolo, casas)) for v in ((0.80, 2.10) if eh_porta else (1.20, 1.20)))
+        r_larg = PT.pref_row_v4(self.tr("Largura (%1)").replace("%1", simbolo), self.tr("Largura nominal do vão"), self.edt_larg)
+        r_alt = PT.pref_row_v4(self.tr("Altura (%1)").replace("%1", simbolo), self.tr("Altura nominal do vão"), self.edt_alt)
+        self.lbl_larg, self.lbl_alt = r_larg.findChild(QLabel, "pref_titulo"), r_alt.findChild(QLabel, "pref_titulo")
         for w in (
-            QLabel(self.tr("Nome"), self), self.edt_nome,
-            self.lbl_larg, self.edt_larg,
-            self.lbl_alt, self.edt_alt,
-            QLabel(self.tr("Material (opcional)"), self), self.cmb_material,
-            self.lbl_erro,
+            PT.pref_row_v4(self.tr("Nome"), self.tr("Identificação do tipo de porta") if eh_porta else self.tr("Identificação do tipo de janela"), self.edt_nome),
+            r_larg, r_alt,
+            PT.pref_row_v4(self.tr("Material (opcional)"), self.tr("Material principal da esquadria"), self.cmb_material, sem_borda=True),
+            self._err_row,
         ):
-            lay.addWidget(w)
-        hb = QHBoxLayout()
-        hb.addWidget(self.btn_ok)
-        hb.addWidget(self.btn_cancelar)
-        lay.addLayout(hb)
+            ed_col.addWidget(w)
+        ed_col.addStretch(1)
 
-        self.btn_ok.clicked.connect(self.ok)
-        self.btn_cancelar.clicked.connect(self.reject)
+        for edt in (self.edt_larg, self.edt_alt):
+            PT.ligar_fraco(edt.textChanged, ref, lambda s: s._atualizar_previa())
 
         self.valido, self._nomes = True, set()
         try:
@@ -72,6 +63,8 @@ class DialogoTipoEsquadria(QDialog):
                         raise ES.EsquadriaInvalida(self.tr("Tipo não editável."))
                     self.edt_nome.setText(info.nome)
                     self._nomes.discard(info.nome.strip())
+                    if info.nome:
+                        PT.definir_cabecalho_tipo(cab, f"{self.tr('Tipo de porta') if eh_porta else self.tr('Tipo de janela')} · {info.nome}")
                     self.edt_larg.setText(unidades.numero(info.largura / mpu, simbolo, casas))
                     self.edt_alt.setText(unidades.numero(info.altura / mpu, simbolo, casas))
                     if info.material:
@@ -81,8 +74,18 @@ class DialogoTipoEsquadria(QDialog):
                         self.cmb_material.setEditText("")
         except Exception as e:  # noqa: BLE001
             self.valido = False
-            self.lbl_erro.setText(str(e) or self.tr("Não foi possível abrir este tipo."))
+            self._erro(str(e) or self.tr("Não foi possível abrir este tipo."))
             self.btn_ok.setEnabled(False)
+        self._atualizar_previa()
+
+    def _atualizar_previa(self):
+        simbolo, mpu, casas = self._u
+        l, a = (PT.ler_m_pos(w, self._u) for w in (self.edt_larg, self.edt_alt))
+        tl, ta = (unidades.formatar(v / mpu, simbolo, casas) if v > 0 else "—" for v in (l, a))
+        self.previa.definir(self._cat, l, a, tl, ta)
+        dim = f"{unidades.numero(l / mpu, simbolo, casas)} × {ta}" if l > 0 and a > 0 else "—"
+        self.cartao_previa.lbl_total.setText(dim)
+        self.lbl_resumo.setText(f"{self.tr('Porta') if self._cat == 'porta' else self.tr('Janela')} · {dim}")
 
     def _caixa(self, lista):
         nomes = "\n".join(f"{a} ({b})" for a, b in lista)
@@ -98,9 +101,7 @@ class DialogoTipoEsquadria(QDialog):
         cx.exec()
         return cx.clickedButton() is sim
 
-    def _erro(self, msg):
-        self.lbl_erro.setText(msg)
-        return False
+    _erro = PT.erro_v4
 
     def ok(self):
         simbolo, mpu, _ = self._u
