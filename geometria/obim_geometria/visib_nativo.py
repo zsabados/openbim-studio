@@ -21,6 +21,10 @@ _CHAMADAS_PY = {
     "dedup_triangulos": 0,
     "agrupar_arestas": 0,
     "preparar_triangulos": 0,
+    "mapa_z_conservador": 0,
+    "varrer_cels_triangulos": 0,
+    "cull_tris": 0,
+    "recortar_semi_espaco": 0,
 }
 
 

@@ -12,10 +12,12 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 
 #include "pares.h"
 #include "preludio.h"
 #include "preparo.h"
+#include "raster.h"
 #include "recorte.h"
 
 #include <cstddef>
@@ -67,11 +69,16 @@ nb::object vetor_numpy(std::vector<T>&& v) {
 }
 
 template <typename T>
-nb::object matriz_numpy_n3(std::vector<T>&& v, size_t nrows) {
+nb::object matriz_numpy_2d(std::vector<T>&& v, size_t nrows, size_t ncols) {
     auto* dono = new std::vector<T>(std::move(v));
     nb::capsule limpa(dono, [](void* p) noexcept { delete static_cast<std::vector<T>*>(p); });
-    size_t forma[2] = {nrows, 3};
+    size_t forma[2] = {nrows, ncols};
     return nb::cast(nb::ndarray<nb::numpy, T, nb::ndim<2>>(dono->data(), 2, forma, limpa));
+}
+
+template <typename T>
+nb::object matriz_numpy_n3(std::vector<T>&& v, size_t nrows) {
+    return matriz_numpy_2d(std::move(v), nrows, 3);
 }
 
 obim::visib::MalhaClipViews empacotar_malha(
@@ -284,6 +291,81 @@ nb::tuple py_preparar_triangulos(Arr2D P, Arr2I Tw) {
     );
 }
 
+nb::object py_mapa_z_conservador(
+    Arr2D A, Arr1D gx, Arr1D gy,
+    Arr2D nx_, Arr2D ny_, Arr2D cc_,
+    Arr1D tx0, Arr1D tx1, Arr1D ty0, Arr1D ty1,
+    double mn_x, double mn_y, double mx_x, double mx_y, double res_c
+) {
+    const auto va = v2(A), vnx = v2(nx_), vny = v2(ny_), vcc = v2(cc_);
+    const auto vgx = v1(gx), vgy = v1(gy);
+    const auto vtx0 = v1(tx0), vtx1 = v1(tx1), vty0 = v1(ty0), vty1 = v1(ty1);
+    obim::visib::MapaZOut res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::mapa_z_conservador(
+            va, vgx, vgy, vnx, vny, vcc, vtx0, vtx1, vty0, vty1, mn_x, mn_y, mx_x, mx_y, res_c);
+    }
+    return matriz_numpy_2d(std::move(res.zf), static_cast<size_t>(res.Hc), static_cast<size_t>(res.Wc));
+}
+
+nb::tuple py_varrer_cels_triangulos(
+    Arr1I cand,
+    Arr2D nx_, Arr2D ny_, Arr2D cc_,
+    Arr1D tx0, Arr1D tx1, Arr1D ty0, Arr1D ty1,
+    double mn_x, double mn_y, double cg, int64_t Wc, int64_t Hc
+) {
+    const auto vcand = v1(cand);
+    const auto vnx = v2(nx_), vny = v2(ny_), vcc = v2(cc_);
+    const auto vtx0 = v1(tx0), vtx1 = v1(tx1), vty0 = v1(ty0), vty1 = v1(ty1);
+    obim::visib::VarrerCelsOut res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::varrer_cels_triangulos(
+            vcand, vnx, vny, vcc, vtx0, vtx1, vty0, vty1, mn_x, mn_y, cg, Wc, Hc);
+    }
+    return nb::make_tuple(
+        vetor_numpy(std::move(res.cov)),
+        vetor_numpy(std::move(res.loc_a)),
+        vetor_numpy(std::move(res.iy_a)),
+        vetor_numpy(std::move(res.ix0_a)),
+        vetor_numpy(std::move(res.ix1_a))
+    );
+}
+
+nb::object py_cull_tris(
+    Arr1I kept, Arr2D ea_, Arr2D eb_,
+    Arr1D kx0, Arr1D kx1, Arr1D ky0, Arr1D ky1,
+    double mn_x, double mn_y, double dx_dom, double dy_dom, int64_t n
+) {
+    const auto vkept = v1(kept);
+    const auto vea = v2(ea_), veb = v2(eb_);
+    const auto vkx0 = v1(kx0), vkx1 = v1(kx1), vky0 = v1(ky0), vky1 = v1(ky1);
+    std::vector<int64_t> res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::cull_tris(vkept, vea, veb, vkx0, vkx1, vky0, vky1, mn_x, mn_y, dx_dom, dy_dom, n);
+    }
+    return vetor_numpy(std::move(res));
+}
+
+nb::tuple py_recortar_semi_espaco(
+    Arr2D V, Arr2I T, Arr1D s, std::optional<double> plane_w, double eps
+) {
+    const auto vv = v2(V);
+    const auto vt = v2(T);
+    const auto vs = v1(s);
+    obim::visib::RecortarSemiOut res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::recortar_semi_espaco(vv, vt, vs, plane_w, eps);
+    }
+    return nb::make_tuple(
+        matriz_numpy_n3(std::move(res.V_out), static_cast<size_t>(res.nV)),
+        matriz_numpy_n3(std::move(res.T_out), static_cast<size_t>(res.nT))
+    );
+}
+
 }  // namespace
 
 NB_MODULE(_obimvisib, m) {
@@ -345,4 +427,21 @@ NB_MODULE(_obimvisib, m) {
     m.def("dedup_triangulos", &py_dedup_triangulos, nb::arg("Tw").noconvert());
     m.def("agrupar_arestas", &py_agrupar_arestas, nb::arg("Tw_ok").noconvert(), nb::arg("nP"));
     m.def("preparar_triangulos", &py_preparar_triangulos, nb::arg("P").noconvert(), nb::arg("Tw").noconvert());
+    m.def("mapa_z_conservador", &py_mapa_z_conservador,
+          nb::arg("A").noconvert(), nb::arg("gx").noconvert(), nb::arg("gy").noconvert(),
+          nb::arg("nx_").noconvert(), nb::arg("ny_").noconvert(), nb::arg("cc_").noconvert(),
+          nb::arg("tx0").noconvert(), nb::arg("tx1").noconvert(), nb::arg("ty0").noconvert(), nb::arg("ty1").noconvert(),
+          nb::arg("mn_x"), nb::arg("mn_y"), nb::arg("mx_x"), nb::arg("mx_y"), nb::arg("res_c"));
+    m.def("varrer_cels_triangulos", &py_varrer_cels_triangulos,
+          nb::arg("cand").noconvert(),
+          nb::arg("nx_").noconvert(), nb::arg("ny_").noconvert(), nb::arg("cc_").noconvert(),
+          nb::arg("tx0").noconvert(), nb::arg("tx1").noconvert(), nb::arg("ty0").noconvert(), nb::arg("ty1").noconvert(),
+          nb::arg("mn_x"), nb::arg("mn_y"), nb::arg("cg"), nb::arg("Wc"), nb::arg("Hc"));
+    m.def("cull_tris", &py_cull_tris,
+          nb::arg("kept").noconvert(), nb::arg("ea_").noconvert(), nb::arg("eb_").noconvert(),
+          nb::arg("kx0").noconvert(), nb::arg("kx1").noconvert(), nb::arg("ky0").noconvert(), nb::arg("ky1").noconvert(),
+          nb::arg("mn_x"), nb::arg("mn_y"), nb::arg("dx_dom"), nb::arg("dy_dom"), nb::arg("n") = 512);
+    m.def("recortar_semi_espaco", &py_recortar_semi_espaco,
+          nb::arg("V").noconvert(), nb::arg("T").noconvert(), nb::arg("s").noconvert(),
+          nb::arg("plane_w") = nb::none(), nb::arg("eps") = 1e-12);
 }

@@ -188,18 +188,6 @@ Intervalos<EInt> unir_intervalos(
 template Intervalos<int32_t> unir_intervalos<int32_t>(View1D<int32_t>, View1D<double>, View1D<double>);
 template Intervalos<int64_t> unir_intervalos<int64_t>(View1D<int64_t>, View1D<double>, View1D<double>);
 
-static inline void aplicar_corte(
-    double s, double r, double& lo, double& hi, double fail_val, bool eq_fail
-) noexcept {
-    if (s > 1e-12) {
-        lo = max_f(lo, r / s);
-    } else if (s < -1e-12) {
-        hi = min_f(hi, r / s);
-    } else if (eq_fail ? (r >= 0.0) : (r > 0.0)) {
-        hi = fail_val;
-    }
-}
-
 void validar_malha_views(const MalhaClipViews& mv) {
     const int64_t ne = mv.a.n0, nt = mv.A.n0;
     if (mv.a.n1 != 3 || mv.b.n0 != ne || mv.b.n1 != 3 || mv.d.n0 != ne || mv.d.n1 != 3 ||

@@ -4,6 +4,7 @@ Fase 1 (fila da mae): so as pecas mexidas. Fase 2 (2a fila, ATRASO_VISTA_MS depo
 Malhas, quadro e revisoes pertencem a thread da tela; o fundo recebe copias dos dicionarios e devolve o resultado."""
 from __future__ import annotations
 
+import contextlib
 import itertools
 import logging
 import math
@@ -137,7 +138,8 @@ class LigacaoCorte(LigacaoPlanta):
                 continue
             lados = lados_peca(self.camada.peca(g))
             # o topo e o da peca, nao o da linha visivel mais alta (tapada ou aparada)
-            topo = _uvw(self._q, self._pecas[g][2])[:, 1].max() if presa and g in self._pecas else float("inf")
+            peca_topo = self._pecas.get(g) if presa else None
+            topo = _uvw(self._q, peca_topo[2])[:, 1].max() if peca_topo is not None else float("inf")
             sobe = lambda y: y if y >= topo - 1e-3 else y + dv
             linhas += [(x0 + du * fator, sobe(y0), x1 + du * fator, sobe(y1)) for x0, y0, x1, y1 in lados]
         return linhas
@@ -208,26 +210,64 @@ class LigacaoCorte(LigacaoPlanta):
             self._j._avisar_edicao(self.tr("Não dá para abrir este corte: o volume dele veio de outro programa."))
         self._q, self._desl, self._pecas, self._rev_peca = q, desl, {}, {}
         self._rev += 1
-        if q is not None:
-            for g, caixa in dict(self._v._caixas).items():
-                self._pegar(g, caixa)
-        self.camada.remover([g for g in self.camada.guids() if g not in self._pecas])
         self._definir_simplificada(True)
-        if q is not None:
-            self._t2.start()
-            if not q.vertical:  # v em pé = o que impede é o giro do volume
-                self._j._avisar_edicao(
-                    self.tr("O volume deste corte está girado; o desenho pode não bater.") if math.dist(q.v, (0, 0, 1)) < 1e-6
-                    else self.tr("Corte inclinado de outro programa: só dá para ver."))
+        if q is None:
+            self.camada.remover(list(self.camada.guids()))
+            self.planta_atualizada.emit()
+            return
+        if not q.vertical:  # v em pé = o que impede é o giro do volume
+            self._j._avisar_edicao(
+                self.tr("O volume deste corte está girado; o desenho pode não bater.") if math.dist(q.v, (0, 0, 1)) < 1e-6
+                else self.tr("Corte inclinado de outro programa: só dá para ver."))
+        self._iniciar_coleta_tudo(q)
         self.planta_atualizada.emit()
 
-    def _pegar(self, g, caixa) -> bool:
-        """Guarda a peca se toca o bloco; a malha so e pedida ao 3D (na tela) para essas."""
-        if caixa is None or not _toca(self._q, caixa):
-            return False
-        geo = self._v.geometria_peca(g, leve.MAX_TRIANGULOS_PLANTA)
-        self._pecas[g] = (*(geo if geo is not None else (None, None)), caixa)
-        return True
+    def _iniciar_coleta_tudo(self, q) -> None:
+        gl, rev = self._gl, self._rev
+        cena = getattr(self._v, "_cena", None)
+        caixas_ref = self._v._caixas
+        lock = getattr(self._v, "_caixas_lock", None)
+
+        def _coletar_tudo():
+            if gl != self._gl or rev != self._rev:
+                return gl, rev, None
+            with (lock if lock is not None else contextlib.nullcontext()):
+                itens = list(caixas_ref.items())
+            coletadas = {}
+            for g, caixa in itens:
+                if gl != self._gl or rev != self._rev:
+                    return gl, rev, None
+                if caixa is None or not _toca(q, caixa):
+                    continue
+                geo = None
+                if cena is not None:
+                    try:
+                        geo = cena.geometria(g, leve.MAX_TRIANGULOS_PLANTA)
+                    except (ValueError, RuntimeError):
+                        geo = None
+                coletadas[g] = (*(geo if geo is not None else (None, None)), caixa)
+            if gl != self._gl or rev != self._rev:
+                return gl, rev, None
+            return gl, rev, coletadas
+
+        self._submeter(_coletar_tudo, self._pecas_coletadas)
+
+    def _pecas_coletadas(self, r) -> None:
+        gl, rev, coletadas = r
+        if gl != self._gl or self._q is None:
+            return
+        if coletadas is None:
+            self._iniciar_coleta_tudo(self._q)
+            return
+        if rev == self._rev:
+            self._pecas = coletadas
+        else:
+            for g, val in coletadas.items():
+                if self._rev_peca.get(g, 0) <= rev and g in self._v._caixas:
+                    self._pecas[g] = val
+        self.camada.remover([g for g in self.camada.guids() if g not in self._pecas])
+        self._t2.start()
+        self.planta_atualizada.emit()
 
     # --- mudancas ---
     def passo(self, resumo) -> None:
@@ -247,23 +287,26 @@ class LigacaoCorte(LigacaoPlanta):
                 self._pedir_quadro()
             return
         novos = () if lote is None else dict.fromkeys(bytes(o["guid"]).rstrip(b"\0").decode("ascii") for o in lote.objetos)
-        mexidas, sairam = {}, []
+        caixas_novas, sairam = {}, []
         for g in {*remover, *novos}:
+            tinha = g in self._pecas
             antes = self._pecas.pop(g, None)
-            if g in novos and self._pegar(g, self._v._caixas.get(g)):
-                mexidas[g] = self._pecas[g]
-            elif antes is not None or g in self.camada.guids():
+            caixa = self._v._caixas.get(g) if g in novos else None
+            if caixa is not None and _toca(self._q, caixa):
+                self._pecas[g] = None  # placeholder ate o worker coletar cena.geometria
+                caixas_novas[g] = caixa
+            elif tinha or antes is not None or g in self.camada.guids():
                 sairam.append(g)
-        if not (mexidas or sairam):
+        if not (caixas_novas or sairam):
             return
         self._rev += 1
-        self._rev_peca.update(dict.fromkeys((*mexidas, *sairam), self._rev))
+        self._rev_peca.update(dict.fromkeys((*caixas_novas, *sairam), self._rev))
         self._definir_simplificada(True)
         self.camada.remover(sairam)
         if sairam:
             self.planta_atualizada.emit()
-        if mexidas and self.widget.isVisible():
-            self._calculo(1, mexidas)
+        if caixas_novas:
+            self._calculo(1, caixas_novas, calcular_corte=self.widget.isVisible())
         self._t2.start()
 
     def _espelhar_escondidos(self) -> None:
@@ -295,9 +338,9 @@ class LigacaoCorte(LigacaoPlanta):
         if not self._aberta or self._q is None or not self.widget.isVisible():
             return  # o Show rearma
         self._rev_pedida = self._rev
-        self._calculo(2, {g: p for g, p in self._pecas.items() if g not in self._ocultos})
+        self._calculo(2, {g: p for g, p in self._pecas.items() if p is not None and g not in self._ocultos})
 
-    def _calculo(self, fase, pecas) -> None:
+    def _calculo(self, fase, pecas, *, calcular_corte=True) -> None:
         gl, rev, q, escala = self._gl, self._rev, self._q, self._escala
 
         def velho():
@@ -310,13 +353,13 @@ class LigacaoCorte(LigacaoPlanta):
         f1 = self._f1
         memo = self._memo if fase == 2 else None
 
-        def calcula():
+        def calcula(pecas_calc):
             if velho():
                 return None
             mats, rod, esq, unioes = {}, set(), set(), None
             try:
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
-                    for g in pecas:
+                    for g in pecas_calc:
                         try:
                             e = a.by_guid(g)
                             if rodapes._eh(e):
@@ -325,14 +368,14 @@ class LigacaoCorte(LigacaoPlanta):
                                 esq.add(g)
                         except RuntimeError:  # guid so no 3D
                             pass
-                    mats = materiais.materiais_das_pecas(a, list(pecas))
+                    mats = materiais.materiais_das_pecas(a, list(pecas_calc))
                     unioes = juncoes.pares_unidos(a)
             except ModeloOcupado:
                 if fase == 2:  # nao da por pronta sem material: tenta de novo. A fase 1 segue sem ele
-                    return gl, rev, fase, None, {}, None
+                    return gl, rev, fase, None, {}, None, None
             except Exception:  # relacao estragada: desenha sem material
                 log.warning("corte %s: erro ao ler o modelo", self.gid, exc_info=True)
-            com = {g: leve.Malha(v, t, None, c, eh_rodape=g in rod, eh_esquadria=g in esq) for g, (v, t, c) in pecas.items() if v is not None}
+            com = {g: leve.Malha(v, t, None, c, eh_rodape=g in rod, eh_esquadria=g in esq) for g, (v, t, c) in pecas_calc.items() if v is not None}
             try:
                 prep = calcular(com, q, mats, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA,
                                 memo=memo) if com else {}
@@ -340,23 +383,51 @@ class LigacaoCorte(LigacaoPlanta):
                 if "interpreter shutdown" not in str(e):
                     raise
                 return None  # programa fechando: sem resultado e sem aviso
-            prep.update({g: _provisoria(q, c, g in rod) for g, (v, _, c) in pecas.items() if v is None})
-            return gl, rev, fase, prep, {g: mats.get(g) for g in pecas}, unioes
+            prep.update({g: _provisoria(q, c, g in rod) for g, (v, _, c) in pecas_calc.items() if v is None})
+            return gl, rev, fase, prep, {g: mats.get(g) for g in pecas_calc}, unioes, pecas_calc if fase == 1 else None
 
         def fn():
             if fase == 2:  # junto com a fase 1 so atrasaria a peca mexida
                 f1.wait(5.0)
-                return calcula()
+                return calcula(pecas)
             try:
-                return calcula()
+                if velho():
+                    return None
+                cena = getattr(self._v, "_cena", None)
+                pecas_f1 = {}
+                for g, caixa in pecas.items():
+                    if gl != self._gl or self._rev_peca.get(g) != rev:
+                        continue
+                    geo = None
+                    if cena is not None:
+                        try:
+                            geo = cena.geometria(g, leve.MAX_TRIANGULOS_PLANTA)
+                        except (ValueError, RuntimeError):
+                            geo = None
+                    pecas_f1[g] = (*(geo if geo is not None else (None, None)), caixa)
+                if not pecas_f1:
+                    return None
+                if not calcular_corte:
+                    return gl, rev, 0, None, None, None, pecas_f1
+                return calcula(pecas_f1)
             finally:
                 f1.set()
         self._submeter(fn, self._calculado, fila=self._fila2 if fase == 2 else None)
 
     def _calculado(self, r) -> None:
-        gl, rev, fase, prep, mats, unioes = r
+        gl, rev, fase, prep, mats, unioes, pecas_f1 = r
         if gl != self._gl:
             return
+        if fase in (0, 1) and pecas_f1:
+            atualizou = False
+            for g, val in pecas_f1.items():
+                if self._rev_peca.get(g) == rev:
+                    self._pecas[g] = val
+                    atualizou = True
+            if fase == 0:
+                return
+            if atualizou and rev <= self._rev_f2 and self.widget.isVisible():
+                self._t2.start()
         if fase == 2:
             if rev != self._rev:
                 return
@@ -379,4 +450,6 @@ class LigacaoCorte(LigacaoPlanta):
                 self._enquadrada = True
                 self.widget.enquadrar()
             self._definir_simplificada(False)
+        elif self._simpl and not self._t2.isActive() and self.widget.isVisible():
+            self._t2.start()
         self.planta_atualizada.emit()

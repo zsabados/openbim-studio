@@ -23,6 +23,18 @@ inline double min_f(double a, double b) noexcept {
     return (a < b) ? a : b;
 }
 
+inline void aplicar_corte(
+    double s, double r, double& lo, double& hi, double fail_val, bool eq_fail
+) noexcept {
+    if (s > 1e-12) {
+        lo = max_f(lo, r / s);
+    } else if (s < -1e-12) {
+        hi = min_f(hi, r / s);
+    } else if (eq_fail ? (r >= 0.0) : (r > 0.0)) {
+        hi = fail_val;
+    }
+}
+
 struct ParLoHi {
     double lo;
     double hi;

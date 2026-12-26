@@ -23,6 +23,7 @@ from obim_geometria.visib_base import (
 from obim_geometria.visib_faixas import _passagem_faixas_orientadas
 from obim_geometria.visib_mapa import (
     _compactar_H,
+    _cull_tris_dispatch,
     _filtrar_arestas_mapa_z,
     _mapa_z_conservador,
     _pares_celulas_e_recortar,
@@ -36,60 +37,11 @@ def _cull_tris(
     """Mantem triangulos cuja caixa toca celula coberta pela caixa de alguma aresta (superconjunto)."""
     if len(kept) == 0 or len(ea_) == 0:
         return kept[:0]
-    c = max(dx_dom, dy_dom, 1e-9) / n
-    W = int(dx_dom / c) + 3
-    H = int(dy_dom / c) + 3
-
-    def ij(x, y):
-        return (
-            np.clip(np.floor((x - mn_x) / c).astype(np.int64), 0, W - 1),
-            np.clip(np.floor((y - mn_y) / c).astype(np.int64), 0, H - 1),
-        )
-
     if kept_caixas is not None:
         kx0, kx1, ky0, ky1 = kept_caixas
     else:
         kx0, kx1, ky0, ky1 = tx0[kept], tx1[kept], ty0[kept], ty1[kept]
-    pad = max(3.0 * c, 1e-6)
-    bx0 = float(min(ea_[:, 0].min(), eb_[:, 0].min())) - pad
-    bx1 = float(max(ea_[:, 0].max(), eb_[:, 0].max())) + pad
-    by0 = float(min(ea_[:, 1].min(), eb_[:, 1].min())) - pad
-    by1 = float(max(ea_[:, 1].max(), eb_[:, 1].max())) + pad
-    sel = np.nonzero((kx1 >= bx0) & (kx0 <= bx1) & (ky1 >= by0) & (ky0 <= by1))[0]
-    if len(sel) == 0:
-        return kept[:0]
-    kept = kept[sel]
-    ex0, ey0 = ij(np.minimum(ea_[:, 0], eb_[:, 0]), np.minimum(ea_[:, 1], eb_[:, 1]))
-    ex1, ey1 = ij(np.maximum(ea_[:, 0], eb_[:, 0]), np.maximum(ea_[:, 1], eb_[:, 1]))
-    ex0 = np.maximum(ex0 - 1, 0)
-    ey0 = np.maximum(ey0 - 1, 0)
-    ex1 = np.minimum(ex1 + 1, W - 1)
-    ey1 = np.minimum(ey1 + 1, H - 1)
-    gx0, gx1 = int(ex0.min()), int(ex1.max())
-    gy0, gy1 = int(ey0.min()), int(ey1.max())
-    qx0, qy0 = ij(kx0[sel], ky0[sel])
-    qx1, qy1 = ij(kx1[sel], ky1[sel])
-    ok_ov = (qx1 >= gx0) & (qx0 <= gx1) & (qy1 >= gy0) & (qy0 <= gy1)
-    if not np.any(ok_ov):
-        return kept[:0]
-    kept = kept[ok_ov]
-    Hl, Wl = gy1 - gy0 + 1, gx1 - gx0 + 1
-    ex0_l, ex1_l = ex0 - gx0, ex1 - gx0
-    ey0_l, ey1_l = ey0 - gy0, ey1 - gy0
-    dif = np.zeros((Hl + 1, Wl + 1), np.int64)
-    np.add.at(dif, (ey0_l, ex0_l), 1)
-    np.add.at(dif, (ey0_l, ex1_l + 1), -1)
-    np.add.at(dif, (ey1_l + 1, ex0_l), -1)
-    np.add.at(dif, (ey1_l + 1, ex1_l + 1), 1)
-    occ = (dif.cumsum(0).cumsum(1)[:Hl, :Wl] > 0).astype(np.int64)
-    sat = np.zeros((Hl + 1, Wl + 1), np.int64)
-    sat[1:, 1:] = occ.cumsum(0).cumsum(1)
-    cx0 = np.maximum(qx0[ok_ov], gx0) - gx0
-    cx1 = np.minimum(qx1[ok_ov], gx1) - gx0
-    cy0 = np.maximum(qy0[ok_ov], gy0) - gy0
-    cy1 = np.minimum(qy1[ok_ov], gy1) - gy0
-    tot = sat[cy1 + 1, cx1 + 1] - sat[cy0, cx1 + 1] - sat[cy1 + 1, cx0] + sat[cy0, cx0]
-    return kept[tot > 0]
+    return _cull_tris_dispatch(kept, ea_, eb_, kx0, kx1, ky0, ky1, mn_x, mn_y, dx_dom, dy_dom, n)
 
 
 _MEMO_MGR_LOCK = threading.Lock()
@@ -382,7 +334,7 @@ def linhas_visiveis_multi(
     return _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores, oclusores_extra)
 
 
-def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_extra=None, celula_min=0.002, so=None):
+def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_extra=None, celula_min=0.002, so=None, _ja_limpa=False):
     """linhas_visiveis_multi com grade escolhida; `so` (indices): so calcula as linhas dessas, todas soldam e tapam."""
     grade = {} if celula_min == 0.002 else {"celula_min": celula_min}  # planta: chamada como sempre
     n_trab = _validar_trabalhadores(trabalhadores)
@@ -396,7 +348,7 @@ def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_ex
     pecas_l = list(pecas)
     if not pecas_l:
         return []
-    limpas = [_limpar_malha(v, t) for v, t in pecas_l]
+    limpas = [(v, t) if len(t) else None for v, t in pecas_l] if _ja_limpa else [_limpar_malha(v, t) for v, t in pecas_l]
     v_parts, offsets, v_off = [], [], 0
     for item in limpas:
         offsets.append(None if item is None else (v_off, item[1]))
@@ -414,12 +366,19 @@ def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_ex
     inv = np.empty(len(R), dtype=np.int64)
     inv[o] = np.cumsum(nv) - 1
     P, inv_flat = V_all[idx], inv
+    so = None if so is None else set(so)
     cands, tw_oks = [None] * len(pecas_l), []
     for i, off_t in enumerate(offsets):
         if off_t is None:
             continue
         Tw_i = _dedup_triangulos(inv_flat[off_t[1] + off_t[0]])
         if len(Tw_i) == 0:
+            continue
+        if so is not None and i not in so:
+            n = np.cross(P[Tw_i[:, 1]] - P[Tw_i[:, 0]], P[Tw_i[:, 2]] - P[Tw_i[:, 0]])
+            ok_tw = np.linalg.norm(n, axis=1) > 1e-14
+            if np.any(ok_tw):
+                tw_oks.append(Tw_i[ok_tw])
             continue
         a, b, ang, silh, Tw_ok_i, ea, eb = _arestas_candidatas(P, Tw_i)
         if len(Tw_ok_i):
@@ -429,7 +388,6 @@ def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_ex
             cands[i] = (a[m], b[m], ea[m], eb[m])
     if not tw_oks:
         return [[] for _ in pecas_l]
-    so = None if so is None else set(so)
     ativos = [(i, c) for i, c in enumerate(cands) if c is not None and (so is None or i in so)]
     if not ativos:
         return [[] for _ in pecas_l]
@@ -533,11 +491,10 @@ def secao_plana(verts: np.ndarray, tris: np.ndarray, quadro, *, janela=None) -> 
     segs = _segmentos_corte_plano(P, Tw)
     if len(segs) == 0:
         return []
-    import functools
     import shapely
-    from shapely.ops import polygonize, unary_union
+    from shapely.ops import polygonize
 
-    nodada = unary_union(shapely.linestrings(segs))
+    nodada = shapely.union_all(shapely.linestrings(segs))
     pols = [shapely.make_valid(p) for p in polygonize(nodada)]
     pols = [p for p in pols if not p.is_empty and p.area > 1e-12]
     if not pols:
@@ -560,7 +517,7 @@ def secao_plana(verts: np.ndarray, tris: np.ndarray, quadro, *, janela=None) -> 
     solidas = [p for p, k in zip(pols, impar) if k]
     if not solidas:
         return []
-    pols = _extrair_poligonos(shapely.make_valid(unary_union(solidas)))
+    pols = _extrair_poligonos(shapely.make_valid(shapely.union_all(solidas)))
     if jan is None or not pols:
         return pols
     from shapely.geometry import box
@@ -601,6 +558,8 @@ def linhas_visiveis_vista(
     if not pecas_l:
         return []
     origem, axes = _ler_quadro(quadro)
+    eh_ident = not np.any(origem) and np.array_equal(axes, np.eye(3))
+    pad = max(marg, 7e-7)
     vazia = (np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64))
     recortadas: list[tuple[np.ndarray, np.ndarray]] = []
     for v, t in pecas_l:
@@ -609,15 +568,29 @@ def linhas_visiveis_vista(
             recortadas.append(vazia)
             continue
         V, T = limpa
-        Vq = (V - origem) @ axes.T
-        V1, T1 = _recortar_semi_espaco(Vq, T, Vq[:, 2], plane_w=0.0)
+        Vq = V if eh_ident else (V - origem) @ axes.T
+        w = Vq[:, 2]
+        if w.min() > 1e-12 or w.max() < -prof - 1e-12:
+            recortadas.append(vazia)
+            continue
+        if jan is not None:
+            umin, umax, vmin, vmax = jan
+            u, v2d = Vq[:, 0], Vq[:, 1]
+            if (
+                u.min() > umax + pad + 1e-12
+                or u.max() < umin - pad - 1e-12
+                or v2d.min() > vmax + pad + 1e-12
+                or v2d.max() < vmin - pad - 1e-12
+            ):
+                recortadas.append(vazia)
+                continue
+        V1, T1 = _recortar_semi_espaco(Vq, T, w, plane_w=0.0)
         if len(T1) == 0:
             recortadas.append(vazia)
             continue
         V2, T2 = _recortar_semi_espaco(V1, T1, -prof - V1[:, 2], plane_w=-prof)
         if jan is not None and len(T2) > 0:
             umin, umax, vmin, vmax = jan
-            pad = max(marg, 7e-7)
             for eixo, lim, eh_max in (
                 (0, umax + pad, True),
                 (0, umin - pad, False),
@@ -629,4 +602,4 @@ def linhas_visiveis_vista(
                 s = (V2[:, eixo] - lim) if eh_max else (lim - V2[:, eixo])
                 V2, T2 = _recortar_semi_espaco(V2, T2, s)
         recortadas.append((V2, T2) if len(T2) else vazia)
-    return _multi(recortadas, angulo_graus, tol_z, min_len, celula_min=celula_min, so=so)
+    return _multi(recortadas, angulo_graus, tol_z, min_len, celula_min=celula_min, so=so, _ja_limpa=True)
