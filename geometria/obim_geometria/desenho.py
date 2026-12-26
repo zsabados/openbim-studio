@@ -3,8 +3,11 @@
 import contextlib
 import functools
 import inspect
+import json
 import math
+import multiprocessing
 import os
+import queue
 import re
 import threading
 import time
@@ -1289,7 +1292,11 @@ def _conferir_assinatura(pedido: dict) -> dict | None:
 
 
 def _conferir_elementos(pedido: dict, f) -> dict | None:
+    reduzido_ids = pedido.get("reduzido_ids")
+    alvo = set(reduzido_ids) if reduzido_ids is not None else None
     for id_step, guid in pedido.get("elementos", []):
+        if alvo is not None and id_step not in alvo:
+            continue
         try:
             el = f.by_id(id_step)
         except Exception:
@@ -1872,11 +1879,13 @@ _AJUDANTES = 2  # acima disso nao ajuda: o piso e a peca mais lenta
 _FOLGA_MUDA = 0.01  # cobre curva facetada
 # shortcut: lote + refazer cabem nos 180 s do pai (auxiliar.LIMITE_PADRAO_S); rever se maquina lenta estourar
 _LIMITE_LOTE_S, _LIMITE_REFAZER_S = 90.0, 60.0
+_LIMITE_PECA_S = float(os.environ.get("OBIM_PECA_LIMITE_S", "30.0"))
+_RODAR_FILHO_ORIG = faixas.rodar_filho
 
 
 def _pedidos_pecas(base: dict, pecas) -> dict:
     """Um pedido por peca, sem o que so o pai usa; o lote abre o IFC uma vez."""
-    fora = ("pesados", "limiar_pesado", "motor_visivel", "por_peca", "caixas_coords")
+    fora = ("pesados", "limiar_pesado", "motor_visivel", "por_peca", "caixas_coords", "pegadas_cache", "reduzido_ids")
     q = {**{k: v for k, v in base.items() if k not in fora}, "threads": 1}
     return {"protocolo": base.get("protocolo", 1), "op": "desenho_lote", "pedidos": [{**q, "elementos": [list(e)]} for e in pecas]}
 
@@ -1892,6 +1901,146 @@ def _rodar_lote(base: dict, pecas, limite_s: float = _LIMITE_LOTE_S) -> tuple[li
     if not isinstance(itens, list):
         itens = [r] * len(pecas)
     return [itens[i] if i < len(itens) else None for i in range(len(pecas))], time.perf_counter() - t0
+
+
+def _entrar_pecas(rx, tx, base_json: str) -> None:
+    """Ajudante persistente de `_planta_por_peca`: abre o IFC uma vez e puxa 1 peca por vez."""
+    from obim_geometria import processo
+
+    processo._morrer_com_o_pai()
+    try:
+        tx.send_bytes(b'{"tipo":"pronto"}')
+        dormir = os.environ.get("OBIM_TESTE_AUX_DORMIR_S")
+        if dormir:
+            time.sleep(float(dormir))
+        sair = os.environ.get("OBIM_TESTE_AUX_SAIR")
+        if sair:
+            os._exit(int(sair))
+        levantar = os.environ.get("OBIM_TESTE_AUX_LEVANTAR")
+        if levantar:
+            raise RuntimeError(levantar)
+
+        base = json.loads(base_json)
+        arq = base.get("arquivo")
+        pav = (base.get("vista") or {}).get("pavimento")
+        cache = {}
+        if arq:
+            cache[(str(arq), pav, False)] = ifcopenshell.open(arq)
+        _LOTE_TLS.cache = cache
+        try:
+            while True:
+                try:
+                    bruto = rx.recv_bytes()
+                except (EOFError, OSError):
+                    break
+                peca = json.loads(bruto.decode("utf-8"))
+                if peca is None:
+                    break
+                q = {**base, "elementos": [peca]}
+                try:
+                    resp = processo.anotar_telemetria_visib(q, processar(q))
+                except Exception as e:
+                    resp = {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
+                tx.send_bytes(json.dumps({"tipo": "resposta", "dados": resp}).encode("utf-8"))
+        finally:
+            _LOTE_TLS.cache = None
+    except Exception:
+        pass
+    finally:
+        for c in (rx, tx):
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
+class _AjudantePecas:
+    """Mantem um processo filho vivo para puxar pecas da fila dinamica com timeout por peca."""
+
+    def __init__(self, base_json: str, limite_s: float):
+        self._base_json, self._limite_s = base_json, float(limite_s)
+        self._proc = self._w_req = self._r_resp = None
+
+    def _iniciar(self) -> None:
+        ctx = multiprocessing.get_context("spawn")
+        r_req, w_req = ctx.Pipe(duplex=False)
+        r_resp, w_resp = ctx.Pipe(duplex=False)
+        proc = ctx.Process(target=_entrar_pecas, args=(r_req, w_resp, self._base_json), daemon=True)
+        atual = multiprocessing.current_process()
+        with faixas._SPAWN:
+            antigo = atual.daemon
+            if antigo:
+                atual.daemon = False
+            try:
+                proc.start()
+            finally:
+                atual.daemon = antigo
+        r_req.close()
+        w_resp.close()
+        self._proc, self._w_req, self._r_resp = proc, w_req, r_resp
+        inicio = time.monotonic()
+        while time.monotonic() - inicio <= self._limite_s:
+            if r_resp.poll(0.05):
+                r_resp.recv_bytes()
+                return
+            if not proc.is_alive():
+                raise RuntimeError("ajudante encerrou ao iniciar")
+        raise TimeoutError("ajudante nao respondeu ao iniciar")
+
+    def rodar(self, peca) -> tuple[dict, float]:
+        t0 = time.perf_counter()
+        try:
+            if self._proc is None or not self._proc.is_alive():
+                self.fechar()
+                self._iniciar()
+            self._w_req.send_bytes(json.dumps(list(peca)).encode("utf-8"))
+            inicio = time.monotonic()
+            while True:
+                if time.monotonic() - inicio > self._limite_s:
+                    self.fechar()
+                    return faixas._erro("AuxiliarEstourouTempo", f"peca excedeu {self._limite_s:g} s"), time.perf_counter() - t0
+                if self._r_resp.poll(0.02):
+                    msg = json.loads(self._r_resp.recv_bytes().decode("utf-8"))
+                    if isinstance(msg, dict) and msg.get("tipo") == "resposta":
+                        return msg.get("dados"), time.perf_counter() - t0
+                elif not self._proc.is_alive():
+                    if self._r_resp.poll(0.01):
+                        msg = json.loads(self._r_resp.recv_bytes().decode("utf-8"))
+                        if isinstance(msg, dict) and msg.get("tipo") == "resposta":
+                            return msg.get("dados"), time.perf_counter() - t0
+                    self.fechar()
+                    return faixas._erro("AuxiliarCaiu", "ajudante saiu sem resposta"), time.perf_counter() - t0
+        except Exception as e:
+            self.fechar()
+            return faixas._erro(type(e).__name__, str(e)), time.perf_counter() - t0
+
+    def fechar(self) -> None:
+        proc, w_req, r_resp = self._proc, self._w_req, self._r_resp
+        self._proc = self._w_req = self._r_resp = None
+        if w_req is not None:
+            try:
+                if proc is not None and proc.is_alive():
+                    w_req.send_bytes(b"null")
+            except Exception:
+                pass
+            try:
+                w_req.close()
+            except Exception:
+                pass
+        if r_resp is not None:
+            try:
+                r_resp.close()
+            except Exception:
+                pass
+        if proc is not None:
+            try:
+                if proc.is_alive():
+                    proc.join(timeout=0.3)
+                if proc.is_alive():
+                    proc.kill()
+                proc.join(timeout=5.0)
+            except Exception:
+                pass
 
 
 def _motor_por_grupos(f, pedido: dict, grupos, formas: dict) -> tuple[list[str], list[int], set[int], float]:
@@ -1913,10 +2062,9 @@ def _motor_por_grupos(f, pedido: dict, grupos, formas: dict) -> tuple[list[str],
     return svg, ids, fora, s
 
 
-def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list) -> dict:
+def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list, peg_out: dict | None = None) -> dict:
     """Planta da tela: so a peca que pode ter linha vai aos ajudantes, sozinha (spec F2-DESEMP planta rapida).
-    Nada aqui calcula peca no processo pai: a que derruba um derrubaria tudo.
-    shortcut: fila dividida por peso em 2 lotes; fila dinamica se um ajudante ficar parado demais."""
+    Nada aqui calcula peca no processo pai: a que derruba um derrubaria tudo."""
     h = float(pedido["vista"]["altura_corte_m"])
     certas, limite = [], []
     for i, guid in restantes:
@@ -1929,31 +2077,63 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list)
         elif m[4] >= h - _FOLGA_MUDA and m[3] <= h + _FOLGA_MUDA:
             limite.append([i, guid])  # topo no corte ou logo abaixo: espera o motor, senao sai duas vezes
 
-    resultados, falhas, futuros, relogios = [], set(), [], []
+    resultados, falhas, relogios = [], set(), []
     motor_svg, motor_ids, fora, motor_s, grupos, agrupar_s = [], [], set(), 0.0, [restantes] if restantes else [], 0.0
+    fila: queue.Queue = queue.Queue()
+    itens_ordem: list = []
+    slots: dict[int, tuple] = {}
+    slots_tr = threading.Lock()
+    em_teste = faixas.rodar_filho is not _RODAR_FILHO_ORIG
+    base_peca = {**{k: v for k, v in base.items() if k not in ("pesados", "limiar_pesado", "motor_visivel", "por_peca", "caixas_coords", "pegadas_cache", "reduzido_ids")}, "threads": 1}
+    base_json = json.dumps(base_peca)
+
+    def enfileirar(pecas) -> None:
+        base_idx = len(itens_ordem)
+        itens_ordem.extend(pecas)
+        pares = sorted(
+            enumerate(pecas, start=base_idx),
+            key=lambda it: -_peso_grupo([it[1]], formas),
+        )
+        for idx, peca in pares:
+            fila.put((idx, peca))
+
+    def trabalhador() -> None:
+        ajudante = None if em_teste else _AjudantePecas(base_json, _LIMITE_PECA_S)
+        try:
+            while (item := fila.get()) is not None:
+                idx, peca = item
+                if em_teste:
+                    itens_r, relogio = _rodar_lote(base, [peca], _LIMITE_PECA_S)
+                    r = itens_r[0]
+                else:
+                    r, relogio = ajudante.rodar(peca)
+                with slots_tr:
+                    slots[idx] = (peca, r, relogio)
+        finally:
+            if ajudante is not None:
+                ajudante.fechar()
+
+    enfileirar(certas)
     with ThreadPoolExecutor(max_workers=_AJUDANTES) as ex:
-        def pedir(pecas, n_lotes):
-            grupos_1 = [[e] for e in pecas]
-            for indices in _repartir_lotes(grupos_1, formas, min(n_lotes, len(pecas))) if pecas else []:
-                lote = [pecas[i] for i in indices]
-                futuros.append((lote, ex.submit(_rodar_lote, base, lote)))
+        trab_futuros = [ex.submit(trabalhador) for _ in range(_AJUDANTES)]
+        try:
+            if pedido.get("motor_visivel") and restantes:
+                from obim_geometria import componentes
 
-        pedir(certas, _AJUDANTES)
-        if pedido.get("motor_visivel") and restantes:
-            from obim_geometria import componentes
+                t0 = time.perf_counter()
+                grupos = componentes.dividir_elementos(
+                    pedido.get("arquivo"), restantes, threads=pedido.get("threads"), formas=formas, f=f, peg_out=peg_out)
+                agrupar_s = time.perf_counter() - t0
+                motor_svg, motor_ids, fora, motor_s = _motor_por_grupos(f, pedido, grupos, formas)
+            enfileirar([e for e in limite if e[0] not in fora.union(motor_ids)])  # fora: base acima do corte
+        finally:
+            for _ in range(_AJUDANTES):
+                fila.put(None)
+            for fut in trab_futuros:
+                fut.result()
 
-            t0 = time.perf_counter()
-            grupos = componentes.dividir_elementos(
-                pedido.get("arquivo"), restantes, threads=pedido.get("threads"), formas=formas, f=f)
-            agrupar_s = time.perf_counter() - t0
-            motor_svg, motor_ids, fora, motor_s = _motor_por_grupos(f, pedido, grupos, formas)
-        pedir([e for e in limite if e[0] not in fora.union(motor_ids)], 1)  # fora: base acima do corte
-
-        refazer = []
-        for lote, futuro in futuros:
-            itens, relogio = futuro.result()
-            relogios.append(relogio)
-            refazer += zip(lote, itens)
+        refazer = [slots[idx][:2] for idx in range(len(itens_ordem)) if idx in slots]
+        relogios = [slots[idx][2] for idx in range(len(itens_ordem)) if idx in slots]
         for tentativa in (1, 2):  # a que falhou volta uma vez, sozinha, em ajudante novo
             ruins = []
             for peca, r in refazer:
@@ -1978,6 +2158,31 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list)
     }
 
 
+def _juntar_svgs_planta(svgs_ok: list[str], extra_svg: list[str], elementos) -> str:
+    if any(faixas._PROJ.search(s) for s in svgs_ok):
+        svg = faixas.unir_planta(svgs_ok)
+    else:
+        svg = svgs_ok[0]
+        extras = [m.group(0) for s in svgs_ok[1:] for m in _GRUPO_ELEM.finditer(s)]
+        if extras:
+            idx = svg.rfind("</svg>")
+            bloco = "\n" + "\n".join(extras) + "\n"
+            svg = (svg[:idx] + bloco + svg[idx:]) if idx != -1 else (svg + bloco)
+    svg = _injetar_silhuetas(svg, extra_svg)
+    ordem = {guid: idx for idx, (_i, guid) in enumerate(elementos)}
+    matches = list(_GRUPO_ELEM.finditer(svg))
+    if len(matches) > 1:
+        ordenados = [m.group(0) for m in sorted(matches, key=lambda m: ordem.get(m.group(1), len(ordem)))]
+        partes, pos = [], 0
+        for m, novo in zip(matches, ordenados):
+            partes.append(svg[pos : m.start()])
+            partes.append(novo)
+            pos = m.end()
+        partes.append(svg[pos:])
+        svg = "".join(partes)
+    return svg
+
+
 def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = None) -> dict:
     from obim_geometria import componentes
 
@@ -1986,6 +2191,7 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
     megagrupos = []
     elementos = pedido.get("elementos") or []
     formas = {}
+    peg_out = {} if por_peca else None
     pesados_svg, pesados_info, pesadas_ids, pesadas_excluidas = [], [], set(), set()
     pesadas_prontas = False
     restantes = list(elementos)
@@ -2009,6 +2215,8 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
                     _aplicar_tempos_relogio(r["tempos"], pesados_s=pesados_s, formas_s=formas_s, agrupar_s=agrupar_s, max_lote_s=max_lote_s,
                                             refaz_faixas_s=refaz_faixas_s, n_timeouts=n_timeouts, n_grupos=n_g, maior_grupo=len(elementos),
                                             megagrupo_direto=False)
+                if por_peca:
+                    r["pegadas"] = {}
             return r
         q_rest = {k: v for k, v in base.items() if k not in ("pesados", "limiar_pesado")}
         q_rest["elementos"] = [list(e) for e in restantes]
@@ -2030,6 +2238,8 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
                                     refaz_faixas_s=refaz_faixas_s, n_timeouts=n_timeouts, n_grupos=n_g,
                                     maior_grupo=max((len(g) for g in grupos), default=len(restantes)),
                                     megagrupo_direto=False)
+        if por_peca:
+            r["pegadas"] = componentes.serializar_pegadas(f, elementos, formas)
         return r
 
     def montar() -> dict:
@@ -2044,29 +2254,7 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
         faltantes = [i for i, _ in elementos if i in falhas_filhos]
 
         svgs_ok = [r["svg"] for r in ok_resultados]
-        if any(faixas._PROJ.search(s) for s in svgs_ok):
-            svg = faixas.unir_planta(svgs_ok)
-        else:
-            svg = svgs_ok[0]
-            extras = [m.group(0) for s in svgs_ok[1:] for m in _GRUPO_ELEM.finditer(s)]
-            if extras:
-                idx = svg.rfind("</svg>")
-                bloco = "\n" + "\n".join(extras) + "\n"
-                svg = (svg[:idx] + bloco + svg[idx:]) if idx != -1 else (svg + bloco)
-
-        svg = _injetar_silhuetas(svg, pesados_svg)
-
-        ordem = {guid: idx for idx, (_i, guid) in enumerate(elementos)}
-        matches = list(_GRUPO_ELEM.finditer(svg))
-        if len(matches) > 1:
-            ordenados = [m.group(0) for m in sorted(matches, key=lambda m: ordem.get(m.group(1), len(ordem)))]
-            partes, pos = [], 0
-            for m, novo in zip(matches, ordenados):
-                partes.append(svg[pos : m.start()])
-                partes.append(novo)
-                pos = m.end()
-            partes.append(svg[pos:])
-            svg = "".join(partes)
+        svg = _juntar_svgs_planta(svgs_ok, pesados_svg, elementos)
         if faltantes:
             svg = re.sub(r"<svg\b([^>]*?)(/?)>", rf'<svg\1 data-obim-incompleta="{len(faltantes)}"\2>', svg, count=1)
 
@@ -2112,6 +2300,10 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
         }
         if pedido.get("motor_visivel"):
             resp["motor_pecas"] = junta("motor_pecas")
+        if por_peca:
+            resp["pegadas"] = componentes.serializar_pegadas(
+                f, elementos, formas, motor_ids=resp.get("motor_pecas") or (), peg_out=peg_out
+            )
         if faltantes:
             resp["incompleta"] = True
             resp["faltantes"] = faltantes
@@ -2179,7 +2371,7 @@ def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = 
 
         restantes = [e for e in elementos if e[0] not in (pesadas_ids | pesadas_excluidas)]
         if por_peca:
-            feito = _planta_por_peca(pedido, base, f, formas, restantes)
+            feito = _planta_por_peca(pedido, base, f, formas, restantes, peg_out=peg_out)
             if "resultados" not in feito:
                 return feito  # Divergente
             ok_resultados, falhas_filhos = feito["resultados"], feito["falhas"]
@@ -2627,7 +2819,7 @@ def _tentar_planta_pelo_cache(
     return None, motivo_final, 0, cache_s
 
 
-def _processar(pedido: dict, fase=None) -> dict:
+def _processar(pedido: dict, fase=None, f=None, abrir_s: float | None = None, ja_conferido: bool = False) -> dict:
     erro = _conferir_assinatura(pedido)
     if erro is not None:
         return erro
@@ -2641,22 +2833,26 @@ def _processar(pedido: dict, fase=None) -> dict:
             return {"ok": False, "erro": {"tipo": "FaixasInvalidas", "mensagem": str(e), "rastro": ""}}
     pasta_cache = pedido.get("pasta_cache_geometria")
     usar_cache = not eh_corte and pedido.get("faixa") is None and pasta_cache is not None and str(pasta_cache) != ""
-    try:
-        t_a0 = time.perf_counter()
-        pav_guid = vista.get("pavimento") if isinstance(vista, dict) else None
-        f = (
-            _abrir_ifc(pedido.get("arquivo"), pav_guid, lazy=True)
-            if usar_cache and "lazy" in inspect.signature(_abrir_ifc).parameters
-            else _abrir_ifc(pedido.get("arquivo"), pav_guid)
-        )
-        abrir_s = time.perf_counter() - t_a0
-    except Exception as e:
-        return {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
+    pav_guid = vista.get("pavimento") if isinstance(vista, dict) else None
+    if f is None:
+        try:
+            t_a0 = time.perf_counter()
+            f = (
+                _abrir_ifc(pedido.get("arquivo"), pav_guid, lazy=True)
+                if usar_cache and "lazy" in inspect.signature(_abrir_ifc).parameters
+                else _abrir_ifc(pedido.get("arquivo"), pav_guid)
+            )
+            abrir_s = time.perf_counter() - t_a0
+        except Exception as e:
+            return {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
+    else:
+        abrir_s = float(abrir_s or 0.0)
     info_queda = None
     with _sem_rastro(f):
-        erro = _conferir_elementos(pedido, f)
-        if erro is not None:
-            return erro
+        if not ja_conferido:
+            erro = _conferir_elementos(pedido, f)
+            if erro is not None:
+                return erro
         if eh_corte:
             return _processar_base(pedido, fase, f=f, abrir_s=abrir_s)
         if pedido.get("faixa") is not None:
@@ -2693,6 +2889,177 @@ def _processar(pedido: dict, fase=None) -> dict:
     return resp
 
 
+def _processar_parcial_com_cache(f, abrir_s: float, pedido: dict, so_ids: set[int], pegadas_cache: dict, fase=None) -> dict:
+    from obim_geometria import componentes
+
+    vista = pedido.get("vista") or {}
+    altura_corte_m = float(vista["altura_corte_m"])
+    moveis_como_caixa = bool(pedido.get("moveis_como_caixa", False))
+    usar_silhueta = pedido.get("pesados") == "silhueta"
+    limiar_pesado = _limiar_pesado(pedido)
+    motor_visivel = bool(pedido.get("motor_visivel"))
+    motor_janelas = motor_visivel and bool(pedido.get("motor_janelas"))
+    por_peca = bool(pedido.get("por_peca") and pedido.get("sem_projecao") and not moveis_como_caixa)
+    elementos = pedido.get("elementos") or []
+    elems_por_guid = {guid: int(id_step) for id_step, guid in elementos}
+    guid_por_id = {int(id_step): guid for id_step, guid in elementos}
+
+    plano = componentes.planejar_parcial(
+        f, elementos, so_ids, pegadas_cache, altura_corte_m,
+        moveis_como_caixa=moveis_como_caixa,
+        usar_silhueta=usar_silhueta,
+        limiar_pesado=limiar_pesado,
+        motor_visivel=motor_visivel,
+        motor_janelas=motor_janelas,
+        threads=pedido.get("threads"),
+    )
+    if plano["vazio"]:
+        svg_vazio = _normalizar_svg_vazio("")
+        resp_v = {
+            "ok": True, "svg": svg_vazio, "n_paths": 0, "enviados": [], "parcial": [],
+            "motor_removidos": [], "motor_removidos_ids": [], "pegadas_atualizadas": {}, "pegadas_removidas": [],
+            "tempos": {"abrir_s": float(abrir_s), "geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0},
+        }
+        if motor_visivel:
+            resp_v["motor_pecas"] = []
+        return resp_v
+
+    formas_toc = plano["formas_toc"]
+    if usar_silhueta and plano["tocadas_elementos"]:
+        pesados_svg, pesados_info, _pesadas_ids, _ = _pesadas_para_svg(
+            f, pedido, plano["tocadas_elementos"], altura_corte_m, formas=formas_toc
+        )
+    else:
+        pesados_svg, pesados_info = [], []
+
+    formas_uso = dict(formas_toc)
+    faltam_motor = [i for i in plano["precisam_forma_motor"] if i not in formas_uso]
+    if faltam_motor:
+        els_m = []
+        for i in faltam_motor:
+            try:
+                el = f.by_id(i)
+            except Exception:
+                el = None
+            if el is not None and not el.is_a("IfcOpeningElement"):
+                els_m.append(el)
+        if els_m:
+            formas_uso.update(silhueta.formas_do_mundo(f, els_m, threads=pedido.get("threads")))
+
+    if motor_visivel and plano["elegiveis_grupos"]:
+        motor_svg, motor_ids, _fora_motor, motor_s = _motor_por_grupos(f, pedido, plano["elegiveis_grupos"], formas_uso)
+    else:
+        motor_svg, motor_ids, motor_s = [], [], 0.0
+    motor_ids_set = set(motor_ids)
+
+    ids_hlr = list(plano["ids_hlr"])
+    limite_extras = list(plano["limite_extras_guids"])
+    if motor_visivel:
+        hlr_set = {i for i, _g in ids_hlr}
+        for i in plano["motor_elegiveis_ids"] - motor_ids_set:
+            g = guid_por_id.get(i)
+            if g is None:
+                continue
+            cx = plano["estado_depois"][g][0]
+            if cx is not None and cx[5] >= altura_corte_m - _FOLGA_MUDA and cx[4] <= altura_corte_m + _FOLGA_MUDA and i not in hlr_set:
+                ids_hlr.append([i, g])
+                hlr_set.add(i)
+                if g not in plano["pegadas_novas"]:
+                    limite_extras.append(g)
+
+    base_hlr = {k: v for k, v in pedido.items() if k not in ("componentes", "previa_arquivo", "pesados", "limiar_pesado", "motor_visivel")}
+    if ids_hlr:
+        if por_peca:
+            feito = _planta_por_peca({**base_hlr, "motor_visivel": False}, base_hlr, f, formas_uso, ids_hlr)
+            if "resultados" not in feito:
+                return feito
+            ok_resultados = [r for r in feito["resultados"] if r.get("enviados") or r.get("svg")]
+            falhas_set = set(feito["falhas"]) | {i for r in ok_resultados for i in (r.get("falhas_geometria") or ())}
+            svgs_ok = [r["svg"] for r in ok_resultados if r.get("svg")]
+            enviados_hlr = list(dict.fromkeys(x for r in ok_resultados for x in (r.get("enviados") or ())))
+            tempos_hlr = {
+                k: float(sum(float((r.get("tempos") or {}).get(k, 0.0)) for r in ok_resultados))
+                for k in ("geo_s", "write_s", "finalize_s")
+            }
+        else:
+            r_hlr = _processar_base({**base_hlr, "elementos": ids_hlr}, fase, f=f, abrir_s=0.0)
+            if not r_hlr.get("ok"):
+                return r_hlr
+            svgs_ok = [r_hlr["svg"]] if r_hlr.get("svg") else []
+            falhas_set = set(r_hlr.get("falhas_geometria") or ())
+            enviados_hlr = list(r_hlr.get("enviados") or ())
+            tempos_hlr = r_hlr.get("tempos") or {}
+    else:
+        svgs_ok, falhas_set, enviados_hlr, tempos_hlr = [], set(), [], {}
+
+    if not svgs_ok:
+        svg_v = _normalizar_svg_vazio("")
+        if pedido.get("sem_projecao"):
+            svg_v = svg_v.replace("</svg>", '<g class="projection">\n</g>\n</svg>')
+        svgs_ok = [svg_v]
+
+    svg = _juntar_svgs_planta(svgs_ok, pesados_svg + motor_svg, elementos)
+    falhas = [i for i, _ in ids_hlr if i in falhas_set]
+    if falhas:
+        svg = re.sub(r"<svg\b([^>]*?)(/?)>", rf'<svg\1 data-obim-incompleta="{len(falhas)}"\2>', svg, count=1)
+
+    motor_guids_afetados = {guid_por_id[i] for i in motor_ids_set if i in guid_por_id}
+    motor_removidos = sorted(
+        g for g in plano["afetados_guids"]
+        if g in pegadas_cache and (pegadas_cache[g][3] & componentes._F_NO_MOTOR) and g not in motor_guids_afetados
+    )
+    motor_removidos_ids = [pegadas_cache[g][4] for g in motor_removidos]
+
+    pegadas_atualizadas = {}
+    for g, ent in plano["pegadas_novas"].items():
+        fl = (ent[3] | componentes._F_NO_MOTOR) if g in motor_guids_afetados else (ent[3] & ~componentes._F_NO_MOTOR)
+        pegadas_atualizadas[g] = [ent[0], ent[1], ent[2], fl, ent[4]]
+    for g in plano["afetados_guids"]:
+        if g in pegadas_atualizadas or g not in elems_por_guid or g not in pegadas_cache:
+            continue
+        ent = pegadas_cache[g]
+        era = bool(ent[3] & componentes._F_NO_MOTOR)
+        agora = g in motor_guids_afetados
+        if era != agora:
+            fl = (ent[3] | componentes._F_NO_MOTOR) if agora else (ent[3] & ~componentes._F_NO_MOTOR)
+            pegadas_atualizadas[g] = [ent[0], ent[1], ent[2], fl, elems_por_guid[g]]
+
+    parcial = [i for i, _ in ids_hlr] + [int(d["id"]) for d in pesados_info]
+    enviados = list(dict.fromkeys([*enviados_hlr, *(int(d["id"]) for d in pesados_info), *motor_ids]))
+    tempos = {
+        "abrir_s": float(abrir_s),
+        "geo_s": float(tempos_hlr.get("geo_s", 0.0)),
+        "write_s": float(tempos_hlr.get("write_s", 0.0)),
+        "finalize_s": float(tempos_hlr.get("finalize_s", 0.0)),
+    }
+    if motor_visivel:
+        tempos["motor_s"] = float(motor_s)
+    resp = {
+        "ok": True,
+        "svg": svg,
+        "n_paths": len(re.findall(r"<path\b", svg)),
+        "enviados": enviados,
+        "caixas": [],
+        "em_cache": [],
+        "pesados": pesados_info,
+        "falhas_geometria": falhas,
+        "tempos": tempos,
+        "parcial": parcial,
+        "motor_removidos": motor_removidos,
+        "motor_removidos_ids": motor_removidos_ids,
+        "pegadas_atualizadas": pegadas_atualizadas,
+        "pegadas_removidas": plano["removidos_guids"],
+    }
+    if limite_extras:
+        resp["parcial_guids"] = sorted(set(limite_extras))
+    if motor_visivel:
+        resp["motor_pecas"] = motor_ids
+    if falhas:
+        resp["incompleta"] = True
+        resp["faltantes"] = falhas
+    return resp
+
+
 def processar(pedido: dict, fase=None) -> dict:
     """Com `so_ids` (parcial): prova quais mexidas não têm linha e desenha só o resto; sem prova, o inteiro (sem `parcial`)."""
     if "so_ids" not in pedido:
@@ -2701,31 +3068,42 @@ def processar(pedido: dict, fase=None) -> dict:
     if erro is not None:
         return erro
     so_ids = set(pedido["so_ids"])
+    pegadas_cache = pedido.get("pegadas_cache")
+    reduzido_ids = pedido.get("reduzido_ids")
     # sem so_ids nos subpedidos; a prova não roda em arquivo lazy (cache)
-    pedido = {k: v for k, v in pedido.items() if k not in ("so_ids", "pasta_cache_geometria")}
-    mudas = set()
-    if pedido.get("motor_visivel"):
-        from obim_geometria import componentes
-
+    pedido_limpo = {
+        k: v for k, v in pedido.items()
+        if k not in ("so_ids", "pasta_cache_geometria", "pegadas_cache", "reduzido_ids")
+    }
+    vista = pedido_limpo.get("vista")
+    pav_guid = vista.get("pavimento") if isinstance(vista, dict) else None
+    f, abrir_s = None, 0.0
+    if pegadas_cache is not None or pedido_limpo.get("motor_visivel"):
         try:
-            f = _abrir_ifc(pedido.get("arquivo"))
+            t_a0 = time.perf_counter()
+            f = _abrir_ifc(pedido_limpo.get("arquivo"), pav_guid)
+            abrir_s = time.perf_counter() - t_a0
             with _sem_rastro(f):
-                erro = _conferir_elementos(pedido, f)
+                erro = _conferir_elementos({**pedido_limpo, **({"reduzido_ids": reduzido_ids} if reduzido_ids is not None else {})}, f)
                 if erro is not None:
                     return erro
-                mudas = componentes.pecas_sem_linha(f, [i for i, _ in pedido["elementos"]], pedido["vista"]["altura_corte_m"])
-            f = None  # solta antes de o desenho reabrir
+                if pegadas_cache is not None:
+                    return _processar_parcial_com_cache(f, abrir_s, pedido_limpo, so_ids, pegadas_cache, fase)
+                from obim_geometria import componentes
+                mudas = componentes.pecas_sem_linha(f, [i for i, _ in pedido_limpo["elementos"]], vista["altura_corte_m"])
         except Exception as e:
             return {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
+    else:
+        mudas = set()
     if mudas is None:
-        return _processar(pedido, fase)
-    pedido.pop("motor_visivel", None)
-    pedido["elementos"] = [e for e in pedido["elementos"] if e[0] in so_ids and e[0] not in mudas]
-    parcial = [i for i, _ in pedido["elementos"]]
+        return _processar(pedido_limpo, fase, f=f, abrir_s=abrir_s, ja_conferido=True)
+    pedido_limpo.pop("motor_visivel", None)
+    pedido_limpo["elementos"] = [e for e in pedido_limpo["elementos"] if e[0] in so_ids and e[0] not in mudas]
+    parcial = [i for i, _ in pedido_limpo["elementos"]]
     if not parcial:
         return {"ok": True, "svg": _normalizar_svg_vazio(""), "n_paths": 0, "enviados": [], "parcial": [],
-                "tempos": {"abrir_s": 0.0, "geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0}}
-    resp = _processar(pedido, fase)
+                "tempos": {"abrir_s": float(abrir_s), "geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0}}
+    resp = _processar(pedido_limpo, fase, f=f, abrir_s=abrir_s, ja_conferido=(f is not None))
     if resp.get("ok"):
         resp["parcial"] = parcial
     return resp

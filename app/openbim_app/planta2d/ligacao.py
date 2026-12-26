@@ -213,6 +213,7 @@ class LigacaoPlanta(QObject):
         self._parcial_em_voo, self._base_em_voo = False, None
         self._corte = None  # (pavimento, altura do corte) relidos a cada passo
         self._devendo, self._base = {}, None  # guid -> revisao do passo ainda sem desenho; base do completo (None = pedir inteiro)
+        self._pegadas, self._motor_pecas = None, None  # cache de pegadas por guid e ids do motor rapido
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -347,12 +348,16 @@ class LigacaoPlanta(QObject):
             return None
         return (self.gid, self._tipo, base, self._params[2], self._escala, rev)
 
-    def _guardar_cache_completo(self, rev, grupos, hach, incompleta, motor) -> None:
+    def _guardar_cache_completo(self, rev, grupos, hach, incompleta, motor, pegadas=None) -> None:
         cache = self._cache_completo()
         chave = self._chave_cache_completo(rev)
         if cache is None or chave is None or incompleta:
             return
-        cache[chave] = (dict(grupos), dict(hach), bool(incompleta), list(motor) if motor is not None else None)
+        cache[chave] = (
+            dict(grupos), dict(hach), bool(incompleta),
+            list(motor) if motor is not None else None,
+            dict(pegadas) if pegadas is not None else None,
+        )
         cache.move_to_end(chave)
         while len(cache) > LIMITE_CACHE_COMPLETO:
             cache.popitem(last=False)
@@ -363,10 +368,15 @@ class LigacaoPlanta(QObject):
         if cache is None or chave is None or chave not in cache:
             return False
         cache.move_to_end(chave)
-        grupos, hach, incompleta, motor = cache[chave]
+        entrada = cache[chave]
+        grupos, hach, incompleta, motor = entrada[:4]
+        pegadas = entrada[4] if len(entrada) > 4 else None
         self._completo, self._hach = (rev, dict(grupos)), dict(hach)
+        self._pegadas = dict(pegadas) if pegadas is not None else None
+        self._motor_pecas = list(motor) if motor is not None else None
         self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
-        self._base = base if motor == [] and not incompleta else None
+        pode_parcial = motor is not None and (motor == [] or self._pegadas is not None)
+        self._base = base if pode_parcial and not incompleta else None
         self._hach_pedida = None
         self._definir_simplificada(bool(incompleta))
         self._trocar()
@@ -382,6 +392,10 @@ class LigacaoPlanta(QObject):
         if not parcial and self._restaurar_cache_completo(pr.historico.revisao, agora):
             return
         so = {"so_guids": sorted(self._devendo)} if parcial else {}
+        if parcial and self._pegadas is not None:
+            so["pegadas_cache"] = self._pegadas
+            if self._motor_pecas is not None:
+                so["motor_pecas_anterior"] = list(self._motor_pecas)
         try:
             self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
                                           revisao=pr.historico.revisao, leitura=pr.sessao.ler,
@@ -427,6 +441,8 @@ class LigacaoPlanta(QObject):
             from openbim_app.planta2d import completo  # pelo modulo: o teste troca
             try:
                 rev, refeitas, motor = dados.get("revisao"), dados.get("so_guids"), dados.get("motor_pecas")
+                motor_rem = dados.get("motor_removidos") or ()
+                peg, peg_at, peg_rem = dados.get("pegadas"), dados.get("pegadas_atualizadas"), dados.get("pegadas_removidas") or ()
                 if rev is None:
                     raise ValueError("completo sem revisao")
                 p = completo.ler(dados["svg"], desl)
@@ -434,7 +450,7 @@ class LigacaoPlanta(QObject):
             except Exception:
                 log.warning("planta %s: SVG do completo invalido", self.gid, exc_info=True)
                 return gl, None, parcial
-            return gl, (rev, p.grupos, bool(dados.get("incompleta") or p.incompleta), hach, refeitas, motor), parcial
+            return gl, (rev, p.grupos, bool(dados.get("incompleta") or p.incompleta), hach, refeitas, motor, motor_rem, peg, peg_at, peg_rem), parcial
         self._submeter(ler, self._completo_lido)
 
     @Slot(str, str)
@@ -456,17 +472,28 @@ class LigacaoPlanta(QObject):
             self.pedir_completo()
             return
         if c is None:
-            self._completo, self._hach, self._base = None, {}, None
+            self._completo, self._hach, self._base, self._pegadas, self._motor_pecas = None, {}, None, None, None
         else:
-            rev, grupos, incompleta, hach, refeitas, motor = c
+            rev, grupos, incompleta, hach, refeitas, motor, motor_rem, peg, peg_at, peg_rem = c
             if refeitas is not None:
-                fora = set(refeitas)
+                fora = set(refeitas) | set(motor_rem)
                 grupos = {**{g: x for g, x in self._completo[1].items() if g not in fora}, **grupos}
                 hach = {**{g: x for g, x in self._hach.items() if g not in fora}, **hach}
+                if self._pegadas is not None:
+                    novas_peg = dict(self._pegadas)
+                    for g in peg_rem:
+                        novas_peg.pop(g, None)
+                    if peg_at:
+                        novas_peg.update(peg_at)
+                    self._pegadas = novas_peg
+            else:
+                self._pegadas = dict(peg) if peg is not None else None
             self._completo, self._hach = (rev, grupos), hach
+            self._motor_pecas = list(motor) if motor is not None else None
             self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
-            self._base = self._base_em_voo if motor == [] and not incompleta else None
-            self._guardar_cache_completo(rev, grupos, hach, incompleta, motor)
+            pode_parcial = motor is not None and (motor == [] or self._pegadas is not None)
+            self._base = self._base_em_voo if pode_parcial and not incompleta else None
+            self._guardar_cache_completo(rev, grupos, hach, incompleta, motor, self._pegadas)
         self._hach_pedida = None
         self._definir_simplificada(c is None or c[2])
         self._trocar()
@@ -1004,6 +1031,7 @@ class LigacaoPlanta(QObject):
         self._cancelar_pedido()
         self._completo, self._rev_leve, self._hach = None, {}, {}
         self._devendo, self._base = {}, None
+        self._pegadas, self._motor_pecas = None, None
         self.materiais.clear()
         self._eixos.clear()
         with self._tr:
