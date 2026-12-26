@@ -6,9 +6,10 @@ import math
 import weakref
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
+from openbim_app import unidades
 from openbim_app.tema import FONTE_MONO, FONTE_TEXTO, TOKENS, cabecalho_dialogo, icone_cor, qss_dialogo_v4
 
 
@@ -97,7 +98,7 @@ def desenhar_pontilhado(p: QPainter, rect: QRectF) -> None:
     p.restore()
 
 
-def _cota(p: QPainter, x1: float, y1: float, x2: float, y2: float, texto: str, vertical: bool = False) -> None:
+def _cota(p: QPainter, x1: float, y1: float, x2: float, y2: float, texto: str, vertical: bool = False, acima: bool = True) -> None:
     p.setPen(QPen(QColor(TOKENS["cad-navy"]), 1.1))
     p.drawLine(QPointF(x1, y1), QPointF(x2, y2))
     p.setFont(fonte_mono(10))
@@ -112,7 +113,7 @@ def _cota(p: QPainter, x1: float, y1: float, x2: float, y2: float, texto: str, v
     else:
         for x in (x1, x2):
             p.drawLine(QPointF(x, y1 - 4), QPointF(x, y1 + 4))
-        p.drawText(QRectF(min(x1, x2) - 10, y1 - 17, abs(x2 - x1) + 20, 14), Qt.AlignmentFlag.AlignCenter, texto)
+        p.drawText(QRectF(min(x1, x2) - 10, y1 - 17 if acima else y1 + 4, abs(x2 - x1) + 20, 14), Qt.AlignmentFlag.AlignCenter, texto)
 
 
 class PreviaCorte2D(QWidget):
@@ -185,13 +186,112 @@ class PreviaCorte2D(QWidget):
         p.end()
 
 
-class CartaoPrevia2D(QFrame):
-    """Cartão 260 px com título, cota, corte 2D e legenda."""
+class _PreviaBase(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(216, 178)
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._desenhar(p)
+        p.end()
 
-    def __init__(self, orientacao: str, legenda: list, titulo: str = "Corte 2D proporcional", previa: QWidget | None = None, parent=None):
+class PreviaSecaoEstrutura(_PreviaBase):
+    """Seção transversal 2D de pilar/viga: retangular ou circular."""
+    _st = ("retangular", 0.2, 0.2, 0.2, "", "", "")
+    def definir(self, forma: str, l: float, p: float, d: float, txt_l: str, txt_p: str, txt_d: str) -> None:
+        self._st = (forma, l, p, d, txt_l, txt_p, txt_d)
+        self.update()
+    def _desenhar(self, p: QPainter) -> None:
+        forma, l, p_, d, tl, tp, td = self._st
+        circ = forma == "circular"
+        if (circ and d <= 0) or (not circ and (l <= 0 or p_ <= 0)):
+            return
+        if circ:
+            r = QRectF((self.width() - 98.0) / 2.0 - 8.0, 42.0, 98.0, 98.0)
+            (clip := QPainterPath()).addEllipse(r)
+            _cota(p, r.left(), 22.0, r.right(), 22.0, td if td.startswith("Ø") else f"Ø {td}")
+        else:
+            w, h = max(16.0, l * (k := min(98.0 / l, 98.0 / p_))), max(16.0, p_ * k)
+            r = QRectF((self.width() - w) / 2.0 - 8.0, 42.0 + (98.0 - h) / 2.0, w, h)
+            _cota(p, r.left(), r.top() - 20.0, r.right(), r.top() - 20.0, tl)
+            _cota(p, r.right() + 18.0, r.top(), r.right() + 18.0, r.bottom(), tp, vertical=True)
+        desenhar_hachura_diagonal(p, clip if circ else r, passo=6.5)
+        p.setPen(QPen(QColor(TOKENS["text-primary"]), 1.3))
+        p.drawEllipse(r) if circ else p.drawRect(r)
+        p.setPen(_pen_dash(TOKENS["accent-solid"], 1.3, [4, 2.5]))
+        p.drawLine(QPointF(r.left() - 10, r.center().y()), QPointF(r.right() + 10, r.center().y()))
+        p.drawLine(QPointF(r.center().x(), r.top() - 10), QPointF(r.center().x(), r.bottom() + 10))
+
+class PreviaVaoEsquadria(_PreviaBase):
+    """Elevação 2D técnica de porta (folha + abertura) ou janela (2 folhas)."""
+    _st = ("porta", 0.8, 2.1, "", "")
+    def definir(self, cat: str, l: float, a: float, txt_l: str, txt_a: str) -> None:
+        self._st = (cat, l, a, txt_l, txt_a)
+        self.update()
+    def _desenhar(self, p: QPainter) -> None:
+        cat, l, a, tl, ta = self._st
+        if l <= 0 or a <= 0:
+            return
+        w, h = max(24.0, l * (k := min(116.0 / l, 134.0 / a))), max(24.0, a * k)
+        x0, y0, bat, porta = (self.width() - w) / 2.0 - 10.0, 26.0 + (134.0 - h) / 2.0, 4.0, cat == "porta"
+        if porta:
+            p.setPen(QPen(QColor(TOKENS["text-secondary"]), 1.0))
+            p.drawLine(QPointF(x0 - 18, y0 + h), QPointF(x0 + w + 18, y0 + h))
+        inn = QRectF(x0 + bat, y0 + bat, w - 2 * bat, h - (bat if porta else 2 * bat))
+        for rect, bg, pw in ((QRectF(x0, y0, w, h), "#FAFAFA", 1.25), (inn, "#FFFFFF" if porta else "#F3F9FE", 1.0)):
+            p.fillRect(rect, QColor(bg))
+            p.setPen(QPen(QColor(TOKENS["text-primary"]), pw))
+            p.drawRect(rect)
+        if porta:
+            my = inn.top() + inn.height() * 0.52
+            p.setPen(_pen_dash(TOKENS["text-secondary"], 1.0, [3.5, 2.5]))
+            for y in (inn.top(), inn.bottom()):
+                p.drawLine(QPointF(inn.left(), y), QPointF(inn.right(), my))
+            p.setPen(QPen(QColor(TOKENS["text-primary"]), 1.6))
+            p.drawLine(QPointF(inn.right() - 7, my), QPointF(inn.right() - 2, my))
+        else:
+            mx = inn.center().x()
+            p.drawLine(QPointF(mx, inn.top()), QPointF(mx, inn.bottom()))
+            p.setPen(_pen_dash(TOKENS["text-muted"], 0.9, [3.0, 2.5]))
+            for x1, x2 in ((inn.left(), mx), (mx, inn.right())):
+                p.drawLine(QPointF(x1 + 4, inn.bottom() - 4), QPointF(x2 - 4, inn.top() + 4))
+        _cota(p, x0, y0 - 12.0, x0 + w, y0 - 12.0, tl)
+        _cota(p, x0 + w + 18.0, y0, x0 + w + 18.0, y0 + h, ta, vertical=True)
+class PreviaPerfilRodape(_PreviaBase):
+    """Seção 2D do perfil de rodapé com hachura recortada e cotas."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.pontos, self._cotas = [], ("", "")
+    def definir_cotas(self, txt_alt: str, txt_esp: str) -> None:
+        self._cotas = (txt_alt, txt_esp)
+        self.update()
+    def _desenhar(self, p: QPainter) -> None:
+        if not self.pontos:
+            return
+        larg, alt = max(px for px, _ in self.pontos), max(py for _, py in self.pontos)
+        if larg <= 0 or alt <= 0:
+            return
+        pw, ph = larg * (k := min(90.0 / larg, 126.0 / alt)), alt * k
+        x0, y0 = (self.width() - pw) / 2.0 - 10.0, 148.0
+        poly = QPolygonF([QPointF(x0 + px * k, y0 - py * k) for px, py in self.pontos])
+        (clip := QPainterPath()).addPolygon(poly)
+        desenhar_hachura_diagonal(p, clip, passo=6.0, fundo="#EEF3F7", traco="#6B7C8F")
+        p.setPen(QPen(QColor(TOKENS["text-primary"]), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPolygon(poly)
+        if self._cotas[1]:
+            _cota(p, x0, y0 + 14.0, x0 + pw, y0 + 14.0, self._cotas[1], acima=False)
+        if self._cotas[0]:
+            _cota(p, x0 + pw + 20.0, y0 - ph, x0 + pw + 20.0, y0, self._cotas[0], vertical=True)
+
+
+class CartaoPrevia2D(QFrame):
+    """Cartão de prévia 2D com título, cota, desenho e legenda."""
+
+    def __init__(self, orientacao: str, legenda: list, titulo: str = "Corte 2D proporcional", previa: QWidget | None = None, largura: int = 260, parent=None):
         super().__init__(parent)
         self.setObjectName("cut_card")
-        self.setFixedWidth(260)
+        self.setFixedWidth(largura)
         vl, hd = _lay(QVBoxLayout, self, (12, 12, 12, 12), 8), QHBoxLayout()
         self.lbl_total = _lbl("", "cut_badge", self)
         hd.addWidget(_lbl(titulo, "cut_title", self))
@@ -199,6 +299,7 @@ class CartaoPrevia2D(QFrame):
         hd.addWidget(self.lbl_total)
         self.previa = previa or PreviaCorte2D(orientacao, self)
         leg, ll = _frame("cut_legend", self, QVBoxLayout, (0, 8, 0, 0), 3)
+        self._leg_lbl = None
         for item in legenda:
             if isinstance(item, tuple):
                 hb = QHBoxLayout()
@@ -208,15 +309,64 @@ class CartaoPrevia2D(QFrame):
                 ll.addLayout(hb)
             else:
                 (lb := _lbl(item, parent=leg)).setTextFormat(Qt.TextFormat.RichText)
+                self._leg_lbl = self._leg_lbl or lb
                 ll.addWidget(lb)
         _add(vl, hd)
         vl.addWidget(self.previa, 0, Qt.AlignmentFlag.AlignCenter)
         vl.addWidget(leg)
 
+    def definir_legenda(self, texto: str) -> None:
+        if self._leg_lbl is not None:
+            self._leg_lbl.setText(texto)
+
     def atualizar(self, camadas, total_txt: str) -> None:
         self.previa.definir(camadas)
         self.previa.definir_total(total_txt)
         self.lbl_total.setText(total_txt)
+
+
+def criar_linha_erro(parent: QWidget) -> tuple[QWidget, QLabel]:
+    err, el = _frame("err_row", parent, QHBoxLayout, sp=6)
+    (ico := QLabel(err)).setPixmap(icone_cor("warn", 14, TOKENS["danger"]).pixmap(QSize(14, 14), 2.0))
+    (lbl := _lbl("", "lbl_erro", err)).setWordWrap(True)
+    _add(el, ico, (lbl, 1))
+    err.hide()
+    return err, lbl
+
+def erro_v4(dlg, msg: str) -> bool:
+    dlg.lbl_erro.setText(msg)
+    dlg._err_row.setVisible(bool(msg))
+    return False
+
+def edt_mono_v4(parent: QWidget, txt: str, w: int = 92) -> QLineEdit:
+    (e := QLineEdit(txt, parent)).setFont(fonte_mono(12))
+    e.setAlignment(Qt.AlignmentFlag.AlignRight)
+    e.setFixedSize(w, 28)
+    return e
+
+def ler_m_pos(edt: QLineEdit, u: tuple) -> float:
+    try:
+        return v if (v := unidades.ler_comprimento(edt.text(), u[0]) * u[1]) > 0 else 0.0
+    except ValueError:
+        return 0.0
+
+def montar_painel_tipo(dlg, orient: str, legenda: list, titulo_previa: str, previa: QWidget, nome_w: int = 164, tam: tuple[int, int] = (720, 390)):
+    """Monta janela v4 com cartão 2D à esquerda e coluna direita."""
+    dlg.resize(*tam)
+    cab, corpo, bl, dlg.lbl_resumo, dlg.btn_cancelar, _, dlg.btn_ok = montar_base_tipo(dlg, dlg.windowTitle(), previa._ico)
+    dlg.cartao_previa = CartaoPrevia2D(orient, legenda, titulo_previa, previa, 240, corpo)
+    dlg.previa = previa
+    dlg.edt_nome, dlg.cmb_material = QLineEdit(corpo), QComboBox(corpo)
+    dlg.cmb_material.setEditable(True)
+    dlg.edt_nome.setFixedSize(nome_w, 28)
+    dlg.cmb_material.setFixedSize(nome_w, 28)
+    dlg._err_row, dlg.lbl_erro = criar_linha_erro(corpo)
+    ed_col, ref = _lay(QVBoxLayout), weakref.ref(dlg)
+    bl.addWidget(dlg.cartao_previa, 0, Qt.AlignmentFlag.AlignTop)
+    bl.addLayout(ed_col, 1)
+    ligar_fraco(dlg.btn_ok.clicked, ref, lambda s: s.ok())
+    ligar_fraco(dlg.btn_cancelar.clicked, ref, lambda s: s.reject())
+    return cab, corpo, bl, ed_col, ref
 
 
 def qss_tipos_v4(t: dict[str, str] = TOKENS) -> str:
@@ -246,7 +396,9 @@ def qss_tipos_v4(t: dict[str, str] = TOKENS) -> str:
         f"#modal_body QComboBox QLineEdit, #modal_body QComboBox QLineEdit:focus {{ border: none; background: transparent; padding: 0; border-radius: 0; }}\n"
         f"#lbl_form {{ color: {t['text-secondary']}; font-size: 12px; font-weight: 500; }}\n"
         f"#lbl_total_mono {{ font-size: 12px; color: {t['text-primary']}; }}\n"
-        f"#lbl_erro {{ color: {t['danger']}; font-size: 12px; font-weight: 500; }}\n"
+        f"#lbl_dica {{ font-size: 11.5px; color: {t['text-muted']}; background: transparent; border: none; }} #lbl_erro {{ color: {t['danger']}; font-size: 12px; font-weight: 500; }}\n"
+        f"QTreeWidget {{ background: {t['bg-canvas']}; border: 1px solid {t['border-frame']}; border-radius: 6px; outline: 0; font-size: 12px; color: {t['text-primary']}; show-decoration-selected: 1; }}\n"
+        f"QTreeWidget::item {{ min-height: 30px; height: 30px; padding: 0 8px; border-bottom: 1px solid {t['border-divider']}; }} QTreeWidget::item:hover {{ background: {t['bg-hover']}; }} QTreeWidget::item:selected {{ background: {t['accent-tint']}; color: {t['text-primary']}; }}\n"
     )
 
 
@@ -282,10 +434,13 @@ def pref_row_v4(titulo: str, desc: str, ctrl: QWidget, sem_borda: bool = False) 
     fr, hl = _frame("pref_row", cls=QHBoxLayout, m=(0, 8, 0, 8), sp=12)
     if sem_borda:
         fr.setStyleSheet("#pref_row { border-bottom: none; }")
-    vl = _lay(QVBoxLayout, sp=2)
-    for txt, obj in ((titulo, "pref_titulo"), (desc, "pref_desc")):
-        vl.addWidget(_lbl(txt, obj, fr))
-    hl.addLayout(vl, 1)
+    if desc:
+        vl = _lay(QVBoxLayout, sp=2)
+        for txt, obj in ((titulo, "pref_titulo"), (desc, "pref_desc")):
+            vl.addWidget(_lbl(txt, obj, fr))
+        hl.addLayout(vl, 1)
+    else:
+        hl.addWidget(_lbl(titulo, "lbl_form", fr), 1)
     hl.addWidget(ctrl, 0, Qt.AlignmentFlag.AlignVCenter)
     return fr
 
@@ -313,13 +468,7 @@ def montar_editor_camadas(dlg, corpo: QWidget, simbolo: str, simples: QWidget | 
     (bar := QHBoxLayout()).addWidget(dlg.btn_add)
     bar.addStretch(1)
     bar.addWidget(dlg.lbl_total)
-    (err := QWidget(corpo)).setObjectName("err_row")
-    el, ico = _lay(QHBoxLayout, err, sp=6), QLabel(err)
-    ico.setPixmap(icone_cor("warn", 14, TOKENS["danger"]).pixmap(QSize(14, 14), 2.0))
-    (lbl_erro := _lbl("", "lbl_erro", err)).setWordWrap(True)
-    dlg.lbl_erro = lbl_erro
-    _add(el, ico, (lbl_erro, 1))
-    err.hide()
+    err, dlg.lbl_erro = criar_linha_erro(corpo)
     dlg._err_row = err
     _add(ed_col, r_nome, *(w for w in (simples, box, bar, err) if w is not None))
     ed_col.addStretch(1)

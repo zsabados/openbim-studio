@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Janela de tipo de pilar/viga (F2-S06b-UI2, v4): retangular/circular e tratamento de travadas."""
-import ifcopenshell.util.element as E
-from PySide6.QtWidgets import QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QVBoxLayout
+"""Janela de tipo de pilar/viga (F2-S06b-UI2, v4 Prancha 15 B): seção transversal, forma e travadas."""
+import weakref
 
-from openbim_app import estrutura as ES, unidades
+import ifcopenshell.util.element as E
+from PySide6.QtWidgets import QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton
+
+from openbim_app import estrutura as ES, previa_tipo as PT, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
 
 
@@ -12,54 +14,57 @@ class DialogoTipoEstrutura(QDialog):
 
     def __init__(self, sessao, historico, classe="pilar", unidade=("m", 1.0, 2), *, tipo=None, parent=None, avisar=None, confirmar=None):
         super().__init__(parent)
-        self._s, self._h, self._classe = sessao, historico, classe
+        self._s, self._h, self._classe, self._tipo = sessao, historico, classe, tipo
         self._u = unidade or ("m", 1.0, 2)
-        self._tipo = tipo
         self._avisar = avisar or (lambda t: QMessageBox.warning(self, self.tr("Tipo estrutural"), t))
         self._conf = confirmar or self._caixa
         self.resumo = self.guid_tipo = None
         eh_pilar = classe == "pilar"
-        self.setWindowTitle(
-            (self.tr("Editar tipo de pilar") if tipo else self.tr("Novo tipo de pilar")) if eh_pilar
-            else (self.tr("Editar tipo de viga") if tipo else self.tr("Novo tipo de viga"))
-        )
+        self.setWindowTitle((self.tr("Editar tipo de pilar") if tipo else self.tr("Novo tipo de pilar")) if eh_pilar
+                            else (self.tr("Editar tipo de viga") if tipo else self.tr("Novo tipo de viga")))
+        prev = PT.PreviaSecaoEstrutura()
+        prev._ico = "pl" if eh_pilar else "vg"
+        cab, corpo, bl, ed_col, ref = PT.montar_painel_tipo(self, "horizontal", [self.tr("Perfil retangular")], self.tr("Seção transversal"), prev)
+        bl.setContentsMargins(18, 14, 18, 14)
+
         simbolo, mpu, casas = self._u
-        self.edt_nome = QLineEdit(self)
-        self.cmb_forma = QComboBox(self)
+        self.cmb_forma = QComboBox(corpo)
         self.cmb_forma.addItem(self.tr("Retangular"), "retangular")
         self.cmb_forma.addItem(self.tr("Circular"), "circular")
-        self.lbl_larg = QLabel(self.tr("Largura (%1)").replace("%1", simbolo), self)
-        self.edt_larg = QLineEdit(unidades.numero(0.20 / mpu if eh_pilar else 0.15 / mpu, simbolo, casas), self)
-        self.lbl_prof = QLabel(self.tr("Profundidade (%1)").replace("%1", simbolo) if eh_pilar else self.tr("Altura (%1)").replace("%1", simbolo), self)
-        self.edt_prof = QLineEdit(unidades.numero(0.20 / mpu if eh_pilar else 0.40 / mpu, simbolo, casas), self)
-        self.lbl_diam = QLabel(self.tr("Diâmetro (%1)").replace("%1", simbolo), self)
-        self.edt_diam = QLineEdit(unidades.numero(0.20 / mpu, simbolo, casas), self)
-        self.cmb_material = QComboBox(self)
-        self.cmb_material.setEditable(True)
-        self.lbl_erro = QLabel(self)
-        self.lbl_erro.setStyleSheet("color:#C92A2A")
-        self.btn_ok = QPushButton(self.tr("OK"), self)
-        self.btn_cancelar = QPushButton(self.tr("Cancelar"), self)
-
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel(self.tr("Nome"), self))
-        lay.addWidget(self.edt_nome)
+        self.cmb_forma.hide()
+        ed_col.addWidget(PT.pref_row_v4(self.tr("Nome"), self.tr("Identificação do tipo no projeto"), self.edt_nome))
+        self._botoes_forma: list[QPushButton] = []
         if eh_pilar:
-            lay.addWidget(QLabel(self.tr("Forma"), self))
-            lay.addWidget(self.cmb_forma)
-        else:
-            self.cmb_forma.hide()
-        for w in (self.lbl_larg, self.edt_larg, self.lbl_prof, self.edt_prof, self.lbl_diam, self.edt_diam,
-                  QLabel(self.tr("Material"), self), self.cmb_material, self.lbl_erro):
-            lay.addWidget(w)
-        hb = QHBoxLayout()
-        hb.addWidget(self.btn_ok)
-        hb.addWidget(self.btn_cancelar)
-        lay.addLayout(hb)
+            (seg := QFrame(corpo)).setObjectName("seg_group")
+            sl, grp = QHBoxLayout(seg), QButtonGroup(seg)
+            sl.setContentsMargins(2, 2, 2, 2)
+            sl.setSpacing(2)
+            for idx, rot in enumerate((self.tr("Retangular"), self.tr("Circular"))):
+                (b := QPushButton(rot, seg)).setCheckable(True)
+                b.setAutoDefault(False)
+                grp.addButton(b, idx)
+                sl.addWidget(b)
+                self._botoes_forma.append(b)
+            self._botoes_forma[0].setChecked(True)
+            grp.idClicked.connect(lambda i: (s := ref()) and s.cmb_forma.setCurrentIndex(i))
+            ed_col.addWidget(PT.pref_row_v4(self.tr("Forma"), self.tr("Perfil da seção transversal"), seg))
+        for k, tit, desc, val in (
+            ("larg", self.tr("Largura (%1)"), self.tr("Dimensão no eixo local X") if eh_pilar else self.tr("Largura da seção transversal"), 0.20 if eh_pilar else 0.15),
+            ("prof", self.tr("Profundidade (%1)") if eh_pilar else self.tr("Altura (%1)"), self.tr("Dimensão no eixo local Y") if eh_pilar else self.tr("Altura total da viga"), 0.20 if eh_pilar else 0.40),
+            ("diam", self.tr("Diâmetro (%1)"), self.tr("Diâmetro da seção circular"), 0.20),
+        ):
+            row = PT.pref_row_v4(tit.replace("%1", simbolo), desc, edt := PT.edt_mono_v4(corpo, unidades.numero(val / mpu, simbolo, casas)))
+            setattr(self, f"edt_{k}", edt)
+            setattr(self, f"_row_{k}", row)
+            setattr(self, f"lbl_{k}", row.findChild(QLabel, "pref_titulo"))
+            ed_col.addWidget(row)
+        ed_col.addWidget(PT.pref_row_v4(self.tr("Material"), self.tr("Material estrutural do pilar") if eh_pilar else self.tr("Material estrutural da viga"), self.cmb_material, sem_borda=True))
+        ed_col.addWidget(self._err_row)
+        ed_col.addStretch(1)
 
-        self.cmb_forma.currentIndexChanged.connect(self._sync_forma)
-        self.btn_ok.clicked.connect(self.ok)
-        self.btn_cancelar.clicked.connect(self.reject)
+        PT.ligar_fraco(self.cmb_forma.currentIndexChanged, ref, lambda s: s._sync_forma())
+        for edt in (self.edt_larg, self.edt_prof, self.edt_diam):
+            PT.ligar_fraco(edt.textChanged, ref, lambda s: s._atualizar_previa())
 
         self.valido, self._nomes = True, set()
         cls_tipo = "IfcColumnType" if eh_pilar else "IfcBeamType"
@@ -76,6 +81,8 @@ class DialogoTipoEstrutura(QDialog):
                     forma, l, p, d, mat = ES._ler_secao_tipo(f, t)
                     self.edt_nome.setText(t.Name or "")
                     self._nomes.discard((t.Name or "").strip())
+                    if t.Name:
+                        PT.definir_cabecalho_tipo(cab, f"{self.tr('Tipo de pilar') if eh_pilar else self.tr('Tipo de viga')} · {t.Name}")
                     self.cmb_material.setCurrentText(mat)
                     if eh_pilar:
                         self.cmb_forma.setCurrentIndex(0 if forma == "retangular" else 1)
@@ -86,18 +93,38 @@ class DialogoTipoEstrutura(QDialog):
                         self.edt_diam.setText(unidades.numero(d / mpu, simbolo, casas))
         except Exception as e:  # noqa: BLE001
             self.valido = False
-            self.lbl_erro.setText(str(e) or self.tr("Não foi possível abrir este tipo."))
+            self._erro(str(e) or self.tr("Não foi possível abrir este tipo."))
             self.btn_ok.setEnabled(False)
         self._sync_forma()
 
     def _sync_forma(self):
+        idx = max(0, self.cmb_forma.currentIndex())
+        if idx < len(self._botoes_forma) and not self._botoes_forma[idx].isChecked():
+            self._botoes_forma[idx].setChecked(True)
         circ = self._classe == "pilar" and self.cmb_forma.currentData() == "circular"
-        self.lbl_larg.setVisible(not circ)
-        self.edt_larg.setVisible(not circ)
-        self.lbl_prof.setVisible(not circ)
-        self.edt_prof.setVisible(not circ)
-        self.lbl_diam.setVisible(circ)
-        self.edt_diam.setVisible(circ)
+        for w in (self._row_larg, self.lbl_larg, self.edt_larg, self._row_prof, self.lbl_prof, self.edt_prof):
+            w.setVisible(not circ)
+        for w in (self._row_diam, self.lbl_diam, self.edt_diam):
+            w.setVisible(circ)
+        self._atualizar_previa()
+
+    def _atualizar_previa(self):
+        simbolo, mpu, casas = self._u
+        circ = self._classe == "pilar" and self.cmb_forma.currentData() == "circular"
+        l, p, d = (PT.ler_m_pos(w, self._u) for w in (self.edt_larg, self.edt_prof, self.edt_diam))
+        tl, tp, td = (unidades.formatar(v / mpu, simbolo, casas) if v > 0 else "—" for v in (l, p, d))
+        self.previa.definir("circular" if circ else "retangular", l, p, d, tl, tp, td)
+        ok_dim = d > 0 if circ else (l > 0 and p > 0)
+        par = f"{unidades.numero(l / mpu, simbolo, casas)} × {tp}"
+        badge = "—" if not ok_dim else (
+            (f"Ø {unidades.numero(d / 0.01, 'cm', 1)} cm" if simbolo == "m" else f"Ø {td}") if circ else
+            (f"{unidades.numero(l / 0.01, 'cm', 0)} × {unidades.numero(p / 0.01, 'cm', 0)} cm" if simbolo == "m" else par)
+        )
+        self.cartao_previa.lbl_total.setText(badge)
+        self.cartao_previa.definir_legenda(self.tr("Perfil circular") if circ else self.tr("Perfil retangular"))
+        self.lbl_resumo.setText((self.tr("Circular") if circ else self.tr("Retangular")) + ("" if not ok_dim else (f" · Ø {td}" if circ else f" · {par}")))
+
+    _erro = PT.erro_v4
 
     def _caixa(self, lista):
         nomes = "\n".join(f"{a} ({b})" for a, b in lista)
@@ -112,10 +139,6 @@ class DialogoTipoEstrutura(QDialog):
         cx.addButton(self.tr("Desistir"), QMessageBox.ButtonRole.RejectRole)
         cx.exec()
         return cx.clickedButton() is sim
-
-    def _erro(self, msg):
-        self.lbl_erro.setText(msg)
-        return False
 
     def ok(self):
         simbolo, mpu, _ = self._u
