@@ -13,6 +13,7 @@ from PySide6.QtGui import QFont, QMouseEvent
 from openbim_app import paredes
 from openbim_app.navegacao_3d import LIMITE_ARRASTO
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import TOKENS
 from openbim_app.viewport import medicao_captura
 from openbim_app.viewport.medicao_controle import _criar_flutuante
 from openbim_app.viewport.parede_desenho import DesenhoParede
@@ -141,7 +142,7 @@ class ControladorParede(QObject):
         if f is None or not p.isVisible() or not p._superficies:
             self.cartao.hide()
             return
-        self.cartao.setStyleSheet(self.cartao.styleSheet().split(" /*")[0] + (" /*x*/ QLabel { color: #C00000; }" if self._d.texto_invalido else ""))
+        self.cartao.setStyleSheet(self.cartao.styleSheet().split(" /*")[0] + (f" /*x*/ QLabel {{ color: {TOKENS['danger']}; }}" if self._d.texto_invalido else ""))
         self.cartao.setText(self.cartao_info()[0])
         self.cartao.adjustSize()
         a, b, _ = f
