@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 
 from openbim_app import eixos, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import TOKENS
 
 DIR, NOME, POS = 0, 1, 2
 CAMPOS = ("qtd_letras", "esp_letras", "qtd_numeros", "esp_numeros")
@@ -41,7 +42,7 @@ class DialogoEixos(QDialog):
         self.btn_renumerar = self._botao("btn_renumerar", self.tr("Renumerar"), self._renumerar)
         self.rotulo_motivo = QLabel()
         self.rotulo_motivo.setObjectName("rotulo_motivo")
-        self.rotulo_motivo.setStyleSheet("color: #b03030;")
+        self.rotulo_motivo.setStyleSheet(f"color: {TOKENS['danger']};")
         self.btn_ok = self.btn_criar = self._botao("btn_ok", self.tr("OK"), self._ok)
         self.btn_cancelar = self._botao("btn_cancelar", self.tr("Cancelar"), self.reject)
 
@@ -164,7 +165,7 @@ class DialogoEixos(QDialog):
         for l in range(tab.rowCount()):
             for c in (NOME, POS):
                 m = self.motivo(l, c)
-                tab.item(l, c).setBackground(QColor("#f8c8c8") if m else QColor(Qt.GlobalColor.transparent))
+                tab.item(l, c).setBackground(QColor(TOKENS["danger-bg"]) if m else QColor(Qt.GlobalColor.transparent))
                 tab.item(l, c).setToolTip(m)
                 motivos += [m] if m else []
         if self.modo == "criar":

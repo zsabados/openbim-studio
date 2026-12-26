@@ -273,7 +273,7 @@ class PainelPropriedades(QDockWidget):
         fonte_italico = QFont(self.arvore_view.font())
         fonte_italico.setItalic(True)
         pincel_selo = QBrush(QColor(TOKENS["text-secondary"]))
-        pincel_busca = QBrush(QColor("#FEF3C7"))
+        pincel_busca = QBrush(QColor(TOKENS["accent-tint"]))
         pincel_selo_fundo = QBrush(QColor(TOKENS["bg-field"]))
 
         self._reconstruindo = True

@@ -23,6 +23,7 @@ from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, e
 from openbim_app.cubo_vistas import CuboDeVistas
 from openbim_app.navegacao_3d import ControladorNavegacao3D
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import TOKENS
 
 from . import corte_3d
 from .medicao_controle import ControladorMedicao, _criar_flutuante
@@ -276,7 +277,7 @@ class PainelViewport3D(QWidget):
         btn.setStyleSheet(
             "QToolButton#BotaoCamadas { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
             " border-radius: 6px; padding: 0px; }"
-            "QToolButton#BotaoCamadas:hover { background-color: #F2F2F2; }"
+            f"QToolButton#BotaoCamadas:hover {{ background-color: {TOKENS['bg-hover']}; }}"
         )
         if self._cena is not None:
             btn.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus)
@@ -302,8 +303,8 @@ class PainelViewport3D(QWidget):
         btn.setStyleSheet(
             "QToolButton#BotaoCorte { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
             " border-radius: 6px; padding: 0px 10px 0px 2px; }"
-            "QToolButton#BotaoCorte:hover { background-color: #F2F2F2; }"
-            "QToolButton#BotaoCorte:checked { background-color: #E3EFFD; border-color: #4A90E2; }"
+            f"QToolButton#BotaoCorte:hover {{ background-color: {TOKENS['bg-hover']}; }}"
+            f"QToolButton#BotaoCorte:checked {{ background-color: {TOKENS['accent-tint']}; border-color: {TOKENS['accent-solid']}; }}"
         )
         menu = QMenu(btn)
         grupo = QActionGroup(menu)

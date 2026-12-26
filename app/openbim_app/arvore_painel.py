@@ -23,7 +23,7 @@ from openbim_app.arvore_modelo import No, construir_arvore, editar_arvore, filtr
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
-from openbim_app.tema import qss_painel, titulo_painel
+from openbim_app.tema import TOKENS, qss_painel, titulo_painel
 
 CLASSE_CONEXAO = "IfcDistributionPort"
 MARCADOR_OCULTO = " [Oculto]"
@@ -182,7 +182,7 @@ class ModeloArvore(QAbstractItemModel):
             return f"{nome} ({no.contagem})"
         if role == Qt.ItemDataRole.ForegroundRole and no.tipo == "elemento":
             if no.guid and no.guid in self._ocultos:
-                return QBrush(QColor("#8C8C8C"))
+                return QBrush(QColor(TOKENS["text-muted"]))
             return None
         if role == Qt.ItemDataRole.DecorationRole:
             return self._icones.get(no.tipo)

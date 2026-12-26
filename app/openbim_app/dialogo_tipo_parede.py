@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QL
 
 from openbim_app import esquadrias, paredes, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import TOKENS
 
 _ESP_MIN, _ESP_MAX = 0.01, 2.0
 
@@ -51,8 +52,8 @@ class DialogoTipoParede(QDialog):
         self.edt_nome, self.edt_espessura, self.cmb_material = QLineEdit(self), QLineEdit(self), QComboBox(self)
         self.cmb_material.setEditable(True)
         self.lbl_erro, self.lbl_alcance = QLabel(self), QLabel(self)
-        self.lbl_erro.setStyleSheet("color:#c00")
-        self.lbl_alcance.setStyleSheet("border:1px dashed #888;border-radius:5px;padding:6px")
+        self.lbl_erro.setStyleSheet(f"color:{TOKENS['danger']}")
+        self.lbl_alcance.setStyleSheet(f"border:1px dashed {TOKENS['text-muted']};border-radius:5px;padding:6px")
         self.lbl_alcance.setWordWrap(True)
         self.lbl_alcance.hide()
         self.btn_ok, self.btn_novo = QPushButton(self.tr("Salvar tipo"), self), QPushButton(self.tr("Salvar como novo"), self)
@@ -168,7 +169,7 @@ class DialogoTipoParede(QDialog):
             return
         self._sel_idx = max(0, min(i, len(self._linhas) - 1))
         for j, x in enumerate(self._linhas):
-            x[0].setStyleSheet("QWidget#camada{background:#cfe8ff}" if j == self._sel_idx else "")
+            x[0].setStyleSheet(f"QWidget#camada{{background:{TOKENS['accent-tint']}}}" if j == self._sel_idx else "")
 
     def _foco(self, _antes, agora):
         for i, x in enumerate(self._linhas):
@@ -295,7 +296,7 @@ class DialogoTipoParede(QDialog):
             c.setStyleSheet("")
         if campo is not None:
             campo.setProperty("invalido", True)
-            campo.setStyleSheet("background:#fdd")
+            campo.setStyleSheet(f"background: {TOKENS['danger-bg']}; border: 1px solid {TOKENS['danger']};")
         self.lbl_erro.setText(txt)
         return False
 

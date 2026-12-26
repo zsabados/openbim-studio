@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 
 from openbim_app.nomes_classes import nome_classe_pt
 from openbim_app.propriedades_painel import _normalizar
+from openbim_app.tema import TOKENS
 from openbim_app.visibilidade import Visibilidade
 
 _ESTILO_V4 = """
@@ -58,7 +59,7 @@ class _DelegateCamada(QStyledItemDelegate):
         topo = ret.top() + (ret.height() - altura) // 2
         selo_rect = ret.adjusted(ret.width() - largura - 4, topo - ret.top(), -4, topo + altura - ret.bottom() - 1)
         if oculta:
-            painter.setPen(QPen(QColor("#8C8C8C"), 1, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor(TOKENS["text-muted"]), 1, Qt.PenStyle.DashLine))
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             painter.drawRoundedRect(selo_rect, 5, 5)
             painter.setPen(QColor("#595959"))

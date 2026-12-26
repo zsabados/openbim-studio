@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEd
 
 from openbim_app import niveis as N
 from openbim_app import paredes, unidades
+from openbim_app.tema import TOKENS
 
 NivelParede = namedtuple("NivelParede", "guid nome cota")
 TipoParede = namedtuple("TipoParede", "guid nome espessura")
@@ -214,7 +215,7 @@ class BarraOpcoesParede(QWidget):
             self._altura = None
         if self._altura is None:
             self._ed.setText(texto)
-            self._ed.setStyleSheet("color: #D32F2F")
+            self._ed.setStyleSheet(f"color: {TOKENS['danger']}")
             self.mudou.emit()
         else:
             self._ed.setStyleSheet("")
