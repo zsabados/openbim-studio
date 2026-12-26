@@ -2,8 +2,7 @@
 """Exporta uma cópia do MODELO em IFC 2x3 (sem vistas, pranchas e desenhos 2D). O modelo aberto nunca é editado."""
 import os
 import time
-from collections import Counter
-from dataclasses import dataclass
+from collections import Counter, namedtuple
 from pathlib import Path
 
 import ifcopenshell
@@ -16,9 +15,14 @@ from . import gravacao_atomica as GA
 from . import pisos, vistas_ifc as V
 
 _ARCO = 16  # trechos retos por arco
-_MOVEIS = ("IfcFurniture", "IfcSystemFurnitureElement")
-_VALORES = {"IfcDate": "IfcLabel", "IfcDateTime": "IfcLabel", "IfcDuration": "IfcLabel", "IfcTime": "IfcLabel",
-            "IfcURIReference": "IfcLabel", "IfcPositiveInteger": "IfcInteger", "IfcNonNegativeLengthMeasure": "IfcLengthMeasure"}
+# classes só do IFC4 com ancestral que o 2x3 tem; vão continua vão (o padrão seria virar proxy e o furo sumir)
+_TROCAS = {f"Ifc{n}StandardCase": f"Ifc{n}" for n in "Beam Column Door Member Plate Slab Window".split()} | {
+    "IfcOpeningStandardCase": "IfcOpeningElement", "IfcSlabElementedCase": "IfcSlab", "IfcWallElementedCase": "IfcWall", "IfcVoidingFeature": "IfcOpeningElement",
+    "IfcFurniture": "IfcFurnishingElement", "IfcSystemFurnitureElement": "IfcFurnishingElement"}
+# existem no 2x3 mas lá são abstratas: a conversão perderia os dados calada
+_ABSTRATAS = ("IfcMaterialProperties", "IfcProfileProperties", "IfcProfileDef", "IfcAppliedValue")
+_VALORES = {**dict.fromkeys(("IfcDate", "IfcDateTime", "IfcDuration", "IfcTime", "IfcURIReference"), "IfcLabel"),
+            "IfcPositiveInteger": "IfcInteger", "IfcNonNegativeLengthMeasure": "IfcLengthMeasure"}
 # sem equivalente: recusar antes de converter, na ordem, para a mensagem citar a causa e não uma peça interna dela
 _RECUSADAS = ("IfcAdvancedBrep", "IfcExtrudedAreaSolidTapered", "IfcRevolvedAreaSolidTapered", "IfcMirroredProfileDef",
               "IfcIndexedColourMap", "IfcIndexedTextureMap")
@@ -33,10 +37,7 @@ class ExportacaoInvalida(ValueError):
     """Recusa ou falha da exportação; `str(e)` já está em pt-BR."""
 
 
-@dataclass(frozen=True)
-class Resultado:
-    caminho: Path
-    avisos: tuple[str, ...]
+Resultado = namedtuple("Resultado", "caminho avisos")  # caminho: Path; avisos: tupla de textos
 
 
 def _sem_equivalente(classe):
@@ -49,8 +50,8 @@ def _recusar_destino(destino, aberto):
     if not destino.parent.is_dir():
         raise ExportacaoInvalida(f"A pasta {destino.parent} não existe.")
     if aberto is not None:
-        mesmo = os.path.normcase(destino.resolve()) == os.path.normcase(Path(aberto).resolve())
-        if mesmo or (destino.exists() and os.path.exists(aberto) and os.path.samefile(destino, aberto)):
+        ligado = destino.exists() and os.path.exists(aberto) and os.path.samefile(destino, aberto)
+        if ligado or os.path.normcase(destino.resolve()) == os.path.normcase(Path(aberto).resolve()):
             raise ExportacaoInvalida("A cópia não pode ser gravada por cima do projeto aberto.")
     if destino.with_suffix(".obim").exists() or (destino.exists() and b"OBIM_Project" in destino.read_bytes()):
         raise ExportacaoInvalida(f"{destino.name} é um projeto do OpenBIM Studio. Escolha outro nome para a cópia.")
@@ -148,16 +149,19 @@ def _arco(a, m, b):  # pontos intermediários do arco a-m-b (2D ou 3D), sem os e
 
 def _curvas(f, avisos):
     for c in f.by_type("IfcIndexedPolyCurve"):
+        if any(seg.is_a("IfcArcIndex") for seg in c.Segments or ()):  # os trechos mudam: início e fim dados cortariam a peça
+            for s in f.get_inverse(c):
+                if getattr(s, "Directrix", None) == c and (s.StartParam or s.EndParam is not None):
+                    raise _sem_equivalente(f"{s.is_a()} com início e fim sobre arco")
         coords, novo = c.Points.CoordList, f.createIfcCartesianPoint
         cps = {i: novo(p) for i, p in enumerate(coords, 1)}
         pts = [] if c.Segments else list(cps.values())
         for seg in c.Segments or ():
             idx = seg.wrappedValue
+            trecho = [cps[i] for i in idx]
             if seg.is_a("IfcArcIndex"):
-                trecho = [cps[idx[0]], *map(novo, _arco(*(coords[i - 1] for i in idx))), cps[idx[2]]]
+                trecho[1:-1] = map(novo, _arco(*(coords[i - 1] for i in idx)))
                 avisos["arco (aproximado por trechos retos)"] += 1
-            else:
-                trecho = [cps[i] for i in idx]
             pts += trecho[1:] if pts and pts[-1] == trecho[0] else trecho
         _trocar(f, c, f.createIfcPolyline(pts))
         for p in cps.values():
@@ -181,9 +185,8 @@ def _malhas(f, avisos):
             aneis = [face] if tri else [face.CoordIndex, *(getattr(face, "InnerCoordIndices", None) or ())]
             faces.append(f.createIfcFace([f.create_entity("IfcFaceOuterBound" if n == 0 else "IfcFaceBound",
                 f.createIfcPolyLoop([pts[(pn[i - 1] if pn else i) - 1] for i in anel]), True) for n, anel in enumerate(aneis)]))
-        brep = f.createIfcFacetedBrep(f.createIfcClosedShell(faces))
         reps.update(r for r in f.get_inverse(fs) if r.is_a("IfcShapeRepresentation"))
-        _trocar(f, fs, brep)
+        _trocar(f, fs, f.createIfcFacetedBrep(f.createIfcClosedShell(faces)))
         avisos["malha convertida em sólido facetado" + (" (malha aberta)" if fs.Closed is False else "")] += 1
     for r in reps:
         if all(i.is_a("IfcFacetedBrep") for i in r.Items):
@@ -191,14 +194,13 @@ def _malhas(f, avisos):
 
 
 def _preparar_4(f, avisos):  # muda só a cópia IFC4, antes de migrar
-    for classe in _RECUSADAS:
-        if f.by_type(classe):
+    for classe in _RECUSADAS + _ABSTRATAS:
+        if f.by_type(classe, include_subtypes=classe not in _ABSTRATAS):
             raise _sem_equivalente(classe)
     for e in f.by_type("IfcCoordinateOperation") + f.by_type("IfcCoordinateReferenceSystem"):
         avisos["georreferência retirada (o IFC 2x3 não tem)"] = 1
         f.remove(e)
-    oh = _autoria(f)
-    operacoes = _esquadrias(f)
+    oh, operacoes = _autoria(f), _esquadrias(f)
     _materiais(f, oh)
     _curvas(f, avisos)
     _malhas(f, avisos)
@@ -236,8 +238,7 @@ def _enums(f, g, m):  # valor que o 2x3 não tem fica vazio sem erro: preencher
     for velho, novo in m.migrated_ids.items():
         e = g.by_id(novo)
         if e.is_a() not in cache:
-            decl = esquema.declaration_by_name(e.is_a())
-            cache[e.is_a()] = lista = []
+            decl, lista = esquema.declaration_by_name(e.is_a()), cache.setdefault(e.is_a(), [])
             for a, derivado in zip(decl.all_attributes(), decl.derived()):
                 tipo = a.type_of_attribute().as_named_type()
                 enum = tipo and tipo.declared_type().as_enumeration_type()
@@ -253,9 +254,8 @@ def _enums(f, g, m):  # valor que o 2x3 não tem fica vazio sem erro: preencher
 
 def _converter(f, avisos):
     operacoes = _preparar_4(f, avisos)
-    g = ifcopenshell.file(schema="IFC2X3")
-    m = _Migrador(fallback_element_to_proxy=True)
-    m.class_4_to_2x3.update(dict.fromkeys(_MOVEIS, "IfcFurnishingElement"))
+    g, m = ifcopenshell.file(schema="IFC2X3"), _Migrador(fallback_element_to_proxy=True)
+    m.class_4_to_2x3.update(_TROCAS)
     for e in f:
         if e.is_a() not in _PULAR:
             m.migrate(e, g)
@@ -263,7 +263,7 @@ def _converter(f, avisos):
         if e.is_a() in _PULAR:
             continue
         n = m.migrate(e, g)
-        if n.is_a() != e.is_a() and (e.is_a() in _MOVEIS or n.is_a().startswith("IfcBuildingElementProxy")):
+        if n.is_a() != e.is_a():
             if n.is_a().startswith("IfcBuildingElementProxy"):
                 campo = "ElementType" if e.is_a("IfcElementType") else "ObjectType"
                 setattr(n, campo, getattr(n, campo) or e.is_a())
@@ -280,6 +280,7 @@ def _converter(f, avisos):
             s.OperationType = op or "NOTDEFINED"
         except (TypeError, ValueError, RuntimeError):  # fora da lista do 2x3
             s.OperationType = "NOTDEFINED"
+    g.header.file_description.description = ("ViewDefinition [CoordinationView_V2.0]",)
     _enums(f, g, m)
     for item in g.by_type("IfcStyledItem", include_subtypes=False):  # no 2x3 o estilo vem sempre dentro de um Assignment
         if not all(s.is_a("IfcPresentationStyleAssignment") for s in item.Styles):
@@ -303,9 +304,7 @@ def exportar(sessao, destino, aberto=None):
         g = f if f.schema == "IFC2X3" else _converter(f, avisos)
         faltam = antes.keys() - {e.GlobalId for e in g.by_type("IfcObjectDefinition")}
         if faltam:
-            nomes = ", ".join(sorted({antes[i] for i in faltam}))
-            raise ExportacaoInvalida(f"A conversão perderia peças ({nomes}). Nada foi gravado.")
-        g.header.file_description.description = ("ViewDefinition [CoordinationView_V2.0]",)
+            raise ExportacaoInvalida(f"A conversão perderia peças ({', '.join(sorted({antes[i] for i in faltam}))}). Nada foi gravado.")
         try:
             GA.confirmar(GA.preparar(destino, lambda tmp: g.write(str(tmp)), conferir=GA.conferir_ifc))
         except GA.FalhaGravacao as e:
