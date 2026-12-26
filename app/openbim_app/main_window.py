@@ -6,6 +6,7 @@ import math
 import dataclasses
 import itertools
 import os
+import re
 import tempfile
 import threading
 import time
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
 from openbim_app.abertura_thread import PonteAberturaProjeto
+from openbim_app.exportar_ifc2x3 import exportar as exportar_ifc2x3
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
 from openbim_app.barra_superior import BarraSuperior
@@ -322,6 +324,10 @@ class MainWindow(QMainWindow):
         self.abas.barra.currentChanged.connect(self._atualizar_aviso_planta)
         self._parcial_pend, self._parcial_gen = [], 0  # Resumos esperando o lote parcial do 3D (F2-S04-C6b)
         self._grav_fim.connect(self._ao_fim_gravacao)
+        self._exportando_2x3, self._caixa_2x3 = False, None
+        self._aviso_2x3 = QLabel(self.tr("Exportando cópia em IFC 2x3..."))
+        self._aviso_2x3.hide()
+        self.statusBar().addPermanentWidget(self._aviso_2x3)
         self._fora_arvore = frozenset()  # peças fora da árvore atual e fora da sessão (apagadas); se voltam, a árvore remonta
         self._sem_desenho_3d = False
         self._arvore_pronta = False
@@ -1960,6 +1966,8 @@ class MainWindow(QMainWindow):
         self.action_save_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
         self.action_save_as.triggered.connect(lambda _checked=False: self.salvar_projeto_como())
         self.addAction(self.action_save_as)
+        self.action_export_2x3 = QAction(self.tr("Exportar cópia em IFC 2x3…"), self)
+        self.action_export_2x3.triggered.connect(lambda _checked=False: self.exportar_copia_2x3())
         self.action_quit = QAction(self.tr("Sair"), self)
         self.action_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.action_quit.triggered.connect(self.close)
@@ -1972,6 +1980,7 @@ class MainWindow(QMainWindow):
         self.menu_recentes.aboutToShow.connect(self._atualizar_menu_recentes)
         file_menu.addAction(self.action_save)
         file_menu.addAction(self.action_save_as)
+        file_menu.addAction(self.action_export_2x3)
         file_menu.addAction(self.action_preferences)
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
@@ -3417,6 +3426,76 @@ class MainWindow(QMainWindow):
         self._aviso_barra(self.tr("Projeto salvo como %1.").replace("%1", destino_ifc.name))
         return True
 
+    def exportar_copia_2x3(self) -> None:
+        """Cópia do modelo em IFC 2x3, numa thread; só lê o projeto (vale em somente leitura)."""
+        if self._bloquear_se_abrindo() or self._exportando_2x3 or not self._gravar_campo_pendente():
+            return
+        pr = self.projeto
+        if pr is None:
+            return
+        aberto = Path(pr.caminho)
+        pasta = caminhos.pasta_projetos() if self._e_sem_nome(aberto) else aberto.parent
+        caminho, _ = QFileDialog.getSaveFileName(
+            self, self.tr("Exportar cópia em IFC 2x3"), str(pasta / f"{aberto.stem}-2x3.ifc"), self.tr("Arquivos IFC (*.ifc)")
+        )
+        if not caminho:
+            return
+        destino = Path(caminho)
+        if destino.suffix.lower() != ".ifc":
+            destino = destino.with_name(destino.name + ".ifc")
+            if destino.exists() and QMessageBox.question(  # o diálogo confirmou outro nome
+                self, self.tr("Exportar cópia em IFC 2x3"), self.tr("%1 já existe. Substituir?").replace("%1", destino.name)
+            ) != QMessageBox.StandardButton.Yes:
+                return
+        self._exportando_2x3 = True
+        self.action_export_2x3.setEnabled(False)
+        self._aviso_2x3.show()
+
+        def trabalho():
+            try:
+                res, erro = exportar_ifc2x3(pr.sessao, destino, aberto=aberto), None
+            except Exception as exc:
+                registro.log.warning("Exportação em IFC 2x3 falhou: %s", exc)
+                res, erro = None, str(exc)
+            try:
+                self._grav_fim.emit(lambda: self._fim_exportacao_2x3(res, erro))
+            except RuntimeError:  # janela já destruída
+                pass
+
+        th = threading.Thread(target=trabalho, daemon=True)
+        self._grav_threads = [x for x in getattr(self, "_grav_threads", []) if x.is_alive()] + [th]  # sair espera
+        th.start()
+
+    def _fim_exportacao_2x3(self, res, erro) -> None:
+        self._exportando_2x3 = False
+        self.action_export_2x3.setEnabled(not self.abertura_em_curso())
+        self._aviso_2x3.hide()
+        if erro is not None:
+            self._registrar_erro_abertura(erro, titulo=self.tr("Erro ao exportar cópia"))
+            return
+        texto = self.tr("Cópia salva em %1.").replace("%1", res.caminho.name)
+        self._aviso_barra(texto)
+        if not res.avisos:
+            return
+        # PredefinedType de porta, janela e vão vira uma linha só; os demais avisos ficam como vieram
+        ruido = re.compile(r"PredefinedType de Ifc(?:Door|Window|OpeningElement|OpeningStandardCase|DoorStandardCase|"
+                           r"WindowStandardCase) retirado(?: \((\d+)\))?")
+        linhas, total = [], 0
+        for aviso in res.avisos:
+            if m := ruido.fullmatch(aviso):
+                total += int(m[1] or 1)
+            else:
+                linhas.append(aviso)
+        if total:
+            linhas.append(self.tr("PredefinedType de portas, janelas e vãos retirado (%1)").replace("%1", str(total)))
+        self._caixa_2x3 = QMessageBox(
+            QMessageBox.Icon.Information, self.tr("Exportar cópia em IFC 2x3"),
+            texto + "\n\n" + self.tr("Avisos:") + "\n" + "\n".join(f"• {t}" for t in linhas), parent=self,
+        )
+        self._caixa_2x3.setTextFormat(Qt.TextFormat.PlainText)
+        if self.show_error_dialogs:
+            self._caixa_2x3.open()
+
     def _descartar_sem_nome(self, caminho) -> None:
         """Apaga a pasta provisoria e a recuperacao de um projeto sem nome que saiu normalmente."""
         if not self._e_sem_nome(caminho):
@@ -3721,6 +3800,7 @@ class MainWindow(QMainWindow):
     def _definir_controles_edicao(self, habilitado: bool) -> None:
         self.action_save.setEnabled(habilitado)
         self.action_save_as.setEnabled(habilitado)
+        self.action_export_2x3.setEnabled(habilitado and not self._exportando_2x3)
         self.painel_modelo.painel_pastas.setEnabled(habilitado)
         if hasattr(self.viewport_3d, "definir_edicao_corte_bloqueada"):
             self.viewport_3d.definir_edicao_corte_bloqueada(not habilitado)
