@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import ifcopenshell.util.unit as ifc_unit
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
-    QButtonGroup, QComboBox, QDialog, QHBoxLayout, QLabel, QMessageBox, QHeaderView, QPushButton, QRadioButton, QTableWidget, QTableWidgetItem, QVBoxLayout,
+    QAbstractItemView, QButtonGroup, QComboBox, QDialog, QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
+    QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from openbim_app import niveis, unidades
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import (
+    DelegateTabelaV4, ERRO_CELULA_ROLE, FONTE_MONO, TOKENS, cabecalho_dialogo, icone_cor, qss_dialogo_v4,
+)
 
 NOME, COTA, ALTURA = 1, 2, 3
 APAGAR_JUNTO = object()  # resposta de escolher_destino: apagar as peças junto com o nível
@@ -35,53 +39,99 @@ class DialogoNiveis(QDialog):
         self._apagados = []  # chaves de níveis do arquivo tirados da tabela
         self._ins, self._erros, self._bloq = {}, {}, False  # inseridos: chave -> (vizinho, acima); erros de leitura: (linha, coluna) -> (texto, motivo)
 
+        self.setStyleSheet(qss_dialogo_v4())
+        self._mono = QFont(FONTE_MONO)
+        self._mono.setPixelSize(12)
         self.tabela_niveis = QTableWidget(0, 4)
         self.tabela_niveis.setObjectName("tabela_niveis")
         self.tabela_niveis.setHorizontalHeaderLabels([self.tr("Nº"), self.tr("Nome"), self.tr("Cota (%1)").replace("%1", simbolo), self.tr("Altura (%1)").replace("%1", simbolo)])
         self.tabela_niveis.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tabela_niveis.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.tabela_niveis.setShowGrid(False)
+        self.tabela_niveis.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.tabela_niveis.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.tabela_niveis.setItemDelegate(DelegateTabelaV4(self.tabela_niveis))
         self.tabela_niveis.verticalHeader().hide()
+        self.tabela_niveis.verticalHeader().setDefaultSectionSize(34)
         cab = self.tabela_niveis.horizontalHeader()
+        cab.setFixedHeight(32)
+        cab.setHighlightSections(False)
         cab.setStretchLastSection(False)
-        cab.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        cab.setSectionResizeMode(NOME, QHeaderView.ResizeMode.Stretch)
+        for col, modo_col in ((0, QHeaderView.ResizeMode.Fixed), (NOME, QHeaderView.ResizeMode.Stretch), (COTA, QHeaderView.ResizeMode.Fixed), (ALTURA, QHeaderView.ResizeMode.Fixed)):
+            cab.setSectionResizeMode(col, modo_col)
+            if hi := self.tabela_niveis.horizontalHeaderItem(col):
+                hi.setTextAlignment((Qt.AlignmentFlag.AlignLeft if col == NOME else Qt.AlignmentFlag.AlignRight) | Qt.AlignmentFlag.AlignVCenter)
+        self.tabela_niveis.setColumnWidth(0, 56)
+        self.tabela_niveis.setColumnWidth(COTA, 120)
+        self.tabela_niveis.setColumnWidth(ALTURA, 120)
         self.tabela_niveis.setMinimumHeight(120)
-        self.tabela_niveis.setStyleSheet("QTableWidget::item:focus { border: none; outline: none; }")  # sem moldura de foco na célula
         self.tabela_niveis.itemChanged.connect(self._ao_editar)
         self.btn_inserir_acima = self._botao("btn_inserir_acima", self.tr("Inserir acima"), lambda: self._inserir(True))
         self.btn_inserir_abaixo = self._botao("btn_inserir_abaixo", self.tr("Inserir abaixo"), lambda: self._inserir(False))
         self.btn_apagar_nivel = self._botao("btn_apagar_nivel", self.tr("Apagar nível"), self._apagar_linha)
-        self.modo_so_este = QRadioButton(self.tr("Mover só este nível"))
-        self.modo_este_e_cima = QRadioButton(self.tr("Mover este nível e os de cima"))
-        self.modo_so_este.setObjectName("modo_so_este")
-        self.modo_este_e_cima.setObjectName("modo_este_e_cima")
+        self.btn_apagar_nivel.setProperty("classe", "danger")
+        seg = QFrame()
+        seg.setObjectName("seg_group")
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(2, 2, 2, 2)
+        sl.setSpacing(2)
+        self.modo_so_este = self._botao("modo_so_este", self.tr("Mover só este"), lambda: None)
+        self.modo_este_e_cima = self._botao("modo_este_e_cima", self.tr("Este e os de cima"), lambda: None)
+        self.modo_so_este.setCheckable(True)
+        self.modo_este_e_cima.setCheckable(True)
         self.modo_so_este.setChecked(True)
-        grupo = QButtonGroup(self)
-        grupo.addButton(self.modo_so_este)
-        grupo.addButton(self.modo_este_e_cima)
+        grupo = QButtonGroup(seg)
+        grupo.setExclusive(True)
+        for w in (self.modo_so_este, self.modo_este_e_cima):
+            grupo.addButton(w)
+            sl.addWidget(w)
         self.rotulo_previa = QLabel()
         self.rotulo_previa.setObjectName("rotulo_previa")
         self.rotulo_motivo = QLabel()
         self.rotulo_motivo.setObjectName("rotulo_motivo")
-        self.rotulo_motivo.setStyleSheet("color: #b03030;")
-        self.btn_ok = self._botao("btn_ok", self.tr("OK"), self._ok)
+        self.rotulo_motivo.setStyleSheet(f"color: {TOKENS['danger']}; font-size: 12px; font-weight: 500;")
+        self._linha_erro = QWidget()
+        self._linha_erro.setObjectName("err_row")
+        el = QHBoxLayout(self._linha_erro)
+        el.setContentsMargins(0, 0, 0, 0)
+        el.setSpacing(6)
+        ico_warn = QLabel(self._linha_erro)
+        ico_warn.setPixmap(icone_cor("warn", 14, TOKENS["danger"]).pixmap(QSize(14, 14), 2.0))
+        el.addWidget(ico_warn, 0, Qt.AlignmentFlag.AlignVCenter)
+        el.addWidget(self.rotulo_motivo, 0, Qt.AlignmentFlag.AlignVCenter)
+        el.addStretch(1)
+        self.btn_ok = self._botao("btn_ok", self.tr("Salvar níveis"), self._ok)
         self.btn_cancelar = self._botao("btn_cancelar", self.tr("Cancelar"), self.reject)
 
-        topo, base = QHBoxLayout(), QHBoxLayout()
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        raiz.setSpacing(0)
+        raiz.addWidget(cabecalho_dialogo(self, self.tr("Níveis"), "nv", self.reject))
+        corpo = QWidget(self)
+        corpo.setObjectName("modal_body")
+        cl = QVBoxLayout(corpo)
+        cl.setContentsMargins(20, 16, 20, 16)
+        cl.setSpacing(12)
+        topo = QHBoxLayout()
+        topo.setSpacing(6)
         for w in (self.btn_inserir_acima, self.btn_inserir_abaixo, self.btn_apagar_nivel):
             topo.addWidget(w)
-        topo.addStretch()
-        for w in (self.modo_so_este, self.modo_este_e_cima):
-            topo.addWidget(w)
+        topo.addStretch(1)
+        topo.addWidget(seg)
+        cl.addLayout(topo)
+        cl.addWidget(self.tabela_niveis, 1)
+        cl.addWidget(self._linha_erro)
+        raiz.addWidget(corpo, 1)
+        foot = QFrame(self)
+        foot.setObjectName("modal_foot")
+        base = QHBoxLayout(foot)
+        base.setContentsMargins(20, 12, 20, 12)
+        base.setSpacing(8)
         base.addWidget(self.rotulo_previa, 1)
         base.addWidget(self.btn_ok)
         base.addWidget(self.btn_cancelar)
-        lay = QVBoxLayout(self)
-        lay.addWidget(self.tabela_niveis)
-        lay.addLayout(topo)
-        lay.addWidget(self.rotulo_motivo)
-        lay.addLayout(base)
-        self.resize(640, 360)
+        raiz.addWidget(foot)
+        self.resize(680, 390)
         self._render()
         self.tabela_niveis.setCurrentItem(None)  # sem célula azul de foco ao abrir
         for i, r in enumerate(self._rows):
@@ -140,8 +190,12 @@ class DialogoNiveis(QDialog):
                 it.setText(self._erros[(l, c)][0] if (l, c) in self._erros else t)
                 ed = Qt.ItemFlag.ItemIsEditable if c and (c < ALTURA or l) else Qt.ItemFlag(0)
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | ed)
+                if c in (0, COTA, ALTURA):
+                    it.setFont(self._mono)
+                it.setTextAlignment((Qt.AlignmentFlag.AlignLeft if c == NOME else Qt.AlignmentFlag.AlignRight) | Qt.AlignmentFlag.AlignVCenter)
                 m = self.motivo(l, c)
-                it.setBackground(QColor("#f8c8c8") if m else QColor(Qt.GlobalColor.transparent))
+                it.setData(ERRO_CELULA_ROLE, bool(m))
+                it.setBackground(QColor(TOKENS["danger-bg"]) if m else QColor(Qt.GlobalColor.transparent))
                 it.setToolTip(m)
         self._bloq = False
         self._atualizar()
@@ -151,6 +205,7 @@ class DialogoNiveis(QDialog):
         self.btn_ok.setEnabled(ok)
         self.btn_apagar_nivel.setEnabled(len(self._rows) > 1)
         self.rotulo_motivo.setText(next((m for l in range(len(self._rows)) for c in (NOME, COTA, ALTURA) if (m := self.motivo(l, c))), ""))
+        self._linha_erro.setVisible(bool(self.rotulo_motivo.text()))
         n = 0
         if ok:
             try:
