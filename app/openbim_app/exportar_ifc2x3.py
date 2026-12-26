@@ -200,13 +200,13 @@ def _adaptar(f, avisos):  # o que o 2x3 não aceita: recusar se mudaria a forma,
                 raise _sem_equivalente(f"{p.is_a()} com {nome}")
     for aspecto in f.by_type("IfcShapeAspect"):
         de = aspecto.PartOfProductDefinitionShape
-        if de and de.is_a("IfcRepresentationMap"):  # no 2x3 o aspecto só serve à peça
+        if not (de and de.is_a("IfcProductDefinitionShape")):  # no 2x3 o aspecto só serve à peça
             formas = aspecto.ShapeRepresentations
             f.remove(aspecto)
             for forma in formas:
                 if all(i.is_a("IfcPresentationLayerAssignment") for i in f.get_inverse(forma)):
                     f.remove(forma)
-            avisos["aspecto de forma do tipo retirado"] += 1
+            avisos["aspecto de forma que não é de peça retirado"] += 1
     for ref in f.by_type("IfcClassificationReference"):
         raiz, vistos = ref.ReferencedSource, {ref}
         while raiz and raiz.is_a("IfcClassificationReference") and raiz not in vistos:
@@ -215,6 +215,12 @@ def _adaptar(f, avisos):  # o que o 2x3 não aceita: recusar se mudaria a forma,
         if raiz != ref.ReferencedSource:
             ref.ReferencedSource = raiz
             avisos["classificação em níveis ligada direto à tabela"] += 1
+    for tabela in f.by_type("IfcClassification"):  # no 2x3 a peça não aponta para a tabela, só para um item dela
+        if diretas := [r for r in f.get_inverse(tabela) if r.is_a("IfcRelAssociatesClassification")]:
+            item = f.create_entity("IfcClassificationReference", Name=tabela.Name, ReferencedSource=tabela)
+            for r in diretas:
+                r.RelatingClassification = item
+            avisos["classificação sem item ganhou um com o nome da tabela"] += 1
     for r in f.by_type("IfcRelDeclares"):  # só de tipos: o 2x3 dispensa; com outra coisa, a conversão recusa
         if all(d.is_a("IfcTypeObject") for d in r.RelatedDefinitions):
             f.remove(r)
@@ -236,8 +242,6 @@ def _perdas(f, g, m, avisos):  # atributos da peça que o 2x3 não tem
             n = m.migrate(e, g)
             if valor not in [getattr(n, a, None) for a in ("PredefinedType", "ShapeType", "InteriorOrExteriorSpace")]:
                 avisos[f"PredefinedType de {e.is_a()} retirado"] += 1
-    for e in f.by_type("IfcExternalSpatialElement"):
-        avisos[f"{e.is_a()} virou {m.migrate(e, g).is_a()}"] += 1
 
 
 def _preparar_4(f, avisos):  # muda só a cópia IFC4, antes de migrar
@@ -307,7 +311,7 @@ def _converter(f, avisos):
     for e in f:
         if e.is_a() not in _PULAR:
             m.migrate(e, g)
-    for e in f.by_type("IfcElement") + f.by_type("IfcElementType"):
+    for e in f.by_type("IfcElement") + f.by_type("IfcElementType") + f.by_type("IfcExternalSpatialElement"):
         if e.is_a() in _PULAR:
             continue
         n = m.migrate(e, g)
