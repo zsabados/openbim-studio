@@ -517,6 +517,176 @@ def test_forma_sem_equivalente_recusa_com_o_nome(tmp_path, fazer, classe):
     assert list(tmp_path.iterdir()) == [] and foto(x.f) == antes
 
 
+# ---------- 2b. revisão do PR 323: nada muda nem some calado ----------
+
+def _perfil_assimetrico(f):
+    return f.create_entity("IfcAsymmetricIShapeProfileDef", ProfileType="AREA", BottomFlangeWidth=0.2, OverallDepth=0.4, WebThickness=0.01,
+                           BottomFlangeThickness=0.02, TopFlangeWidth=0.15, TopFlangeThickness=0.02)
+
+
+@pytest.mark.parametrize("fazer,atributo", [(_perfil_i, "FlangeSlope"), (_perfil_i, "FlangeEdgeRadius")] + [
+    (_perfil_assimetrico, a) for a in ("BottomFlangeSlope", "TopFlangeSlope", "BottomFlangeEdgeRadius", "TopFlangeEdgeRadius")])
+def test_perfil_i_com_mesa_inclinada_ou_arredondada_recusa(tmp_path, fazer, atributo):  # o 2x3 não tem o atributo: a forma mudaria
+    x = _simples()
+    perfil = fazer(x.f)
+    setattr(perfil, atributo, 0.14 if "Slope" in atributo else 0.008)
+    _peca(x.f, "IfcBeam", "Viga I", _extrusao(x.f, perfil))
+    with pytest.raises(_mod().ExportacaoInvalida, match=f"(?s){perfil.is_a()}.*{atributo}"):
+        _exportar(x, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("valor", [None, 0.0])
+def test_perfil_i_com_mesa_reta_exporta(tmp_path, valor):  # zero é a mesma forma que vazio
+    x = _simples()
+    perfil = _perfil_i(x.f)
+    perfil.FlangeSlope = perfil.FlangeEdgeRadius = valor
+    _peca(x.f, "IfcBeam", "Viga I", _extrusao(x.f, perfil))
+    valido(x.f)
+    _, g = _exportar(x, tmp_path)
+    valido(g)
+    _conferir(x.f, g)
+
+
+def _avisou(r, *textos):
+    assert all(any(t.lower() in a.lower() for a in r.avisos) for t in textos), r.avisos
+
+
+def _tipar(f, peca, tipo):
+    f.create_entity("IfcRelDefinesByType", novo_guid(), _oh(f), RelatedObjects=[peca], RelatingType=tipo)
+
+
+def test_aspecto_de_forma_do_tipo_sai_com_aviso(tmp_path):  # no 2x3 o aspecto só serve à peça, não ao tipo
+    x = _simples()
+    f = x.f
+    peca = f.by_guid(x.peca)
+    solta = _corpo(f, _caixa(f), "SweptSolid")
+    rep = solta.Representations[0]
+    f.remove(solta)
+    mapa = f.createIfcRepresentationMap(f.createIfcAxis2Placement3D(f.createIfcCartesianPoint((0., 0., 0.))), rep)
+    tipo = f.create_entity("IfcBuildingElementProxyType", novo_guid(), _oh(f), "Tipo", RepresentationMaps=[mapa], PredefinedType="NOTDEFINED")
+    _tipar(f, peca, tipo)
+    parte = f.createIfcShapeRepresentation(rep.ContextOfItems, "Body", "SweptSolid", [rep.Items[0]])
+    f.createIfcShapeAspect([parte], "Caixilho", None, True, mapa)
+    da_peca = f.createIfcShapeRepresentation(rep.ContextOfItems, "Body", "SweptSolid", [peca.Representation.Representations[0].Items[0]])
+    f.createIfcShapeAspect([da_peca], "Da peça", None, True, peca.Representation)
+    valido(x.f)
+    r, g = _exportar(x, tmp_path)
+    valido(g)
+    _conferir(f, g)
+    assert len(g.by_guid(tipo.GlobalId).RepresentationMaps) == 1
+    assert [a.Name for a in g.by_type("IfcShapeAspect")] == ["Da peça"]  # o que o 2x3 aceita fica
+    _avisou(r, "aspecto")
+
+
+def test_classificacao_em_niveis_aponta_para_a_raiz(tmp_path):
+    x = _simples()
+    f = x.f
+    raiz = f.create_entity("IfcClassification", Source="Editora", Edition="1", Name="Tabela")
+    pai = None
+    for codigo in ("03", "03 30", "03 30 10"):
+        pai = f.create_entity("IfcClassificationReference", Identification=codigo, Name=f"Item {codigo}", ReferencedSource=pai or raiz)
+    f.create_entity("IfcRelAssociatesClassification", novo_guid(), _oh(f), RelatedObjects=[f.by_guid(x.peca)], RelatingClassification=pai)
+    valido(x.f)
+    r, g = _exportar(x, tmp_path)
+    valido(g)
+    rel, = g.by_type("IfcRelAssociatesClassification")
+    c = rel.RelatingClassification
+    assert [o.GlobalId for o in rel.RelatedObjects] == [x.peca]
+    assert (c.ItemReference, c.Name, c.ReferencedSource.is_a(), c.ReferencedSource.Name) == ("03 30 10", "Item 03 30 10", "IfcClassification", "Tabela")
+    _avisou(r, "classifica")
+
+
+def _declarar(f, *itens):
+    f.create_entity("IfcRelDeclares", novo_guid(), _oh(f), RelatingContext=f.by_type("IfcProject")[0], RelatedDefinitions=list(itens))
+
+
+def _tipo_parede(f):
+    return f.create_entity("IfcWallType", novo_guid(), _oh(f), "Parede do colega", PredefinedType="STANDARD")
+
+
+def test_declaracao_so_de_tipos_sai_com_aviso(tmp_path):
+    x = _simples()
+    tipos = [_tipo_parede(x.f), x.f.create_entity("IfcDoorType", novo_guid(), _oh(x.f), "Porta do colega", PredefinedType="DOOR",
+                                                  OperationType="SINGLE_SWING_LEFT")]
+    _declarar(x.f, *tipos)
+    valido(x.f)
+    r, g = _exportar(x, tmp_path)
+    valido(g)
+    _conferir(x.f, g)
+    assert [g.by_guid(t.GlobalId).Name for t in tipos] == ["Parede do colega", "Porta do colega"]
+    _avisou(r, "IfcRelDeclares")
+
+
+def test_declaracao_de_modelo_de_propriedade_segue_recusada(tmp_path):  # junto com um tipo: não vale tirar a relação
+    x = _simples()
+    f = x.f
+    prop = f.create_entity("IfcSimplePropertyTemplate", novo_guid(), _oh(f), "P")
+    _declarar(f, _tipo_parede(f), f.create_entity("IfcPropertySetTemplate", novo_guid(), _oh(f), "Modelo", HasPropertyTemplates=[prop]))
+    with pytest.raises(_mod().ExportacaoInvalida):
+        _exportar(x, tmp_path)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_numero_de_espelhos_da_escada_e_copiado(tmp_path):  # NumberOfRisers no IFC4, NumberOfRiser no 2x3
+    x = _simples()
+    e = _peca(x.f, "IfcStairFlight", "Lance", _caixa(x.f), NumberOfRisers=17, NumberOfTreads=16, RiserHeight=0.175, TreadLength=0.28)
+    _, g = _exportar(x, tmp_path)
+    c = g.by_guid(e.GlobalId)
+    assert (c.NumberOfRiser, c.NumberOfTreads, c.RiserHeight, c.TreadLength) == (17, 16, 0.175, 0.28)
+
+
+def test_valor_de_ajuste_da_propriedade_com_limites_avisa(tmp_path):
+    x = _simples()
+    f = x.f
+    v = [f.createIfcReal(n) for n in (3.0, 1.0, 2.0)]
+    _pset(f, f.by_guid(x.peca), "Pset_L", Texto=("IfcLabel", "a"))
+    ps = next(p for p in f.by_type("IfcPropertySet") if p.Name == "Pset_L")
+    ps.HasProperties = [*ps.HasProperties, f.create_entity("IfcPropertyBoundedValue", Name="Faixa", UpperBoundValue=v[0], LowerBoundValue=v[1], SetPointValue=v[2])]
+    valido(x.f)
+    r, g = _exportar(x, tmp_path)
+    valido(g)
+    b, = g.by_type("IfcPropertyBoundedValue")
+    assert (b.Name, b.UpperBoundValue.wrappedValue, b.LowerBoundValue.wrappedValue) == ("Faixa", 3.0, 1.0)
+    _avisou(r, "SetPointValue")
+
+
+def test_abertura_de_porta_sem_tipo_avisa(tmp_path):
+    x = _simples()
+    _peca(x.f, "IfcDoor", "Porta solta", _caixa(x.f), OperationType="SINGLE_SWING_LEFT")
+    r, g = _exportar(x, tmp_path)
+    _conferir(x.f, g)
+    _avisou(r, "OperationType")
+
+
+def test_predefinido_da_peca_que_o_2x3_nao_tem_avisa(tmp_path):
+    x = _simples()
+    _peca(x.f, "IfcWall", "Divisória", _caixa(x.f), PredefinedType="PARTITIONING")
+    r, g = _exportar(x, tmp_path)
+    _conferir(x.f, g)
+    _avisou(r, "PredefinedType")
+
+
+def test_sem_aviso_quando_nada_se_perde(tmp_path):  # vazio e NOTDEFINED não dizem nada
+    x = _simples()
+    _peca(x.f, "IfcWall", "Parede", _caixa(x.f), PredefinedType="NOTDEFINED")
+    _peca(x.f, "IfcDoor", "Porta", _caixa(x.f), OperationType="NOTDEFINED")
+    r, _ = _exportar(x, tmp_path)
+    assert r.avisos == ()
+
+
+def test_espaco_externo_avisa_a_troca(tmp_path):
+    x = _simples()
+    f = x.f
+    e = f.create_entity("IfcExternalSpatialElement", novo_guid(), _oh(f), "Quintal", ObjectPlacement=_lugar(f), PredefinedType="EXTERNAL")
+    f.create_entity("IfcRelAggregates", novo_guid(), _oh(f), RelatingObject=f.by_type("IfcSite")[0], RelatedObjects=[e])
+    valido(x.f)
+    r, g = _exportar(x, tmp_path)
+    valido(g)
+    assert g.by_guid(e.GlobalId).Name == "Quintal"
+    _avisou(r, "IfcExternalSpatialElement")
+
+
 # ---------- 3. origem 2x3 e 4x3 ----------
 
 @pytest.mark.parametrize("unidade", ["MILLIMETRE", "METRE"])
