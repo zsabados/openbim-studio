@@ -48,17 +48,39 @@ _MEMO_MGR_LOCK = threading.Lock()
 _MEMO_CHAVE_LOCKS: dict[tuple[int, tuple], list] = {}
 
 
+class _PrepComLimites(tuple):
+    """Tupla de 13 itens de _preparar_triangulos com os 4 bounds globais em cache."""
+
+
+def _com_limites(prep) -> _PrepComLimites:
+    """Anexa (tx0.min, ty0.min, tx1.max, ty1.max) em cache ao retorno de _preparar_triangulos."""
+    out = _PrepComLimites(prep)
+    A, tx0, tx1, ty0, ty1 = prep[0], prep[6], prep[7], prep[8], prep[9]
+    out.limites_t = (
+        (float(tx0.min()), float(ty0.min()), float(tx1.max()), float(ty1.max()))
+        if len(A) else (math.inf, math.inf, -math.inf, -math.inf)
+    )
+    return out
+
+
 def _visibilidade_hibrida(
     P, Tw, a, b, ea, eb, tol_z: float, d_eps: float, min_len: float, prep=None, memo=None, celula_min=0.002
 ) -> np.ndarray:
     """Combina z-buffer conservador em grade adaptativa com recorte analitico exato em blocos."""
-    A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, tv, area2 = (
-        prep if prep is not None else _preparar_triangulos(P, Tw)
-    )
-    mn_x = float(min(a[:, 0].min(), b[:, 0].min(), tx0.min() if len(A) else math.inf))
-    mn_y = float(min(a[:, 1].min(), b[:, 1].min(), ty0.min() if len(A) else math.inf))
-    mx_x = float(max(a[:, 0].max(), b[:, 0].max(), tx1.max() if len(A) else -math.inf))
-    mx_y = float(max(a[:, 1].max(), b[:, 1].max(), ty1.max() if len(A) else -math.inf))
+    prep_ = prep if prep is not None else _preparar_triangulos(P, Tw)
+    A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, tv, area2 = prep_
+    lim_t = getattr(prep_, "limites_t", None)
+    if lim_t is None:
+        t_mn_x = float(tx0.min()) if len(A) else math.inf
+        t_mn_y = float(ty0.min()) if len(A) else math.inf
+        t_mx_x = float(tx1.max()) if len(A) else -math.inf
+        t_mx_y = float(ty1.max()) if len(A) else -math.inf
+    else:
+        t_mn_x, t_mn_y, t_mx_x, t_mx_y = lim_t
+    mn_x = float(min(a[:, 0].min(), b[:, 0].min(), t_mn_x))
+    mn_y = float(min(a[:, 1].min(), b[:, 1].min(), t_mn_y))
+    mx_x = float(max(a[:, 0].max(), b[:, 0].max(), t_mx_x))
+    mx_y = float(max(a[:, 1].max(), b[:, 1].max(), t_mx_y))
     dx_dom = max(mx_x - mn_x, 0.0)
     dy_dom = max(mx_y - mn_y, 0.0)
     g = max(celula_min, math.sqrt(dx_dom * dy_dom / 5_500_000.0), (dx_dom + dy_dom) / 2_900_000.0)
@@ -397,7 +419,7 @@ def _multi(pecas, angulo_graus, tol_z, min_len, trabalhadores=None, oclusores_ex
         P, Tw_comb = _anexar_oclusores_extra(
             P, Tw_comb, extra_tris, tol_z, d_eps, caixa_xy=_caixa_xy_ativos(ativos)
         )
-    prep = _preparar_triangulos(P, Tw_comb)
+    prep = _com_limites(_preparar_triangulos(P, Tw_comb))
     memo = {}
     if n_trab is None:
         n_trab = _resolver_trabalhadores_auto(len(ativos), len(Tw_comb))
@@ -464,13 +486,18 @@ def _validar_margem(margem) -> float:
     return m
 
 
-def secao_plana(verts: np.ndarray, tris: np.ndarray, quadro, *, janela=None) -> list:
+def secao_plana(verts: np.ndarray, tris: np.ndarray, quadro, *, janela=None, _ja_limpa: bool = False) -> list:
     """Calcula poligonos 2D (u, v) da intersecao da malha com o plano w = 0 do quadro."""
     jan = _validar_janela(janela)
-    limpa = _limpar_malha(verts, tris)
-    if limpa is None:
-        return []
-    V, T = limpa
+    if _ja_limpa:
+        if len(tris) == 0:
+            return []
+        V, T = verts, tris
+    else:
+        limpa = _limpar_malha(verts, tris)
+        if limpa is None:
+            return []
+        V, T = limpa
     origem, axes = _ler_quadro(quadro)
     Vq = (V - origem) @ axes.T
     w = Vq[:, 2]
@@ -541,6 +568,7 @@ def linhas_visiveis_vista(
     min_len: float = 1e-4,
     celula_min: float = 0.002,
     so=None,
+    _ja_limpa: bool = False,
 ) -> list[list[np.ndarray]]:
     """Calcula polilinhas visiveis em (u, v) no quadro dentro de -profundidade <= w <= 0."""
     if isinstance(profundidade, bool):
@@ -563,7 +591,7 @@ def linhas_visiveis_vista(
     vazia = (np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64))
     recortadas: list[tuple[np.ndarray, np.ndarray]] = []
     for v, t in pecas_l:
-        limpa = _limpar_malha(v, t)
+        limpa = ((v, t) if len(t) else None) if _ja_limpa else _limpar_malha(v, t)
         if limpa is None:
             recortadas.append(vazia)
             continue
