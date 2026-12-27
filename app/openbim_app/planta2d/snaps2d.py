@@ -87,26 +87,35 @@ class _Grade2D:
         self._cell = float(cell)
         self._celulas: dict[tuple[int, int], list[tuple[float, float]]] = {}
 
-    def inserir(self, x: float, y: float) -> None:
+    def _celula(self, x: float, y: float) -> tuple[int, int] | None:
         c = self._cell
-        if math.isfinite(x) and math.isfinite(y) and math.isfinite(c) and c > 0.0:
-            self._celulas.setdefault((math.floor(x / c), math.floor(y / c)), []).append((x, y))
+        if not (math.isfinite(c) and c > 0.0):
+            return None
+        qx, qy = x / c, y / c
+        if not (math.isfinite(qx) and math.isfinite(qy)):
+            return None
+        return (math.floor(qx), math.floor(qy))
+
+    def inserir(self, x: float, y: float) -> None:
+        if math.isfinite(x) and math.isfinite(y) and (cel := self._celula(x, y)) is not None:
+            self._celulas.setdefault(cel, []).append((x, y))
 
     def aceitar(self, x: float, y: float) -> bool:
         """Registra (x, y) e retorna True se nenhum ponto ja aceito esta a distancia < cell."""
         if not (math.isfinite(x) and math.isfinite(y)):
             return False
-        c = self._cell
-        if not (math.isfinite(c) and c > 0.0):
+        cel = self._celula(x, y)
+        if cel is None:
             return True
-        gx, gy = math.floor(x / c), math.floor(y / c)
+        gx, gy = cel
         celulas = self._celulas
+        c = self._cell
         for dx in (-1, 0, 1):
             for dy in (-1, 0, 1):
                 for qx, qy in celulas.get((gx + dx, gy + dy), ()):
                     if math.hypot(x - qx, y - qy) < c:
                         return False
-        celulas.setdefault((gx, gy), []).append((x, y))
+        celulas.setdefault(cel, []).append((x, y))
         return True
 
 
@@ -179,9 +188,13 @@ def _ref_paralelo(seg, cursor, inicio, raio_m, pt_snap) -> tuple[float, float, f
     if proj is None:
         return None
     pes, dist, seg_ok = proj
-    m = np.hypot(pes[:, 0] - spt[0], pes[:, 1] - spt[1]) < _TOL_COINCIDE
+    d_spt = np.hypot(pes[:, 0] - spt[0], pes[:, 1] - spt[1])
+    m = d_spt < _TOL_COINCIDE
     if not np.any(m):
         return None
+    exato = m & (d_spt <= 1e-12)
+    if np.any(exato):
+        m = exato
     s = seg_ok[m][int(np.argmin(dist[m]))]
     return (float(s[0]), float(s[1]), float(s[2]), float(s[3]))
 
@@ -253,45 +266,30 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=Non
     return out
 
 
-_CACHE_ALINH_V: tuple | None = None
-_CACHE_ALINH_RES: tuple | None = None
+def _vertices_alinhamento(seg, finais: bool, meios: bool) -> np.ndarray:
+    partes = ([seg[:, :2], seg[:, 2:]] if finais else []) + ([(seg[:, :2] + seg[:, 2:]) / 2] if meios else [])
+    return np.vstack(partes)
 
 
-def _alinhamentos(seg, pt, raio_m, *, finais=True, meios=True) -> tuple:
+def _alinhamentos(seg, pt, raio_m, *, finais=True, meios=True, v=None) -> tuple:
     """Fontes (final/meio) da guia vertical e da horizontal por `pt`, a qualquer distancia no outro eixo; None sem fonte."""
-    global _CACHE_ALINH_V, _CACHE_ALINH_RES
     if (not finais and not meios) or not len(seg):
         return None, None
-    px, py = float(pt[0]), float(pt[1])
-    rm = float(raio_m)
-    f, m = bool(finais), bool(meios)
-    chave_seg = (id(seg), seg.shape, seg.strides, f, m)
-    chave_res = (*chave_seg, px, py, rm)
-    if _CACHE_ALINH_RES is not None and _CACHE_ALINH_RES[1] == chave_res:
-        return _CACHE_ALINH_RES[2]
-    if _CACHE_ALINH_V is not None and _CACHE_ALINH_V[1] == chave_seg:
-        v = _CACHE_ALINH_V[2]
-    else:
-        partes = ([seg[:, :2], seg[:, 2:]] if f else []) + ([(seg[:, :2] + seg[:, 2:]) / 2] if m else [])
-        v = np.vstack(partes)
-        _CACHE_ALINH_V = (seg, chave_seg, v)
-    d = np.abs(v - np.array((px, py)))
+    if v is None:
+        v = _vertices_alinhamento(seg, bool(finais), bool(meios))
+    d = np.abs(v - pt)
     out = []
     for eixo in (0, 1):
-        ok = np.flatnonzero((d[:, eixo] <= rm) & (d[:, 1 - eixo] > _TOL_COINCIDE))
+        ok = np.flatnonzero((d[:, eixo] <= raio_m) & (d[:, 1 - eixo] > _TOL_COINCIDE))
         if not len(ok):
             out.append(None)
             continue
         i = ok[np.lexsort((d[ok, 1 - eixo], np.round(d[ok, eixo], 6)))[0]]  # mais alinhada; empate: a mais perto
         out.append((float(v[i, 0]), float(v[i, 1])))
-    res = tuple(out)
-    _CACHE_ALINH_RES = (seg, chave_res, res)
-    return res
+    return tuple(out)
 
 
-def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), snap=None) -> list[tuple[str, tuple[float, float, float, float]]]:
-    """Guias visuais de alinhamento: eixos H/V de vertices proximos e reta paralela do snap paralelo."""
-    seg = _segmentos(pecas, ocultos)
+def _montar_guias(seg, cursor, metros_por_px, inicio, snap, alinhar_fn) -> list[tuple[str, tuple[float, float, float, float]]]:
     if not len(seg):
         return []
     cur = np.asarray(cursor, float)
@@ -302,12 +300,17 @@ def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), 
         guias.append(("paralelo", (float(inicio[0]), float(inicio[1]), float(snap.ponto[0]), float(snap.ponto[1]))))
         if (ref := _ref_paralelo(seg, cur, inicio, raio_m, snap.ponto)) is not None:
             guias.append(("paralelo", ref))
-    fonte_v, fonte_h = _alinhamentos(seg, pt, raio_m)
+    fonte_v, fonte_h = alinhar_fn(seg, pt, raio_m)
     if fonte_v is not None:
         guias.append(("alinhamento", (*fonte_v, fonte_v[0], float(pt[1]))))
     if fonte_h is not None:
         guias.append(("alinhamento", (*fonte_h, float(pt[0]), fonte_h[1])))
     return guias
+
+
+def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), snap=None) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Guias visuais de alinhamento: eixos H/V de vertices proximos e reta paralela do snap paralelo."""
+    return _montar_guias(_segmentos(pecas, ocultos), cursor, metros_por_px, inicio, snap, _alinhamentos)
 
 
 class SnapsPlanta:
@@ -316,6 +319,47 @@ class SnapsPlanta:
         self.ocultos = set(ocultos)
         self.ativos = None if ativos is None else set(ativos)
         self.letra: str | None = None
+        self._cache_seg: tuple | None = None
+        self._cache_v: dict[tuple[bool, bool], np.ndarray] = {}
+        self._cache_alinh: dict[tuple[bool, bool], tuple] = {}
+
+    def _chave_camada(self):
+        cam = getattr(self.pecas, "_camada", None)
+        versao = getattr(cam, "versao", None)
+        if versao is None:
+            return None
+        w = getattr(self.pecas, "_widget", None)
+        des = None if w is None else getattr(w, "_desenhos", None)
+        return (id(cam), versao, id(des), frozenset(self.ocultos))
+
+    def _seg(self) -> np.ndarray:
+        chave = self._chave_camada()
+        if chave is not None and self._cache_seg is not None and self._cache_seg[0] == chave:
+            return self._cache_seg[1]
+        seg = _segmentos(self.pecas, self.ocultos)
+        self._cache_v.clear()
+        self._cache_alinh.clear()
+        self._cache_seg = None if chave is None else (chave, seg)
+        return seg
+
+    def _alinhar(self, seg, pt, raio_m, *, finais=True, meios=True) -> tuple:
+        f, m = bool(finais), bool(meios)
+        if (not f and not m) or not len(seg):
+            return None, None
+        px, py, rm = float(pt[0]), float(pt[1]), float(raio_m)
+        combo = (f, m)
+        cacheavel = self._cache_seg is not None
+        if cacheavel and (hit := self._cache_alinh.get(combo)) is not None and hit[:3] == (px, py, rm):
+            return hit[3]
+        v = self._cache_v.get(combo) if cacheavel else None
+        if v is None:
+            v = _vertices_alinhamento(seg, f, m)
+            if cacheavel:
+                self._cache_v[combo] = v
+        res = _alinhamentos(seg, pt, rm, finais=f, meios=m, v=v)
+        if cacheavel:
+            self._cache_alinh[combo] = (px, py, rm, res)
+        return res
 
     def definir_letra(self, letra) -> bool:
         letra = str(letra).upper()
@@ -327,6 +371,10 @@ class SnapsPlanta:
     def limpar_letra(self) -> None:
         self.letra = None
 
+    def guias_alinhamento(self, cursor, metros_por_px, *, inicio=None, snap=None) -> list[tuple[str, tuple[float, float, float, float]]]:
+        """Como `snaps2d.guias_alinhamento`, reusando o cache de vertices e alinhamentos desta instancia."""
+        return _montar_guias(self._seg(), cursor, metros_por_px, inicio, snap, self._alinhar)
+
     def rastrear(self, snap, cursor, metros_por_px, inicio=None):
         """Rastreamento a distancia: sem snap de objeto, alinha H/V a finais/meios (as duas guias = intersecao)."""
         ativos = self.ativos or ()
@@ -334,8 +382,7 @@ class SnapsPlanta:
             return snap
         cur = np.asarray(cursor, float)
         raio_m = RAIO_CAPTURA_PX * float(metros_por_px)
-        v, h = _alinhamentos(_segmentos(self.pecas, self.ocultos), cur, raio_m,
-                             finais="final" in ativos, meios="meio" in ativos)
+        v, h = self._alinhar(self._seg(), cur, raio_m, finais="final" in ativos, meios="meio" in ativos)
         if snap is None:
             if v is None and h is None:
                 return None

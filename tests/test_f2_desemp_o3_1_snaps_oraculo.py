@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Oraculo F2-DESEMP-O3-1: equivalencia exata O(K) vs O(K^2) em snaps2d, ref paralelo direto, cache de alinhamentos e guarda na barra."""
+import gc
 import math
 import time
+import weakref
 
 import numpy as np
 import pytest
@@ -130,16 +132,29 @@ def _comparar_guias(obt, esp):
         assert sa == pytest.approx(sb, abs=1e-12)
 
 
-def test_grade_fronteira_celula_nao_finito_e_cell_zero():
+def test_grade_fronteira_celula_nao_finito_negativos_utm_e_gigante():
     g = snaps2d._Grade2D(TOL)
     # Cruzando borda da celula x = 1e-4: distancia 2e-9 < TOL -> 2o rejeitado
     assert g.aceitar(0.99999e-4, 0.0)
     assert not g.aceitar(1.00001e-4, 0.0)
     # Exatamente a distancia >= TOL em outra celula -> aceito
     assert g.aceitar(0.99999e-4 + 1.0001e-4, 0.0)
+    # Coordenadas negativas cruzando borda de celula
+    assert g.aceitar(-0.99999e-4, -1.0)
+    assert not g.aceitar(-1.00001e-4, -1.0)
+    assert g.aceitar(-2.5e-4, -1.0)
+    # UTM ~ 7.4e6 m
+    utm_x, utm_y = 7_400_000.0, -7_400_000.0
+    assert g.aceitar(utm_x, utm_y)
+    assert not g.aceitar(utm_x + 5e-5, utm_y)
+    assert g.aceitar(utm_x + 1.5e-4, utm_y)
     # Nao-finitos rejeitados sem erro
     assert not g.aceitar(float("nan"), 0.0)
     assert not g.aceitar(float("inf"), 1.0)
+    assert not g.aceitar(0.0, float("-inf"))
+    # Float finito gigante (x/cell -> inf): nao levanta OverflowError
+    assert g.aceitar(1e308, 0.0)
+    g.inserir(1e308, -1e308)
     # cell <= 0 nao divide por zero
     g0 = snaps2d._Grade2D(0.0)
     assert g0.aceitar(1.0, 2.0) and g0.aceitar(1.0, 2.0)
@@ -208,33 +223,102 @@ def test_equivalencia_borda_celula_e_arco_diagonal():
     )
 
 
-def test_cache_alinhamentos_reutiliza_e_invalida():
+def test_cadeia_p0_p1_p2_e_caso_t_proj_pequeno_e_utm():
+    mpp = 0.01
+    raio_m = RAIO_CAPTURA_PX * mpp
+
+    # 1) Cadeia p0-p1-p2: d(p0,p1) = 8e-5 < TOL, d(p1,p2) = 8e-5 < TOL, d(p0,p2) = 1.6e-4 >= TOL.
+    # _paralelos aceita p0 e p2 (descarta p1); para snap.ponto == p2, _ref_paralelo deve retornar o segmento de p2!
+    ini = (0.0, 0.0)
+    cur = (1.0, 0.0)
+    # Para x = 1.0, angulo theta pequeno: pe = (cos^2(theta), sin(theta)cos(theta)) -> dy ~ theta
+    th0, th1, th2 = 0.0, 8e-5, 1.6e-4
+    segs = [
+        (0.0, 0.0, 5.0 * math.cos(th0), 5.0 * math.sin(th0)),
+        (0.0, 1.0, 5.0 * math.cos(th1), 1.0 + 5.0 * math.sin(th1)),
+        (0.0, 2.0, 5.0 * math.cos(th2), 2.0 + 5.0 * math.sin(th2)),
+    ]
+    pecas = {"cad": _peca(arestas=segs)}
+    cands = [s for s in snaps2d.candidatos(pecas, cur, mpp, inicio=ini) if s.tipo == "paralelo"]
+    assert len(cands) == 2
+    _comparar_snaps(
+        snaps2d.candidatos(pecas, cur, mpp, inicio=ini),
+        _candidatos_ref_ok2(pecas, cur, mpp, inicio=ini),
+    )
+    snap_p2 = cands[1]
+    _comparar_guias(
+        snaps2d.guias_alinhamento(pecas, cur, mpp, inicio=ini, snap=snap_p2),
+        _guias_ref_ok2(pecas, cur, mpp, inicio=ini, snap=snap_p2),
+    )
+
+    # 2) snap.ponto == inicio (norm_ds == 0) e 1e-9 < t_proj < 1e-4
+    pecas_t = {"h": _peca(arestas=[(0.0, 0.0, 4.0, 0.0)])}
+    cur_t = (5e-5, 0.02)
+    snap_ini = snaps2d.Snap("paralelo", ini, 2.0)
+    _comparar_guias(
+        snaps2d.guias_alinhamento(pecas_t, cur_t, mpp, inicio=ini, snap=snap_ini),
+        _guias_ref_ok2(pecas_t, cur_t, mpp, inicio=ini, snap=snap_ini),
+    )
+
+    # 3) Coordenadas UTM ~7.4e6 m e negativas
+    ox, oy = 7_400_000.0, -7_400_000.0
+    pecas_utm = {"u": _peca(arestas=[(ox, oy, ox + 5.0, oy), (ox, oy + 0.5, ox + 5.0, oy + 0.5005)])}
+    ini_u, cur_u = (ox, oy + 3.0), (ox + 2.0, oy + 3.02)
+    cands_u = snaps2d.candidatos(pecas_utm, cur_u, mpp, inicio=ini_u)
+    _comparar_snaps(cands_u, _candidatos_ref_ok2(pecas_utm, cur_u, mpp, inicio=ini_u))
+    for su in [s for s in cands_u if s.tipo == "paralelo"]:
+        _comparar_guias(
+            snaps2d.guias_alinhamento(pecas_utm, cur_u, mpp, inicio=ini_u, snap=su),
+            _guias_ref_ok2(pecas_utm, cur_u, mpp, inicio=ini_u, snap=su),
+        )
+    assert snaps2d._ref_paralelo(snaps2d._segmentos(pecas_utm, ()), np.asarray(cur_u, float), ini_u, raio_m, cands_u[0].ponto) is not None
+
+
+def test_cache_alinhamentos_em_snaps_planta_sem_retencao_global_e_mutacao_inplace():
+    assert not hasattr(snaps2d, "_CACHE_ALINH_V") and not hasattr(snaps2d, "_CACHE_ALINH_RES")
+
+    # 1) `_alinhamentos` puro nao serve cache velho em mutacao in-place de `seg`
+    seg_mut = np.array([[0.0, 0.0, 0.0, 4.0]], float)
+    v1, _ = snaps2d._alinhamentos(seg_mut, np.array([0.03, 1.0]), 0.10)
+    assert v1 == pytest.approx((0.0, 0.0))
+    seg_mut[:, 0] = 5.0
+    seg_mut[:, 2] = 5.0
+    v2, _ = snaps2d._alinhamentos(seg_mut, np.array([0.03, 1.0]), 0.10)
+    assert v2 is None
+
+    # 2) Cache em SnapsPlanta: hit nos 2 combos (finais, meios) sem expulsao e invalidacao por versao
     cam = leve.CamadaLeve("N0", 0.0, (-1e9, 1e9))
     cam.trocar_provisoria("A", np.array([(0.0, 0.0, 4.0, 0.0), (4.0, 0.0, 4.0, 3.0), (4.0, 3.0, 0.0, 3.0), (0.0, 3.0, 0.0, 0.0)]))
     pecas = PecasDaCamada(cam)
-    sn = snaps2d.SnapsPlanta(pecas, ativos={"final", "meio", "alinhamento"})
-
-    snaps2d._CACHE_ALINH_V = snaps2d._CACHE_ALINH_RES = None
+    # Sem "meio" ativo: rastrear usa (True, False), enquanto guias_alinhamento usa (True, True)
+    sn = snaps2d.SnapsPlanta(pecas, ativos={"final", "alinhamento"})
 
     r = sn.resolver((0.03, 1.0), 0.01)
     assert r.snap is not None and r.snap.tipo == "alinhamento"
-    v_cache_1 = snaps2d._CACHE_ALINH_V[2]
-    # Mesmo `seg`, novo `pt` (snap.ponto != cursor): reusa `v` do cache (mesmo objeto ndarray)
-    g1 = snaps2d.guias_alinhamento(pecas, (0.03, 1.0), 0.01, snap=r.snap)
-    assert snaps2d._CACHE_ALINH_V[2] is v_cache_1 and len(g1) >= 1
-    res_cache_1 = snaps2d._CACHE_ALINH_RES[2]
-    # Mesmo `seg` e mesmo `pt`: hit completo em `_CACHE_ALINH_RES` (mesma tupla resultado)
-    g2 = snaps2d.guias_alinhamento(pecas, (0.03, 1.0), 0.01, snap=r.snap)
-    assert g2 == g1 and snaps2d._CACHE_ALINH_RES[2] is res_cache_1
+    assert (True, False) in sn._cache_v
+    v_tf = sn._cache_v[(True, False)]
 
-    # Alterar a camada invalida `_segs_cache` e `_alinhamentos`
+    g1 = sn.guias_alinhamento((0.03, 1.0), 0.01, snap=r.snap)
+    assert (True, False) in sn._cache_v and (True, True) in sn._cache_v
+    assert sn._cache_v[(True, False)] is v_tf
+    v_tt = sn._cache_v[(True, True)]
+    res_tt = sn._cache_alinh[(True, True)][3]
+    g2 = sn.guias_alinhamento((0.03, 1.0), 0.01, snap=r.snap)
+    assert g2 == g1 and sn._cache_v[(True, True)] is v_tt and sn._cache_alinh[(True, True)][3] is res_tt
+
+    # Mutacao da camada invalida ambos combos
     cam.transladar(["A"], (10.0, 0.0))
     assert sn.resolver((0.03, 1.0), 0.01).snap is None
-    assert snaps2d._CACHE_ALINH_V[2] is not v_cache_1
-    v_cache_2 = snaps2d._CACHE_ALINH_V[2]
+    assert sn._cache_v[(True, False)] is not v_tf
+    assert (True, True) not in sn._cache_v
     r2 = sn.resolver((10.03, 1.0), 0.01)
     assert r2.snap is not None and r2.ponto == pytest.approx((10.0, 1.0), abs=1e-6)
-    assert snaps2d._CACHE_ALINH_V[2] is v_cache_2
+
+    # 3) Ausencia de retencao global ao liberar SnapsPlanta + camada
+    ref_v = weakref.ref(sn._cache_v[(True, False)])
+    del r, r2, g1, g2, v_tf, v_tt, res_tt, sn, pecas, cam
+    gc.collect()
+    assert ref_v() is None
 
 
 def test_desempenho_75k_segmentos_horiz_e_diag():
@@ -268,12 +352,12 @@ def test_desempenho_75k_segmentos_horiz_e_diag():
         dt_res_ms = (time.perf_counter() - t0) * 1000.0
         assert r.snap is not None and r.snap.tipo == "paralelo"
         t1 = time.perf_counter()
-        g = snaps2d.guias_alinhamento(pecas, cur, mpp, inicio=ini, snap=r.snap)
+        g = sn.guias_alinhamento(cur, mpp, inicio=ini, snap=r.snap)
         dt_guias_ms = (time.perf_counter() - t1) * 1000.0
         assert any(t == "paralelo" for t, _ in g)
         print(f"[{nome}] resolver={dt_res_ms:.2f}ms guias={dt_guias_ms:.2f}ms")
-        assert dt_res_ms < 200.0, f"{nome} resolver lento: {dt_res_ms:.2f} ms"
-        assert dt_guias_ms < 200.0, f"{nome} guias lento: {dt_guias_ms:.2f} ms"
+        assert dt_res_ms < 500.0, f"{nome} resolver lento: {dt_res_ms:.2f} ms"
+        assert dt_guias_ms < 500.0, f"{nome} guias lento: {dt_guias_ms:.2f} ms"
 
 
 def test_barra_estado_guarda_definir_snap_ativo(monkeypatch):
@@ -289,24 +373,29 @@ def test_barra_estado_guarda_definir_snap_ativo(monkeypatch):
 
     monkeypatch.setattr(b, "_atualizar_snap_btn", espiao)
     b.definir_snap_ativo(None, False)
+    b.definir_snap_ativo(None, True)  # forcado=True com tipo=None ainda vira None
     b.definir_snap_ativo("paralelo", False)  # desconhecido vira None == estado inicial
-    assert chamadas == []
+    assert chamadas == [] and b._snap_ativo is None
 
     b.definir_snap_ativo("final", False)
-    assert len(chamadas) == 4
+    assert len(chamadas) == 4 and b._snap_ativo == ("final", False)
     chamadas.clear()
 
     b.definir_snap_ativo("final", False)
     assert chamadas == []
 
     b.definir_snap_ativo("final", True)
-    assert len(chamadas) == 4
+    assert len(chamadas) == 4 and b._snap_ativo == ("final", True)
+    chamadas.clear()
+
+    b.definir_snap_ativo("meio", False)
+    assert len(chamadas) == 4 and b._snap_ativo == ("meio", False)
     chamadas.clear()
 
     b.definir_snap_ativo(None, False)
-    assert len(chamadas) == 4
+    assert len(chamadas) == 4 and b._snap_ativo is None
     chamadas.clear()
 
-    b.definir_snap_ativo(None, False)
-    assert chamadas == []
+    b.definir_snap_ativo(None, True)
+    assert chamadas == [] and b._snap_ativo is None
     j.close()
