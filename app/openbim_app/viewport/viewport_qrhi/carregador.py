@@ -208,6 +208,7 @@ class CarregadorMalhas:
         self._base_mb = None  # memória do filho no início do bloco em curso (None = vigia desarmado)
         self._prox_vigia = 0.0
         self._isolado = False  # o filho atual está em modo isolado (o reinício planejado só vale no modo normal)
+        self._bloco_ids = None
 
     _sig = inspect.signature(__init__)
     __init__.__signature__ = _sig.replace(parameters=[
@@ -571,7 +572,7 @@ class CarregadorMalhas:
         params = {"caminho": self.caminho, "threads": 1 if isolado else self.threads, "tamanho_bloco": self.tamanho_bloco,
                   "excluir": self.excluir, "biblioteca": self.biblioteca, "max_bytes_lote": self.max_bytes_lote,
                   "ids": ids, "isolado": isolado, "desl": est["desl"], "por_peca": por_peca, "foto": est["foto"]}
-        self._conv, self._feitos, self._fase, self._atual = 0, set(), None, None
+        self._conv, self._feitos, self._fase, self._atual, self._bloco_ids = 0, set(), None, None, None
         self._pedido, self._isolado, self._base_mb, self._reg, self._decisao, self._falhas = None, isolado, None, None, None, 0
         self._maior_gap = 0.0
         est["picos"].append(None)  # None = sem leitura (filho que caiu sozinho)
@@ -588,7 +589,7 @@ class CarregadorMalhas:
                                f"{_texto_saida(r.get('codigo'))})")
         todos = ids if ids is not None else sorted(self._produtos)
         tb = self.tamanho_bloco if self.tamanho_bloco > 0 and not isolado else max(len(todos), 1)
-        r["bloco"] = todos[max(self._conv - 1, 0) * tb:self._conv * tb]
+        r["bloco"] = list(self._bloco_ids) if self._bloco_ids is not None else todos[max(self._conv - 1, 0) * tb:self._conv * tb]
         r["atual"] = self._atual
         return r
 
@@ -813,6 +814,7 @@ class CarregadorMalhas:
                 est["conv_global"] += 1
                 self._gancho_reinicio(est)
         elif tipo == "bloco":  # memória do filho no início do bloco: arma o vigia (1º bloco de cada filho é isento)
+            self._bloco_ids = dados.get("ids")
             self._gravar_pos_emitir(dados)
             # macOS (experimental): a base é o pico (ru_maxrss) e o pai lê a atual por `ps`: o crescimento sai subestimado, nunca falso
             if not self._isolado:
@@ -872,6 +874,7 @@ class CarregadorMalhas:
             raise RuntimeError(dados)
         elif tipo == "fim":
             self._base_mb = None
+            self._bloco_ids = None
             self._gravar_pos_emitir(dados)
             for k, v in dados["tempos"].items():
                 est["t"][k] = est["t"].get(k, 0.0) + v

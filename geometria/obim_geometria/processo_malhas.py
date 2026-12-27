@@ -22,7 +22,7 @@ import time
 import numpy as np
 
 from openbim_app.viewport.viewport_qrhi.carregador import (
-    DTYPE_VERTICE, MOTIVO_SEM_GEOMETRIA, montar_lote, paleta_da_peca, produto_para_numpy)
+    DTYPE_VERTICE, MOTIVO_SEM_GEOMETRIA, _unitarias, montar_lote, paleta_da_peca, produto_para_numpy)
 
 
 def pico_memoria_mb(ident=None, atual=False) -> float:
@@ -268,12 +268,21 @@ def _converter(enviar, params):
         if os.environ.get("OBIM_TESTE_MATAR_NO_FIM"):  # gancho de teste: cai depois do último lote
             os._exit(3)
     else:
+        import ifcopenshell.util.unit as util_u
+
         max_bytes = params["max_bytes_lote"]
-        for ini in range(0, total, tb):
-            bloco = produtos[ini:ini + tb]
+        escala = float(util_u.calculate_unit_scale(arq))
+        dedup_groups, fallback = _agrupar_mapeados(ifcopenshell, arq, produtos, escala)
+        cfg_local = None
+        if dedup_groups:
+            cfg_local = config_geometria()
+            cfg_local.set("use-world-coords", False)
+
+        def _executar_bloco_normal(ids_bloco, converter_fn):
+            nonlocal feitos, pos_emitir
             _RETIDO.clear()  # fim do bloco anterior: a memória do gancho de crescimento volta ao sistema
             enviar("fase", "convertendo")  # antes de criar o iterador: a primeira peça é convertida em initialize()
-            enviar("bloco", {"rss_mb": pico_memoria_mb(atual=True), "t": time.time(), "pos_emitir_mb": pos_emitir})  # memória de partida do bloco
+            enviar("bloco", {"rss_mb": pico_memoria_mb(atual=True), "t": time.time(), "pos_emitir_mb": pos_emitir, "ids": ids_bloco})
             lotes_bloco, atual, bytes_ = [], [], 0
 
             def empacotar(grupo):
@@ -297,10 +306,7 @@ def _converter(enviar, params):
                     raise
 
             try:
-                _, sem = _bloco(
-                    ifcopenshell, cfg, arq, bloco, {**params, "isolado": False},
-                    enviar, lentas, matar, juntar_normal, crescer,
-                )
+                sem = converter_fn(juntar_normal)
                 if atual:
                     empacotar(atual)
                     atual.clear()
@@ -309,13 +315,33 @@ def _converter(enviar, params):
                 lotes_bloco.clear()
                 raise
             enviar("bloco_fim", {"rss_mb": pico_memoria_mb(atual=True)})  # o pai pode estar atrasado na fila: a medida vem do filho
-            feitos += len(bloco)
+            feitos += len(ids_bloco)
             if sem:
                 enviar("sem_malha", sem)
             for lt in lotes_bloco:
                 enviar("lote", replace(lt, produtos_feitos=feitos))
             lotes_bloco.clear()
+            _liberar_memoria()
             pos_emitir = pico_memoria_mb(atual=True)
+
+        for ini in range(0, len(dedup_groups), tb):
+            grupo_bloco = dedup_groups[ini:ini + tb]
+            ids_bloco = sorted(p.id() for g in grupo_bloco for p, _, _ in g["insts"])
+            _executar_bloco_normal(
+                ids_bloco,
+                lambda juntar_normal, gb=grupo_bloco: _bloco_dedup(
+                    ifcopenshell, cfg_local, arq, gb, params, enviar, lentas, matar, juntar_normal, crescer,
+                ),
+            )
+        for bloco in _fatiar_fallback(fallback, tb):
+            ids_bloco = [p.id() for p in bloco]
+            _executar_bloco_normal(
+                ids_bloco,
+                lambda juntar_normal, bl=bloco: _bloco(
+                    ifcopenshell, cfg, arq, bl, {**params, "isolado": False, "threads": 1 if len(bl) == 1 else params["threads"]},
+                    enviar, lentas, matar, juntar_normal, crescer,
+                )[1],
+            )
     tempos["geometria_s"] = time.perf_counter() - t
     try:
         mensagens = str(ifcopenshell.get_log()).splitlines()[-50:]
@@ -326,6 +352,237 @@ def _converter(enviar, params):
 
 class _ErroEntregar(Exception):
     pass
+
+
+class _CacheMapped:
+    """Cache refcounted de malha base por chave (MappingSource, material, tipo); pico = 1 entrada viva."""
+
+    def __init__(self):
+        self._itens = {}
+        self.pico = 0
+
+    def __len__(self):
+        return len(self._itens)
+
+    def __contains__(self, chave):
+        return chave in self._itens
+
+    def inserir(self, chave, bpos, bnor, bcor, bidx, restantes):
+        self._itens[chave] = [bpos, bnor, bcor, bidx, int(restantes)]
+        if len(self._itens) > self.pico:
+            self.pico = len(self._itens)
+
+    def consumir(self, chave):
+        bpos, bnor, bcor, bidx, rest = ent = self._itens[chave]
+        if rest <= 1:
+            self._itens.pop(chave, None)
+        else:
+            ent[4] = rest - 1
+        return bpos, bnor, bcor, bidx
+
+    def clear(self):
+        self._itens.clear()
+
+
+def _aplicar_ganchos(pid, guid, enviar, lentas, matar, crescer):
+    if guid == matar:
+        os._exit(3)
+    if guid in lentas:
+        time.sleep(lentas[guid])
+    if crescer and guid in crescer:  # gancho de teste: escreve de verdade, senão a memória não é residente
+        _RETIDO.append(np.ones(crescer[guid] * 2**20, dtype=np.uint8))
+    enviar("feitos", pid)
+
+
+def _liberar_memoria():
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _peso_faces(p):
+    tot = 0
+    try:
+        for r in p.Representation.Representations:
+            if r.RepresentationIdentifier != "Body":
+                continue
+            for it in r.Items:
+                subs = (it.MappingSource.MappedRepresentation.Items
+                        if it.is_a("IfcMappedItem") and it.MappingSource and it.MappingSource.MappedRepresentation
+                        else (it,))
+                for sub in subs:
+                    if sub.is_a("IfcPolygonalFaceSet"):
+                        tot += len(sub.Faces or ())
+                    elif sub.is_a("IfcTriangulatedFaceSet"):
+                        tot += len(sub.CoordIndex or ())
+                    elif sub.is_a("IfcFacetedBrep") and sub.Outer:
+                        tot += len(sub.Outer.CfsFaces or ())
+    except Exception:
+        pass
+    return tot
+
+
+def _fatiar_fallback(fallback, tb, max_faces=500_000):
+    blocos, atual, faces = [], [], 0
+    for p in fallback:
+        w = _peso_faces(p)
+        if atual and (len(atual) >= tb or faces + w > max_faces):
+            blocos.append(atual)
+            atual, faces = [], 0
+        atual.append(p)
+        faces += w
+    if atual:
+        blocos.append(atual)
+    return blocos
+
+
+def _mat_assinatura(m):
+    if m.is_a("IfcMaterialConstituentSet") and not getattr(m, "HasRepresentation", ()):
+        return ("MCS", tuple(
+            (c.Name, c.Material.id() if c.Material else 0, c.Category)
+            for c in (m.MaterialConstituents or ())
+        ))
+    if m.is_a("IfcMaterialLayerSetUsage"):
+        return ("MLSU", m.ForLayerSet.id() if m.ForLayerSet else 0, m.LayerSetDirection, m.DirectionSense, m.OffsetFromReferenceLine)
+    if m.is_a("IfcMaterialProfileSetUsage"):
+        return ("MPSU", m.ForProfileSet.id() if m.ForProfileSet else 0, m.CardinalPoint)
+    return ("E", m.id())
+
+
+def _agrupar_mapeados(ifcopenshell, arq, produtos, escala):
+    """Separa `produtos` em (dedup_groups, fallback) para instâncias elegíveis de IfcMappedItem."""
+    import ifcopenshell.util.element as util_e
+    import ifcopenshell.util.placement as util_p
+
+    grupos, fallback = {}, []
+    for p in produtos:
+        try:
+            if getattr(p, "HasOpenings", ()):
+                fallback.append(p)
+                continue
+            body = [r for r in p.Representation.Representations if r.RepresentationIdentifier == "Body"]
+            if len(body) != 1 or len(body[0].Items) != 1:
+                fallback.append(p)
+                continue
+            item = body[0].Items[0]
+            if (not item.is_a("IfcMappedItem") or getattr(item, "StyledByItem", ())
+                    or item.MappingSource is None or item.MappingSource.MappedRepresentation is None):
+                fallback.append(p)
+                continue
+            m_mt = util_p.get_mappeditem_transformation(item)
+            if m_mt is None:
+                fallback.append(p)
+                continue
+            m_mt = np.array(m_mt, dtype=np.float64, copy=True)
+            m_mt[:3, 3] *= escala
+            if not np.all(np.isfinite(m_mt)) or abs(np.linalg.det(m_mt[:3, :3])) < 1e-12:
+                fallback.append(p)
+                continue
+            m_place = (np.array(util_p.get_local_placement(p.ObjectPlacement), dtype=np.float64, copy=True)
+                       if p.ObjectPlacement is not None else np.eye(4, dtype=np.float64))
+            m_place[:3, 3] *= escala
+            if not np.all(np.isfinite(m_place)) or abs(np.linalg.det(m_place[:3, :3])) < 1e-12:
+                fallback.append(p)
+                continue
+            mats = tuple(sorted(
+                _mat_assinatura(r.RelatingMaterial)
+                for r in (getattr(p, "HasAssociations", ()) or ())
+                if r.is_a("IfcRelAssociatesMaterial") and getattr(r, "RelatingMaterial", None) is not None
+            ))
+            tp = util_e.get_type(p)
+            chave = (item.MappingSource.id(), mats, tp.id() if tp is not None else 0)
+            grupos.setdefault(chave, []).append((p, m_place, m_mt))
+        except Exception:
+            fallback.append(p)
+
+    dedup = []
+    for chave, insts in grupos.items():
+        if len(insts) < 2:
+            fallback.extend(p for p, _, _ in insts)
+            continue
+        rep_info = next(
+            ((p, m_mt) for p, _mp, m_mt in insts
+             if np.allclose(m_mt[:3, :3].T @ m_mt[:3, :3], np.eye(3), atol=1e-6)
+             and np.linalg.det(m_mt[:3, :3]) > 0.0),
+            None,
+        )
+        if rep_info is None:
+            fallback.extend(p for p, _, _ in insts)
+            continue
+        dedup.append({"chave": chave, "rep": rep_info[0], "m_mt_rep": rep_info[1], "insts": insts})
+    dedup.sort(key=lambda g: g["rep"].id())
+    fallback.sort(key=lambda p: p.id())
+    return dedup, fallback
+
+
+def _bloco_dedup(ifcopenshell, cfg_local, arq, grupos_bloco, params, enviar, lentas, matar, entregar, crescer=None, cache=None):
+    """Converte 1 representante por grupo com `use-world-coords=False` e instancia o grupo via `_CacheMapped`."""
+    cache = _CacheMapped() if cache is None else cache
+    reps = [g["rep"] for g in grupos_bloco]
+    por_rep = {g["rep"].id(): g for g in grupos_bloco}
+    todos_insts = {p.id(): p for g in grupos_bloco for p, _, _ in g["insts"]}
+    tratados, vistos, sem = set(), set(), []
+
+    def falhou(ids, motivo):
+        sem.extend((i, todos_insts[i].GlobalId, todos_insts[i].is_a(), motivo) for i in ids)
+
+    def _entregar(pid, item):
+        try:
+            entregar(item)
+        except BaseException as exc:
+            raise _ErroEntregar() from exc
+        tratados.add(pid)
+
+    try:
+        it = ifcopenshell.geom.iterator(cfg_local, arq, params["threads"], include=reps, geometry_library=params["biblioteca"])
+        try:
+            if not it.initialize():
+                log = " | ".join(str(ifcopenshell.get_log()).splitlines()[-3:])
+                falhou(sorted(todos_insts), "initialize() falhou" + (f": {log}" if log else ""))
+                return sem
+            while True:
+                s = it.get()
+                if s.id in vistos or s.id not in por_rep:
+                    if not it.next():
+                        break
+                    continue
+                vistos.add(s.id)
+                g = por_rep[s.id]
+                base = produto_para_numpy(s.geometry, paleta_da_peca(s.geometry))
+                if base is None:
+                    for p, _, _ in g["insts"]:
+                        _aplicar_ganchos(p.id(), p.GlobalId, enviar, lentas, matar, crescer)
+                        tratados.add(p.id())
+                        sem.append((p.id(), p.GlobalId, p.is_a(), "o conversor não devolveu geometria para esta peça"))
+                else:
+                    bpos, bnor, bcor, bidx = base
+                    cache.inserir(g["chave"], bpos, bnor, bcor, bidx, len(g["insts"]))
+                    inv_mt_rep = np.linalg.inv(g["m_mt_rep"])
+                    rep_id = g["rep"].id()
+                    for p, m_place, m_mt in g["insts"]:
+                        bp, bn, bc, bi = cache.consumir(g["chave"])
+                        m_i = m_place if p.id() == rep_id else m_place @ m_mt @ inv_mt_rep
+                        r_mat, t_vec = m_i[:3, :3], m_i[:3, 3]
+                        pos_w = bp @ r_mat.T + t_vec
+                        nor_w = _unitarias(bn.astype(np.float64) @ np.linalg.inv(r_mat)).astype(np.float32)
+                        idx_w = bi.reshape(-1, 3)[:, [0, 2, 1]].ravel().astype(np.uint32) if np.linalg.det(r_mat) < 0 else bi
+                        _aplicar_ganchos(p.id(), p.GlobalId, enviar, lentas, matar, crescer)
+                        _entregar(p.id(), (p.id(), p.GlobalId, pos_w, nor_w, bc, idx_w))
+                if not it.next():
+                    break
+        finally:
+            del it
+            cache.clear()
+    except _ErroEntregar as e:
+        raise e.__cause__
+    except Exception as e:
+        falhou([i for i in sorted(todos_insts) if i not in tratados], f"o conversor falhou nesta peça: {type(e).__name__}: {e}")
+    else:
+        falhou([i for i in sorted(todos_insts) if i not in tratados], "o conversor não devolveu geometria para esta peça")
+    return sem
 
 
 def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entregar=None, crescer=None):
@@ -389,14 +646,8 @@ def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entrega
                     elif ordem is not None:
                         achados[s.id] = None
                 guid = porid[s.id].GlobalId if s.id in porid else None
-                if guid is not None and guid == matar:
-                    os._exit(3)
-                if guid in lentas:
-                    time.sleep(lentas[guid])
-                if crescer and guid in crescer:  # gancho de teste: escreve de verdade, senão a memória não é residente
-                    _RETIDO.append(np.ones(crescer[guid] * 2**20, dtype=np.uint8))
                 if guid is not None:
-                    enviar("feitos", s.id)
+                    _aplicar_ganchos(s.id, guid, enviar, lentas, matar, crescer)
                     if entregar:
                         if ordem is not None:
                             escoar()
