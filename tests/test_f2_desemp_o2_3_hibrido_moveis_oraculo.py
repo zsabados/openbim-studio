@@ -67,6 +67,9 @@ def test_01_classificacao_hibrida_ifc4_e_ifc2x3():
         "IfcFurniture",
         "IfcSystemFurnitureElement",
         "IfcSanitaryTerminal",
+        "IfcFlowTerminal",
+        "IfcBuildingElementProxy",
+        "IfcLightFixture",
     })
     assert ligacao.eh_hibrido_movel(None) is False
 
@@ -85,8 +88,8 @@ def test_01_classificacao_hibrida_ifc4_e_ifc2x3():
     assert ligacao.eh_hibrido_movel(furn) is True
     assert ligacao.eh_hibrido_movel(sysf) is True
     assert ligacao.eh_hibrido_movel(san4) is True
-    assert ligacao.eh_hibrido_movel(flow_puro) is False
-    assert ligacao.eh_hibrido_movel(light) is False
+    assert ligacao.eh_hibrido_movel(flow_puro) is True
+    assert ligacao.eh_hibrido_movel(light) is True
     assert ligacao.eh_hibrido_movel(wall) is False
     assert ligacao.eh_hibrido_movel(door) is False
     assert ligacao.eh_hibrido_movel(win) is False
@@ -116,7 +119,7 @@ def test_01_classificacao_hibrida_ifc4_e_ifc2x3():
 
     assert ligacao.eh_hibrido_movel(fe2) is True
     assert ligacao.eh_hibrido_movel(san2) is True
-    assert ligacao.eh_hibrido_movel(flow2) is False
+    assert ligacao.eh_hibrido_movel(flow2) is True
 
 
 # ---------------------------------------------------------------------------
