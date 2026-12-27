@@ -470,6 +470,8 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
         return silhueta.formas_do_mundo(f, cands, threads=num_threads), {
             "n_cache": 0,
             "n_fallback": 0,
+            "ids_cache": set(),
+            "ids_fallback": set(),
             "queda": None,
             "cache_s": 0.0,
         }
@@ -477,6 +479,7 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
     t0 = time.perf_counter()
     formas: dict = {}
     so_essas = []
+    ids_cache: set[int] = set()
     queda = None
     n_cache = 0
     try:
@@ -511,10 +514,12 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
                     so_essas.append(el)
                     continue
                 formas[el.id()] = malha_direta.FormaDireta(el.id(), validada[0], validada[1])
+                ids_cache.add(el.id())
                 n_cache += 1
     except Exception:
         formas = {}
         so_essas = list(cands)
+        ids_cache = set()
         queda = "cache_invalido"
         n_cache = 0
     cache_s = time.perf_counter() - t0
@@ -525,6 +530,8 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
     return formas, {
         "n_cache": n_cache,
         "n_fallback": len(so_essas),
+        "ids_cache": ids_cache,
+        "ids_fallback": {el.id() for el in so_essas},
         "queda": queda,
         "cache_s": float(cache_s),
     }
@@ -646,6 +653,7 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
         motor_visivel
         and pedido.get("motor_aberturas")
         and pedido.get("faixa") is None
+        and type(pedido.get("faixas", 1)) is int
         and pedido.get("faixas", 1) == 1
     )
     elegiveis, pols_linhas, pols_tampas, motor_ids = [], [], [], []
@@ -722,6 +730,10 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
                         if dados is not None:
                             if motor_aberturas and (el.is_a("IfcDoor") or el.is_a("IfcWindow")):
                                 if _tem_face_coplanar_w0(dados[0], dados[1], quadro):
+                                    if el.id() in tel["ids_cache"]:
+                                        n_pecas_cache -= 1
+                                    elif el.id() in tel["ids_fallback"]:
+                                        n_pecas_fallback -= 1
                                     continue
                             elegiveis.append((el, dados[0], dados[1]))
                 finally:
@@ -754,7 +766,7 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
                 pols_tampas = []
                 for _el, v, t in elegiveis:
                     w = (v - quadro.origem) @ quadro.w
-                    if float(w.min()) > 1e-12 or float(w.max()) < -1e-12:
+                    if not ((w > 1e-12).any() and (w < -1e-12).any()):
                         pols_tampas.append([])
                     else:
                         pols_tampas.append(visibilidade.secao_plana(v, t, quadro, janela=janela))

@@ -36,7 +36,7 @@ from test_s06_t19b1_visibilidade_oraculo import TOL, _amostra, _cobertura, _dist
 from test_s06_t19b2_visibilidade_hlr_oraculo import _coplanares
 from test_s06_t19d1_motor_lateral_oraculo import _no_quadro, _svg_hlr
 from test_s06_t19d2_motor_no_corte_oraculo import _cortes, _espia, _raiz
-from test_s06_t27b_corte_cache_oraculo import _extrair_svg, _salvar_e_construir
+from test_s06_t27b_corte_cache_oraculo import _extrair_svg, _salvar_e_construir, _sql
 
 from obim_geometria import desenho as D
 from obim_geometria import faixas, local, silhueta, visibilidade
@@ -324,7 +324,7 @@ def test_bloco1_contrato_gerar_corte_e_chave(tmp_path):
     ch_none = cd.chave(f, pedidos[0])
     ch_true = cd.chave(f, pedidos[1])
     ch_false = cd.chave(f, pedidos[2])
-    assert ch_true != ch_none and ch_true != ch_false
+    assert ch_true != ch_none and ch_true != ch_false and ch_false != ch_none
 
 
 def test_bloco1_gerente_motor_padrao_liga_por_padrao_e_respeita_env_e_kwarg(monkeypatch):
@@ -460,13 +460,21 @@ def test_bloco3_folha_e_vidro_coplanar_w0_cai_para_hlr(tmp_path, folha_y):
     assert _cobertura(a, b) >= 0.99
 
 
-def test_bloco3_excecao_no_motor_cai_inteiro_para_hlr(tmp_path, monkeypatch):
+@pytest.mark.parametrize("onde", ["linhas_visiveis_vista", "secao_plana"])
+def test_bloco3_excecao_no_motor_cai_inteiro_para_hlr(tmp_path, monkeypatch, onde):
     c = _cena_aberturas(tmp_path)
-    ref = D.processar(copy.deepcopy(c.ped))
-    _espia(monkeypatch, "linhas_visiveis_vista", quebra_na=1)
-    r = D.processar({**copy.deepcopy(c.ped), "motor_visivel": True, "motor_aberturas": True})
+    arq, pasta, f2 = _salvar_e_construir(tmp_path, c.f, nome="exc_cache.ifc")
+    ped_base = {
+        **copy.deepcopy(c.ped),
+        "arquivo": str(arq),
+        "elementos": [[f2.by_guid(e.GlobalId).id(), e.GlobalId] for e in c.els.values()],
+    }
+    ref = D.processar(copy.deepcopy(ped_base))
+    _espia(monkeypatch, onde, quebra_na=1)
+    r = D.processar({**copy.deepcopy(ped_base), "motor_visivel": True, "motor_aberturas": True, "pasta_cache_geometria": str(pasta)})
     assert r["ok"] is True
     assert r["motor_pecas"] == []
+    assert r["n_pecas_cache"] == 0 and r["n_pecas_fallback"] == 0
     assert r["svg"] == ref["svg"]
 
 
@@ -517,7 +525,7 @@ def test_bloco3_faixas_2_desliga_motor_aberturas(tmp_path, monkeypatch):
         ((10.0, 20.0), True),
     ],
 )
-def test_bloco3_profundidade_curta_moveis_caixa2d_georref_e_mm(tmp_path, off, unit_mm):
+def test_bloco3_profundidade_curta_moveis_caixa2d_georref_e_mm(tmp_path, monkeypatch, off, unit_mm):
     c = _cena_aberturas(
         tmp_path,
         schema="IFC4",
@@ -530,8 +538,25 @@ def test_bloco3_profundidade_curta_moveis_caixa2d_georref_e_mm(tmp_path, off, un
     # profundidade_corte=1.0 corta a parede frontal e exclui ParedeTras/JanelaTras (y=2.65)
     extra = {"profundidade_corte": 1.0, "moveis_caixa2d": True}
     ref = D.processar({**copy.deepcopy(c.ped), **extra})
+    iter_hlr = []
+    real_iter = ifcopenshell.geom.iterator
+
+    def spy_iter(st, f, threads, include=None, **kw):
+        try:
+            eh_hlr = bool(st.get("svg-project"))
+        except Exception:
+            eh_hlr = False
+        if eh_hlr:
+            iter_hlr.append([el.id() for el in (include or ())])
+        return real_iter(st, f, threads, include=include, **kw)
+
+    monkeypatch.setattr(ifcopenshell.geom, "iterator", spy_iter)
     r = D.processar({**copy.deepcopy(c.ped), "motor_visivel": True, "motor_aberturas": True, **extra})
     assert ref["ok"] and r["ok"]
+    assert set(r["motor_pecas"]) == {
+        c.els[n].id() for n in ("ParedeFrente", "Porta", "JanelaFrente", "ParedeTras", "JanelaTras", "Pilar")
+    }
+    assert iter_hlr == [[c.f.by_guid(c.gid).id()]]
     assert c.els["ParedeTras"].GlobalId not in r["svg"]
     assert c.els["JanelaTras"].GlobalId not in r["svg"]
     assert c.els["Movel"].id() in r["caixas"]
@@ -544,6 +569,67 @@ def test_bloco3_profundidade_curta_moveis_caixa2d_georref_e_mm(tmp_path, off, un
         _confere_linhas(ref0, r, c0.malhas, c0.Q)
     else:
         _confere_linhas(ref, r, c.malhas, c.Q)
+
+
+def test_bloco3_tem_face_coplanar_w0_direto_e_standardcase_e_desligado(tmp_path):
+    Q = SimpleNamespace(
+        origem=np.array([0.0, 0.0, 0.0]),
+        u=np.array([1.0, 0.0, 0.0]),
+        v=np.array([0.0, 0.0, 1.0]),
+        w=np.array([0.0, -1.0, 0.0]),
+    )
+    assert D._tem_face_coplanar_w0(np.zeros((0, 3)), np.zeros((0, 3), np.int64), Q) is False
+    assert D._tem_face_coplanar_w0(np.array([[0.0, 0.0, 0.0]]), np.zeros((0, 3), np.int64), Q) is False
+    # degenerada em w=0 vs fora de w=0 vs fronteira eps=1e-6
+    v_deg = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    assert D._tem_face_coplanar_w0(v_deg, np.array([[0, 0, 1]]), Q) is True
+    v_lim = np.array([[0.0, 1e-6, 0.0], [1.0, -1e-6, 0.0], [0.5, 0.0, 1.0]])
+    assert D._tem_face_coplanar_w0(v_lim, np.array([[0, 1, 2]]), Q) is True
+    v_fora = np.array([[0.0, 1.1e-6, 0.0], [1.0, 0.0, 0.0], [0.5, 0.0, 1.0]])
+    assert D._tem_face_coplanar_w0(v_fora, np.array([[0, 1, 2]]), Q) is False
+
+    # motor_aberturas=False explicito deixa paredes com abertura, porta e janela no HLR
+    c = _cena_aberturas(tmp_path / "off")
+    r_off = D.processar({**copy.deepcopy(c.ped), "motor_visivel": True, "motor_aberturas": False})
+    assert r_off["ok"]
+    assert set(r_off["motor_pecas"]) == {c.els["Pilar"].id()}
+
+    # IfcDoorStandardCase e IfcWindowStandardCase: coplanar cai no HLR, fora de w=0 vai ao motor
+    exigir()
+    f, pavs = X.estrutura("IFC4", n_pav=1)
+    ctx = f.by_type("IfcGeometricRepresentationContext")[0]
+    pav = pavs[0]
+    porta_sc = f.create_entity("IfcDoorStandardCase", GlobalId=ifcopenshell.guid.new(), Name="PortaSC")
+    porta_sc.ObjectPlacement = f.create_entity("IfcLocalPlacement", RelativePlacement=f.create_entity("IfcAxis2Placement3D", Location=X._pt(f, 0.5, 0.0, 0.0)))
+    porta_sc.Representation = f.create_entity(
+        "IfcProductDefinitionShape",
+        Representations=[f.create_entity("IfcShapeRepresentation", ContextOfItems=ctx, RepresentationIdentifier="Body", RepresentationType="SweptSolid", Items=[_solid_box(f, 0.0, -0.04, 0.0, 0.8, 0.04, 2.0)])],
+    )
+    jan_sc = f.create_entity("IfcWindowStandardCase", GlobalId=ifcopenshell.guid.new(), Name="JanelaSC")
+    jan_sc.ObjectPlacement = f.create_entity("IfcLocalPlacement", RelativePlacement=f.create_entity("IfcAxis2Placement3D", Location=X._pt(f, 2.5, 1.5, 0.9)))
+    jan_sc.Representation = f.create_entity(
+        "IfcProductDefinitionShape",
+        Representations=[f.create_entity("IfcShapeRepresentation", ContextOfItems=ctx, RepresentationIdentifier="Body", RepresentationType="SweptSolid", Items=[_solid_box(f, 0.0, -0.05, 0.0, 1.0, 0.10, 1.0)])],
+    )
+    X.conter(f, pav, porta_sc, jan_sc)
+    gid = _criar_vista_direcao(f, "+Y", origem=(2.0, 0.00, 1.4))
+    arq = tmp_path / "stdcase.ifc"
+    f.write(str(arq))
+    f2 = ifcopenshell.open(str(arq))
+    ped = {
+        "protocolo": 1,
+        "op": "desenho",
+        "arquivo": str(arq),
+        "elementos": [[f2.by_guid(e.GlobalId).id(), e.GlobalId] for e in (porta_sc, jan_sc)],
+        "threads": 1,
+        "vista": {"tipo": "CORTE", "guid": gid, "escala": 1.0},
+        "motor_visivel": True,
+        "motor_aberturas": True,
+    }
+    r_sc = D.processar(ped)
+    assert r_sc["ok"]
+    assert f2.by_guid(porta_sc.GlobalId).id() not in r_sc["motor_pecas"]
+    assert f2.by_guid(jan_sc.GlobalId).id() in r_sc["motor_pecas"]
 
 
 # ---------------------------------------------------------------- Bloco 4: Cache SQLite
@@ -571,6 +657,7 @@ def test_bloco4_cache_sqlite_parede_porta_janela(tmp_path, monkeypatch):
     assert com_cache["ok"]
     assert com_cache["n_pecas_cache"] == len(com_cache["motor_pecas"]) == 6
     assert com_cache["n_pecas_fallback"] == 0
+    assert com_cache["queda_corte"] is None
     assert chamadas_formas == [], "com cache SQLite completo, formas_do_mundo não deve ser chamada"
     assert sorted(com_cache["enviados"]) == sorted(sem_cache["enviados"])
     assert sorted(com_cache["motor_pecas"]) == sorted(sem_cache["motor_pecas"])
@@ -585,3 +672,30 @@ def test_bloco4_cache_sqlite_parede_porta_janela(tmp_path, monkeypatch):
     a, b = _segs(_svg_hlr(sem_cache["svg"])[0]), _segs(_svg_hlr(com_cache["svg"])[0])
     assert _cobertura(a, b, tol=1e-5) == pytest.approx(1.0)
     assert _cobertura(b, a, tol=1e-5) == pytest.approx(1.0)
+
+
+def test_bloco4_cache_sqlite_porta_coplanar_desconta_cache_e_fallback(tmp_path):
+    c0 = _cena_aberturas(tmp_path / "cop", origem=(2.5, 0.00, 1.4), folha_y=(-0.04, 0.00), vidro_y=(-0.04, 0.00))
+    arq, pasta, f2 = _salvar_e_construir(tmp_path / "cop", c0.f, nome="cache_cop.ifc")
+    ped = {
+        **copy.deepcopy(c0.ped),
+        "arquivo": str(arq),
+        "elementos": [[f2.by_guid(e.GlobalId).id(), e.GlobalId] for e in c0.els.values()],
+        "motor_visivel": True,
+        "motor_aberturas": True,
+        "pasta_cache_geometria": str(pasta),
+    }
+    r_cache = D.processar(copy.deepcopy(ped))
+    assert r_cache["ok"] and r_cache["queda_corte"] is None
+    assert f2.by_guid(c0.els["Porta"].GlobalId).id() not in r_cache["motor_pecas"]
+    assert r_cache["n_pecas_cache"] == len(r_cache["motor_pecas"]) == 4
+    assert r_cache["n_pecas_fallback"] == 0
+    assert r_cache["n_pecas_cache"] + r_cache["n_pecas_fallback"] == len(r_cache["motor_pecas"])
+
+    # Remove apenas a Porta coplanar do SQLite -> vem do fallback e é descartada: fallback deve descontar
+    _sql(pasta, "DELETE FROM ocorrencias WHERE global_id = ?", (c0.els["Porta"].GlobalId,))
+    r_fb = D.processar(copy.deepcopy(ped))
+    assert r_fb["ok"] and r_fb["queda_corte"] is None
+    assert r_fb["n_pecas_cache"] == len(r_fb["motor_pecas"]) == 4
+    assert r_fb["n_pecas_fallback"] == 0
+    assert r_fb["n_pecas_cache"] + r_fb["n_pecas_fallback"] == len(r_fb["motor_pecas"])
