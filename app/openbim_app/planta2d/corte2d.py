@@ -139,6 +139,8 @@ def _uniao(tri):
     else:
         pts = shapely.get_coordinates(shapely.point_on_surface(faces))
         q_rel = pts * 1e6 - base
+        eps_m = 16.0 * float(np.finfo(np.float64).eps)
+        b0_abs = max(abs(float(base[0])), abs(float(base[1])))
         tx0, ty0 = p[..., 0].min(1), p[..., 1].min(1)
         tx1, ty1 = p[..., 0].max(1), p[..., 1].max(1)
         pf = p.astype(np.float64)
@@ -150,18 +152,29 @@ def _uniao(tri):
         dentro_l = []
         for k in range(len(faces)):
             qx, qy = q_rel[k, 0], q_rel[k, 1]
-            cand = np.flatnonzero((tx0 <= qx + 1.0) & (tx1 >= qx - 1.0) & (ty0 <= qy + 1.0) & (ty1 >= qy - 1.0))
+            err_q = eps_m * max(1.0, abs(float(pts[k, 0]) * 1e6), abs(float(pts[k, 1]) * 1e6), b0_abs)
+            marg = 1.0 + err_q
+            cand = np.flatnonzero((tx0 <= qx + marg) & (tx1 >= qx - marg) & (ty0 <= qy + marg) & (ty1 >= qy - marg))
             if not len(cand):
                 continue
-            c0 = e0x[cand] * (qy - v0y[cand]) - e0y[cand] * (qx - v0x[cand])
-            c1 = e1x[cand] * (qy - v1y[cand]) - e1y[cand] * (qx - v1x[cand])
-            c2 = e2x[cand] * (qy - v2y[cand]) - e2y[cand] * (qx - v2x[cand])
-            if ((c0 > 1e-3) & (c1 > 1e-3) & (c2 > 1e-3)).any():
+            dq0x, dq0y = qx - v0x[cand], qy - v0y[cand]
+            dq1x, dq1y = qx - v1x[cand], qy - v1y[cand]
+            dq2x, dq2y = qx - v2x[cand], qy - v2y[cand]
+            ae0x, ae0y = np.abs(e0x[cand]), np.abs(e0y[cand])
+            ae1x, ae1y = np.abs(e1x[cand]), np.abs(e1y[cand])
+            ae2x, ae2y = np.abs(e2x[cand]), np.abs(e2y[cand])
+            c0 = e0x[cand] * dq0y - e0y[cand] * dq0x
+            c1 = e1x[cand] * dq1y - e1y[cand] * dq1x
+            c2 = e2x[cand] * dq2y - e2y[cand] * dq2x
+            tol0 = 1e-3 + (ae0x + ae0y) * err_q + eps_m * (ae0x * np.abs(dq0y) + ae0y * np.abs(dq0x))
+            tol1 = 1e-3 + (ae1x + ae1y) * err_q + eps_m * (ae1x * np.abs(dq1y) + ae1y * np.abs(dq1x))
+            tol2 = 1e-3 + (ae2x + ae2y) * err_q + eps_m * (ae2x * np.abs(dq2y) + ae2y * np.abs(dq2x))
+            if ((c0 > tol0) & (c1 > tol1) & (c2 > tol2)).any():
                 dentro_l.append(k)
-            elif ((c0 < -1e-3) | (c1 < -1e-3) | (c2 < -1e-3)).all():
+            elif ((c0 < -tol0) | (c1 < -tol1) | (c2 < -tol2)).all():
                 continue
             else:
-                amb = cand[(c0 >= -1e-3) & (c1 >= -1e-3) & (c2 >= -1e-3)]
+                amb = cand[(c0 >= -tol0) & (c1 >= -tol1) & (c2 >= -tol2)]
                 if len(amb) and shapely.intersects(shapely.polygons((p[amb] + base) / 1e6), shapely.points(pts[k])).any():
                     dentro_l.append(k)
         dentro = np.asarray(dentro_l, np.int64)

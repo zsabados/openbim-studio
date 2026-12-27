@@ -223,6 +223,20 @@ def test_o2_4_faixas_casos_especiais(monkeypatch):
     )
     assert len(rem_huge) == len(tv_h) and len(he_huge) == 0
 
+    # 5. rem_t embaralhado/invertido e com duplicatas (cur_sorted == false && b0 == b1)
+    v_e, t_e = tiras(0.0, 0.0, 10.0, 0.01, 240, 0.0, z0=0.5, incl=0.0)
+    a_e = np.array([[2.0, 0.5, 0.0], [5.0, 1.2, 0.0], [8.0, 2.0, 0.0]], dtype=np.float64)
+    b_e = np.array([[2.0, 0.501, 0.0], [5.0, 1.201, 0.0], [8.0, 2.001, 0.0]], dtype=np.float64)
+    ea_e = np.full(len(a_e), -1, dtype=np.int64)
+    eb_e = np.full(len(a_e), -1, dtype=np.int64)
+    tv_e, d_e, ctx_e = _prep_cena_faixas(v_e, t_e, a_e, b_e, ea_e, eb_e)
+    rem_inv_dup = np.concatenate([np.arange(len(tv_e) - 1, -1, -1, dtype=np.int64), np.arange(0, 40, dtype=np.int64)])
+    rem_id_out, he_id_out = _comparar_faixas(
+        monkeypatch, mod, v_e, tv_e, rem_inv_dup, np.arange(len(a_e), dtype=np.int64),
+        a_e, b_e, d_e, 0.01, 1e-6, 1e-9, ctx_e, tag="rem_inv_dup",
+    )
+    assert len(rem_id_out) < len(rem_inv_dup) and len(he_id_out) > 0
+
 
 def test_o2_4_faixas_noconvert_e_limites():
     mod = _mod_nativo()
@@ -373,6 +387,59 @@ def test_o2_4_uniao_60_triangulos_aleatorios_e_2km_e_ambiguo(monkeypatch):
     certo_amb = shapely.Polygon([(0, -1), (1, 0), (0, 1), (-1, 0)])
     assert len(chamadas_int) >= 1, "deveria exercitar o fallback ambiguo shapely.intersects"
     assert u_amb.symmetric_difference(certo_amb).area < 1e-6
+
+
+@pytest.mark.parametrize("off_m", [10.0, 1000.0, 7_400_000.0], ids=["10m", "1km", "utm_7400km"])
+def test_o2_4_uniao_base_grande_utm_ponto_junto_aresta(off_m):
+    # Triangulo de ~10 m com ponto quase sobre a aresta inclinada (inclusive p=[[0,0],[10_000_000,0],[3_000_001,9_999_999]])
+    p_rel = np.array([
+        [[0, 0], [10_000_000, 0], [3_000_001, 9_999_999]],
+        [[10_000_000, 0], [12_000_000, 5_000_000], [3_000_001, 9_999_999]],
+    ], dtype=np.int64)
+    base_i = np.array([int(round(300_000 * 1e6)), int(round(off_m * 1e6))], dtype=np.int64)
+    tri_uv = (p_rel + base_i) / 1e6
+    tri = np.zeros((len(tri_uv), 3, 3), dtype=np.float64)
+    tri[..., :2] = tri_uv
+    u = corte2d._uniao(tri)
+    certo = shapely.union_all(shapely.polygons(tri_uv), grid_size=1e-6)
+    assert u.symmetric_difference(certo).area < 1e-6
+
+    # Caso com furo estreito e face interna/externa junto a aresta inclinada em UTM
+    p_furo = np.array([
+        [[0, 0], [10_000_000, 0], [3_000_001, 9_999_999]],
+        [[10_000_000, 0], [10_000_000, 9_999_999], [3_000_001, 9_999_999]],
+        [[2_000_000, 1_000_000], [4_000_000, 1_000_000], [2_500_000, 2_500_000]],
+    ], dtype=np.int64)
+    # Adiciona triangulo disjunto perto da aresta para evitar simplificacao trivial
+    tri_f = np.zeros((len(p_furo), 3, 3), dtype=np.float64)
+    tri_f[..., :2] = (p_furo + base_i) / 1e6
+    uf = corte2d._uniao(tri_f)
+    certo_f = shapely.union_all(shapely.polygons(tri_f[..., :2]), grid_size=1e-6)
+    assert uf.symmetric_difference(certo_f).area < 1e-6
+
+
+def test_o2_4_uniao_pinch_e_quase_caixa(monkeypatch):
+    # Vertice pinch (g_in == 2, g_out == 2 no canto (1, 1))
+    v_p, t_p = junta(cx(0, 1, 1, 2, 0, 1), cx(1, 2, 1, 2, 1, 2))
+    tri_p = v_p[t_p][..., [0, 2, 1]]
+    chamadas_u = espiar(monkeypatch, shapely, "union_all", lambda *a, **k: 1)
+    u_p = corte2d._uniao(tri_p)
+    certo_p = shapely.union_all([shapely.box(0, 0, 1, 1), shapely.box(1, 1, 2, 2)])
+    assert len(chamadas_u) >= 1, "pinch nao pode cair no fast-path shapely.box"
+    assert u_p.symmetric_difference(certo_p).area < 1e-12
+
+    # 2 caixas disjuntas dentro do mesmo bbox [0, 3] x [0, 3] e quase-caixa com entalhe
+    for peca_q, certo_q in (
+        (junta(cx(0, 1, 1, 2, 0, 1), cx(2, 3, 1, 2, 2, 3)),
+         shapely.union_all([shapely.box(0, 0, 1, 1), shapely.box(2, 2, 3, 3)])),
+        (solido((0, 0.5, 1.5, 2), (1, 2), (0, 0.5, 2), {(1, 0, 0)}),
+         shapely.box(0, 0, 2, 2) - shapely.box(0.5, 0, 1.5, 0.5)),
+    ):
+        vq, tq = peca_q
+        chamadas_u.clear()
+        uq = corte2d._uniao(vq[tq][..., [0, 2, 1]])
+        assert len(chamadas_u) >= 1, "quase-caixa / disjuntas nao podem cair no fast-path shapely.box"
+        assert uq.symmetric_difference(certo_q).area < 1e-6
 
 
 def test_o2_4_esquadria_reusa_uniao_e_preserva_sil_em_falha(monkeypatch):

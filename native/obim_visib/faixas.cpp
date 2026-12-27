@@ -317,7 +317,7 @@ FaixasOut passagem_faixas_orientadas(
                 next_rem.push_back(t);
                 continue;
             }
-            if (t < prev_t) {
+            if (t <= prev_t) {
                 cur_sorted = false;
             }
             prev_t = t;

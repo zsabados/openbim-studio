@@ -393,6 +393,8 @@ class LigacaoCorte(LigacaoPlanta):
             try:
                 if velho():
                     return None
+                if not hasattr(self, "_v"):  # chamada direta com pecas prontas (ex.: testes)
+                    return calcula(pecas)
                 cena = getattr(self._v, "_cena", None)
                 pecas_f1 = {}
                 for g, caixa in pecas.items():
