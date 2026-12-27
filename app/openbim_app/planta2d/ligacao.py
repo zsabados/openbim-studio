@@ -53,7 +53,7 @@ def _eps_plano(z_val: float) -> float:
 
 
 def _abaixo_do_corte(zmax_local, z_c_local) -> bool:
-    if zmax_local is None or z_c_local is None:
+    if zmax_local is None or z_c_local is None or isinstance(zmax_local, bool) or isinstance(z_c_local, bool):
         return False
     try:
         zm, zc = float(zmax_local), float(z_c_local)
@@ -312,13 +312,14 @@ class LigacaoPlanta(QObject):
             itens = list(self._v._caixas.items())
         saida = {}
         for g, caixa in itens:
-            if caixa is not None and len(caixa) == 2 and len(caixa[1]) >= 3:
-                try:
-                    zmax = float(caixa[1][2])
-                except (TypeError, ValueError):
+            try:
+                if caixa is None or len(caixa) != 2 or len(caixa[1]) < 3:
                     continue
-                if math.isfinite(zmax):
-                    saida[g] = zmax
+                zmax = float(caixa[1][2])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if math.isfinite(zmax):
+                saida[g] = zmax
         return saida
 
     def _limpar_hibrido(self) -> None:
@@ -623,17 +624,21 @@ class LigacaoPlanta(QObject):
             caixas = self._snapshot_caixas_zmax()
             z_c = base[1]
             prontos_rest = {}
+            descartou_algum = False
             for g, cls in list(self._hibrido_pendentes.items()):
                 if g not in caixas:
                     continue
                 self._hibrido_pendentes.pop(g, None)
                 if cls in CLASSES_HIBRIDO_ABAIXO_CORTE and not _abaixo_do_corte(caixas[g], z_c):
+                    descartou_algum = True
                     continue
                 self._hibrido_guids.add(g)
                 self._hibrido_cls[g] = cls
                 prontos_rest[g] = cls
             if prontos_rest:
-                self._atualizar_hibrido(prontos_rest)
+                self._atualizar_hibrido(prontos_rest, pendentes_orig=set(prontos_rest))
+            elif descartou_algum:
+                self._atualizar_cache_completo_lru()
         self.planta_atualizada.emit()
         return True
 
@@ -677,7 +682,11 @@ class LigacaoPlanta(QObject):
                 fallbacks.append(g)
                 continue
             verts, tris = malha
-            if verts is None or tris is None or len(verts) == 0 or len(tris) > leve.MAX_TRIANGULOS_PLANTA:
+            if (
+                verts is None or tris is None
+                or getattr(verts, "ndim", 0) != 2 or verts.shape[0] == 0 or verts.shape[1] < 3
+                or len(tris) > leve.MAX_TRIANGULOS_PLANTA
+            ):
                 fallbacks.append(g)
                 continue
             cls_g = cls_map.get(g)
@@ -705,7 +714,7 @@ class LigacaoPlanta(QObject):
         hach = calcular_hachuras(grupos, mats, esc) if grupos else {}
         return grupos, hach, fallbacks
 
-    def _atualizar_hibrido(self, alvos_cls: dict[str, str], apagar=(), *, limpar: bool = False) -> None:
+    def _atualizar_hibrido(self, alvos_cls: dict[str, str], apagar=(), *, limpar: bool = False, pendentes_orig=()) -> None:
         gl = self._gl
         base_esp = self._base_de_agora()
         if base_esp is None or self._params is None or self._v._cena is None:
@@ -717,6 +726,7 @@ class LigacaoPlanta(QObject):
         esc = self.camada.escala_denominador
         alvos = dict(alvos_cls)
         apagar_t = tuple(apagar)
+        pend_orig_t = tuple(pendentes_orig)
         gen = self._hibrido_gen
         self._hibrido_em_voo += 1
 
@@ -744,6 +754,8 @@ class LigacaoPlanta(QObject):
                     except (ValueError, RuntimeError):
                         malhas_raw[g] = None
                 grupos, hach, fallbacks = self._processar_hibrido(malhas_raw, alvos, z_c, mats, esc)
+                if pend_orig_t:
+                    return gl, gen, (base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats, {}, (), pend_orig_t)
                 return gl, gen, (base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats)
             except Exception:  # noqa: BLE001
                 log.warning("planta %s: calculo hibrido no fundo falhou", self.gid, exc_info=True)
@@ -759,11 +771,12 @@ class LigacaoPlanta(QObject):
             self._hibrido_em_voo = max(0, self._hibrido_em_voo - 1)
         if payload is None or gl != self._gl or gen != self._hibrido_gen:
             return
-        if len(payload) == 11:
-            base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats, promovidos, desc_pend = payload
+        if len(payload) >= 11:
+            base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats, promovidos, desc_pend = payload[:11]
+            pend_orig = payload[11] if len(payload) > 11 else ()
         else:
             base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats = payload
-            promovidos, desc_pend = {}, ()
+            promovidos, desc_pend, pend_orig = {}, (), ()
         if self._base_de_agora() != base_esp:
             return
         if limpar:
@@ -773,7 +786,7 @@ class LigacaoPlanta(QObject):
         self._remover_guids_hibrido(apagar_t)
         for g in desc_pend:
             self._hibrido_pendentes.pop(g, None)
-        era_pend = set()
+        era_pend = {g for g in pend_orig if g not in apagar_set and g not in self._hibrido_recusados}
         for g, cls in promovidos.items():
             if g not in apagar_set and g not in self._hibrido_recusados and g in self._hibrido_pendentes:
                 self._hibrido_pendentes.pop(g, None)
@@ -982,10 +995,11 @@ class LigacaoPlanta(QObject):
             self._hibrido_fallback.clear()
         else:
             rev, grupos, incompleta, hach, refeitas, motor, motor_rem, peg, peg_at, peg_rem = c
+            hach_hib = {g: v for g, v in self._hach.items() if g in self._hibrido}
             if refeitas is not None:
                 fora = set(refeitas) | set(motor_rem) | set(peg_rem) | set(grupos)
                 grupos = {**{g: x for g, x in self._completo[1].items() if g not in fora}, **grupos}
-                hach = {**{g: x for g, x in self._hach.items() if g not in fora}, **hach}
+                hach = {**{g: x for g, x in self._hach.items() if g not in fora}, **hach, **hach_hib}
                 if self._pegadas is not None:
                     novas_peg = dict(self._pegadas)
                     for g in peg_rem:
@@ -995,7 +1009,6 @@ class LigacaoPlanta(QObject):
                     self._pegadas = novas_peg
             else:
                 self._pegadas = dict(peg) if peg is not None else None
-                hach_hib = {g: v for g, v in self._hach.items() if g in self._hibrido}
                 hach = {**hach, **hach_hib}
             self._completo, self._hach = (rev, grupos), hach
             self._motor_pecas = list(motor) if motor is not None else None
@@ -1602,7 +1615,8 @@ class LigacaoPlanta(QObject):
                     if em_pend:
                         v_g = itens[g][0]
                         if hib_pend[g] in CLASSES_HIBRIDO_ABAIXO_CORTE and (
-                            v_g is None or not len(v_g) or not _abaixo_do_corte(float(v_g[:, 2].max()), z_c)
+                            v_g is None or getattr(v_g, "ndim", 0) != 2 or v_g.shape[0] == 0 or v_g.shape[1] < 3
+                            or not _abaixo_do_corte(float(v_g[:, 2].max()), z_c)
                         ):
                             descartados_pend.append(g)
                             continue

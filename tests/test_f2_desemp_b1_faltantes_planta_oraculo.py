@@ -68,6 +68,8 @@ def test_01_classes_abaixo_corte_helpers_e_snapshot_caixas():
     # _eps_plano e _abaixo_do_corte
     assert ligacao._abaixo_do_corte(None, 1.2) is False
     assert ligacao._abaixo_do_corte(0.5, None) is False
+    assert ligacao._abaixo_do_corte(True, 1.2) is False
+    assert ligacao._abaixo_do_corte(0.5, False) is False
     assert ligacao._abaixo_do_corte(float("nan"), 1.2) is False
     assert ligacao._abaixo_do_corte(0.5, float("inf")) is False
     assert ligacao._abaixo_do_corte(0.5, 1.2) is True
@@ -80,11 +82,16 @@ def test_01_classes_abaixo_corte_helpers_e_snapshot_caixas():
     flow = S7.caixa(f, "IfcFlowTerminal", "Cooktop", 1, 0, 0, 0.6, 0.5, 0.1)
     lum = S7.caixa(f, "IfcLightFixture", "Spot", 2, 0, 0, 0.2, 0.2, 0.1)
     slab = S7.caixa(f, "IfcSlab", "Piso", 3, 0, -0.2, 2.0, 2.0, 0.2)
+    slab_std = S7.caixa(f, "IfcSlabStandardCase", "PisoStd", 4, 0, -0.2, 2.0, 2.0, 0.2)
     geo = S7.caixa(f, "IfcGeographicElement", "Grama", 6, 0, -0.3, 2.0, 2.0, 0.25)
     slab_ab = S7.caixa(f, "IfcSlab", "PisoVao", 9, 0, -0.2, 2.0, 2.0, 0.2)
     op = S7.caixa(f, "IfcOpeningElement", "Vao", 9, 0, -0.2, 0.5, 0.5, 0.2)
     f.create_entity("IfcRelVoidsElement", GlobalId=ifcopenshell.guid.new(), RelatingBuildingElement=slab_ab, RelatedOpeningElement=op)
-    S7.conter(f, pav, proxy, flow, lum, slab, geo, slab_ab)
+    slab_agg = S7.elemento(f, "IfcSlab", "PisoAgg")
+    S7.agregar(f, slab_agg, S7.caixa(f, "IfcBuildingElementProxy", "ParteSlab", 12, 0, 0, 0.2, 0.2, 0.2))
+    geo_agg = S7.elemento(f, "IfcGeographicElement", "GeoAgg")
+    S7.agregar(f, geo_agg, S7.caixa(f, "IfcBuildingElementProxy", "ParteGeo", 13, 0, 0, 0.2, 0.2, 0.2))
+    S7.conter(f, pav, proxy, flow, lum, slab, slab_std, geo, slab_ab, slab_agg, geo_agg)
 
     assert ligacao.eh_hibrido_movel(proxy) is True
     assert ligacao.eh_hibrido_movel(flow) is True
@@ -92,10 +99,22 @@ def test_01_classes_abaixo_corte_helpers_e_snapshot_caixas():
     assert ligacao.eh_hibrido_movel(slab) is False  # sem zmax/z_c -> False
     assert ligacao.eh_hibrido_movel(slab, zmax_local=0.0, z_c_local=1.2) is True
     assert ligacao.eh_hibrido_movel(slab, zmax_local=1.5, z_c_local=1.2) is False
+    assert ligacao.eh_hibrido_movel(slab_std, zmax_local=0.0, z_c_local=1.2) is True
     assert ligacao.eh_hibrido_movel(geo, zmax_local=-0.05, z_c_local=1.2) is True
     assert ligacao.eh_hibrido_movel(slab_ab, zmax_local=0.0, z_c_local=1.2) is False
+    assert ligacao.eh_hibrido_movel(slab_agg, zmax_local=0.0, z_c_local=1.2) is False
+    assert ligacao.eh_hibrido_movel(geo_agg, zmax_local=0.0, z_c_local=1.2) is False
 
-    # _snapshot_caixas_zmax filtra entradas invalidas e nao finitas
+    # _snapshot_caixas_zmax filtra entradas invalidas e adquire _caixas_lock
+    eventos_lock = []
+
+    class _LockEsp:
+        def __enter__(self):
+            eventos_lock.append("enter")
+
+        def __exit__(self, *a):
+            eventos_lock.append("exit")
+
     fake = SimpleNamespace(
         _v=SimpleNamespace(
             _caixas={
@@ -103,12 +122,15 @@ def test_01_classes_abaixo_corte_helpers_e_snapshot_caixas():
                 "nan": ((0.0, 0.0, 0.0), (1.0, 1.0, float("nan"))),
                 "curta": ((0.0, 0.0, 0.0), (1.0, 1.0)),
                 "tupla_1": ((0.0, 0.0, 0.0),),
+                "str_mal": "invalido",
+                "none": None,
             },
-            _caixas_lock=None,
+            _caixas_lock=_LockEsp(),
         )
     )
     snap = ligacao.LigacaoPlanta._snapshot_caixas_zmax(fake)
     assert snap == {"ok": 0.75} and math.isfinite(snap["ok"])
+    assert eventos_lock == ["enter", "exit"]
 
 
 # ---------------------------------------------------------------------------
@@ -428,4 +450,215 @@ def test_06_lru_restaura_e_promove_hibrido_pendentes(janela7, monkeypatch, erros
     assert g_mp in lig2._hibrido_guids and g_sbx in lig2._hibrido_guids
     assert g_sal not in lig2._hibrido_guids and g_sal not in lig2._hibrido_pendentes
     assert {g_mp, g_sbx, g_sal} <= set(lig2.widget._completo)
+    assert erros == []
+
+
+# ---------------------------------------------------------------------------
+# Teste 7: Lacunas T3 (corridas _aplicar/_tratar, fallbacks era_pend/LRU, _completo_lido hach_hib, _ao_lote)
+# ---------------------------------------------------------------------------
+def test_07_lacunas_b1_corridas_fallbacks_completo_hach_e_lru(janela7, monkeypatch, erros):
+    monkeypatch.setattr(ligacao, "ATRASO_COMPLETO_MS", 50)
+    t = janela7
+    ligar_cena(t, monkeypatch)
+    t.pr = pr = t.w.projeto
+    t.fazer = lambda _r=None: t.w._aplicar_resumo(pr.historico.ultimo_resumo)
+
+    PA.criar(pr.sessao, pr.historico, PA.Geo(t.niveis["Térreo"], (0.0, 0.0), (4.0, 0.0), 0.0, 2.8, 0.15, "eixo", None),
+             fabrica=("Parede 15 cm", "Bloco cerâmico"))
+    with pr.sessao.escrever() as esc, pr.historico.transacao(esc, rotulo="lacunas"):
+        f = esc.arquivo
+        k = PA._k(f)
+        pav = f.by_guid(t.niveis["Térreo"])
+        m1 = S7.caixa(f, "IfcFurniture", "M1", 8.0 * k, 0.0, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        m2 = S7.caixa(f, "IfcFurniture", "M2", 11.0 * k, 0.0, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        m3 = S7.caixa(f, "IfcFurniture", "M3", 14.0 * k, 0.0, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        S7.conter(f, pav, m1, m2, m3)
+        g1, g2, g3 = m1.GlobalId, m2.GlobalId, m3.GlobalId
+    t.fazer(None)
+    assert t.w.aguardar_3d(15.0)
+
+    pedidos_ger = []
+    orig_pedir = t.w.gerente_planta().pedir
+    monkeypatch.setattr(t.w.gerente_planta(), "pedir", lambda *a, **k: (pedidos_ger.append(dict(k)), orig_pedir(*a, **k))[1])
+
+    lig = t.lig = abrir(t)
+    assentar(t)
+    base_esp = lig._base_de_agora()
+    rev = pr.historico.revisao
+    grp1 = completo.Grupo(g1, "IfcFurniture", (), (), (), None, None)
+
+    # (a) _aplicar_hibrido nao promove g em apagar_set, _hibrido_recusados ou fora de _hibrido_pendentes
+    lig._hibrido_pendentes = {g1: "IfcFurniture", g2: "IfcFurniture"}
+    lig._hibrido_recusados.add(g2)
+    lig._hibrido_guids.discard(g1)
+    lig._hibrido_guids.discard(g2)
+    lig._hibrido_guids.discard(g3)
+    lig._aplicar_hibrido(
+        (
+            lig._gl, lig._hibrido_gen,
+            (base_esp, rev, {g1: grp1, g2: grp1, g3: grp1}, {}, (g1,), [],
+             {g1: "IfcFurniture", g2: "IfcFurniture", g3: "IfcFurniture"}, False, {},
+             {g1: "IfcFurniture", g2: "IfcFurniture", g3: "IfcFurniture"}, ()),
+        ),
+        contado=False,
+    )
+    assert not ({g1, g2, g3} & lig._hibrido_guids)
+
+    # (b) _tratar_acao_hibrida com g in _hibrido_recusados nao ressuscita e preserva _devendo[g]
+    lig._hibrido_recusados.add(g2)
+    lig._devendo[g2] = rev
+    pedidos_ger.clear()
+    lig._tratar_acao_hibrida((g2,), (), {g2: "IfcFurniture"})
+    assert g2 not in lig._hibrido_guids and g2 in lig._devendo and pedidos_ger == []
+    lig._hibrido_recusados.discard(g2)
+    lig._devendo.pop(g2, None)
+
+    # (c) fallback de era_pend: ja_no_completo=True -> 0 OCCT; ja_no_completo=False -> pede so_guids=[g]
+    g_in = "PEND_JA_COMPLETO_0001"
+    g_out = "PEND_SEM_COMPLETO_001"
+    lig._completo[1][g_in] = completo.Grupo(g_in, "IfcFurniture", (), (), (), None, None)
+    lig._hibrido_pendentes = {g_in: "IfcFurniture", g_out: "IfcFurniture"}
+    pedidos_ger.clear()
+    lig._aplicar_hibrido(
+        (
+            lig._gl, lig._hibrido_gen,
+            (base_esp, rev, {}, {}, (), [g_in], {g_in: "IfcFurniture"}, False, {},
+             {g_in: "IfcFurniture"}, ()),
+        ),
+        contado=False,
+    )
+    assert pedidos_ger == [] and g_in in lig._hibrido_recusados
+    lig._hibrido_recusados.discard(g_in)
+    lig._completo[1].pop(g_in, None)
+
+    lig._aplicar_hibrido(
+        (
+            lig._gl, lig._hibrido_gen,
+            (base_esp, rev, {}, {}, (), [g_out], {g_out: "IfcFurniture"}, False, {},
+             {g_out: "IfcFurniture"}, ()),
+        ),
+        contado=False,
+    )
+    assert any(p.get("so_guids") == [g_out] for p in pedidos_ger)
+    assentar(t)
+
+    # (c2) fallback de era_pend vindo do restore LRU com ja_no_completo=True -> 0 OCCT
+    lig._hibrido_pendentes = {g1: "IfcFurniture"}
+    lig._completo[1][g1] = grp1
+    lig._atualizar_cache_completo_lru()
+    assert t.w.fechar_aba(t.w.abas.indice_da_vista(lig.gid))
+    with monkeypatch.context() as mp:
+        mp.setattr(ligacao.LigacaoPlanta, "_processar_hibrido", lambda *_a, **_k: ({}, {}, [g1]))
+        pedidos_ger.clear()
+        lig_lru = t.lig = abrir(t)
+        assert lig_lru.aguardar(15.0)
+        assert pedidos_ger == []
+
+    # (e) _completo_lido (full e parcial) preserva hach_hib sobre hach OCCT
+    h_hib_val = (grp1, None, 100.0, np.zeros((1, 4)))
+    h_occt_val = (completo.Grupo(g1, "IfcFurniture", (), (), (), None, None), None, 100.0, np.ones((1, 4)))
+    lig_lru._hibrido[g1] = grp1
+    lig_lru._hach[g1] = h_hib_val
+    lig_lru._completo_lido((
+        lig_lru._gl,
+        (rev, {g1: h_occt_val[0]}, False, {g1: h_occt_val}, None, [], [], {}, {}, ()),
+        False,
+    ))
+    assert lig_lru._hach[g1] is h_hib_val
+    lig_lru._completo_lido((
+        lig_lru._gl,
+        (rev, {g1: h_occt_val[0]}, False, {g1: h_occt_val}, [g1], [], [], {}, {}, ()),
+        True,
+    ))
+    assert lig_lru._hach[g1] is h_hib_val
+
+    # (f) _hibrido_em_voo > 0 segura LRU; restore com descarte e not prontos_rest atualiza LRU
+    t.w._cache_completo.clear()
+    lig_lru._hibrido_em_voo = 1
+    lig_lru._atualizar_cache_completo_lru()
+    assert t.w._cache_completo == {}
+    lig_lru._hibrido_em_voo = 0
+
+    g_al = "PEND_ALTO_DESC_00001"
+    t.v._caixas[g_al] = (np.array([0.0, 0.0, 0.0]), np.array([1.0, 1.0, lig_lru._base_de_agora()[1] + 2.0]))
+    lig_lru._hibrido_pendentes = {g_al: "IfcSlab"}
+    lig_lru._atualizar_cache_completo_lru()
+    assert len(t.w._cache_completo) == 1
+    assert t.w.fechar_aba(t.w.abas.indice_da_vista(lig_lru.gid))
+    lig_lru2 = t.lig = abrir(t)
+    assert g_al not in lig_lru2._hibrido_pendentes
+    entrada_lru = next(iter(t.w._cache_completo.values()))
+    assert entrada_lru[5][4] == {}
+
+    # (g) rem_hib e desc_pend em _ao_lote (remocao de pendente e descarte por malha invalida)
+    lig_lru2._hibrido_pendentes = {"REM_PEND_01": "IfcFurniture", g3: "IfcSlab"}
+    v_2d = np.zeros((4, 2), dtype=np.float64)  # shape < 3 -> descartado em _ao_lote
+    verts_rec = np.zeros(4, dtype=[("pos", np.float32, (3,))])
+    objs_rec = np.array(
+        [(g3.encode("ascii").ljust(36, b"\0"), 0, 4, 0, 3)],
+        dtype=[("guid", "S36"), ("primeiro_vertice", np.int32), ("n_vertices", np.int32),
+               ("primeiro_indice", np.int32), ("n_indices", np.int32)],
+    )
+    lote_rem = SimpleNamespace(
+        vertices=verts_rec,
+        indices=np.array([0, 1, 2], dtype=np.uint32),
+        objetos=objs_rec,
+        deslocamento=np.array(DESL, dtype=np.float64),
+    )
+    # Sem verts válidos no lote (e.g. out-of-storey / zmax > z_c): descarta g3 e remove REM_PEND_01
+    t.v.pecas_mudaram.emit(lote_rem, ("REM_PEND_01",))
+    assert lig_lru2.aguardar(15.0)
+    assert "REM_PEND_01" not in lig_lru2._hibrido_pendentes and g3 not in lig_lru2._hibrido_pendentes
+    assert v_2d.shape[1] == 2
+    assert erros == []
+
+
+# ---------------------------------------------------------------------------
+# Teste 8: Troca de CutHeight descendo e subindo em IfcSlab
+# ---------------------------------------------------------------------------
+def test_08_cutheight_sobe_e_desce_em_ifcslab(janela7, monkeypatch, erros):
+    import ifcopenshell.api
+    import ifcopenshell.util.element as U
+
+    monkeypatch.setattr(ligacao, "ATRASO_COMPLETO_MS", 50)
+    t = janela7
+    ligar_cena(t, monkeypatch)
+    t.pr = pr = t.w.projeto
+    t.fazer = lambda _r=None: t.w._aplicar_resumo(pr.historico.ultimo_resumo)
+
+    PA.criar(pr.sessao, pr.historico, PA.Geo(t.niveis["Térreo"], (0.0, 0.0), (4.0, 0.0), 0.0, 2.8, 0.15, "eixo", None),
+             fabrica=("Parede 15 cm", "Bloco cerâmico"))
+    with pr.sessao.escrever() as esc, pr.historico.transacao(esc, rotulo="slab_cut"):
+        f = esc.arquivo
+        k = PA._k(f)
+        slab = S7.caixa(f, "IfcSlab", "LajeMedia", 8.0 * k, 0.0, 0.0, 2.0 * k, 2.0 * k, 0.8 * k)
+        S7.conter(f, f.by_guid(t.niveis["Térreo"]), slab)
+        s_gid = slab.GlobalId
+    t.fazer(None)
+    assert t.w.aguardar_3d(15.0)
+
+    lig = t.lig = abrir(t)
+    assentar(t)
+    # CutHeight=1.2m: laje 0..0.8m abaixo do corte -> hibrido sem corte
+    assert s_gid in lig._hibrido_guids
+    assert lig.widget._completo[s_gid].corte == ()
+
+    def set_cut(h: float):
+        with pr.sessao.escrever() as esc, pr.historico.transacao(esc, rotulo=f"cut_{h}"):
+            anot = esc.arquivo.by_guid(lig.gid)
+            d = U.get_pset(anot, "OBIM_View")
+            p = esc.arquivo.by_id(d["id"]) if d else ifcopenshell.api.run("pset.add_pset", esc.arquivo, product=anot, name="OBIM_View")
+            ifcopenshell.api.run("pset.edit_pset", esc.arquivo, pset=p, properties={"CutHeight": h})
+        t.fazer(None)
+        assentar(t)
+
+    # Desce CutHeight para 0.4m: laje cruza o corte -> sai do hibrido para OCCT com corte
+    set_cut(0.4)
+    assert s_gid not in lig._hibrido_guids
+    assert len(lig.widget._completo[s_gid].corte) == 1
+
+    # Sobe CutHeight de volta para 1.2m: laje volta abaixo do corte -> entra no hibrido sem corte
+    set_cut(1.2)
+    assert s_gid in lig._hibrido_guids
+    assert lig.widget._completo[s_gid].corte == ()
     assert erros == []
