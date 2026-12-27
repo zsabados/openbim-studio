@@ -67,7 +67,10 @@ def desenhar_peca_malha(
     z_c: float,
 ) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]] | None:
     """Desenha corte e vista de uma peca a partir da malha local, ou None para fallback OCCT."""
-    zc_f = float(z_c)
+    try:
+        zc_f = float(z_c)
+    except (TypeError, ValueError):
+        return None
     if not math.isfinite(zc_f):
         return None
     validada = _validar_malha(verts_raw, tris_raw)
@@ -76,44 +79,61 @@ def desenhar_peca_malha(
     v, t = validada
 
     eps = _eps_plano(zc_f)
-    zmin = float(v[:, 2].min())
-    zmax = float(v[:, 2].max())
-    if zmin > zc_f + eps:
-        return (), ()
-    if zmax <= zc_f + eps:
-        return (), tuple(np.asarray(p, dtype=np.float64) for p in visibilidade.linhas_visiveis(v, t))
+    try:
+        zmin = float(v[:, 2].min())
+        zmax = float(v[:, 2].max())
+        if zmin > zc_f + eps:
+            return (), ()
+        if zmax <= zc_f + eps:
+            return (), tuple(np.asarray(p, dtype=np.float64) for p in visibilidade.linhas_visiveis(v, t))
 
-    chaves = np.round(v / 1e-5).astype(np.int64)
-    _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
-    v = v[prim]
-    t = inv.reshape(-1)[t]
+        chaves = np.round(v / 1e-5).astype(np.int64)
+        _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
+        v = v[prim]
+        t = inv.reshape(-1)[t]
 
-    vz = v[:, 2]
-    z_ef = next(
-        (cand for cand in (zc_f, *(zc_f + d for d in _DELTAS_PLANO)) if not np.any(np.abs(vz - cand) <= _eps_plano(cand))),
-        None,
-    )
-    if z_ef is None:
-        return None
+        vz = v[:, 2]
+        zmin = float(vz.min())
+        zmax = float(vz.max())
+        if zmin > zc_f + eps:
+            return (), ()
+        if zmax <= zc_f + eps:
+            return (), tuple(np.asarray(p, dtype=np.float64) for p in visibilidade.linhas_visiveis(v, t))
 
-    v_ab, t_ab, segs = corte_plano.cortar_malha_no_plano(v, t, z_ef)
-    fechados: list[np.ndarray] = []
-    abertos: list[np.ndarray] = []
-    if len(segs) > 0:
-        fech_raw, ab_raw = aneis.aneis_de_segmentos(segs)
-        if not fech_raw and not ab_raw:
+        z_ef = None
+        for cand in (zc_f, *(zc_f + d for d in _DELTAS_PLANO)):
+            eps_c = _eps_plano(cand)
+            if zmin + eps_c < cand < zmax - eps_c and not np.any(np.abs(vz - cand) <= eps_c):
+                z_ef = cand
+                break
+        if z_ef is None:
             return None
-        fechados = [a for a in fech_raw if abs(_area_estavel(a)) > 1e-12]
-        abertos = list(ab_raw)
 
-    corte = tuple(np.vstack([a, a[:1]]) for a in fechados)
-    vista_pols: list[np.ndarray] = [np.asarray(a, dtype=np.float64) for a in abertos if len(a) >= 2]
-    if len(t_ab) > 0:
-        pols = visibilidade.linhas_visiveis(v_ab, t_ab)
-        if fechados and pols:
-            pols = recorte.recortar_fora_dos_aneis(pols, fechados, encolher=5e-4)
-        vista_pols.extend(np.asarray(p, dtype=np.float64) for p in pols if len(p) >= 2)
-    return corte, tuple(vista_pols)
+        v_ab, t_ab, segs = corte_plano.cortar_malha_no_plano(v, t, z_ef)
+        fechados: list[np.ndarray] = []
+        abertos: list[np.ndarray] = []
+        grupos = []
+        if len(segs) > 0:
+            fech_raw, ab_raw = aneis.aneis_de_segmentos(segs)
+            if not fech_raw and not ab_raw:
+                return None
+            fechados = [a for a in fech_raw if abs(_area_estavel(a)) > 1e-12]
+            abertos = list(ab_raw)
+            grupos = oclusores._agrupar_aneis(fechados) if fechados else []
+            if fechados and not grupos:
+                abertos.extend(np.vstack([a, a[:1]]) for a in fechados)
+                fechados = []
+
+        corte = tuple(np.vstack([a, a[:1]]) for a in fechados)
+        vista_pols: list[np.ndarray] = [np.asarray(a, dtype=np.float64) for a in abertos if len(a) >= 2]
+        if len(t_ab) > 0:
+            pols = visibilidade.linhas_visiveis(v_ab, t_ab)
+            if grupos and pols:
+                pols = recorte.recortar_fora_dos_aneis(pols, [rings for rings, _ in grupos], encolher=5e-4)
+            vista_pols.extend(np.asarray(p, dtype=np.float64) for p in pols if len(p) >= 2)
+        return corte, tuple(vista_pols)
+    except (ValueError, RuntimeError):
+        return None
 
 
 def _anel_para_d(

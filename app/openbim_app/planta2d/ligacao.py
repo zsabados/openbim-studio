@@ -244,6 +244,7 @@ class LigacaoPlanta(QObject):
         self._pegadas, self._motor_pecas = None, None  # cache de pegadas por guid e ids do motor rapido
         self._hibrido, self._hibrido_cls, self._hibrido_guids, self._hibrido_base = {}, {}, set(), None
         self._hibrido_rev, self._hibrido_fallback, self._hibrido_recusados, self._excluir_em_voo = {}, set(), set(), set()
+        self._hibrido_em_voo, self._hibrido_gen = 0, 0
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -289,6 +290,20 @@ class LigacaoPlanta(QObject):
         self._hibrido_fallback.clear()
         self._hibrido_recusados.clear()
         self._hibrido_base = None
+        self._hibrido_em_voo = 0
+        self._hibrido_gen += 1
+
+    def _remover_guids_hibrido(self, guids, *, recusar: bool = False) -> None:
+        for g in guids:
+            self._hibrido.pop(g, None)
+            self._hibrido_cls.pop(g, None)
+            self._hibrido_guids.discard(g)
+            self._hibrido_rev.pop(g, None)
+            self._hach.pop(g, None)
+            if recusar:
+                self._hibrido_recusados.add(g)
+            else:
+                self._hibrido_recusados.discard(g)
 
     # --- desenho 2D (S11-C5) ---
     def _pedir_desenhos(self, resumo=None) -> None:
@@ -344,7 +359,7 @@ class LigacaoPlanta(QObject):
                         apagados = set().union(*(r.apagados for r in passos))
                         alvos_hib = tocadas - ({pav_gid} if len(tocadas) > 1 and pav_gid not in criados and pav_gid not in apagados else set())
                         if alvos_hib:
-                            apagar_hib, atualizar_hib, so_hib = [], {}, True
+                            apagar_hib, despromover_hib, atualizar_hib, so_hib = [], [], {}, True
                             for g in alvos_hib:
                                 try:
                                     ent = a.by_guid(g)
@@ -355,8 +370,15 @@ class LigacaoPlanta(QObject):
                                         apagar_hib.append(g)
                                     else:
                                         so_hib = False
-                                        break
-                                elif g in hib_guids or (
+                                elif g in hib_guids:
+                                    if not eh_hibrido_movel(ent):
+                                        despromover_hib.append(g)
+                                        so_hib = False
+                                    elif _nivel(ent, set()) == pav_gid:
+                                        atualizar_hib[g] = ent.is_a()
+                                    else:
+                                        apagar_hib.append(g)
+                                elif (
                                     g not in hib_recusados
                                     and eh_hibrido_movel(ent)
                                     and (g in caixas_snap or (g in criados and getattr(ent, "Representation", None)))
@@ -367,10 +389,11 @@ class LigacaoPlanta(QObject):
                                         apagar_hib.append(g)
                                 else:
                                     so_hib = False
-                                    break
-                            if so_hib:
+                            if despromover_hib:
+                                hib_acao = ((), (), {}, tuple(despromover_hib))
+                            elif so_hib:
                                 completo = False
-                                hib_acao = (tuple(sorted(tocadas)), tuple(apagar_hib), atualizar_hib)
+                                hib_acao = (tuple(sorted(tocadas)), tuple(apagar_hib), atualizar_hib, ())
             except ModeloOcupado:
                 return gl, passos, False, None, False, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
@@ -474,6 +497,7 @@ class LigacaoPlanta(QObject):
             and not self._devendo
             and self._chave is None
             and not self._hibrido_fallback
+            and self._hibrido_em_voo == 0
         ):
             self._guardar_cache_completo(
                 self._pr.historico.revisao,
@@ -515,18 +539,24 @@ class LigacaoPlanta(QObject):
         return True
 
     def _coletar_hibrido_candidatos(self) -> dict[str, str]:
-        from openbim_app.desenho.selecao import _candidatos_planta
+        from openbim_app.desenho.selecao import CATEGORIAS_PADRAO_PLANTA_OCULTAS, _candidatos_planta
         from openbim_app.sessao_modelo import ModeloOcupado
         caixas = self._snapshot_caixas()
         if not caixas or self._params is None:
             return {}
+        cats = tuple(getattr(self, "_categorias_ocultas", ()) or ()) + CATEGORIAS_PADRAO_PLANTA_OCULTAS
         try:
             with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                 pav = a.by_guid(self._params[0])
                 return {
                     e.GlobalId: e.is_a()
                     for e in _candidatos_planta(pav)
-                    if getattr(e, "Representation", None) and e.GlobalId in caixas and eh_hibrido_movel(e)
+                    if (
+                        getattr(e, "Representation", None)
+                        and e.GlobalId in caixas
+                        and eh_hibrido_movel(e)
+                        and not any(e.is_a(c) for c in cats)
+                    )
                 }
         except (ModeloOcupado, RuntimeError):
             return {}
@@ -543,7 +573,11 @@ class LigacaoPlanta(QObject):
             if verts is None or tris is None or len(tris) > leve.MAX_TRIANGULOS_PLANTA:
                 fallbacks.append(g)
                 continue
-            res = desenhar_peca_malha(verts, tris, z_c)
+            try:
+                res = desenhar_peca_malha(verts, tris, z_c)
+            except Exception:  # noqa: BLE001
+                log.warning("planta %s: desenhar_peca_malha falhou em %s", self.gid, g, exc_info=True)
+                res = None
             if res is None:
                 fallbacks.append(g)
                 continue
@@ -569,54 +603,60 @@ class LigacaoPlanta(QObject):
         esc = self.camada.escala_denominador
         alvos = dict(alvos_cls)
         apagar_t = tuple(apagar)
+        gen = self._hibrido_gen
+        self._hibrido_em_voo += 1
 
         def fn():
             from openbim_app.sessao_modelo import ModeloOcupado
-            if not self._aberta or gl != self._gl:
-                return None
-            mats = dict(mats_base)
-            faltam_mat = [g for g in alvos if g not in mats]
-            if faltam_mat:
-                try:
-                    with self._pr.sessao.ler(espera=ESPERA_LER) as a:
-                        mats.update(materiais.materiais_das_pecas(a, faltam_mat))
-                except (ModeloOcupado, RuntimeError):
-                    pass
-                except Exception:
-                    log.warning("planta %s: materiais hibridos nao lidos", self.gid, exc_info=True)
-            malhas_raw = {}
-            for g in alvos:
+            try:
                 if not self._aberta or gl != self._gl:
-                    return None
-                try:
-                    malhas_raw[g] = cena.geometria(g, leve.MAX_TRIANGULOS_PLANTA)
-                except (ValueError, RuntimeError):
-                    malhas_raw[g] = None
-            grupos, hach, fallbacks = self._processar_hibrido(malhas_raw, alvos, z_c, mats, esc)
-            return gl, base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats
+                    return gl, gen, None
+                mats = dict(mats_base)
+                faltam_mat = [g for g in alvos if g not in mats]
+                if faltam_mat:
+                    try:
+                        with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                            mats.update(materiais.materiais_das_pecas(a, faltam_mat))
+                    except (ModeloOcupado, RuntimeError):
+                        pass
+                    except Exception:
+                        log.warning("planta %s: materiais hibridos nao lidos", self.gid, exc_info=True)
+                malhas_raw = {}
+                for g in alvos:
+                    if not self._aberta or gl != self._gl:
+                        return gl, gen, None
+                    try:
+                        malhas_raw[g] = cena.geometria(g, leve.MAX_TRIANGULOS_PLANTA)
+                    except (ValueError, RuntimeError):
+                        malhas_raw[g] = None
+                grupos, hach, fallbacks = self._processar_hibrido(malhas_raw, alvos, z_c, mats, esc)
+                return gl, gen, (base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats)
+            except Exception:  # noqa: BLE001
+                log.warning("planta %s: calculo hibrido no fundo falhou", self.gid, exc_info=True)
+                return gl, gen, None
 
         self._submeter(fn, self._aplicar_hibrido)
 
-    def _aplicar_hibrido(self, r) -> None:
+    def _aplicar_hibrido(self, r, *, contado: bool = True) -> None:
         if r is None or not self._aberta:
             return
-        gl, base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats = r
-        if gl != self._gl or self._base_de_agora() != base_esp:
+        gl, gen, payload = r
+        if contado and gl == self._gl and gen == self._hibrido_gen:
+            self._hibrido_em_voo = max(0, self._hibrido_em_voo - 1)
+        if payload is None or gl != self._gl or gen != self._hibrido_gen:
+            return
+        base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats = payload
+        if self._base_de_agora() != base_esp:
             return
         if limpar:
             self._hibrido.clear()
             self._hibrido_rev.clear()
-        for g in apagar_t:
-            self._hibrido.pop(g, None)
-            self._hibrido_cls.pop(g, None)
-            self._hibrido_guids.discard(g)
-            self._hibrido_rev.pop(g, None)
-            self._hibrido_recusados.discard(g)
-            self._hach.pop(g, None)
+        self._remover_guids_hibrido(apagar_t)
         for g, grupo in grupos.items():
+            if g not in self._hibrido_guids:
+                continue
             self._hibrido[g] = grupo
             self._hibrido_cls[g] = alvos.get(g, grupo.classe)
-            self._hibrido_guids.add(g)
             self._hibrido_rev[g] = rev
             self._hibrido_recusados.discard(g)
             if g in hach:
@@ -626,12 +666,9 @@ class LigacaoPlanta(QObject):
             if g in mats and g not in self.materiais:
                 self.materiais[g] = mats[g]
         for g in fallbacks:
-            self._hibrido.pop(g, None)
-            self._hibrido_cls.pop(g, None)
-            self._hibrido_rev.pop(g, None)
-            self._hach.pop(g, None)
-            self._hibrido_guids.discard(g)
-            self._hibrido_recusados.add(g)
+            if not limpar and g not in self._hibrido_guids:
+                continue
+            self._remover_guids_hibrido((g,), recusar=True)
             if g in self._excluir_em_voo or self._chave is None:
                 self._hibrido_fallback.add(g)
         self._hibrido_base = base_esp
@@ -645,16 +682,22 @@ class LigacaoPlanta(QObject):
         else:
             self._atualizar_cache_completo_lru()
 
-    def _tratar_acao_hibrida(self, tocadas: tuple[str, ...], apagar_hib: tuple[str, ...], atualizar_hib: dict[str, str]) -> None:
+    def _tratar_acao_hibrida(
+        self,
+        tocadas: tuple[str, ...],
+        apagar_hib: tuple[str, ...],
+        atualizar_hib: dict[str, str],
+        despromover_hib: tuple[str, ...] = (),
+    ) -> None:
+        desp_set = set(despromover_hib)
+        if despromover_hib:
+            self._remover_guids_hibrido(despromover_hib, recusar=True)
+            rev = self._pr.historico.revisao
+            self._devendo.update(dict.fromkeys(despromover_hib, rev))
         for g in tocadas:
-            self._devendo.pop(g, None)
-        for g in apagar_hib:
-            self._hibrido.pop(g, None)
-            self._hibrido_cls.pop(g, None)
-            self._hibrido_guids.discard(g)
-            self._hibrido_rev.pop(g, None)
-            self._hibrido_recusados.discard(g)
-            self._hach.pop(g, None)
+            if g not in desp_set:
+                self._devendo.pop(g, None)
+        self._remover_guids_hibrido(apagar_hib)
         for g, cls in atualizar_hib.items():
             self._hibrido_guids.add(g)
             self._hibrido_cls[g] = cls
@@ -662,10 +705,11 @@ class LigacaoPlanta(QObject):
         prontos_3d = {g: cls for g, cls in atualizar_hib.items() if g in caixas}
         if prontos_3d:
             self._atualizar_hibrido(prontos_3d)
-        elif apagar_hib:
+        elif apagar_hib or despromover_hib:
             self._trocar()
             self.planta_atualizada.emit()
-            self._atualizar_cache_completo_lru()
+            if not despromover_hib:
+                self._atualizar_cache_completo_lru()
 
     def pedir_completo(self) -> None:
         if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
@@ -680,17 +724,12 @@ class LigacaoPlanta(QObject):
         cand = {}
         hibrido_ativo = self._hibrido_ativo()
         if not parcial:
+            self._limpar_hibrido()
             if hibrido_ativo:
                 cand = self._coletar_hibrido_candidatos()
-                self._hibrido.clear()
-                self._hibrido_rev.clear()
-                self._hibrido_fallback.clear()
-                self._hibrido_recusados.clear()
                 self._hibrido_cls = dict(cand)
                 self._hibrido_guids = set(cand)
                 self._hibrido_base = agora
-            else:
-                self._limpar_hibrido()
         so = {"so_guids": sorted(self._devendo)} if parcial else {}
         if parcial and self._pegadas is not None:
             so["pegadas_cache"] = self._pegadas
@@ -787,6 +826,7 @@ class LigacaoPlanta(QObject):
         if c is None:
             self._completo, self._hach, self._base, self._pegadas, self._motor_pecas = None, {}, None, None, None
             self._excluir_em_voo = set()
+            self._hibrido_fallback.clear()
         else:
             rev, grupos, incompleta, hach, refeitas, motor, motor_rem, peg, peg_at, peg_rem = c
             if refeitas is not None:
@@ -810,6 +850,8 @@ class LigacaoPlanta(QObject):
             pode_parcial = motor is not None and (motor == [] or self._pegadas is not None)
             self._base = self._base_em_voo if pode_parcial and not incompleta else None
             self._excluir_em_voo = set()
+            if self._base is None:
+                self._hibrido_fallback.clear()
             if self._hibrido_fallback and not incompleta and self._base is not None:
                 fb = set(self._hibrido_fallback)
                 self._hibrido_fallback.clear()
@@ -819,7 +861,7 @@ class LigacaoPlanta(QObject):
                 self._trocar()
                 self.pedir_completo()
                 return
-            if not self._hibrido_fallback:
+            if not self._hibrido_fallback and self._hibrido_em_voo == 0:
                 self._guardar_cache_completo(rev, grupos, hach, incompleta, motor, self._pegadas)
         self._hach_pedida = None
         self._definir_simplificada(c is None or c[2])
@@ -1352,13 +1394,18 @@ class LigacaoPlanta(QObject):
             self._submeter(lambda: self._trabalho(lambda a: (pesadas, ()), gl, None, desl))
 
     def _depois_lote(self, r) -> None:
-        if r is None:
+        if r is None or not self._aberta:
             return
-        calc, hib_res = r
-        self._depois_calculo(calc)
+        gl, gen, calc, hib_res = r
+        contado = gl == self._gl and gen == self._hibrido_gen
+        if gen is not None and contado:
+            self._hibrido_em_voo = max(0, self._hibrido_em_voo - 1)
+        if calc is not None:
+            self._depois_calculo(calc)
         if hib_res is not None:
-            gl, base_esp, grupos, hach, apagar_t, fallbacks, alvos, mats = hib_res
-            self._aplicar_hibrido((gl, base_esp, self._pr.historico.revisao, grupos, hach, apagar_t, fallbacks, alvos, False, mats))
+            self._aplicar_hibrido((gl, gen, hib_res), contado=False)
+        elif gen is not None and contado and self._hibrido_em_voo == 0:
+            self._atualizar_cache_completo_lru()
 
     @Slot(object, tuple)
     def _ao_lote(self, lote, remover) -> None:
@@ -1371,31 +1418,44 @@ class LigacaoPlanta(QObject):
         hib_ativo = self._tipo not in ("FORRO", "CORTE") and _hibrido_moveis_ativo()
         mats_base = dict(self.materiais)
         esc = self.camada.escala_denominador
+        rev_lote = self._pr.historico.revisao
+        base_agora = self._base_de_agora()
+        gen = self._hibrido_gen if (hib_ativo and hib_guids) else None
+        if gen is not None:
+            self._hibrido_em_voo += 1
 
         def fn():
-            itens = malhas_do_lote(lote) if lote is not None else {}
-            calc = self._trabalho(lambda a: (itens, tuple(remover)), gl, None, desl)
-            if calc is None or not hib_ativo or not hib_guids:
-                return calc, None
-            rem_hib = [g for g in remover if g in hib_guids]
-            malhas_hib = {}
-            for g in itens:
-                if g not in hib_guids:
-                    continue
-                prep_g = calc.preparado.get(g)
-                if g in calc.remover or (prep_g is not None and prep_g.get("outro")):
-                    rem_hib.append(g)
+            try:
+                itens = malhas_do_lote(lote) if lote is not None else {}
+                calc = self._trabalho(lambda a: (itens, tuple(remover)), gl, None, desl)
+                if calc is None or gen is None:
+                    return gl, gen, calc, None
+                rem_hib = [g for g in remover if g in hib_guids and g not in itens]
+                malhas_hib = {}
+                for g in itens:
+                    if g not in hib_guids:
+                        continue
+                    prep_g = calc.preparado.get(g)
+                    if prep_g is None or prep_g.get("outro"):
+                        rem_hib.append(g)
+                    else:
+                        malhas_hib[g] = itens[g]
+                if not malhas_hib and not rem_hib:
+                    return gl, gen, calc, None
+                if base_agora is not None and np.allclose(desl, base_agora[2:]):
+                    base_esp, z_c = base_agora, base_agora[1]
                 else:
-                    malhas_hib[g] = itens[g]
-            if not malhas_hib and not rem_hib:
-                return calc, None
-            mats = {**mats_base, **(calc.materiais or {})}
-            grupos_h, hach_h, fb_h = (
-                self._processar_hibrido(malhas_hib, hib_cls, calc.params[1], mats, esc)
-                if malhas_hib else ({}, {}, [])
-            )
-            base_esp = (*calc.params[:2], *calc.params[3])
-            return calc, (gl, base_esp, grupos_h, hach_h, tuple(dict.fromkeys(rem_hib)), fb_h, hib_cls, mats)
+                    base_esp, z_c = (*calc.params[:2], *calc.params[3]), calc.params[1]
+                mats = {**mats_base, **(calc.materiais or {})}
+                grupos_h, hach_h, fb_h = (
+                    self._processar_hibrido(malhas_hib, hib_cls, z_c, mats, esc)
+                    if malhas_hib else ({}, {}, [])
+                )
+                payload = (base_esp, rev_lote, grupos_h, hach_h, tuple(dict.fromkeys(rem_hib)), fb_h, hib_cls, False, mats)
+                return gl, gen, calc, payload
+            except Exception:  # noqa: BLE001
+                log.warning("planta %s: lote no fundo falhou", self.gid, exc_info=True)
+                return gl, gen, None, None
         self._submeter(fn, self._depois_lote)
 
     @Slot()

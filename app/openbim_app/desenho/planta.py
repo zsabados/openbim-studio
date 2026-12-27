@@ -329,6 +329,7 @@ def gerar_planta(
 
     scale = float(ifcopenshell.util.unit.calculate_unit_scale(ifc))
     sel = selecao.selecionar(ifc, gid_vista, categorias_ocultas=cats, sessao=sessao_selecao, filho=filho)
+    excluir_set: set[str] = set()
     if excluir_guids is not None:
         excluir_set = set(excluir_guids)
         if excluir_set:
@@ -345,6 +346,8 @@ def gerar_planta(
     so = None
     if so_guids is not None:
         so = _expandir(ifc, so_guids, gid_vista)
+        if excluir_set and so is not None:
+            so = so - excluir_set
     refeitas = None if so is None else tuple(sorted(so))
 
     if not sel.ids:

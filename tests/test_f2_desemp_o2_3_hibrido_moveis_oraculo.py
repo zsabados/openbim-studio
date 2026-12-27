@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Oraculo F2-DESEMP O2-3: hibrido moveis/loucas + reuso malha 3D na 1a planta."""
 import time
+import threading
 
 import ifcopenshell
 import ifcopenshell.api
@@ -13,7 +14,7 @@ from obim_geometria import planta_cache, visibilidade
 from openbim_app import edicao as ED, esquadrias as ES, paredes as PA, vistas_ifc as VI
 from openbim_app.desenho import auxiliar
 from openbim_app.desenho.planta import gerar_planta
-from openbim_app.planta2d import completo, ligacao
+from openbim_app.planta2d import completo, leve, ligacao
 from openbim_app.planta2d.vista import calcular_hachuras
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f1_s08_c6a2_oraculo_a import _aguardar
@@ -27,6 +28,12 @@ from test_f2_desemp_mover_oraculo_b import (
     na_tela,
 )
 from test_f2_v2d_c7_oraculo import DESL, _pastas_isoladas, abrir, erros, janela7, ligar_cena  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _hibrido_ligado_padrao(monkeypatch):
+    """Testa comportamento padrao de producao (sem OBIM_HIBRIDO_MOVEIS=0 do conftest)."""
+    monkeypatch.delenv("OBIM_HIBRIDO_MOVEIS", raising=False)
 
 
 def _malha_caixa(x0: float, y0: float, z0: float, x1: float, y1: float, z1: float):
@@ -415,3 +422,202 @@ def test_07_mudanca_z_c_recalcula_hibrido(casa_hibrida):
     g_liv = lig.widget._completo[t.M_liv]
     assert len(g_liv.corte) == 1
     assert np.isclose(lig._base_de_agora()[1], 0.4 - DESL[2], atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# Bloco 7: Lacunas T3 (corridas LRU, nao-ressurreicao, bordas malha, fallbacks, despromocao)
+# ---------------------------------------------------------------------------
+def test_08_corrida_occt_antes_do_hibrido_nao_envenena_lru(janela7, monkeypatch, erros):
+    monkeypatch.setattr(ligacao, "ATRASO_COMPLETO_MS", 50)
+    t = janela7
+    ligar_cena(t, monkeypatch)
+    t.pr = pr = t.w.projeto
+    t.fazer = lambda _r=None: t.w._aplicar_resumo(pr.historico.ultimo_resumo)
+
+    PA.criar(pr.sessao, pr.historico, PA.Geo(t.niveis["Térreo"], (0.0, 0.0), (4.0, 0.0), 0.0, 2.8, 0.15, "eixo", None),
+             fabrica=("Parede 15 cm", "Bloco cerâmico"))
+    with pr.sessao.escrever() as esc, pr.historico.transacao(esc, rotulo="m"):
+        k = PA._k(esc.arquivo)
+        m = S7.caixa(esc.arquivo, "IfcFurniture", "Mesa", 10.0 * k, 0.0, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        S7.conter(esc.arquivo, esc.arquivo.by_guid(t.niveis["Térreo"]), m)
+        m_gid = m.GlobalId
+    t.fazer(None)
+    assert t.w.aguardar_3d(15.0)
+
+    # Atrasa apenas o worker hibrido em thread separada para OCCT terminar ANTES dele
+    liberar = threading.Event()
+    orig_submeter = ligacao.LigacaoPlanta._submeter
+
+    def submeter_esp(self, fn, depois=None, sempre=False, fila=None):
+        if getattr(depois, "__name__", "") == "_aplicar_hibrido":
+            def rodar_em_paralelo():
+                liberar.wait(timeout=5.0)
+                res = fn()
+                if res is not None:
+                    with self._tr:
+                        self._postados += 1
+                    self._volta.emit((depois, res))
+            threading.Thread(target=rodar_em_paralelo, daemon=True).start()
+            return
+        return orig_submeter(self, fn, depois=depois, sempre=sempre, fila=fila)
+
+    monkeypatch.setattr(ligacao.LigacaoPlanta, "_submeter", submeter_esp)
+    lig = abrir(t)
+    # Espera OCCT concluir enquanto hibrido ainda esta em voo
+    assert _aguardar(lambda: lig._completo is not None and lig._chave is None and lig._hibrido_em_voo > 0, 15.0)
+    assert t.w._cache_completo == {}, "LRU nao pode gravar enquanto _hibrido_em_voo > 0"
+    liberar.set()
+    assert _aguardar(lambda: lig._hibrido_em_voo == 0 and m_gid in lig.widget._completo, 15.0)
+    assert len(t.w._cache_completo) == 1
+
+    # Reabrir aba deve restaurar o movel do LRU sem chamar OCCT
+    pedidos = []
+    monkeypatch.setattr(t.w.gerente_planta(), "pedir", lambda *a, **k: pedidos.append(k))
+    assert t.w.fechar_aba(t.w.abas.indice_da_vista(lig.gid))
+    lig2 = abrir(t)
+    assert pedidos == []
+    assert m_gid in lig2.widget._completo
+    assert erros == []
+
+
+def test_09_apagar_com_worker_em_voo_nao_ressuscita_e_desfazer_refazer(casa_hibrida, monkeypatch):
+    t = casa_hibrida
+    lig = t.lig
+    entrou = threading.Event()
+    liberar = threading.Event()
+    orig_dpm = planta_cache.desenhar_peca_malha
+
+    def dpm_travado(v, tr, z):
+        entrou.set()
+        liberar.wait(timeout=5.0)
+        return orig_dpm(v, tr, z)
+
+    monkeypatch.setattr(planta_cache, "desenhar_peca_malha", dpm_travado)
+    _andar_movel(t, t.M_liv, 0.5, 0.0)
+    assert _aguardar(entrou.is_set, 5.0)
+
+    # Apaga o movel enquanto o worker hibrido ainda esta em voo
+    _apagar(t, [t.M_liv])
+    liberar.set()
+    monkeypatch.setattr(planta_cache, "desenhar_peca_malha", orig_dpm)
+    assert t.w.aguardar_3d(15.0) and lig.aguardar(15.0)
+    assert t.M_liv not in lig._hibrido and t.M_liv not in lig._hibrido_guids
+    assert t.M_liv not in lig.widget._completo
+
+    # Desfazer e refazer: movel volta e some corretamente sem OCCT
+    t.pedidos_ger.clear()
+    t.w.desfazer_global()
+    assert t.w.aguardar_3d(15.0) and lig.aguardar(15.0)
+    assert t.M_liv in lig.widget._completo and t.pedidos_ger == []
+    t.w.desfazer_global(True)
+    assert t.w.aguardar_3d(15.0) and lig.aguardar(15.0)
+    assert t.M_liv not in lig.widget._completo and t.pedidos_ger == []
+
+
+def test_10_bordas_desenhar_peca_malha(monkeypatch):
+    assert planta_cache.desenhar_peca_malha(*_malha_caixa(0, 0, 0, 1, 1, 2), float("nan")) is None
+    assert planta_cache.desenhar_peca_malha(*_malha_caixa(0, 0, 0, 1, 1, 2), "x") is None
+
+    # 2 aneis sobrepostos/separados (duas torres na mesma malha) + furo
+    v1, t1 = _malha_caixa(0.0, 0.0, 0.0, 2.0, 2.0, 2.0)
+    v2, t2 = _malha_caixa(0.5, 0.5, 0.0, 1.5, 1.5, 2.0)
+    v3, t3 = _malha_caixa(5.0, 0.0, 0.0, 6.0, 1.0, 2.0)
+    v_comb = np.vstack([v1, v2, v3])
+    t_comb = np.vstack([t1, t2 + len(v1), t3 + len(v1) + len(v2)])
+    res = planta_cache.desenhar_peca_malha(v_comb, t_comb, 1.2)
+    assert res is not None and len(res[0]) >= 2
+
+    # Borda zmax == z_c + 1e-5 (cruza) vs zmax == z_c + 1e-12 (vista)
+    v_cruz, t_cruz = _malha_caixa(0.0, 0.0, 0.0, 1.0, 1.0, 1.2 + 1e-5)
+    c_cruz, _ = planta_cache.desenhar_peca_malha(v_cruz, t_cruz, 1.2)
+    assert len(c_cruz) == 1
+
+    v_bx, t_bx = _malha_caixa(0.0, 0.0, 0.0, 1.0, 1.0, 1.2 + 1e-12)
+    c_bx, vis_bx = planta_cache.desenhar_peca_malha(v_bx, t_bx, 1.2)
+    assert c_bx == () and len(vis_bx) > 0
+
+    # Anel quase-colinear nao gera corte invalido
+    v_col = np.array([[0, 0, 0], [1, 0, 0], [1, 1e-14, 0], [0, 0, 2], [1, 0, 2], [1, 1e-14, 2]], float)
+    t_col = np.array([[0, 1, 4], [0, 4, 3], [1, 2, 5], [1, 5, 4], [2, 0, 3], [2, 3, 5]], np.int64)
+    res_col = planta_cache.desenhar_peca_malha(v_col, t_col, 1.0)
+    assert res_col is not None and res_col[0] == ()
+
+    # Excecao no corte/recorte cai em None (fallback seguro)
+    monkeypatch.setattr(planta_cache.corte_plano, "cortar_malha_no_plano", lambda *_a: (_ for _ in ()).throw(RuntimeError("boom")))
+    assert planta_cache.desenhar_peca_malha(v_cruz, t_cruz, 1.2) is None
+
+
+def test_11_fallback_tris_acima_teto_geometria_none_e_erro(janela7, monkeypatch, erros):
+    monkeypatch.setattr(ligacao, "ATRASO_COMPLETO_MS", 50)
+    t = janela7
+    ligar_cena(t, monkeypatch)
+    t.pr = pr = t.w.projeto
+    t.falhas = []
+    t.w.gerente_planta().falhou.connect(lambda _c, m: t.falhas.append(m))
+    pedidos_ger = []
+    orig_pedir = t.w.gerente_planta().pedir
+    monkeypatch.setattr(t.w.gerente_planta(), "pedir", lambda *a, **k: (pedidos_ger.append(dict(k)), orig_pedir(*a, **k))[1])
+    t.fazer = lambda _r=None: t.w._aplicar_resumo(pr.historico.ultimo_resumo)
+
+    PA.criar(pr.sessao, pr.historico, PA.Geo(t.niveis["Térreo"], (0.0, 0.0), (4.0, 0.0), 0.0, 2.8, 0.15, "eixo", None),
+             fabrica=("Parede 15 cm", "Bloco cerâmico"))
+    with pr.sessao.escrever() as esc, pr.historico.transacao(esc, rotulo="ms"):
+        k = PA._k(esc.arquivo)
+        m1 = S7.caixa(esc.arquivo, "IfcFurniture", "M_None", 10.0 * k, 0.0, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        m2 = S7.caixa(esc.arquivo, "IfcFurniture", "M_Err", 12.0 * k, 0.0, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        m3 = S7.caixa(esc.arquivo, "IfcFurniture", "M_Max", 14.0 * k, 0.0, 0.0, 0.8 * k, 0.6 * k, 0.7 * k)
+        S7.conter(esc.arquivo, esc.arquivo.by_guid(t.niveis["Térreo"]), m1, m2, m3)
+        g1, g2, g3 = m1.GlobalId, m2.GlobalId, m3.GlobalId
+    t.fazer(None)
+    assert t.w.aguardar_3d(15.0)
+
+    monkeypatch.setattr(leve, "MAX_TRIANGULOS_PLANTA", 4)  # m3 (12 tris) excede o teto
+    orig_geo = t.cena.geometria
+
+    def geo_esp(g, mx):
+        if threading.current_thread() is not threading.main_thread():
+            if g == g1:
+                return None
+            if g == g2:
+                raise RuntimeError("falha cena")
+        return orig_geo(g, mx)
+
+    monkeypatch.setattr(t.cena, "geometria", geo_esp)
+    lig = t.lig = abrir(t)
+    assentar(t)
+    assert any(set(p.get("so_guids") or ()) == {g1, g2, g3} for p in pedidos_ger), pedidos_ger
+    assert {g1, g2, g3} <= set(lig.widget._completo)
+    assert not ({g1, g2, g3} & lig._hibrido_guids)
+    assert erros == []
+
+
+def test_12_movel_despromovido_por_hasopenings_vai_para_occt(casa_hibrida):
+    t = casa_hibrida
+    lig = t.lig
+    t.pedidos_ger.clear()
+
+    def abrir_vao(f):
+        m = f.by_guid(t.M_alto)
+        k = PA._k(f)
+        op = S7.caixa(f, "IfcOpeningElement", "OpMovel", 0.1 * k, 0.1 * k, 0.0, 0.2 * k, 0.2 * k, 0.5 * k)
+        op.ObjectPlacement.PlacementRelTo = m.ObjectPlacement
+        f.create_entity("IfcRelVoidsElement", GlobalId=ifcopenshell.guid.new(), RelatingBuildingElement=m, RelatedOpeningElement=op)
+
+    t.bruto(abrir_vao)
+    assentar(t)
+    assert t.M_alto not in lig._hibrido_guids
+    assert any(t.M_alto in (p.get("so_guids") or ()) for p in t.pedidos_ger)
+    assert t.M_alto in lig.widget._completo
+
+    # Filho IfcElement em IsDecomposedBy tambem despromove e envia ao OCCT
+    t.pedidos_ger.clear()
+    def agregar_filho(f):
+        m = f.by_guid(t.M_liv)
+        k = PA._k(f)
+        parte = S7.caixa(f, "IfcBuildingElementProxy", "Parte", 20.1 * k, 0.1 * k, 0.0, 0.2 * k, 0.2 * k, 0.5 * k)
+        S7.agregar(f, m, parte)
+
+    t.bruto(agregar_filho)
+    assentar(t)
+    assert t.M_liv not in lig._hibrido_guids
+    assert any(t.M_liv in (p.get("so_guids") or ()) for p in t.pedidos_ger)
