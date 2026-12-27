@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
@@ -71,6 +72,8 @@ def _gerar_corte_uma_vez(
     filho=None,
     pasta_geo: str = "",
     motor_aberturas: bool | None = None,
+    *,
+    caixas_conhecidas: Mapping[str, Sequence[float]] | None = None,
 ) -> Corte:
     pasta_geo_ativa = pasta_geo if (caminho_ifc is not None and assinatura_ifc is not None and pasta_geo) else ""
     sel = selecao.selecionar(
@@ -86,6 +89,7 @@ def _gerar_corte_uma_vez(
         profundidade_corte=profundidade_corte,
         filho=filho,
         pasta_cache_geometria=pasta_geo_ativa or None,
+        caixas_conhecidas=caixas_conhecidas,
     )
     if not sel.ids:
         return Corte(
@@ -221,6 +225,7 @@ def gerar_corte(
     sessao_selecao: selecao.SessaoSelecao | None = None,
     filho=None,
     pasta_cache_geometria: str | Path | None = None,
+    caixas_conhecidas: Mapping[str, Sequence[float]] | None = None,
 ) -> Corte:
     selecao._validar_filho(filho)
     if pasta_cache_geometria is not None and not isinstance(pasta_cache_geometria, (str, Path)):
@@ -229,6 +234,10 @@ def gerar_corte(
         )
     if sessao_selecao is not None and not isinstance(sessao_selecao, selecao.SessaoSelecao):
         raise TypeError(f"sessao_selecao inválido: {sessao_selecao!r} (esperado SessaoSelecao ou None)")
+    if caixas_conhecidas is not None and not isinstance(caixas_conhecidas, Mapping):
+        raise TypeError(
+            f"caixas_conhecidas inválido: {caixas_conhecidas!r} (esperado Mapping ou None)"
+        )
     if motor_visivel is not None and not isinstance(motor_visivel, bool):
         raise ValueError(f"motor_visivel inválido: {motor_visivel!r} (esperado bool ou None)")
     if motor_aberturas is not None and not isinstance(motor_aberturas, bool):
@@ -269,6 +278,7 @@ def gerar_corte(
                     filho if caminho_atual is not None else None,
                     str(pasta_cache_geometria) if pasta_cache_geometria is not None else "",
                     motor_aberturas=motor_aberturas,
+                    caixas_conhecidas=caixas_conhecidas,
                 )
             except auxiliar.Divergente:
                 if idx + 1 >= len(tentativas):

@@ -73,6 +73,7 @@ def _icone_corte() -> QIcon:
 
 
 COR_SETA_SELECAO = (1.0, 0.55, 0.1)
+LIMITE_LOCAL_CAIXA_M = 4000.0
 
 
 class _Alvo(QObject):
@@ -120,6 +121,7 @@ class PainelViewport3D(QWidget):
         super().__init__(parent)
         self.mostrar_dialogos = True
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
+        self._caixas_desl = np.zeros(3, dtype=np.float64)
         self._caixas_lock = threading.Lock()
         self._eixos, self._eixos_vis, self._eixos_desl, self._eixos_rot = [], True, np.zeros(3), []  # eixos no mundo
         self._seta_par = None  # seta da parede selecionada: ((x,y,z),(x,y,z)) no mundo
@@ -521,6 +523,7 @@ class PainelViewport3D(QWidget):
         self._camera_salva_aplicada = False
         with self._caixas_lock:
             self._caixas.clear()
+            self._caixas_desl = np.zeros(3, dtype=np.float64)
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()
         self._transparencias = {}
@@ -613,6 +616,8 @@ class PainelViewport3D(QWidget):
             self._eixos_desl = np.array(d, float)
             self._atualizar_linhas()
         with self._caixas_lock:
+            if not self._caixas and (d := getattr(lote, "deslocamento", None)) is not None:
+                self._caixas_desl = np.array(d, dtype=np.float64)
             for o in lote.objetos:
                 g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
                 mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
@@ -629,6 +634,42 @@ class PainelViewport3D(QWidget):
         """(verts, tris) da peca no espaco local da cena, ou None; so na thread da tela."""
         return None if self._cena is None else self._cena.geometria(guid, max_triangulos)
 
+    def caixas_mundo(self, *, excluir=()) -> dict[str, tuple[float, float, float, float, float, float]]:
+        """Snapshot thread-safe das caixas 3D em metros do mundo {guid: (xmin, ymin, zmin, xmax, ymax, zmax)}."""
+        with self._caixas_lock:
+            d = self._caixas_desl.copy()
+            itens = list(self._caixas.items())
+        if d.shape != (3,) or not np.all(np.isfinite(d)):
+            return {}
+        fora = set(excluir)
+        saida: dict[str, tuple[float, float, float, float, float, float]] = {}
+        for gid, (mn, mx) in itens:
+            if gid in fora:
+                continue
+            mn64 = np.asarray(mn, dtype=np.float64)
+            mx64 = np.asarray(mx, dtype=np.float64)
+            if mn64.shape != (3,) or mx64.shape != (3,):
+                continue
+            if not (np.all(np.isfinite(mn64)) and np.all(np.isfinite(mx64))):
+                continue
+            if np.any(mn64 > mx64):
+                continue
+            if float(max(np.max(np.abs(mn64)), np.max(np.abs(mx64)))) > LIMITE_LOCAL_CAIXA_M:
+                continue
+            lo = mn64 + d
+            hi = mx64 + d
+            if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi))) or np.any(lo > hi):
+                continue
+            saida[gid] = (
+                float(lo[0]),
+                float(lo[1]),
+                float(lo[2]),
+                float(hi[0]),
+                float(hi[1]),
+                float(hi[2]),
+            )
+        return saida
+
     def atualizar_pecas(self, lote, remover) -> None:
         """Troca peças na cena (F2-S04-C6b): `remover` sai, `lote` entra; caixas, seleção e ocultos seguem a cena."""
         self._cena.atualizar(lote, list(remover))
@@ -639,6 +680,8 @@ class PainelViewport3D(QWidget):
             for g in remover:
                 self._caixas.pop(g, None)
             if lote is not None:
+                if not self._caixas and (d := getattr(lote, "deslocamento", None)) is not None:
+                    self._caixas_desl = np.array(d, dtype=np.float64)
                 for o in lote.objetos:
                     g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
                     mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
@@ -660,6 +703,7 @@ class PainelViewport3D(QWidget):
         self._medicao_ctrl.limpar()
         with self._caixas_lock:
             self._caixas.clear()
+            self._caixas_desl = np.zeros(3, dtype=np.float64)
         self._eixos_desl = np.zeros(3)
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()
