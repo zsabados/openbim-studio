@@ -105,31 +105,31 @@ class AdaptadorCarga(QObject):
             if fase is not None and fase != self._ultima_etapa:
                 self._ultima_etapa = fase
                 self.etapa.emit(fase)
-                if self.carregador is not c:
+                if self.carregador is not c or not self._em_curso:
                     return
             if isinstance(x, LoteMalha):
-                if not self._emitir_produtos() or self.carregador is not c:
+                if not self._emitir_produtos() or self.carregador is not c or not self._em_curso:
                     return
                 self.viewport.adicionar_lote(x)
-                if self.carregador is not c:
+                if self.carregador is not c or not self._em_curso:
                     return
                 if self._primeiro:
                     self._primeiro = False
                     self.deslocamento = np.array(x.deslocamento, float)
                     self.primeiro_lote.emit()
-                    if self.carregador is not c:
+                    if self.carregador is not c or not self._em_curso:
                         return
                     self.viewport.enquadrar()
-                    if self.carregador is not c:
+                    if self.carregador is not c or not self._em_curso:
                         return
                 self.progresso.emit(x.produtos_feitos, x.produtos_total)
-                if self.carregador is not c:
+                if self.carregador is not c or not self._em_curso:
                     return
                 if time.perf_counter() - inicio >= ORCAMENTO_LOTE_S:
                     break
             elif isinstance(x, ResumoCarga):
                 self._timer.stop()
-                if x.estado == "concluido" and (not self._emitir_produtos() or self.carregador is not c):
+                if x.estado == "concluido" and (not self._emitir_produtos() or self.carregador is not c or not self._em_curso):
                     return
                 self._em_curso = False
                 self.terminou.emit(x)
