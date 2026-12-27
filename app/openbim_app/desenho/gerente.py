@@ -59,7 +59,11 @@ def _motor_padrao(tipo, ifc, vista_guid, opcoes, *, cancelar, progresso, cache, 
 
             opcoes["previa"] = _cb_previa
     if tipo == "corte":
-        opcoes = {"motor_visivel": True, **opcoes}
+        opcoes = {
+            "motor_visivel": True,
+            "motor_aberturas": os.environ.get("OBIM_CORTE_HIBRIDO") != "0",
+            **opcoes,
+        }
     gerar = gerar_planta if tipo == "planta" else gerar_corte
     # cache exato (chave do pedido real, com elementos): leitura e gravacao aqui dentro
     kw_sessao = {"sessao_selecao": sessao_selecao} if sessao_selecao is not None else {}
