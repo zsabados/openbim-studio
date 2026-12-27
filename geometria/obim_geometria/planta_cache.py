@@ -61,6 +61,61 @@ def _validar_malha(verts_raw, tris_raw) -> tuple[np.ndarray, np.ndarray] | None:
     return v, t
 
 
+def desenhar_peca_malha(
+    verts_raw,
+    tris_raw,
+    z_c: float,
+) -> tuple[tuple[np.ndarray, ...], tuple[np.ndarray, ...]] | None:
+    """Desenha corte e vista de uma peca a partir da malha local, ou None para fallback OCCT."""
+    zc_f = float(z_c)
+    if not math.isfinite(zc_f):
+        return None
+    validada = _validar_malha(verts_raw, tris_raw)
+    if validada is None:
+        return None
+    v, t = validada
+
+    eps = _eps_plano(zc_f)
+    zmin = float(v[:, 2].min())
+    zmax = float(v[:, 2].max())
+    if zmin > zc_f + eps:
+        return (), ()
+    if zmax <= zc_f + eps:
+        return (), tuple(np.asarray(p, dtype=np.float64) for p in visibilidade.linhas_visiveis(v, t))
+
+    chaves = np.round(v / 1e-5).astype(np.int64)
+    _, prim, inv = np.unique(chaves, axis=0, return_index=True, return_inverse=True)
+    v = v[prim]
+    t = inv.reshape(-1)[t]
+
+    vz = v[:, 2]
+    z_ef = next(
+        (cand for cand in (zc_f, *(zc_f + d for d in _DELTAS_PLANO)) if not np.any(np.abs(vz - cand) <= _eps_plano(cand))),
+        None,
+    )
+    if z_ef is None:
+        return None
+
+    v_ab, t_ab, segs = corte_plano.cortar_malha_no_plano(v, t, z_ef)
+    fechados: list[np.ndarray] = []
+    abertos: list[np.ndarray] = []
+    if len(segs) > 0:
+        fech_raw, ab_raw = aneis.aneis_de_segmentos(segs)
+        if not fech_raw and not ab_raw:
+            return None
+        fechados = [a for a in fech_raw if abs(_area_estavel(a)) > 1e-12]
+        abertos = list(ab_raw)
+
+    corte = tuple(np.vstack([a, a[:1]]) for a in fechados)
+    vista_pols: list[np.ndarray] = [np.asarray(a, dtype=np.float64) for a in abertos if len(a) >= 2]
+    if len(t_ab) > 0:
+        pols = visibilidade.linhas_visiveis(v_ab, t_ab)
+        if fechados and pols:
+            pols = recorte.recortar_fora_dos_aneis(pols, fechados, encolher=5e-4)
+        vista_pols.extend(np.asarray(p, dtype=np.float64) for p in pols if len(p) >= 2)
+    return corte, tuple(vista_pols)
+
+
 def _anel_para_d(
     anel: np.ndarray,
     xs: list[float],
