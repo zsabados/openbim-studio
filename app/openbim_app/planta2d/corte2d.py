@@ -45,9 +45,9 @@ def _anel(linha) -> np.ndarray:
 
 def _soldar(v):
     """(primeiro indice de cada ponto da grade, indice novo de cada vertice): np.unique(axis=0) sem prender o GIL."""
-    r = np.round(v / leve._GRADE_SOLDA)
     if len(v) == 0:
         return np.empty(0, np.int64), np.empty(0, np.int64)
+    r = np.round(v / leve._GRADE_SOLDA)
     if r.ndim == 2 and r.shape[1] == 3:
         rmin_f, rmax_f = float(r.min()), float(r.max())
         if math.isfinite(rmin_f) and math.isfinite(rmax_f) and max(abs(rmin_f), abs(rmax_f)) < 2**62:
@@ -416,17 +416,30 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
             _log.warning("peca %s: vista falhou, fica fora", g, exc_info=True)
     hits_por_g = {}
     if ar_lote and len(partes):
-        ars = np.asarray(ar_lote, dtype=object)
-        qi, ti = arvore.query(ars, predicate=None)
-        if len(qi):
-            hit = shapely.intersects(partes[ti], ars[qi])
-            if hit.any():
-                qi_h, ti_h = qi[hit], ti[hit]
-                ord_h = np.lexsort((ti_h, qi_h))
-                qi_h, ti_h = qi_h[ord_h], ti_h[ord_h]
-                lims = np.flatnonzero(np.r_[True, qi_h[1:] != qi_h[:-1], True])
-                for p0, p1 in zip(lims[:-1], lims[1:]):
-                    hits_por_g[g_lote[int(qi_h[p0])]] = ti_h[p0:p1]
+        try:
+            ars = np.asarray(ar_lote, dtype=object)
+            qi, ti = arvore.query(ars, predicate=None)
+            if len(qi):
+                hit = shapely.intersects(partes[ti], ars[qi])
+                if hit.any():
+                    qi_h, ti_h = qi[hit], ti[hit]
+                    ord_h = np.lexsort((ti_h, qi_h))
+                    qi_h, ti_h = qi_h[ord_h], ti_h[ord_h]
+                    lims = np.flatnonzero(np.r_[True, qi_h[1:] != qi_h[:-1], True])
+                    for p0, p1 in zip(lims[:-1], lims[1:]):
+                        hits_por_g[g_lote[int(qi_h[p0])]] = ti_h[p0:p1]
+        except Exception:
+            for g in g_lote:
+                try:
+                    ti_g = arvore.query(ar_j_por_g[g], predicate=None)
+                    if len(ti_g):
+                        hit_g = shapely.intersects(partes[ti_g], ar_j_por_g[g])
+                        if hit_g.any():
+                            hits_por_g[g] = np.sort(ti_g[hit_g])
+                except Exception:
+                    ar_j_por_g.pop(g, None)
+                    pecas[g]["ent"] = None
+                    _log.warning("peca %s: vista falhou, fica fora", g, exc_info=True)
     for (g, (m, q, t, aneis, aberta, _)), _ in itens_so:
         if g not in ar_por_g and g not in ar_j_por_g:
             continue

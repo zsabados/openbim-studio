@@ -562,7 +562,7 @@ class LigacaoPlanta(QObject):
             return {}
 
     def _processar_hibrido(self, malhas_raw: dict, cls_map: dict, z_c: float, mats: dict, esc: float):
-        from obim_geometria.planta_cache import desenhar_peca_malha
+        from obim_geometria.pecas import desenhar_peca_malha
         from openbim_app.planta2d import completo
         grupos, fallbacks = {}, []
         for g, malha in malhas_raw.items():

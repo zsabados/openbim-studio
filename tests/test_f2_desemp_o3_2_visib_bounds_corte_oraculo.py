@@ -183,6 +183,7 @@ def test_o3_2_soldar_equivalencia_e_fallbacks():
         ("float32", rng.uniform(-3.0, 3.0, (45, 3)).astype(np.float32)),
         ("span_ge_2p63", np.array([[0.0, 0.0, 0.0], [1e10, 1e10, 1e10], [0.0, 0.0, 0.0]])),
         ("nan_fallback", np.array([[0.0, 0.0, 0.0], [np.nan, 1.0, 2.0], [0.0, 0.0, 0.0]])),
+        ("inf_fallback", np.array([[0.0, 0.0, 0.0], [np.inf, 0.0, 0.0], [-np.inf, 0.0, 0.0], [0.0, 0.0, 0.0]])),
         ("gt_2p62_fallback", np.array([[0.0, 0.0, 0.0], [1e15, 0.0, 0.0], [0.0, 0.0, 0.0]])),
     ]
     for nome, v in casos:
@@ -218,26 +219,43 @@ def test_o3_2_strtree_site1_uniao_grande_sem_ambiguo_e_utm(monkeypatch):
     # 35x35 = 1225 quadrados -> 4900 tris, 1225 faces -> 1225 * 4900 = 6_002_500 > 2_000_000
     for tag, off in (("origem", (0.0, 0.0)), ("utm", (300_000.0, 7_400_000.0))):
         tri = _cena_uniao_grande(35, offset_xy=off)
-        chamadas_poly = espiar(monkeypatch, shapely, "polygons", lambda *a, **k: len(a[0]))
-        chamadas_tree = espiar(monkeypatch, shapely, "STRtree", lambda *a, **k: len(a[0]))
-        u = corte2d._uniao(tri)
+        with monkeypatch.context() as mp:
+            chamadas_poly = espiar(mp, shapely, "polygons", lambda *a, **k: len(a[0]))
+            chamadas_tree = espiar(mp, shapely, "STRtree", lambda *a, **k: len(a[0]))
+            u = corte2d._uniao(tri)
         assert len(chamadas_tree) == 1, tag
         assert len(chamadas_poly) == 0, f"{tag}: nao deveria materializar polygons sem ambiguos"
         esp = shapely.union_all(shapely.polygons(tri[..., :2]), grid_size=1e-6)
         assert u.symmetric_difference(esp).area < 1e-6, tag
 
-    # Caso >2_000_000 COM par ambiguo na aresta compartilhada x=0
-    tri_base = _cena_uniao_grande(35, offset_xy=(2.0, 0.0))
-    tri_amb = np.array([
-        [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        [[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]],
+    # Caso >2_000_000 COM par ambiguo na aresta compartilhada x=0 (origem e UTM 7.4e6 m)
+    for tag, off in (("origem", (0.0, 0.0)), ("utm", (300_000.0, 7_400_000.0))):
+        ox, oy = off
+        tri_base = _cena_uniao_grande(35, offset_xy=(ox + 2.0, oy))
+        tri_amb = np.array([
+            [[ox, oy - 1.0, 0.0], [ox + 1.0, oy, 0.0], [ox, oy + 1.0, 0.0]],
+            [[ox, oy - 1.0, 0.0], [ox, oy + 1.0, 0.0], [ox - 1.0, oy, 0.0]],
+        ], dtype=np.float64)
+        tri_misto = np.vstack([tri_base, tri_amb])
+        with monkeypatch.context() as mp:
+            chamadas_int = espiar(mp, shapely, "intersects", lambda *a, **k: 1)
+            u_misto = corte2d._uniao(tri_misto)
+        esp_misto = shapely.union_all(shapely.polygons(tri_misto[..., :2]), grid_size=1e-6)
+        assert len(chamadas_int) >= 1, tag
+        assert u_misto.symmetric_difference(esp_misto).area < 1e-6, tag
+
+    # Multi-chunk (>500_000 pares em STRtree.query): 35x35 quadrados + 350 triangulos concentricos
+    tri_g = _cena_uniao_grande(35)
+    tri_nest = np.array([
+        [[-100.0 - k * 0.01, -100.0 - k * 0.01, 0.0],
+         [200.0 + k * 0.02, -100.0 - k * 0.01, 0.0],
+         [35.0, 200.0 + k * 0.02, 0.0]]
+        for k in range(350)
     ], dtype=np.float64)
-    tri_misto = np.vstack([tri_base, tri_amb])
-    chamadas_int = espiar(monkeypatch, shapely, "intersects", lambda *a, **k: 1)
-    u_misto = corte2d._uniao(tri_misto)
-    esp_misto = shapely.union_all(shapely.polygons(tri_misto[..., :2]), grid_size=1e-6)
-    assert len(chamadas_int) >= 1
-    assert u_misto.symmetric_difference(esp_misto).area < 1e-6
+    tri_mc = np.vstack([tri_g, tri_nest])
+    u_mc = corte2d._uniao(tri_mc)
+    esp_mc = shapely.Polygon(tri_nest[-1, :, :2])
+    assert u_mc.symmetric_difference(esp_mc).area < 1e-4
 
 
 def test_o3_2_strtree_site2_e_site3_corte(monkeypatch):
@@ -280,6 +298,40 @@ def test_o3_2_strtree_site2_e_site3_corte(monkeypatch):
     assert out_esq_cheio["esq"] is not None
     assert len(queries) >= 1
 
+    # Site 2c: multiplas pecas atingindo multiplas `partes` distintas (lims + ord_h) + isolamento de falha no batch
+    cena_multi = {
+        "tap_a": malha(cx(0, 1, -1, 1, 0, 2)),
+        "tap_b": malha(cx(3, 4, -1, 1, 0, 2)),
+        "atras_1": malha(cx(0.5, 3.5, 2.0, 2.5, 0.5, 1.5)),
+        "atras_2": malha(cx(0.2, 3.8, 3.0, 3.5, 0.8, 1.8)),
+    }
+    out_batch = corte2d.preparar_corte(cena_multi, quadro(), memo={})
+    assert all(out_batch[k] is not None for k in cena_multi)
+    # Atras_1 deve ter os trechos de [1, 3] livres e [0.5, 1] / [3, 3.5] recortados
+    ar1 = out_batch["atras_1"]["ar"]
+    assert len(ar1) >= 2 and ar1[:, [0, 2]].min() >= 1.0 - 1e-4 and ar1[:, [0, 2]].max() <= 3.0 + 1e-4
+
+    # Simula falha apenas no batch (array) e apenas em `atras_1` no fallback por peca
+    orig_intersects = shapely.intersects
+    alvo_atras1 = out_batch["atras_1"]
+    assert alvo_atras1 is not None
+    chamadas_fb = []
+
+    def _intersects_falha(a, b, *args, **kwargs):
+        if isinstance(b, np.ndarray) and b.ndim == 1 and len(b) >= 2 and getattr(b[0], "geom_type", "") in ("MultiLineString", "LineString"):
+            raise RuntimeError("falha simulada no batch")
+        chamadas_fb.append(1)
+        if len(chamadas_fb) == 3:  # falha isolada na terceira peca do fallback (atras_1)
+            raise RuntimeError("falha simulada em peca unica")
+        return orig_intersects(a, b, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shapely, "intersects", _intersects_falha)
+        out_iso = corte2d.preparar_corte(cena_multi, quadro(), memo={})
+    assert out_iso["atras_1"] is None
+    assert out_iso["tap_a"] is not None and out_iso["tap_b"] is not None and out_iso["atras_2"] is not None
+    _igual_corte_bits({"atras_2": out_iso["atras_2"]}, {"atras_2": out_batch["atras_2"]})
+
 
 # --- Bloco 5: ThreadPoolExecutor ---
 def test_o3_2_threadpool_posicional_limites_e_equivalencia(monkeypatch):
@@ -318,11 +370,12 @@ def test_o3_2_threadpool_posicional_limites_e_equivalencia(monkeypatch):
         rodar(muitas)
     assert visto == [8]
 
-    # >= 8 jobs com cpu_count=4 -> n == 4
-    visto.clear()
-    with mock.patch.object(os, "cpu_count", return_value=4):
-        rodar(muitas)
-    assert visto == [4]
+    # >= 8 jobs com cpu_count=4 e cpu_count=None -> n == 4
+    for cpu_val in (4, None):
+        visto.clear()
+        with mock.patch.object(os, "cpu_count", return_value=cpu_val):
+            rodar(muitas)
+        assert visto == [4]
 
     # Equivalencia bit-a-bit 8T vs 1T (com e sem memo, com esquadria)
     cena_mista = {f"p{i}": malha(cx(i * 0.6, i * 0.6 + 0.4, 3, 4, 0, 1)) for i in range(9)}
