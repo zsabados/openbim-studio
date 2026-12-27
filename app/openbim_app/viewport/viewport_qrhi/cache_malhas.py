@@ -53,7 +53,7 @@ def chave_cache(foto, *, excluir, biblioteca, max_bytes_lote, versao_ifc) -> str
         "tamanho": int(foto["tamanho"]),
         "data_ns": int(foto["data_ns"]),
         "soma": str(foto["soma"]),
-        "excluir": sorted(str(x) for x in excluir),
+        "excluir": sorted({str(x) for x in excluir}),
         "biblioteca": str(biblioteca),
         "ifcopenshell": str(versao_ifc),
         "max_bytes_lote": int(max_bytes_lote),
@@ -89,7 +89,7 @@ def limpar_lru(pasta, teto_bytes: int = TETO_BYTES_PADRAO, proteger=None) -> int
         return 0
     for arq in itens:
         try:
-            st = arq.stat()
+            st = arq.lstat()
             if not stat.S_ISREG(st.st_mode):
                 continue
             if arq.name.startswith(".") and arq.suffix == ".tmp":
@@ -128,7 +128,18 @@ class EscritorCacheMalhas:
         self.pasta.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix=f".{self.chave}.", suffix=".tmp", dir=self.pasta)
         self._tmp = Path(tmp)
-        self._arq = os.fdopen(fd, "wb")
+        try:
+            self._arq = os.fdopen(fd, "wb")
+        except BaseException:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            try:
+                self._tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
         self._hasher = hashlib.blake2b(digest_size=16)
         self._lotes_meta: list[dict[str, int]] = []
         self._payload_bytes = 0
@@ -270,6 +281,8 @@ def _validar_meta(meta, chave: str, meta_offset: int):
     lotes = meta.get("lotes")
     if not isinstance(produtos, list) or not isinstance(sem_malha, list) or not isinstance(lotes, list):
         return _INVALIDO
+    if len(produtos) != meta["produtos_total"]:
+        return _INVALIDO
     for p in produtos:
         if (not isinstance(p, (list, tuple)) or len(p) != 4 or not _eh_int(p[0])
                 or not isinstance(p[1], str) or not isinstance(p[2], str)
@@ -300,7 +313,7 @@ def _validar_meta(meta, chave: str, meta_offset: int):
         nv, ni, no, feitos = lt.get("n_verts"), lt.get("n_idx"), lt.get("n_objs"), lt.get("feitos")
         if not (_eh_int_nao_neg(nv) and _eh_int_nao_neg(ni) and _eh_int_nao_neg(no) and _eh_int_nao_neg(feitos)):
             return _INVALIDO
-        if ni % 3 != 0:
+        if ni % 3 != 0 or feitos > meta["produtos_total"]:
             return _INVALIDO
         payload_esperado += nv * DTYPE_VERTICE.itemsize + ni * 4 + no * DTYPE_OBJETO.itemsize
         soma_verts += nv
@@ -321,8 +334,71 @@ def _ler_array(arq, dtype, count: int) -> np.ndarray:
     return arr
 
 
+def _ler_exato(arq, mv: memoryview, cancelar) -> bool:
+    pos = 0
+    total = len(mv)
+    while pos < total:
+        if cancelar is not None:
+            cancelar()
+        lidos = arq.readinto(mv[pos:])
+        if not lidos:
+            return False
+        pos += lidos
+    return True
+
+
+def _indices_validos(indices: np.ndarray, n_verts: int) -> bool:
+    return len(indices) == 0 or (n_verts > 0 and int(indices.max()) < n_verts)
+
+
+def _objetos_validos(objs: np.ndarray, n_verts: int, n_idx: int) -> bool:
+    if len(objs) == 0:
+        return True
+    pv = objs["primeiro_vertice"].astype(np.int64)
+    nv = objs["n_vertices"].astype(np.int64)
+    pi = objs["primeiro_indice"].astype(np.int64)
+    ni = objs["n_indices"].astype(np.int64)
+    return not (np.any(pv + nv > n_verts) or np.any(pi + ni > n_idx) or np.any(ni % 3 != 0))
+
+
+def _validar_payload(arq, lotes: list[dict], meta_offset: int, hash_payload_esp: bytes, cancelar) -> bool:
+    arq.seek(_CABECALHO.size)
+    payload_bytes = meta_offset - _CABECALHO.size
+    buf = bytearray(min(_BLOCO_HASH, max(payload_bytes, DTYPE_OBJETO.itemsize)))
+    mv = memoryview(buf)
+    hasher = hashlib.blake2b(digest_size=16)
+
+    def _passar(n_itens: int, item_bytes: int, validar=None) -> bool:
+        cap = max(1, len(buf) // item_bytes)
+        rest = n_itens
+        while rest > 0:
+            q = min(cap, rest)
+            sub = mv[: q * item_bytes]
+            if not _ler_exato(arq, sub, cancelar):
+                return False
+            hasher.update(sub)
+            if validar is not None and not validar(sub):
+                return False
+            rest -= q
+        return True
+
+    for lt in lotes:
+        nv, ni, no = lt["n_verts"], lt["n_idx"], lt["n_objs"]
+        if not _passar(nv, DTYPE_VERTICE.itemsize):
+            return False
+        if not _passar(ni, 4, lambda sub, n=nv: _indices_validos(np.frombuffer(sub, dtype="<u4"), n)):
+            return False
+        if not _passar(
+            no,
+            DTYPE_OBJETO.itemsize,
+            lambda sub, n=nv, m=ni: _objetos_validos(np.frombuffer(sub, dtype=DTYPE_OBJETO), n, m),
+        ):
+            return False
+    return hasher.digest() == hash_payload_esp
+
+
 def ler_cache_streaming(pasta: Path | str, chave: str, *, ao_metadados, ao_lote, cancelar=None) -> bool:
-    """Valida cabeçalho, trailer, JSON e BLAKE2b de payload antes do lote 0; no hit emite em streaming."""
+    """Valida cabeçalho, trailer, JSON, BLAKE2b e limites de todos os lotes antes do lote 0; no hit emite em streaming."""
     destino = Path(pasta) / f"{chave}{EXTENSAO}"
     try:
         arq = open(destino, "rb")
@@ -362,21 +438,7 @@ def ler_cache_streaming(pasta: Path | str, chave: str, *, ao_metadados, ao_lote,
         if desl is _INVALIDO:
             return False
 
-        arq.seek(_CABECALHO.size)
-        restante = meta_offset - _CABECALHO.size
-        buf = bytearray(min(_BLOCO_HASH, max(restante, 1)))
-        mv = memoryview(buf)
-        hasher = hashlib.blake2b(digest_size=16)
-        while restante > 0:
-            if cancelar is not None:
-                cancelar()
-            quer = min(len(buf), restante)
-            lidos = arq.readinto(mv[:quer])
-            if not lidos:
-                return False
-            hasher.update(mv[:lidos])
-            restante -= lidos
-        if hasher.digest() != hash_payload_esp:
+        if not _validar_payload(arq, meta["lotes"], meta_offset, hash_payload_esp, cancelar):
             return False
 
         try:
@@ -393,15 +455,10 @@ def ler_cache_streaming(pasta: Path | str, chave: str, *, ao_metadados, ao_lote,
             verts = _ler_array(arq, DTYPE_VERTICE, lt["n_verts"])
             indices = _ler_array(arq, "<u4", lt["n_idx"])
             objs = _ler_array(arq, DTYPE_OBJETO, lt["n_objs"])
-            if len(indices) and (lt["n_verts"] == 0 or int(indices.max()) >= lt["n_verts"]):
+            if not _indices_validos(indices, lt["n_verts"]):
                 raise ValueError("índice fora dos limites do lote no cache 3D")
-            if len(objs):
-                pv = objs["primeiro_vertice"].astype(np.int64)
-                nv = objs["n_vertices"].astype(np.int64)
-                pi = objs["primeiro_indice"].astype(np.int64)
-                ni = objs["n_indices"].astype(np.int64)
-                if np.any(pv + nv > lt["n_verts"]) or np.any(pi + ni > lt["n_idx"]) or np.any(ni % 3 != 0):
-                    raise ValueError("objeto com faixa fora dos limites do lote no cache 3D")
+            if not _objetos_validos(objs, lt["n_verts"], lt["n_idx"]):
+                raise ValueError("objeto com faixa fora dos limites do lote no cache 3D")
             for a in (verts, indices, objs):
                 a.flags.writeable = False
             ao_lote(LoteMalha(indice_lote, verts, indices, objs, desl, lt["feitos"], produtos_total))

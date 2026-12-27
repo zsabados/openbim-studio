@@ -103,3 +103,10 @@ def _menu_linux_isolado(tmp_path, monkeypatch):
     """Remove APPIMAGE e isola XDG_DATA_HOME para nenhum teste tocar ~/.local/share ou abrir diálogo de AppImage."""
     monkeypatch.delenv("APPIMAGE", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+
+
+@pytest.fixture(autouse=True)
+def _cache_3d_isolado(tmp_path, monkeypatch):
+    """Isola OBIM_CACHE_DIR por teste e desliga o cache 3D por padrão para não afetar oráculos pré-O2-2."""
+    monkeypatch.setenv("OBIM_CACHE_DIR", str(tmp_path / "cache-openbim"))
+    monkeypatch.setenv("OBIM_CACHE_3D", "0")

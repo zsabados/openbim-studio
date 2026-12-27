@@ -303,6 +303,46 @@ def test_caso3b_cancelar_durante_validacao_payload(tmp_path, cache_dir):
         cm.ler_cache_streaming(cache_dir, chave, ao_metadados=lambda *_a: None, ao_lote=lambda *_a: None, cancelar=cancelar)
 
 
+@pytest.mark.parametrize("campo", ["indice", "objeto"])
+def test_caso3c_corrupcao_semantica_no_lote1_com_hash_valido_faz_fallback_antes_lote0(tmp_path, cache_dir, campo):
+    arq = _modelo_paredes(tmp_path / f"lote1_{campo}.ifc", n=6)
+    l_ref, r_ref, _ = _carregar(arq, max_bytes_lote=1500)
+    assert r_ref.cache_hit is False and len(l_ref) >= 2
+    obim = next(cache_dir.glob("*.obim3d"))
+    orig = bytearray(obim.read_bytes())
+
+    meta_offset, meta_len, _hm, _hp, _fim = struct.unpack("<QI16s16s4s", orig[-48:])
+    pb = bytearray(orig[12:meta_offset])
+    meta = json.loads(orig[meta_offset : meta_offset + meta_len].decode("utf-8"))
+
+    lt0, lt1 = meta["lotes"][0], meta["lotes"][1]
+    off_lote1 = lt0["n_verts"] * DTYPE_VERTICE.itemsize + lt0["n_idx"] * 4 + lt0["n_objs"] * DTYPE_OBJETO.itemsize
+    if campo == "indice":
+        idx_off = off_lote1 + lt1["n_verts"] * DTYPE_VERTICE.itemsize
+        struct.pack_into("<I", pb, idx_off, lt1["n_verts"] + 999)
+    else:
+        obj_off = off_lote1 + lt1["n_verts"] * DTYPE_VERTICE.itemsize + lt1["n_idx"] * 4
+        struct.pack_into("<I", pb, obj_off + 34, lt1["n_verts"] + 50)
+    obim.write_bytes(_reempacotar_com_hashes(meta, bytes(pb)))
+
+    chamados = []
+    assert cm.ler_cache_streaming(
+        cache_dir,
+        obim.stem,
+        ao_metadados=lambda *_a: chamados.append("meta"),
+        ao_lote=lambda *_a: chamados.append("lote"),
+    ) is False
+    assert chamados == []
+
+    l_fb, r_fb, _ = _carregar(arq, max_bytes_lote=1500)
+    assert r_fb.estado == "concluido" and r_fb.erro is None
+    assert r_fb.cache_hit is False and r_fb.filhos >= 1
+    assert r_fb.triangulos == r_ref.triangulos
+    assert r_fb.produtos_com_malha == r_ref.produtos_com_malha
+    ids_fb = [int(i) for lt in l_fb for i in lt.objetos["id_step"]]
+    assert len(ids_fb) == len(set(ids_fb)) == r_ref.produtos_com_malha
+
+
 # ---------- Caso 4: Cancelamento / erro / simp / motivo transitório / IFC alterado -> 0 .obim3d e 0 .tmp ----------
 def test_caso4_nao_salva_em_cancelamento_erro_simp_transitorio_ou_ifc_alterado(tmp_path, cache_dir, monkeypatch):
     # 4a. Erro (arquivo inválido)
@@ -408,6 +448,35 @@ def test_caso4_nao_salva_em_cancelamento_erro_simp_transitorio_ou_ifc_alterado(t
     assert r_alt.estado == "concluido"
     assert list(cache_dir.glob("*.obim3d")) == []
     assert list(cache_dir.glob(".*.tmp")) == []
+    monkeypatch.undo()
+    monkeypatch.setenv("OBIM_CACHE_DIR", str(cache_dir.parent))
+    monkeypatch.delenv("OBIM_CACHE_3D", raising=False)
+
+    # 4f. Cancelamento pós-fsync / pré-os.replace -> não promove nem deixa .tmp
+    arq_pos = _modelo_paredes(tmp_path / "pos_fsync.ifc", n=2)
+    car_pos = CarregadorMalhas(str(arq_pos))
+    real_fsync = cm.os.fsync
+    real_replace = cm.os.replace
+    replaces = []
+
+    def fsync_cancela(fd):
+        real_fsync(fd)
+        car_pos.cancelar()
+
+    monkeypatch.setattr(cm.os, "fsync", fsync_cancela)
+    monkeypatch.setattr(cm.os, "replace", lambda src, dst: replaces.append((src, dst)) or real_replace(src, dst))
+    car_pos.iniciar()
+    resumo_pos = None
+    fim_pos = time.perf_counter() + 30.0
+    while resumo_pos is None and time.perf_counter() < fim_pos:
+        item = car_pos.obter(timeout=0.05)
+        if isinstance(item, ResumoCarga):
+            resumo_pos = item
+    assert car_pos.aguardar(timeout=10.0)
+    assert resumo_pos is not None and resumo_pos.estado in ("concluido", "cancelado")
+    assert replaces == []
+    assert list(cache_dir.glob("*.obim3d")) == []
+    assert list(cache_dir.glob(".*.tmp")) == []
 
 
 # ---------- Caso 5: limpar_lru com utime, entrada > teto e .tmp antigo ----------
@@ -478,6 +547,13 @@ def test_caso6_desligado_por_env(tmp_path, cache_dir, monkeypatch):
     _, r2, _ = _carregar(arq)
     assert r2.cache_hit is False and r2.filhos >= 1
 
+    # IFC frio com OBIM_CACHE_3D=0 não grava cache nem .tmp
+    arq_frio_0 = _modelo_paredes(tmp_path / "frio_0.ifc", n=2)
+    antes = set(cache_dir.glob("*"))
+    _, r_f0, _ = _carregar(arq_frio_0)
+    assert r_f0.estado == "concluido" and r_f0.cache_hit is False and r_f0.filhos >= 1
+    assert set(cache_dir.glob("*")) == antes
+
     monkeypatch.delenv("OBIM_CACHE_3D", raising=False)
     assert cm.cache_ativo() is True
     for var in (
@@ -492,9 +568,17 @@ def test_caso6_desligado_por_env(tmp_path, cache_dir, monkeypatch):
         assert cm.cache_ativo() is False
         monkeypatch.delenv(var, raising=False)
 
+    # IFC frio com OBIM_TESTE_* ativo não grava cache nem .tmp
+    arq_frio_t = _modelo_paredes(tmp_path / "frio_teste.ifc", n=2)
+    monkeypatch.setenv("OBIM_TESTE_REINICIO_BLOCO", "999")
+    _, r_ft, _ = _carregar(arq_frio_t)
+    assert r_ft.estado == "concluido" and r_ft.cache_hit is False and r_ft.filhos >= 1
+    assert set(cache_dir.glob("*")) == antes
+
 
 # ---------- Caso 7: pasta_malhas3d e imports limpos (sem Qt, sem ifcopenshell) ----------
 def test_caso7_pasta_malhas3d_e_import_puro(tmp_path, monkeypatch):
+    monkeypatch.delenv("OBIM_CACHE_3D", raising=False)
     raiz_ifc = tmp_path / "projeto"
     raiz_ifc.mkdir()
     monkeypatch.setenv("OBIM_CACHE_DIR", str(tmp_path / "meu-cache"))
@@ -520,7 +604,7 @@ print(json.dumps({{
     "versao": cm.VERSAO_FORMATO,
 }}))
 """
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON") and k != "OBIM_CACHE_3D"}
     res = subprocess.run([sys.executable, "-I", "-c", codigo], capture_output=True, text=True, env=env, check=True)
     info = json.loads(res.stdout.strip().splitlines()[-1])
     assert info == {"qt": False, "ifc": False, "versao": 1}
