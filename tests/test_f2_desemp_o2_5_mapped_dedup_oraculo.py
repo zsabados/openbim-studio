@@ -50,7 +50,7 @@ def _base_ifc(esq: str = "IFC4", unidade: str = "MILLIMETRE"):
     return f, corpo, k
 
 
-def _mapa_caixa(f, corpo, k: float, dx=1.0, dy=0.5, dz=2.0, origin=(0.0, 0.0, 0.0)):
+def _mapa_caixa(f, corpo, k: float, dx=1.0, dy=0.5, dz=2.0, origin=(0.0, 0.0, 0.0), origin_rot_z_deg=0.0):
     if f.schema == "IFC2X3":
         pt = lambda *c: f.createIfcCartesianPoint([float(v * k) for v in c])  # noqa: E731
         perf = f.createIfcRectangleProfileDef("AREA", None, f.createIfcAxis2Placement2D(pt(dx / 2, dy / 2)), dx * k, dy * k)
@@ -74,8 +74,13 @@ def _mapa_caixa(f, corpo, k: float, dx=1.0, dy=0.5, dz=2.0, origin=(0.0, 0.0, 0.
         faces = [f.createIfcIndexedPolygonalFace(CoordIndex=list(q)) for q in quads]
         tfs = f.createIfcPolygonalFaceSet(Coordinates=pts, Closed=True, Faces=faces)
         rep = f.createIfcShapeRepresentation(corpo, "Body", "Tessellation", [tfs])
+    ref_dir = None
+    if origin_rot_z_deg:
+        r = np.radians(origin_rot_z_deg)
+        ref_dir = f.createIfcDirection((float(np.cos(r)), float(np.sin(r)), 0.0))
     origem = f.createIfcAxis2Placement3D(
-        Location=f.createIfcCartesianPoint(tuple(float(v * k) for v in origin))
+        Location=f.createIfcCartesianPoint(tuple(float(v * k) for v in origin)),
+        RefDirection=ref_dir,
     )
     return f.createIfcRepresentationMap(MappingOrigin=origem, MappedRepresentation=rep)
 
@@ -96,6 +101,9 @@ def _inst_mapeada(
     scale3=None,
     axis1=None,
     axis2=None,
+    axis3=None,
+    rel_to=None,
+    sem_placement=False,
     classe="IfcWall",
 ):
     api = ifcopenshell.api.run
@@ -106,10 +114,12 @@ def _inst_mapeada(
         axis2 = (float(-np.sin(rad)), float(np.cos(rad)), 0.0)
     d1 = f.createIfcDirection(axis1) if axis1 is not None else None
     d2 = f.createIfcDirection(axis2) if axis2 is not None else None
+    d3 = f.createIfcDirection(axis3) if axis3 is not None else None
     if scale2 is not None or scale3 is not None:
         alvo = f.createIfcCartesianTransformationOperator3DnonUniform(
             Axis1=d1,
             Axis2=d2,
+            Axis3=d3,
             LocalOrigin=lo,
             Scale=1.0 if scale is None else float(scale),
             Scale2=1.0 if scale2 is None else float(scale2),
@@ -119,6 +129,7 @@ def _inst_mapeada(
         alvo = f.createIfcCartesianTransformationOperator3D(
             Axis1=d1,
             Axis2=d2,
+            Axis3=d3,
             LocalOrigin=lo,
             Scale=scale,
         )
@@ -126,12 +137,21 @@ def _inst_mapeada(
     rep = f.createIfcShapeRepresentation(corpo, "Body", "MappedRepresentation", [item])
     p = api("root.create_entity", f, ifc_class=classe, name=nome)
     api("geometry.assign_representation", f, product=p, representation=rep)
-    m = np.eye(4)
-    if rot_z_deg:
-        r = np.radians(rot_z_deg)
-        m[:2, :2] = [[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]]
-    m[:3, 3] = pos
-    api("geometry.edit_object_placement", f, product=p, matrix=m)
+    if not sem_placement:
+        m = np.eye(4)
+        if rot_z_deg:
+            r = np.radians(rot_z_deg)
+            m[:2, :2] = [[np.cos(r), -np.sin(r)], [np.sin(r), np.cos(r)]]
+        m[:3, 3] = pos
+        if rel_to is not None:
+            loc = f.createIfcCartesianPoint(tuple(float(v * k) for v in pos))
+            x_dir = f.createIfcDirection((float(m[0, 0]), float(m[1, 0]), 0.0)) if rot_z_deg else None
+            p.ObjectPlacement = f.createIfcLocalPlacement(
+                rel_to,
+                f.createIfcAxis2Placement3D(Location=loc, RefDirection=x_dir),
+            )
+        else:
+            api("geometry.edit_object_placement", f, product=p, matrix=m)
     return p, item
 
 
@@ -203,18 +223,47 @@ def _vol_assinalado(pos, idx):
     return float(np.sum(np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))) / 6.0)
 
 
-# ---------- 1. Paridade geométrica (mm + LocalOrigin != 0 + rotação/translação) ----------
+# ---------- 1. Paridade geométrica (mm + LocalOrigin != 0 + rotação MappingOrigin/ObjectPlacement/relativo/None) ----------
 def test_1_paridade_geometrica_mm_local_origin_rotacao(tmp_path, monkeypatch):
     f, corpo, k = _base_ifc("IFC4", "MILLIMETRE")
-    mapa = _mapa_caixa(f, corpo, k, dx=1.2, dy=0.6, dz=2.4, origin=(0.15, -0.25, 0.4))
-    _inst_mapeada(f, corpo, mapa, k, nome="Rep", pos=(2.0, 3.0, 0.5), rot_z_deg=35.0,
-                  local_origin=(0.5, 0.25, -0.1), target_rot_z_deg=20.0)
-    _inst_mapeada(f, corpo, mapa, k, nome="C1", pos=(-4.0, 7.0, 1.5), rot_z_deg=-60.0,
-                  local_origin=(-0.3, 0.8, 0.2), target_rot_z_deg=90.0)
-    _inst_mapeada(f, corpo, mapa, k, nome="C2", pos=(10.0, -2.0, 3.0), rot_z_deg=145.0,
-                  local_origin=(0.0, 0.0, 0.0), target_rot_z_deg=-45.0)
+    mapa = _mapa_caixa(f, corpo, k, dx=1.2, dy=0.6, dz=2.4, origin=(0.15, -0.25, 0.4), origin_rot_z_deg=60.0)
+    p_rep, _ = _inst_mapeada(f, corpo, mapa, k, nome="Rep", pos=(2.0, 3.0, 0.5), rot_z_deg=35.0,
+                             local_origin=(0.5, 0.25, -0.1), target_rot_z_deg=20.0)
+    _inst_mapeada(f, corpo, mapa, k, nome="C1_rel", pos=(-4.0, 7.0, 1.5), rot_z_deg=-60.0,
+                  local_origin=(-0.3, 0.8, 0.2), target_rot_z_deg=90.0, rel_to=p_rep.ObjectPlacement)
+    _inst_mapeada(f, corpo, mapa, k, nome="C2_none", sem_placement=True,
+                  local_origin=(0.1, -0.2, 0.3), target_rot_z_deg=-45.0)
     arq = tmp_path / "paridade.ifc"
     f.write(str(arq))
+
+    # Prova via espião em _converter que _bloco_dedup realmente rodou
+    chamadas_dedup = []
+    orig_dedup = pm._bloco_dedup
+
+    def spy_dedup(*a, **kw):
+        chamadas_dedup.append(len(a[3]))
+        return orig_dedup(*a, **kw)
+
+    monkeypatch.setattr(pm, "_bloco_dedup", spy_dedup)
+    ev = []
+    pm._converter(
+        lambda t, d=None: ev.append((t, d)),
+        {
+            "caminho": str(arq),
+            "threads": 1,
+            "tamanho_bloco": 10,
+            "excluir": ("IfcFeatureElementSubtraction", "IfcSpace"),
+            "biblioteca": "hybrid-cgal-simple-opencascade",
+            "max_bytes_lote": 8 * 1024 * 1024,
+            "ids": None,
+            "isolado": False,
+            "desl": None,
+            "por_peca": False,
+            "foto": None,
+        },
+    )
+    assert chamadas_dedup == [1]
+    monkeypatch.undo()
 
     lotes, r = _carregar(arq, monkeypatch)
     assert r.estado == "concluido" and r.produtos_com_malha == 3 and r.sem_malha == []
@@ -228,31 +277,43 @@ def test_1_paridade_geometrica_mm_local_origin_rotacao(tmp_path, monkeypatch):
         assert np.allclose(gp.min(axis=0), rp.min(axis=0), atol=1e-5)
         assert np.allclose(gp.max(axis=0), rp.max(axis=0), atol=1e-5)
         assert _area(gp, gi) == pytest.approx(_area(rp, ri), abs=1e-5)
-        assert np.allclose(np.sort(gp, axis=0), np.sort(rp, axis=0), atol=1e-5)
-        normas = np.linalg.norm(gn, axis=1)
-        assert np.allclose(normas, 1.0, atol=1e-5)
+        # Ordena linhas completas (pos + normal juntas) via lexsort para conferir pares (pos, normal)
+        og = np.lexsort((np.round(gn[:, 2], 4), np.round(gn[:, 1], 4), np.round(gn[:, 0], 4),
+                         np.round(gp[:, 2], 4), np.round(gp[:, 1], 4), np.round(gp[:, 0], 4)))
+        orr = np.lexsort((np.round(rn[:, 2], 4), np.round(rn[:, 1], 4), np.round(rn[:, 0], 4),
+                          np.round(rp[:, 2], 4), np.round(rp[:, 1], 4), np.round(rp[:, 0], 4)))
+        assert np.allclose(gp[og], rp[orr], atol=1e-5)
+        assert np.allclose(gn[og], rn[orr], atol=1e-5)
+        assert np.allclose(np.linalg.norm(gn, axis=1), 1.0, atol=1e-5)
 
 
-# ---------- 2. Escala não-uniforme + espelhamento det(R) < 0 ----------
+# ---------- 2. Escala não-uniforme + espelhamento (Axis1, Axis3, Scale < 0, rotação+escala+espelho) ----------
 def test_2_escala_nao_uniforme_e_espelhamento(tmp_path, monkeypatch):
     f, corpo, k = _base_ifc("IFC4", "METRE")
     mapa = _mapa_caixa(f, corpo, k, dx=1.0, dy=0.5, dz=2.0)
     rep, _ = _inst_mapeada(f, corpo, mapa, k, nome="Rep", pos=(0.0, 0.0, 0.0))
     nu, _ = _inst_mapeada(f, corpo, mapa, k, nome="NaoUnif", pos=(5.0, 0.0, 0.0), scale=2.0, scale2=1.0, scale3=0.5)
     esp, _ = _inst_mapeada(f, corpo, mapa, k, nome="Espelho", pos=(10.0, 0.0, 0.0), axis1=(-1.0, 0.0, 0.0), axis2=(0.0, 1.0, 0.0))
-    nu_esp, _ = _inst_mapeada(
-        f, corpo, mapa, k, nome="NuEsp", pos=(15.0, 0.0, 0.0),
-        scale=2.0, scale2=1.0, scale3=0.5, axis1=(-1.0, 0.0, 0.0), axis2=(0.0, 1.0, 0.0),
+    ax3, _ = _inst_mapeada(f, corpo, mapa, k, nome="Axis3Inv", pos=(15.0, 0.0, 0.0), axis3=(0.0, 0.0, -1.0))
+    sneg, _ = _inst_mapeada(f, corpo, mapa, k, nome="ScaleNeg", pos=(20.0, 0.0, 0.0), scale=-1.5)
+    rad = np.radians(30.0)
+    combo, _ = _inst_mapeada(
+        f, corpo, mapa, k, nome="Combo", pos=(25.0, 0.0, 0.0),
+        scale=2.0, scale2=1.0, scale3=0.5,
+        axis1=(float(np.cos(rad)), float(np.sin(rad)), 0.0),
+        axis2=(float(np.sin(rad)), float(-np.cos(rad)), 0.0),
     )
     arq = tmp_path / "escala_espelho.ifc"
     f.write(str(arq))
 
+    dedup, fb = pm._agrupar_mapeados(ifcopenshell, f, f.by_type("IfcProduct"), 1.0)
+    assert len(dedup) == 1 and len(dedup[0]["insts"]) == 6 and fb == []
+
     lotes, r = _carregar(arq, monkeypatch)
-    assert r.estado == "concluido" and r.produtos_com_malha == 4
+    assert r.estado == "concluido" and r.produtos_com_malha == 6
     got = _extrair_por_produto(lotes)
 
-    # Todos devem ter volume assinalado > 0 e normais unitárias alinhadas para fora (dot > 0.999)
-    for prod in (rep, nu, esp, nu_esp):
+    for prod in (rep, nu, esp, ax3, sneg, combo):
         pos, nor, _cor, idx = got[prod.id()]
         assert _vol_assinalado(pos, idx) > 0.9
         assert np.allclose(np.linalg.norm(nor, axis=1), 1.0, atol=1e-5)
@@ -261,23 +322,29 @@ def test_2_escala_nao_uniforme_e_espelhamento(tmp_path, monkeypatch):
         dots = np.sum(fn[:, None, :] * nor[idx.reshape(-1, 3)], axis=2)
         assert float(dots.min()) > 0.999
 
-    # Não-uniforme: dx=2, dy=0.5, dz=1.0 -> área = 2*(2*0.5 + 2*1 + 0.5*1) = 7.0
     p_nu, _, _, i_nu = got[nu.id()]
     assert _area(p_nu, i_nu) == pytest.approx(7.0, abs=1e-5)
     assert np.allclose(p_nu.min(axis=0), [5.0, 0.0, 0.0], atol=1e-5)
     assert np.allclose(p_nu.max(axis=0), [7.0, 0.5, 1.0], atol=1e-5)
 
-    # Espelhada (det < 0): x espelhado [-1, 0] + [10, 0, 0] -> [9, 10], e winding invertido vs rep
     p_esp, _, _, i_esp = got[esp.id()]
     assert np.allclose(p_esp.min(axis=0), [9.0, 0.0, 0.0], atol=1e-5)
     assert np.allclose(p_esp.max(axis=0), [10.0, 0.5, 2.0], atol=1e-5)
     assert not np.array_equal(i_esp, got[rep.id()][3])
 
-    # Não-uniforme + espelhada: x in [13, 15], y in [0, 0.5], z in [0, 1.0], área = 7.0
-    p_ne, _, _, i_ne = got[nu_esp.id()]
-    assert _area(p_ne, i_ne) == pytest.approx(7.0, abs=1e-5)
-    assert np.allclose(p_ne.min(axis=0), [13.0, 0.0, 0.0], atol=1e-5)
-    assert np.allclose(p_ne.max(axis=0), [15.0, 0.5, 1.0], atol=1e-5)
+    p_ax3, _, _, i_ax3 = got[ax3.id()]
+    assert np.allclose(p_ax3.min(axis=0), [15.0, 0.0, -2.0], atol=1e-5)
+    assert np.allclose(p_ax3.max(axis=0), [16.0, 0.5, 0.0], atol=1e-5)
+    assert not np.array_equal(i_ax3, got[rep.id()][3])
+
+    p_sn, _, _, i_sn = got[sneg.id()]
+    assert np.allclose(p_sn.min(axis=0), [18.5, -0.75, -3.0], atol=1e-5)
+    assert np.allclose(p_sn.max(axis=0), [20.0, 0.0, 0.0], atol=1e-5)
+    assert _area(p_sn, i_sn) == pytest.approx(7.0 * (1.5 ** 2), abs=1e-4)
+
+    p_cb, _, _, i_cb = got[combo.id()]
+    assert _area(p_cb, i_cb) == pytest.approx(7.0, abs=1e-4)
+    assert not np.array_equal(i_cb, got[rep.id()][3])
 
 
 # ---------- 3. Cores e overrides (StyledItem, Material, TypeObject) ----------
@@ -330,32 +397,57 @@ def test_3_cores_e_overrides_nao_vazam_entre_instancias(tmp_path, monkeypatch, e
     p_blue2, _ = _inst_mapeada(f, corpo, mapa, k, nome="Blue2", pos=(8.0, 0.0, 0.0))
     api("material.assign_material", f, products=[p_blue1, p_blue2], material=mat_b)
 
-    # (d) 2 com IfcTypeObject verde
+    # (d) 2 com IfcTypeObject verde + 2 com override de material amarelo sobre o mesmo IfcTypeObject
     mat_g = cor_mat("Verde", (0.0, 1.0, 0.0))
+    mat_y = cor_mat("Amarelo", (1.0, 1.0, 0.0))
     tp_g = api("root.create_entity", f, ifc_class="IfcWallType", name="TipoVerde")
     api("material.assign_material", f, products=[tp_g], material=mat_g)
     p_green1, _ = _inst_mapeada(f, corpo, mapa, k, nome="Green1", pos=(10.0, 0.0, 0.0))
     p_green2, _ = _inst_mapeada(f, corpo, mapa, k, nome="Green2", pos=(12.0, 0.0, 0.0))
-    api("type.assign_type", f, related_objects=[p_green1, p_green2], relating_type=tp_g)
+    p_y1, _ = _inst_mapeada(f, corpo, mapa, k, nome="YellowOv1", pos=(14.0, 0.0, 0.0))
+    p_y2, _ = _inst_mapeada(f, corpo, mapa, k, nome="YellowOv2", pos=(16.0, 0.0, 0.0))
+    api("type.assign_type", f, related_objects=[p_green1, p_green2, p_y1, p_y2], relating_type=tp_g)
+    api("material.assign_material", f, products=[p_y1, p_y2], material=mat_y)
 
-    arq = tmp_path / f"cores_{esq}.ifc"
-    f.write(str(arq))
-
-    lotes, r = _carregar(arq, monkeypatch)
-    assert r.estado == "concluido" and r.produtos_com_malha == 7
-    got = _extrair_por_produto(lotes)
-    ref = _baseline_mundo(arq)
-    for pid, expected_rgb in [
-        (p_cinza1.id(), ref[p_cinza1.id()][2][0]),
-        (p_cinza2.id(), ref[p_cinza2.id()][2][0]),
+    # (e) em IFC4: 2 IfcMaterialConstituentSet distintos (materiais diferentes) ficam separados
+    esperados = [
+        (p_cinza1.id(), None),
+        (p_cinza2.id(), None),
         (p_red.id(), np.array([255, 0, 0, 255], dtype=np.uint8)),
         (p_blue1.id(), np.array([0, 0, 255, 255], dtype=np.uint8)),
         (p_blue2.id(), np.array([0, 0, 255, 255], dtype=np.uint8)),
         (p_green1.id(), np.array([0, 255, 0, 255], dtype=np.uint8)),
         (p_green2.id(), np.array([0, 255, 0, 255], dtype=np.uint8)),
-    ]:
+        (p_y1.id(), np.array([255, 255, 0, 255], dtype=np.uint8)),
+        (p_y2.id(), np.array([255, 255, 0, 255], dtype=np.uint8)),
+    ]
+    if esq == "IFC4":
+        mat_c = cor_mat("Ciano", (0.0, 1.0, 1.0))
+        mat_m = cor_mat("Magenta", (1.0, 0.0, 1.0))
+        for idx_c, (mat_x, cor_x, px) in enumerate([(mat_c, [0, 255, 255, 255], 18.0), (mat_m, [255, 0, 255, 255], 22.0)]):
+            for j in range(2):
+                pm_c, _ = _inst_mapeada(f, corpo, mapa, k, nome=f"MCS_{idx_c}_{j}", pos=(px + j * 2.0, 0.0, 0.0))
+                cs = f.createIfcMaterialConstituentSet(
+                    MaterialConstituents=[f.createIfcMaterialConstituent(Name=None, Material=mat_x)]
+                )
+                f.createIfcRelAssociatesMaterial(
+                    GlobalId=ifcopenshell.guid.new(),
+                    RelatedObjects=[pm_c],
+                    RelatingMaterial=cs,
+                )
+                esperados.append((pm_c.id(), np.array(cor_x, dtype=np.uint8)))
+
+    arq = tmp_path / f"cores_{esq}.ifc"
+    f.write(str(arq))
+
+    lotes, r = _carregar(arq, monkeypatch)
+    assert r.estado == "concluido" and r.produtos_com_malha == len(esperados)
+    got = _extrair_por_produto(lotes)
+    ref = _baseline_mundo(arq)
+    for pid, expected_rgb in esperados:
         cor = got[pid][2]
-        assert np.all(cor == expected_rgb), (pid, cor[0].tolist(), expected_rgb.tolist())
+        exp = ref[pid][2][0] if expected_rgb is None else expected_rgb
+        assert np.all(cor == exp), (pid, cor[0].tolist(), exp.tolist())
 
 
 # ---------- 4. HasOpenings e 2 Items no Body -> fallback exato ----------
@@ -435,8 +527,10 @@ def test_5_singletons_e_grupo_nao_rigido_vao_para_fallback_bit_exato(tmp_path, m
         assert np.array_equal(got[pid][3], ref[pid][3])
 
 
-# ---------- 6. _CacheMapped refcounted + liberação imediata (pico <= 1) ----------
-def test_6_cache_mapped_refcounted_pico_um_e_liberacao_imediata(tmp_path):
+# ---------- 6. _CacheMapped refcounted + liberação imediata + falhas/omissões em _bloco_dedup ----------
+def test_6_cache_mapped_refcounted_pico_um_e_liberacao_imediata(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
     f, corpo, k = _base_ifc("IFC4", "METRE")
     m1 = _mapa_caixa(f, corpo, k, dx=1.0, dy=1.0, dz=1.0)
     m2 = _mapa_caixa(f, corpo, k, dx=2.0, dy=1.0, dz=1.0)
@@ -481,9 +575,92 @@ def test_6_cache_mapped_refcounted_pico_um_e_liberacao_imediata(tmp_path):
     consumes = [e for e in eventos if e[0] == "consumir"]
     assert len(inserts) == 2 and all(e[3] <= 1 for e in inserts)
     assert len(consumes) == 6
-    # A cada grupo de 3 consumos, o 3º remove imediatamente a chave do cache (len == 0, presente == False)
     assert consumes[2][2] == 0 and consumes[2][3] is False
     assert consumes[5][2] == 0 and consumes[5][3] is False
+
+    # Casos de erro no iterador: (a) initialize()==False; (b) rep omitido; (c) exceção mid-block num grupo não derruba o outro
+    class _ItFalso:
+        def __init__(self, seq):
+            self.seq = seq
+            self.i = 0
+
+        def initialize(self):
+            return self.seq is not None
+
+        def get(self):
+            return SimpleNamespace(id=self.seq[self.i], geometry=SimpleNamespace(id=self.seq[self.i]))
+
+        def next(self):
+            self.i += 1
+            return self.i < len(self.seq)
+
+    fake_ifc = SimpleNamespace(
+        geom=SimpleNamespace(iterator=lambda *_a, **_k: _ItFalso(None)),
+        get_log=lambda: "falha init",
+    )
+    c_init = _CacheEspiao()
+    sem_init = pm._bloco_dedup(
+        fake_ifc, cfg_local, f, dedup, {"threads": 1, "biblioteca": "x"},
+        lambda *a, **k: None, {}, None, lambda _x: None, cache=c_init,
+    )
+    assert len(sem_init) == 6 and all("initialize() falhou" in s[3] for s in sem_init) and len(c_init) == 0
+
+    # rep omitido: só rep 0 retornado -> grupo 1 (3 insts) vai para sem_malha, grupo 0 entregue
+    rep0_id = dedup[0]["rep"].id()
+    fake_omit = SimpleNamespace(
+        geom=SimpleNamespace(iterator=lambda *_a, **_k: _ItFalso([rep0_id])),
+        get_log=lambda: "",
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(pm, "paleta_da_peca", lambda _g: None)
+        mp.setattr(
+            pm,
+            "produto_para_numpy",
+            lambda _g, _p: (
+                np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+                np.array([[0.0, 0.0, 1.0]] * 3, dtype=np.float32),
+                np.array([[200, 200, 200, 255]] * 3, dtype=np.uint8),
+                np.array([0, 1, 2], dtype=np.uint32),
+            ),
+        )
+        ent_omit = []
+        c_omit = _CacheEspiao()
+        sem_omit = pm._bloco_dedup(
+            fake_omit, cfg_local, f, dedup, {"threads": 1, "biblioteca": "x"},
+            lambda *a, **k: None, {}, None, ent_omit.append, cache=c_omit,
+        )
+        assert len(ent_omit) == 3 and {x[0] for x in ent_omit} == {p.id() for p, _, _ in dedup[0]["insts"]}
+        assert len(sem_omit) == 3 and {s[0] for s in sem_omit} == {p.id() for p, _, _ in dedup[1]["insts"]}
+        assert len(c_omit) == 0
+
+        # Exceção mid-block no grupo 0 -> grupo 0 vai para sem_malha, cache limpo, grupo 1 sai normalmente!
+        rep1_id = dedup[1]["rep"].id()
+        fake_mid = SimpleNamespace(
+            geom=SimpleNamespace(iterator=lambda *_a, **_k: _ItFalso([rep0_id, rep1_id])),
+            get_log=lambda: "",
+        )
+        mp.setattr(
+            pm,
+            "produto_para_numpy",
+            lambda g, _p: (_ for _ in ()).throw(RuntimeError("falha grupo 0"))
+            if g.id == rep0_id
+            else (
+                np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+                np.array([[0.0, 0.0, 1.0]] * 3, dtype=np.float32),
+                np.array([[200, 200, 200, 255]] * 3, dtype=np.uint8),
+                np.array([0, 1, 2], dtype=np.uint32),
+            ),
+        )
+        ent_mid = []
+        c_mid = _CacheEspiao()
+        sem_mid = pm._bloco_dedup(
+            fake_mid, cfg_local, f, dedup, {"threads": 1, "biblioteca": "x"},
+            lambda *a, **k: None, {}, None, ent_mid.append, cache=c_mid,
+        )
+        assert len(sem_mid) == 3 and {s[0] for s in sem_mid} == {p.id() for p, _, _ in dedup[0]["insts"]}
+        assert all("falha grupo 0" in s[3] for s in sem_mid)
+        assert len(ent_mid) == 3 and {x[0] for x in ent_mid} == {p.id() for p, _, _ in dedup[1]["insts"]}
+        assert len(c_mid) == 0
 
 
 # ---------- 7. Invariantes F5/C1/C6a + matar clone + isolado desativa dedup ----------
@@ -563,7 +740,7 @@ def test_7_invariantes_f5_c1_c6a_matar_clone_e_isolado(tmp_path, monkeypatch):
     )
     assert any(t == "lote" for t, _ in ev_iso)
 
-    # (f) IfcMaterialConstituentSet distintos com mesmo IfcMaterial agrupam em 1 grupo + _fatiar_fallback isola > max_faces
+    # (f) IfcMaterialConstituentSet distintos com mesmo IfcMaterial agrupam em 1 grupo + _fatiar_blocos isola > max_faces + m_mt singular vai pro fallback
     f_mcs, c_mcs, k_mcs = _base_ifc("IFC4", "METRE")
     mp_mcs = _mapa_caixa(f_mcs, c_mcs, k_mcs)
     mat_u = ifcopenshell.api.run("material.add_material", f_mcs, name="Unico")
@@ -577,10 +754,55 @@ def test_7_invariantes_f5_c1_c6a_matar_clone_e_isolado(tmp_path, monkeypatch):
             RelatedObjects=[pm_i],
             RelatingMaterial=cs,
         )
+    p_sing, _ = _inst_mapeada(f_mcs, c_mcs, mp_mcs, k_mcs, nome="Sing", pos=(10.0, 0.0, 0.0), scale=0.0)
     d_mcs, fb_mcs = pm._agrupar_mapeados(ifcopenshell, f_mcs, f_mcs.by_type("IfcWall"), 1.0)
-    assert len(d_mcs) == 1 and len(d_mcs[0]["insts"]) == 2 and fb_mcs == []
-    fatias = pm._fatiar_fallback(f_mcs.by_type("IfcWall"), 10, max_faces=5)
-    assert [len(bl) for bl in fatias] == [1, 1]
+    assert len(d_mcs) == 1 and len(d_mcs[0]["insts"]) == 2 and [x.id() for x in fb_mcs] == [p_sing.id()]
+    fatias = pm._fatiar_blocos(f_mcs.by_type("IfcWall"), 10, lambda p: (1, pm._peso_faces(p)), max_faces=5)
+    assert [len(bl) for bl in fatias] == [1, 1, 1]
+    fatias_i = pm._fatiar_blocos([{"n": 300, "f": 100}, {"n": 300, "f": 100}, {"n": 10, "f": 100}], 32, lambda g: (g["n"], g["f"]), max_itens=512)
+    assert [len(bl) for bl in fatias_i] == [1, 2]
+
+    # (g) p_rep fora do índice 0 + matar p_rep + UTM float64 + fase="convertendo" reseta _bloco_ids + r["bloco"] via _rodar + mapped_dedup:1
+    from openbim_app.viewport.viewport_qrhi import cache_malhas as cm
+
+    assert '"mapped_dedup": 1' in inspect.getsource(cm.chave_cache)
+    f_u, c_u, k_u = _base_ifc("IFC4", "METRE")
+    mp_u = _mapa_caixa(f_u, c_u, k_u, dx=1.0, dy=1.0, dz=1.0)
+    p_mir, _ = _inst_mapeada(f_u, c_u, mp_u, k_u, nome="Mir0", pos=(500000.125, 7500000.25, 10.0), axis1=(-1.0, 0.0, 0.0), axis2=(0.0, 1.0, 0.0))
+    p_rig, _ = _inst_mapeada(f_u, c_u, mp_u, k_u, nome="Rig1", pos=(500005.125, 7500000.25, 10.0))
+    p_cl2, _ = _inst_mapeada(f_u, c_u, mp_u, k_u, nome="Rig2", pos=(500010.125, 7500000.25, 10.0))
+    d_u, fb_u = pm._agrupar_mapeados(ifcopenshell, f_u, f_u.by_type("IfcWall"), 1.0)
+    assert len(d_u) == 1 and d_u[0]["rep"].id() == p_rig.id() and d_u[0]["insts"][0][0].id() == p_mir.id() and fb_u == []
+    arq_u = tmp_path / "utm_rep.ifc"
+    f_u.write(str(arq_u))
+
+    l_u, r_u = _carregar(arq_u, monkeypatch)
+    assert r_u.estado == "concluido" and r_u.produtos_com_malha == 3
+    got_u = _extrair_por_produto(l_u)
+    assert got_u[p_rig.id()][0].min(axis=0)[0] == pytest.approx(500005.125, abs=1e-4)
+    assert got_u[p_mir.id()][0].min(axis=0)[0] == pytest.approx(499999.125, abs=1e-4)
+
+    # Matar o próprio p_rep (Rig1) -> recuperação completa pelo CarregadorMalhas
+    monkeypatch.setenv("OBIM_TESTE_MATAR_FILHO", p_rig.GlobalId)
+    _, r_mrep = _carregar(arq_u, monkeypatch)
+    assert r_mrep.estado == "concluido" and r_mrep.produtos_com_malha == 3 and r_mrep.sem_malha == []
+    assert any(s[0] == p_rig.id() for s in r_mrep.simplificadas)
+    monkeypatch.delenv("OBIM_TESTE_MATAR_FILHO", raising=False)
+
+    # fase="convertendo" limpa _bloco_ids + _rodar devolve r["bloco"] correto sem usar ids do bloco anterior
+    car_r = CarregadorMalhas(str(arq_u), tamanho_bloco=1)
+    car_r._produtos = {10: ("g10", "IfcWall", "W10", None), 20: ("g20", "IfcWall", "W20", None)}
+
+    def exec_queda(_est, _alvo, _params, ao_receber, _limite):
+        ao_receber("fase", "convertendo")
+        ao_receber("bloco", {"rss_mb": 10.0, "t": time.time(), "pos_emitir_mb": None, "ids": [10, 20]})
+        ao_receber("bloco_fim", {"rss_mb": 10.0})
+        ao_receber("fase", "convertendo")
+        return {"motivo": "queda", "seg": 0.1, "codigo": 1}
+
+    monkeypatch.setattr(car_r, "_executar", exec_queda)
+    res_r = car_r._rodar({"desl": None, "foto": None, "filhos": 0, "picos": [], "conv_global": 0, "alvos": [], "blocos": []}, None, False)
+    assert res_r["bloco"] == [20] and car_r._bloco_ids is None
 
 
 # ---------- 8. Smoke opcional em modelo real ----------

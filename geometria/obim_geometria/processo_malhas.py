@@ -324,8 +324,12 @@ def _converter(enviar, params):
             _liberar_memoria()
             pos_emitir = pico_memoria_mb(atual=True)
 
-        for ini in range(0, len(dedup_groups), tb):
-            grupo_bloco = dedup_groups[ini:ini + tb]
+        for grupo_bloco in _fatiar_blocos(
+            dedup_groups,
+            tb,
+            lambda g: (len(g["insts"]), _peso_faces(g["rep"]) * len(g["insts"])),
+            max_itens=max(tb, 512),
+        ):
             ids_bloco = sorted(p.id() for g in grupo_bloco for p, _, _ in g["insts"])
             _executar_bloco_normal(
                 ids_bloco,
@@ -333,7 +337,7 @@ def _converter(enviar, params):
                     ifcopenshell, cfg_local, arq, gb, params, enviar, lentas, matar, juntar_normal, crescer,
                 ),
             )
-        for bloco in _fatiar_fallback(fallback, tb):
+        for bloco in _fatiar_blocos(fallback, tb, lambda p: (1, _peso_faces(p))):
             ids_bloco = [p.id() for p in bloco]
             _executar_bloco_normal(
                 ids_bloco,
@@ -380,6 +384,9 @@ class _CacheMapped:
             ent[4] = rest - 1
         return bpos, bnor, bcor, bidx
 
+    def remover(self, chave):
+        self._itens.pop(chave, None)
+
     def clear(self):
         self._itens.clear()
 
@@ -425,15 +432,16 @@ def _peso_faces(p):
     return tot
 
 
-def _fatiar_fallback(fallback, tb, max_faces=500_000):
-    blocos, atual, faces = [], [], 0
-    for p in fallback:
-        w = _peso_faces(p)
-        if atual and (len(atual) >= tb or faces + w > max_faces):
+def _fatiar_blocos(itens, tb, peso_fn, max_itens=None, max_faces=500_000):
+    blocos, atual, tot_i, tot_f = [], [], 0, 0
+    for item in itens:
+        ni, nf = peso_fn(item)
+        if atual and (len(atual) >= tb or (max_itens is not None and tot_i + ni > max_itens) or tot_f + nf > max_faces):
             blocos.append(atual)
-            atual, faces = [], 0
-        atual.append(p)
-        faces += w
+            atual, tot_i, tot_f = [], 0, 0
+        atual.append(item)
+        tot_i += ni
+        tot_f += nf
     if atual:
         blocos.append(atual)
     return blocos
@@ -488,9 +496,10 @@ def _agrupar_mapeados(ifcopenshell, arq, produtos, escala):
                 fallback.append(p)
                 continue
             mats = tuple(sorted(
-                _mat_assinatura(r.RelatingMaterial)
-                for r in (getattr(p, "HasAssociations", ()) or ())
-                if r.is_a("IfcRelAssociatesMaterial") and getattr(r, "RelatingMaterial", None) is not None
+                (_mat_assinatura(r.RelatingMaterial)
+                 for r in (getattr(p, "HasAssociations", ()) or ())
+                 if r.is_a("IfcRelAssociatesMaterial") and getattr(r, "RelatingMaterial", None) is not None),
+                key=repr,
             ))
             tp = util_e.get_type(p)
             chave = (item.MappingSource.id(), mats, tp.id() if tp is not None else 0)
@@ -551,26 +560,34 @@ def _bloco_dedup(ifcopenshell, cfg_local, arq, grupos_bloco, params, enviar, len
                     continue
                 vistos.add(s.id)
                 g = por_rep[s.id]
-                base = produto_para_numpy(s.geometry, paleta_da_peca(s.geometry))
-                if base is None:
-                    for p, _, _ in g["insts"]:
-                        _aplicar_ganchos(p.id(), p.GlobalId, enviar, lentas, matar, crescer)
-                        tratados.add(p.id())
-                        sem.append((p.id(), p.GlobalId, p.is_a(), "o conversor não devolveu geometria para esta peça"))
-                else:
-                    bpos, bnor, bcor, bidx = base
-                    cache.inserir(g["chave"], bpos, bnor, bcor, bidx, len(g["insts"]))
-                    inv_mt_rep = np.linalg.inv(g["m_mt_rep"])
-                    rep_id = g["rep"].id()
-                    for p, m_place, m_mt in g["insts"]:
-                        bp, bn, bc, bi = cache.consumir(g["chave"])
-                        m_i = m_place if p.id() == rep_id else m_place @ m_mt @ inv_mt_rep
-                        r_mat, t_vec = m_i[:3, :3], m_i[:3, 3]
-                        pos_w = bp @ r_mat.T + t_vec
-                        nor_w = _unitarias(bn.astype(np.float64) @ np.linalg.inv(r_mat)).astype(np.float32)
-                        idx_w = bi.reshape(-1, 3)[:, [0, 2, 1]].ravel().astype(np.uint32) if np.linalg.det(r_mat) < 0 else bi
-                        _aplicar_ganchos(p.id(), p.GlobalId, enviar, lentas, matar, crescer)
-                        _entregar(p.id(), (p.id(), p.GlobalId, pos_w, nor_w, bc, idx_w))
+                try:
+                    base = produto_para_numpy(s.geometry, paleta_da_peca(s.geometry))
+                    if base is None:
+                        for p, _, _ in g["insts"]:
+                            _aplicar_ganchos(p.id(), p.GlobalId, enviar, lentas, matar, crescer)
+                            tratados.add(p.id())
+                            sem.append((p.id(), p.GlobalId, p.is_a(), "o conversor não devolveu geometria para esta peça"))
+                    else:
+                        bpos, bnor, bcor, bidx = base
+                        cache.inserir(g["chave"], bpos, bnor, bcor, bidx, len(g["insts"]))
+                        inv_mt_rep = np.linalg.inv(g["m_mt_rep"])
+                        rep_id = g["rep"].id()
+                        for p, m_place, m_mt in g["insts"]:
+                            bp, bn, bc, bi = cache.consumir(g["chave"])
+                            m_i = m_place if p.id() == rep_id else m_place @ m_mt @ inv_mt_rep
+                            r_mat, t_vec = m_i[:3, :3], m_i[:3, 3]
+                            pos_w = bp @ r_mat.T + t_vec
+                            nor_w = _unitarias(bn.astype(np.float64) @ np.linalg.inv(r_mat)).astype(np.float32)
+                            idx_w = bi.reshape(-1, 3)[:, [0, 2, 1]].ravel().astype(np.uint32) if np.linalg.det(r_mat) < 0 else bi
+                            _aplicar_ganchos(p.id(), p.GlobalId, enviar, lentas, matar, crescer)
+                            _entregar(p.id(), (p.id(), p.GlobalId, pos_w, nor_w, bc, idx_w))
+                except _ErroEntregar:
+                    raise
+                except Exception as e:
+                    cache.remover(g["chave"])
+                    pendentes = [p.id() for p, _, _ in g["insts"] if p.id() not in tratados]
+                    tratados.update(pendentes)
+                    falhou(pendentes, f"o conversor falhou nesta peça: {type(e).__name__}: {e}")
                 if not it.next():
                     break
         finally:

@@ -810,6 +810,7 @@ class CarregadorMalhas:
         if tipo == "fase":
             self._fase = dados
             if dados == "convertendo":
+                self._bloco_ids = None
                 self._conv += 1
                 est["conv_global"] += 1
                 self._gancho_reinicio(est)
