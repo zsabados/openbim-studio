@@ -8,8 +8,10 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -37,6 +39,7 @@ struct LoteBruto { Vista v, i, o; double desl[3] = {0, 0, 0}; };    // v: vérti
 struct Totais { size_t lotes = 0, triangulos = 0, vertices = 0, bytes = 0, nao_partidos = 0, pecas_maiores_que_c = 0; int64_t ger = 0; };  // bytes: memória da cópia compacta; lotes: sub-lotes
 // Instantâneo coerente: ponteiros dos lotes, ger_ e ver_ do MESMO instante, tirados numa chamada só sob DadosCena::m_ (o motor lê sem segurar Motor::m_).
 struct Instantaneo { std::vector<std::shared_ptr<Dados>> lotes; int64_t ger = 0, ver = 0; };
+using RefObjeto = std::pair<std::shared_ptr<const Dados>, std::size_t>;  // (lote imutável, índice em Dados::objs)
 
 class DadosCena {
  public:
@@ -52,11 +55,18 @@ class DadosCena {
   Totais totais();
   Instantaneo instantaneo() { std::lock_guard<std::mutex> l(m_); return {lotes_, ger_, ver_}; }  // T30b1: o único caminho que lê ponteiros, ger_ e ver_ juntos
   std::vector<std::shared_ptr<Dados>> lotes() { return instantaneo().lotes; }  // Instantâneo imutável para a seleção (mutex só na cópia dos ponteiros)
+  std::vector<RefObjeto> buscar(const std::string& guid);  // busca O(1) sob m_; devolve refs imutáveis sem copiar lotes_
+  bool contem(const std::string& guid);  // O(1) sob m_
+  std::optional<std::string> primeiro_ausente(const std::set<std::string>& guids);  // primeiro GUID de `guids` fora do índice, sob m_
   std::shared_ptr<Dados> lote(int64_t seq);   // lote `seq` (a ponte monta a tabela de objetos); std::invalid_argument se desconhecido ou já limpo
  private:
   std::vector<std::shared_ptr<Dados>> preparar(const LoteBruto& lote);  // valida e copia (sem o mutex), partindo em sub-lotes de até C; não publica; sempre ≥ 1
+  void indexar(const std::shared_ptr<Dados>& d);      // com m_
+  void desindexar(const Dados* d);                    // com m_
   void recalcular_caixa();                            // com m_
-  std::mutex m_; std::vector<std::shared_ptr<Dados>> lotes_; int64_t seq_ = 0, ger_ = 0, ver_ = 0;  // ger_: sobe só em limpar() (a placa recomeça; atualizar NÃO o sobe, T30b2); ver_: sobe a cada mudança (atualizar refaz se mudou)
+  std::mutex m_; std::vector<std::shared_ptr<Dados>> lotes_;
+  std::unordered_map<std::string, std::vector<RefObjeto>> indice_;  // guid -> entradas atuais em lotes_
+  int64_t seq_ = 0, ger_ = 0, ver_ = 0;  // ger_: sobe só em limpar() (a placa recomeça; atualizar NÃO o sobe, T30b2); ver_: sobe a cada mudança (atualizar refaz se mudou)
   double cmin_[3] = {1e30, 1e30, 1e30}, cmax_[3] = {-1e30, -1e30, -1e30};
 };
 }  // namespace obim
