@@ -163,7 +163,7 @@ class DialogoEixos(QDialog):
         base_lay.addWidget(self.btn_cancelar)
         raiz.addWidget(foot)
         self.setMinimumSize(360, 340)
-        self.resize(480, 450) if self.modo == "criar" else self.resize(680, 400)
+        self.resize(580, 450) if self.modo == "criar" else self.resize(580, 400)
         self.tabela_eixos.setCurrentItem(None)
         self._atualizar()
         if self.modo == "fora":

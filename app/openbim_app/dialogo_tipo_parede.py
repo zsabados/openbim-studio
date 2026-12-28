@@ -9,8 +9,8 @@ from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QLineEdi
 
 from openbim_app import esquadrias, paredes, unidades
 from openbim_app.previa_tipo import (
-    CartaoPrevia2D, definir_cabecalho_tipo, ligar_fraco, montar_base_tipo, montar_editor_camadas,
-    nova_linha_camada, sincronizar_camadas,
+    CartaoPrevia2D, LARGURA_EDICAO, definir_cabecalho_tipo, ligar_fraco, ligar_previa_retratil, montar_base_tipo,
+    montar_editor_camadas, nova_linha_camada, sincronizar_camadas,
 )
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
@@ -43,6 +43,7 @@ class DialogoTipoParede(QDialog):
         )
         self.previa = self.cartao_previa.previa
         bl.addWidget(self.cartao_previa, 0, Qt.AlignmentFlag.AlignTop)
+        ligar_previa_retratil(self, self.cartao_previa)
 
         self.lbl_alcance = QLabel(corpo)
         self.lbl_alcance.setStyleSheet(
@@ -73,7 +74,7 @@ class DialogoTipoParede(QDialog):
 
         self._nome_atual = self._orig = self._cs0 = None
         self.valido, self._nomes = True, set()
-        self.resize(860, 470)
+        self.resize(LARGURA_EDICAO, 440)
         try:
             badge, camadas_init, casas_init = None, [], unidade[2]
             with sessao.ler(espera=0.5) as f:

@@ -122,6 +122,19 @@ def test_dialogos_v4_sem_moldura_sistema(qapp, m):
         assert bool(dlg.windowFlags() & Qt.WindowType.FramelessWindowHint) is True
 
     from openbim_app.tema import CabecalhoAscii
+    for dlg in dlgs[1:]:
+        assert dlg.width() == 580 and dlg.findChild(CabecalhoAscii).height() == 36
+    assert dlgs[0].findChild(CabecalhoAscii).height() == 36
+
+    for dlg in dlgs[4:]:
+        assert dlg.cartao_previa.isHidden() is True
+        assert dlg.btn_previa.text() == "▸ Prévia"
+        dlg.btn_previa.click()
+        assert dlg.cartao_previa.isHidden() is False and dlg.width() == 858
+        assert dlg.btn_previa.text() == "◂ Prévia"
+        dlg.btn_previa.click()
+        assert dlg.cartao_previa.isHidden() is True and dlg.width() == 580
+
     cfg = dlgs[0]
     cfg.move(10, 10)
     cfg.show()
