@@ -2263,8 +2263,78 @@ class MainWindow(QMainWindow):
             return
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
+        marcado = self._corte_marcado()
+        if marcado == gid:
+            menu.addAction(self.tr("Abrir"), lambda: self._abrir_corte(gid))
+            menu.addAction(self.tr("Renomear"), lambda: self._renomear_corte(gid))
+            if self.ligacao_ativa().widget.edicao_corte.corte().vertical:
+                menu.addAction(self.tr("Inverter lado"), lambda: self._inverter_corte(gid))
         menu.addAction(self.tr("Alterar profundidade"), lambda: self._alterar_profundidade(gid, x, y))
+        if marcado == gid:
+            menu.addAction(self.tr("Apagar"), lambda: self._apagar_vista(gid))
         menu.exec(pos_global)
+
+    # --- corte marcado na planta (F2-S13-V08) ---
+    def _corte_marcado(self):
+        lig = self.ligacao_ativa()
+        return None if lig is None else lig.widget.corte_marcado()
+
+    def _ao_marcar_corte(self, gid) -> None:
+        ctrl = self._ctrl_propriedades
+        if gid:
+            if self.viewport_3d.guids_selecionados():  # peça que a planta não mostra
+                self.viewport_3d.definir_selecao(())
+            self._pavimento_ativo = None
+            ctrl.vista_clicada(gid)
+        elif ctrl._clicada is not None:
+            ctrl.aba_mudou(ctrl._aba)
+        self._atualizar_menu_editar()
+
+    def _editar_corte(self, gid, rotulo, mudar) -> None:
+        """Um gesto, um passo de desfazer."""
+        def passo(pr):
+            with pr.sessao.escrever(espera=0.2) as esc, pr.historico.transacao(esc, rotulo=rotulo) as t:
+                mudar(t.ifc, gid)
+        self._editar_vista(passo)
+
+    def _mover_corte(self, gid, dx, dy) -> None:
+        self._editar_corte(gid, "Mover corte", lambda f, g: vistas_ifc.mover_corte(f, g, (dx, dy)))
+
+    def _esticar_corte(self, gid, ponta, s) -> None:
+        def mudar(f, g):
+            umin, umax = vistas_ifc.ler_quadro(f, g).janela[:2]
+            vistas_ifc.esticar_corte(f, g, umin + s if ponta == "p1" else umin, umax + s if ponta == "p2" else umax)
+        self._editar_corte(gid, "Esticar corte", mudar)
+
+    def _inverter_corte(self, gid) -> None:
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                desenhos = vistas_painel.usos(a, self.projeto.lateral, gid)[1]
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        if not desenhos or self._confirmar_inverter_corte(desenhos):
+            self._editar_corte(gid, "Inverter corte", vistas_ifc.inverter_corte)
+
+    def _confirmar_inverter_corte(self, desenhos) -> bool:
+        texto = self.tr("Este corte tem %d desenho(s) 2D, que não espelham e vão sair do lugar. Inverter mesmo assim?")
+        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Inverter lado"), texto % desenhos, parent=self)
+        sim = box.addButton(self.tr("Inverter"), QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
+        box.exec()
+        return box.clickedButton() is sim
+
+    def _renomear_corte(self, gid) -> None:
+        if not self._edicao_ligada():
+            return
+        with self.projeto.sessao.ler(espera=0.5) as a:
+            nomes = {v["gid"]: (v["nome"] or "").strip() for v in vistas_ifc.listar_vistas(a)}
+        novo, ok = QInputDialog.getText(self, self.tr("Renomear"), self.tr("Nome do corte:"), text=nomes.get(gid, ""))
+        novo = novo.strip()
+        if not ok or not novo or novo == nomes.get(gid):
+            return
+        if any(g != gid and n.casefold() == novo.casefold() for g, n in nomes.items()):
+            return self._avisar_edicao(self.tr("Já existe uma vista com este nome."))
+        self._renomear_vista(gid, novo)
 
     def _alterar_profundidade(self, gid, x, y) -> None:
         """Mesmo campo do Novo corte (B7), com a profundidade atual; (x, y) = clique local na planta."""
@@ -2332,6 +2402,11 @@ class MainWindow(QMainWindow):
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
             lig.widget.corte_pedido.connect(self._abrir_corte)
             lig.widget.menu_corte_pedido.connect(self._menu_linha_corte)
+            lig.widget.edicao_corte.editavel = lambda: self._edicao_ligada()
+            lig.widget.corte_marcado_mudou.connect(self._ao_marcar_corte)
+            lig.widget.corte_movido.connect(self._mover_corte)
+            lig.widget.corte_esticado.connect(self._esticar_corte)
+            lig.widget.corte_invertido.connect(self._inverter_corte)
             hab = self.barra_estado.snaps_habilitados()
             for tipo in ("final", "meio", "intersecao", "perpendicular"):
                 lig.widget.definir_snap_habilitado(tipo, tipo in hab)
@@ -2410,8 +2485,9 @@ class MainWindow(QMainWindow):
             ac.setText(self.tr(base) + (f": {rotulo}" if rotulo else ""))
             ac.setEnabled(bool(pode))
         sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
-        self.action_apagar.setEnabled(sel > 0 or bool(self._edicao_ligada() and self._desenhos_marcados()[1]))
-        self.action_renomear.setEnabled(sel == 1 or (self._edicao_ligada() and self._pavimento_ativo is not None))
+        corte = bool(self._edicao_ligada() and self._corte_marcado())
+        self.action_apagar.setEnabled(sel > 0 or corte or bool(self._edicao_ligada() and self._desenhos_marcados()[1]))
+        self.action_renomear.setEnabled(sel == 1 or corte or (self._edicao_ligada() and self._pavimento_ativo is not None))
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
         self.acao_tipos.setEnabled(self._edicao_ligada())
@@ -2857,6 +2933,8 @@ class MainWindow(QMainWindow):
         if self._foco_em_texto():
             return
         lig, des = self._desenhos_marcados()
+        if (corte := self._corte_marcado()) and not des and not self.viewport_3d.guids_selecionados():
+            return self._apagar_vista(corte)
         if des:
             self._editar_desenhos(lig, "apagar", des)
         else:
@@ -2984,6 +3062,8 @@ class MainWindow(QMainWindow):
 
     def renomear_selecao(self) -> None:
         sel = self.viewport_3d.guids_selecionados()
+        if (corte := self._corte_marcado()) and not sel and not self._foco_em_texto():
+            return self._renomear_corte(corte)
         if self._pavimento_ativo and not self._foco_em_texto():
             self.renomear_guid(self._pavimento_ativo)
         elif len(sel) == 1 and not self._foco_em_texto():
