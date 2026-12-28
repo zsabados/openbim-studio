@@ -53,8 +53,7 @@ class EdicaoCorte:
         if hit is None:
             self.marcar(None)
             return False
-        if self.v.selecionados() or self.v.desenhos_selecionados():
-            return True  # com peça marcada a linha não marca nem arrasta (B7)
+        self.v.definir_desenhos_selecionados(())  # a peça a janela solta ao receber a marca
         if hit.gid == self.gid and hit.vertical and self.editavel():
             self._arr = ["linha", pos, mundo, (0.0, 0.0), False]
         else:

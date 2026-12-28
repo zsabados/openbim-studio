@@ -189,12 +189,21 @@ def test_del_com_peca_marcada_nao_apaga_o_corte(planta):
     wg = marcar(t)
     t.v.definir_selecao((t.A,))
     assert wg.corte_marcado() is None
-    clicar(t, pixel(t, 0.3))  # com peça marcada a linha não marca (b7)
-    assert wg.corte_marcado() is None and t.v.guids_selecionados() == (t.A,)
     apertar_del(t)
     assert t.gid in cortes_no_ifc(t)
     with t.w.projeto.sessao.ler() as f, pytest.raises(RuntimeError):
         f.by_guid(t.A)
+
+
+def test_clicar_na_linha_com_peca_marcada_solta_a_peca_e_del_apaga_o_corte(planta):
+    t = planta
+    t.v.definir_selecao((t.A,))
+    wg = marcar(t)
+    assert t.v.guids_selecionados() == () and wg.selecionados() == ()
+    apertar_del(t)
+    assert t.gid not in cortes_no_ifc(t)
+    with t.w.projeto.sessao.ler() as f:
+        assert f.by_guid(t.A)
 
 
 def test_menu_do_corte_marcado_renomeia_por_f2(planta, monkeypatch):
