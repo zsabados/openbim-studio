@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Campos da vista no painel Ajustes, sem peça selecionada (F2-S13-V04): nome, escala e, no corte, profundidade."""
+"""Campos da vista no painel Ajustes, sem peça selecionada (F2-S13-V04): nome, escala e, no corte, profundidade.
+Na vista 3D salva (V11): nome e o botão de regravar o ângulo."""
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from openbim_app import registro, unidades, vistas_ifc, vistas_painel
 from openbim_app.painel_campos import PainelCampos
@@ -13,6 +14,7 @@ _ESCALAS = ("1:20", "1:25", "1:50", "1:75", "1:100", "1:200", "1:500")
 
 class PainelVista(QWidget):
     editou = Signal(object)  # o Resumo do passo gravado
+    atualizar_3d = Signal(str)  # gid: quem sabe o ângulo atual é a janela
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -40,11 +42,14 @@ class PainelVista(QWidget):
 
         self.edt_nome = linha(0, self.tr("Nome"), QLineEdit(self))[1]
         self._l_pav, self.lbl_pavimento = linha(1, self.tr("Pavimento"), QLabel(self))
-        self.cmb_escala = linha(2, self.tr("Escala"), PainelCampos._combo(self))[1]
+        self._l_escala, self.cmb_escala = linha(2, self.tr("Escala"), PainelCampos._combo(self))
         self._l_prof, self.edt_profundidade = linha(3, self.tr("Profundidade"), QLineEdit(self))
         self.lbl_unidade = QLabel(self)
         self.lbl_unidade.setStyleSheet(f"color: {TOKENS['text-muted']}")
         g.addWidget(self.lbl_unidade, 3, 2)
+        self.btn_atualizar_3d = QPushButton(self.tr("Atualizar com o ângulo atual"), self)
+        self.btn_atualizar_3d.clicked.connect(lambda: self.atualizar_3d.emit(self.gid))
+        v.addWidget(self.btn_atualizar_3d, 0, Qt.AlignmentFlag.AlignLeft)
         self.lbl_nota, self.lbl_erro = QLabel(self), QLabel(self)
         for rotulo, cor in ((self.lbl_nota, "text-muted"), (self.lbl_erro, "danger")):
             rotulo.setWordWrap(True)
@@ -58,7 +63,7 @@ class PainelVista(QWidget):
         self.cmb_escala.activated.connect(self._escolher_escala)
         self.hide()
 
-    def mostrar(self, gid, sessao, historico, editavel, unidade=None):
+    def mostrar(self, gid, sessao, historico, editavel, unidade=None, na_3d=False):
         """(nome, tipo) da vista, ou None se ela não existe. ModeloOcupado sobe para quem chamou."""
         if gid != self.gid:  # o que estava digitado é da vista anterior
             self.gravar_pendente()
@@ -100,7 +105,14 @@ class PainelVista(QWidget):
         c.setCurrentIndex(c.findText(escala) if escala else -1)
         self._base["escala"] = c.currentText()
         c.setEnabled(editavel)
-        self.lbl_nota.setText("" if quadro is None or quadro.vertical else self.tr("Corte de outro programa: só dá para ver."))
+        tres_d = vista["tipo"] == "3D"
+        for w in (self._l_escala, c):
+            w.setVisible(not tres_d)
+        sem_lugar = tres_d and vista["origem"] is None  # só IFC de fora
+        self.btn_atualizar_3d.setVisible(tres_d)
+        self.btn_atualizar_3d.setEnabled(editavel and na_3d and not sem_lugar)
+        nota = "" if quadro is None or quadro.vertical else self.tr("Corte de outro programa: só dá para ver.")
+        self.lbl_nota.setText(self.tr("Vista sem posição, de outro programa: não dá para abrir.") if sem_lugar else nota)
         self.lbl_nota.setVisible(bool(self.lbl_nota.text()))
         self.show()
         self._ocupado = antes

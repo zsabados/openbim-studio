@@ -27,6 +27,7 @@ class ControladorPropriedades(QObject):
         self._guids: tuple = ()
         self.fonte_edicao = None  # () -> (sessao, historico) | None; a janela liga
         self.fonte_vista = None  # () -> (sessao, historico, editavel) | None; a janela liga
+        self.na_3d = lambda: False  # a aba da frente é a 3D; a janela liga
         self._aba = self._clicada = None  # gid da vista da aba da frente; da clicada no navegador
 
     def refrescar(self) -> None:
@@ -37,11 +38,11 @@ class ControladorPropriedades(QObject):
             self.refrescar_vista()
 
     def refrescar_vista(self) -> None:
-        if not self._guids and (self._clicada or self._aba):
+        if not self._guids and (self._clicada or self._aba or self.na_3d()):
             self._mostrar_vista()
 
     def aba_mudou(self, gid) -> None:
-        """Vista da aba da frente (None = 3D); sem peça selecionada, o painel é dela."""
+        """Vista da aba da frente (no 3D, a salva que está aberta, ou None); sem peça selecionada, o painel é dela."""
         self._aba, self._clicada = gid, None
         if not self._guids:
             self._mostrar_vista()
@@ -56,12 +57,10 @@ class ControladorPropriedades(QObject):
     def _mostrar_vista(self) -> None:
         fonte, p = self.fonte_vista() if self.fonte_vista else None, self._painel
         if self._clicada is None and self._aba is None or fonte is None or self._sessao is None:
-            p.limpar()
-            p.lbl_vazio.setText(self._txt_vazio)
-            return
+            return self._sem_vista(fonte)
         alvo, unidade = self._clicada or self._aba, self._unidade["comprimento"] if self._unidade else None
         try:
-            lido = p.painel_vista.mostrar(alvo, *fonte, unidade)
+            lido = p.painel_vista.mostrar(alvo, *fonte, unidade, self.na_3d())
         except ModeloOcupado:
             QTimer.singleShot(150, self, self.refrescar_vista)
             if p.painel_vista.gid == alvo:  # releitura: o que se está digitando fica
@@ -75,13 +74,18 @@ class ControladorPropriedades(QObject):
             clicada, self._clicada = self._clicada, None
             if clicada and self._aba != clicada:
                 return self._mostrar_vista()
-            p.limpar()
-            p.lbl_vazio.setText(self._txt_vazio)
-            return
+            return self._sem_vista(fonte)
         nome, tipo = lido
-        tipos = {"PLANTA": p.tr("Planta"), "FORRO": p.tr("Forro"), "CORTE": p.tr("Corte")}
+        tipos = {"PLANTA": p.tr("Planta"), "FORRO": p.tr("Forro"), "CORTE": p.tr("Corte"), "3D": p.tr("Vista 3D")}
         p.limpar(manter_vista=True)
         p.definir_vista(nome, f"{tipos.get(tipo, p.tr('Vista'))} · " + (p.tr("vista clicada") if self._clicada else p.tr("vista ativa")))
+
+    def _sem_vista(self, fonte) -> None:
+        p = self._painel
+        p.limpar()
+        p.lbl_vazio.setText(self._txt_vazio)
+        if fonte is not None and self._sessao is not None and self.na_3d():
+            p.oferecer_vista_3d(fonte[2])
 
     def definir_unidades(self, escolhas) -> None:
         """Guarda as unidades (retorno de `unidades.escolhas`) usadas nas proximas fichas."""

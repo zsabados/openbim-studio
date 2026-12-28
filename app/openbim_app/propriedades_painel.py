@@ -7,7 +7,7 @@ import unicodedata
 from PySide6.QtCore import QEvent, QModelIndex, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDockWidget, QHeaderView, QLabel, QLineEdit,
+    QAbstractItemView, QApplication, QDockWidget, QHeaderView, QLabel, QLineEdit, QPushButton,
     QStackedWidget, QTreeView, QVBoxLayout, QWidget,
 )
 
@@ -95,6 +95,9 @@ class PainelPropriedades(QDockWidget):
         layout.addWidget(self.painel_nivel)
         self.painel_vista = PainelVista(conteudo)
         layout.addWidget(self.painel_vista)
+        self.btn_salvar_3d = QPushButton(self.tr("Salvar vista 3D"), conteudo)
+        self.btn_salvar_3d.hide()
+        layout.addWidget(self.btn_salvar_3d, 0, Qt.AlignmentFlag.AlignLeft)
         # tipo e altura são dos campos comuns; os widgets antigos seguem existindo, só escondidos
         for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
                   self.painel_estrutura, self.painel_esquadria):
@@ -221,7 +224,14 @@ class PainelPropriedades(QDockWidget):
         self.campo_busca.hide()
         self._pilha.setCurrentWidget(self._sem_ficha)
 
+    def oferecer_vista_3d(self, editavel: bool) -> None:
+        """Aba 3D sem vista salva: título e o botão de salvar o ângulo."""
+        self.lbl_titulo.setText("3D")
+        self.btn_salvar_3d.setEnabled(editavel)
+        self.btn_salvar_3d.show()
+
     def _fechar_vista(self) -> None:
+        self.btn_salvar_3d.hide()
         self.painel_vista.limpar()
         self.campo_busca.show()
 
@@ -229,6 +239,7 @@ class PainelPropriedades(QDockWidget):
         """Limpa a ficha atual e exibe o estado vazio; `manter_vista` não mexe nos campos da vista (nem no foco)."""
         if not manter_vista:
             self._fechar_vista()
+        self.btn_salvar_3d.hide()
         self.painel_parede.limpar()
         self.painel_piso.limpar()
         self.painel_forro.limpar()

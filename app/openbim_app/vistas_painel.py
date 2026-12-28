@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Seção VISTAS do Navegador do projeto (F2-S13-V01 e V03): Plantas, Forros e Cortes, acima do MODELO."""
+"""Seção VISTAS do Navegador do projeto (F2-S13-V01 e V03): Plantas, Forros, Cortes e 3D, acima do MODELO (e V11)."""
 from __future__ import annotations
 
 import unicodedata
@@ -146,6 +146,7 @@ class PainelVistas(QWidget):
         self._pendente = None  # lista que chegou com o campo de nome aberto
         self._dados = None
         self._termo = ""
+        self.revelar = None  # gid recém-criado: a lista rola até ele uma vez
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
@@ -187,7 +188,8 @@ class PainelVistas(QWidget):
         atual = a.currentItem().data(0, _DADO) if a.currentItem() is not None else None
         fechados = {a.topLevelItem(i).text(0) for i in range(a.topLevelItemCount()) if not a.topLevelItem(i).isExpanded()}
         a.clear()
-        for tipo, titulo in (("PLANTA", self.tr("Plantas")), ("FORRO", self.tr("Forros")), ("CORTE", self.tr("Cortes"))):
+        for tipo, titulo in (("PLANTA", self.tr("Plantas")), ("FORRO", self.tr("Forros")), ("CORTE", self.tr("Cortes")),
+                             ("3D", self.tr("3D"))):
             folhas = [(_nome(v), ("vista", v["gid"], tipo)) for v in vistas if v.get("tipo") == tipo]
             if tipo == "PLANTA":
                 folhas += [(nome, ("sem", gid, nome)) for gid, nome in sem_planta]
@@ -224,7 +226,7 @@ class PainelVistas(QWidget):
                 cor = "#FFFFFF" if aberta else TOKENS["text-muted"] if especie == "sem" else None
                 item.setData(0, Qt.ItemDataRole.ForegroundRole, QBrush(QColor(cor)) if cor else None)
                 estado = "ativo" if aberta else "desativado" if especie == "sem" else "repouso"
-                item.setIcon(0, icone("cut" if tipo == "CORTE" else "plan", 16, estado))
+                item.setIcon(0, icone({"CORTE": "cut", "3D": "cube"}.get(tipo, "plan"), 16, estado))
         self.arvore.viewport().update()
 
     def filtrar(self, termo: str) -> None:
@@ -248,6 +250,9 @@ class PainelVistas(QWidget):
         alvo = min(self.sizeHint().height(), max(self.minimumSizeHint().height(), divisor.height() // 2))
         partes[0], partes[1] = alvo, max(0, partes[1] + partes[0] - alvo)
         divisor.setSizes(partes)
+        gid, self.revelar = self.revelar, None
+        if (item := self._item(gid)) is not None:
+            self.arvore.scrollToItem(item)
 
     def _item(self, gid):
         return next((i for _g, folhas in self._itens() for i in folhas if i.data(0, _DADO)[:2] == ("vista", gid)), None)
