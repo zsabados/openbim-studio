@@ -6,6 +6,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
+
+_por_thread = threading.local()
+
+
+def cancelar_com(checar):
+    """Nesta thread, a leitura da soma chama `checar()` a cada bloco; ele levanta exceção para desistir."""
+    _por_thread.checar = checar
 
 
 def tirar(caminho, com_soma=True):
@@ -17,8 +25,11 @@ def tirar(caminho, com_soma=True):
         if com_soma:
             h = hashlib.blake2b(digest_size=16)
             with open(caminho, "rb") as a:
+                checar = getattr(_por_thread, "checar", None)
                 for bloco in iter(lambda: a.read(1 << 20), b""):
                     h.update(bloco)
+                    if checar:
+                        checar()
             soma = h.hexdigest()
         return {"tamanho": st.st_size, "data_ns": st.st_mtime_ns, "soma": soma}
     except OSError:
