@@ -2,7 +2,7 @@
 """Ligacao entre selecao do viewport, modelo IFC e painel Propriedades."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QTimer
 
 from openbim_app.nomes_classes import nome_classe_pt
 from openbim_app.propriedades_modelo import (
@@ -26,21 +26,70 @@ class ControladorPropriedades(QObject):
         self._unidade = None
         self._guids: tuple = ()
         self.fonte_edicao = None  # () -> (sessao, historico) | None; a janela liga
+        self.fonte_vista = None  # () -> (sessao, historico, editavel) | None; a janela liga
+        self._aba = self._clicada = None  # gid da vista da aba da frente; da clicada no navegador
 
     def refrescar(self) -> None:
         """Refaz a ficha da selecao atual (renomeou) ou limpa se a peca sumiu (apagou)."""
         if self._guids:
-            self.selecao_mudou(self._guids)
+            self._mostrar_selecao(self._guids)
+        else:
+            self.refrescar_vista()
+
+    def refrescar_vista(self) -> None:
+        if not self._guids and (self._clicada or self._aba):
+            self._mostrar_vista()
+
+    def aba_mudou(self, gid) -> None:
+        """Vista da aba da frente (None = 3D); sem peça selecionada, o painel é dela."""
+        self._aba, self._clicada = gid, None
+        if not self._guids:
+            self._mostrar_vista()
+
+    def vista_clicada(self, gid) -> None:
+        """Vista clicada no navegador: o painel é dela, mesmo com peça selecionada."""
+        self._painel.painel_campos.gravar_pendente()
+        self._guids, self._clicada = (), gid
+        self._mostrar_vista()
+
+    def _mostrar_vista(self) -> None:
+        fonte, p = self.fonte_vista() if self.fonte_vista else None, self._painel
+        if self._clicada is None and self._aba is None or fonte is None or self._sessao is None:
+            p.limpar()
+            p.lbl_vazio.setText(self._txt_vazio)
+            return
+        p.limpar(manter_vista=True)
+        unidade = self._unidade["comprimento"] if self._unidade else None
+        try:
+            lido = p.painel_vista.mostrar(self._clicada or self._aba, *fonte, unidade)
+        except ModeloOcupado:
+            p.painel_vista.descartar()  # nunca fica com a vista anterior
+            p.limpar()
+            p.lbl_vazio.setText(p.tr("Modelo ocupado, tente de novo."))
+            QTimer.singleShot(150, self, self.refrescar_vista)
+            return
+        if lido is None:  # apagada ou desfeita: volta para a da aba
+            p.painel_vista.descartar()
+            clicada, self._clicada = self._clicada, None
+            if clicada and self._aba != clicada:
+                return self._mostrar_vista()
+            p.limpar()
+            p.lbl_vazio.setText(self._txt_vazio)
+            return
+        nome, tipo = lido
+        tipos = {"PLANTA": p.tr("Planta"), "FORRO": p.tr("Forro"), "CORTE": p.tr("Corte")}
+        p.definir_vista(nome, f"{tipos.get(tipo, p.tr('Vista'))} · " + (p.tr("vista clicada") if self._clicada else p.tr("vista ativa")))
 
     def definir_unidades(self, escolhas) -> None:
         """Guarda as unidades (retorno de `unidades.escolhas`) usadas nas proximas fichas."""
         self._unidade = escolhas
-        if self._guids:
-            self.selecao_mudou(self._guids)
+        self.refrescar()
 
     def definir_modelo(self, modelo) -> None:
         """Atualiza o modelo IFC ativo e limpa o painel de propriedades."""
         self._modelo, self._sessao = modelo, None
+        self._guids, self._clicada = (), None
+        self._painel.painel_vista.descartar()
         self._painel.painel_campos.descartar()
         self._painel.limpar()
 
@@ -48,15 +97,24 @@ class ControladorPropriedades(QObject):
         """Passa a ler o modelo da sessao (sob ler()); None desliga."""
         self._modelo, self._sessao = (sessao._arquivo if sessao else None), sessao
         self._painel.lbl_vazio.setText(self._txt_vazio)
+        self._guids, self._clicada = (), None
+        self._painel.painel_vista.descartar()
         self._painel.painel_campos.descartar()
         self._painel.limpar()
+        self.refrescar_vista()
 
     def selecao_mudou(self, guids) -> None:
-        """Atualiza o painel de propriedades para os GlobalIds selecionados."""
+        """Atualiza o painel de propriedades para os GlobalIds selecionados; sem nenhum, a vista ativa."""
+        self._painel.painel_vista.gravar_pendente()
         self._painel.painel_campos.gravar_pendente()  # antes de ler: grava na seleção anterior
+        self._clicada = None
+        self._mostrar_selecao(guids)
+        if not guids:
+            self._mostrar_vista()
+
+    def _mostrar_selecao(self, guids) -> None:
         self._guids = tuple(guids)
         self._painel.lbl_vazio.setText(self._txt_vazio)
-        self._guids = tuple(guids)
         if (self._modelo is None and self._sessao is None) or not guids:
             self._painel.limpar()
         elif self._sessao is None:

@@ -379,6 +379,10 @@ class MainWindow(QMainWindow):
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.tipos_pedido.connect(self.abrir_tipos)
+        self._ctrl_propriedades.fonte_vista = lambda: None if self.projeto is None else (
+            self.projeto.sessao, self.projeto.historico, self._edicao_ligada())
+        self.painel_propriedades.painel_vista.editou.connect(lambda r: self._aplicar_resumo(r))
+        self.painel_modelo.painel_vistas.arvore.itemClicked.connect(self._ao_clicar_vista)
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         ppi = self.painel_propriedades.painel_piso
         ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
@@ -793,8 +797,9 @@ class MainWindow(QMainWindow):
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
-        self.painel_modelo.painel_vistas.marcar(
-            None if self.abas.aba_3d_ativa() else getattr(self.abas.pilha.currentWidget(), "_gid_vista", None))
+        gid = None if self.abas.aba_3d_ativa() else getattr(self.abas.pilha.currentWidget(), "_gid_vista", None)
+        self.painel_modelo.painel_vistas.marcar(gid)
+        self._ctrl_propriedades.aba_mudou(gid)
         if hasattr(self, "action_apagar"):
             self._atualizar_menu_editar()
         self._atualizar_barra_selecao()  # sai do canvas antigo antes de ele ser destruido
@@ -2123,6 +2128,12 @@ class MainWindow(QMainWindow):
             return
         painel.definir(*dados)
         self.abas.atualizar_titulos(dados[0])
+        self._ctrl_propriedades.refrescar_vista()
+
+    def _ao_clicar_vista(self, item, _coluna=0) -> None:
+        dado = item.data(0, Qt.ItemDataRole.UserRole)
+        if dado and dado[0] == "vista":
+            self._ctrl_propriedades.vista_clicada(dado[1])
 
     def _editar_vista(self, passo) -> None:
         """Um passo do navegador (renomear, duplicar, apagar) e o Resumo dele pela janela."""
@@ -2414,6 +2425,7 @@ class MainWindow(QMainWindow):
                 lig.ferramenta.encerrar_cadeia()
             if refazer:  # gravar o pendente agora apagaria o que há para refazer
                 self.painel_propriedades.painel_campos.reverter()
+                self.painel_propriedades.painel_vista.reverter()
             elif not self._gravar_campo_pendente():
                 return
             sp = self.painel_modelo.sessao_pastas
@@ -3286,11 +3298,11 @@ class MainWindow(QMainWindow):
 
     def _gravar_campo_pendente(self) -> bool:
         """O texto digitado no painel entra antes de salvar, fechar etc. (menu não tira o foco); False = desistir."""
-        campos = self.painel_propriedades.painel_campos
-        if campos.gravar_pendente(reverter=False):
-            return True
-        self._aviso_barra(campos.lbl_erro.text())
-        return False
+        for campos in (self.painel_propriedades.painel_campos, self.painel_propriedades.painel_vista):
+            if not campos.gravar_pendente(reverter=False):
+                self._aviso_barra(campos.lbl_erro.text())
+                return False
+        return True
 
     def salvar_projeto(self) -> bool:
         """Salva o estado do projeto no .obim de forma sincrona."""

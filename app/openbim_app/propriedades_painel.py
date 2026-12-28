@@ -19,6 +19,7 @@ from openbim_app.painel_parede import PainelParede
 from openbim_app.painel_forro import PainelForro
 from openbim_app.painel_piso import PainelPiso
 from openbim_app.painel_rodape import PainelRodape
+from openbim_app.painel_vista import PainelVista
 from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
 _PAPEL_NOME_GRUPO = Qt.ItemDataRole.UserRole + 1
@@ -89,6 +90,8 @@ class PainelPropriedades(QDockWidget):
         self.painel_esquadria = PainelEsquadria(conteudo)
         layout.addWidget(self.painel_esquadria)
         layout.addWidget(self.painel_campos)
+        self.painel_vista = PainelVista(conteudo)
+        layout.addWidget(self.painel_vista)
         # tipo e altura são dos campos comuns; os widgets antigos seguem existindo, só escondidos
         for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
                   self.painel_estrutura, self.painel_esquadria):
@@ -127,8 +130,10 @@ class PainelPropriedades(QDockWidget):
         self.arvore_view.collapsed.connect(self._ao_colapsar)
         self.arvore_view.expanded.connect(self._ao_expandir)
 
+        self._sem_ficha = QWidget(self._pilha)  # com a vista no painel a pilha segue ocupando o resto da altura
         self._pilha.addWidget(self.lbl_vazio)
         self._pilha.addWidget(self.arvore_view)
+        self._pilha.addWidget(self._sem_ficha)
         self._pilha.setCurrentWidget(self.lbl_vazio)
         layout.addWidget(self._pilha, 1)
 
@@ -206,8 +211,21 @@ class PainelPropriedades(QDockWidget):
         finally:
             self._ajustando_colunas = False
 
-    def limpar(self) -> None:
-        """Limpa a ficha atual e exibe o estado vazio."""
+    def definir_vista(self, nome: str, subtitulo: str) -> None:
+        """Cabeçalho do painel com a vista (os campos já estão em `painel_vista`)."""
+        self.lbl_titulo.setText(nome)
+        self.lbl_subtitulo.setText(subtitulo)
+        self.campo_busca.hide()
+        self._pilha.setCurrentWidget(self._sem_ficha)
+
+    def _fechar_vista(self) -> None:
+        self.painel_vista.limpar()
+        self.campo_busca.show()
+
+    def limpar(self, manter_vista: bool = False) -> None:
+        """Limpa a ficha atual e exibe o estado vazio; `manter_vista` não mexe nos campos da vista (nem no foco)."""
+        if not manter_vista:
+            self._fechar_vista()
         self.painel_parede.limpar()
         self.painel_piso.limpar()
         self.painel_forro.limpar()
@@ -228,6 +246,7 @@ class PainelPropriedades(QDockWidget):
         if ficha is None:
             self.limpar()
             return
+        self._fechar_vista()
         self._ficha = ficha
         self.lbl_titulo.setText(ficha.nome)
         self.lbl_subtitulo.setText(ficha.classe_pt)
