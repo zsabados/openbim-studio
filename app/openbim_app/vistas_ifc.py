@@ -423,6 +423,78 @@ def criar_planta_do_pavimento(ifc, pavimento, nome, escala="1:50", tipo="PLANTA"
     return gid
 
 
+def _gravar_props(ifc, a, nome, valores):
+    """Grava {propriedade: (classe, valor) | None} no pset `nome` só desta vista; o que serve a outra é copiado antes."""
+    rel = next((r for r in a.IsDefinedBy if r.is_a("IfcRelDefinesByProperties")
+                and r.RelatingPropertyDefinition.is_a("IfcPropertySet") and r.RelatingPropertyDefinition.Name == nome), None)
+    novas = {k: ifc.create_entity("IfcPropertySingleValue", Name=k, NominalValue=ifc.create_entity(*v))
+             for k, v in valores.items() if v is not None}
+    ps = rel.RelatingPropertyDefinition if rel is not None else None
+    velhas = list(ps.HasProperties) if ps is not None else []
+    props = [novas.pop(x.Name, x) for x in velhas if x.Name not in valores or valores[x.Name] is not None] + list(novas.values())
+    if ps is not None and len(rel.RelatedObjects) == 1 and not _partilhado(ifc, ps):
+        ps.HasProperties = props
+    else:
+        if ps is None and not props:
+            return
+        if ps is None:
+            ps = ifc.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), Name=nome, HasProperties=props, **_kw(ifc))
+        else:
+            ps = UE.copy(ifc, ps)
+            ps.HasProperties = props
+        if rel is not None and len(rel.RelatedObjects) == 1:
+            rel.RelatingPropertyDefinition = ps
+        else:
+            if rel is not None:
+                _tirar(ifc, rel, a)
+            ifc.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(),
+                              RelatedObjects=[a], RelatingPropertyDefinition=ps, **_kw(ifc))
+    for x in velhas:
+        UE.remove_deep2(ifc, x)  # só sai a que ficou sem dono
+
+
+def mudar_escala(ifc, gid, escala):
+    a = _anotacao(ifc, gid)
+    m = re.fullmatch(r"1[:/]([0-9]+(\.[0-9]+)?)", escala) if isinstance(escala, str) else None
+    if m is None or not 0 < float(m.group(1)) < math.inf:
+        raise ValueError(f"escala inválida: {escala!r}")
+    n = m.group(1)
+    _gravar_props(ifc, a, "EPset_Drawing", {"Scale": ("IfcLabel", f"1/{n}"), "HumanScale": ("IfcLabel", f"1:{n}")})
+
+
+def _planta(ifc, gid):
+    a = _anotacao(ifc, gid)
+    if _vista_dict(ifc, a)["tipo"] != "PLANTA":
+        raise ValueError(f"só planta tem faixa: {gid}")
+    return a
+
+
+def ler_faixa(ifc, gid):
+    """(corte, fundo) em metros a partir do nível (ADR-003 §18); fundo None = sem limite."""
+    ps = UE.get_psets(_planta(ifc, gid)).get("OBIM_View") or {}
+    fundo = ps.get("BottomHeight")
+    return (_finitos((ps.get("CutHeight", 1.2),), 1)[0], None if fundo is None else _finitos((fundo,), 1)[0])
+
+
+def mudar_faixa(ifc, gid, corte, fundo):
+    a = _planta(ifc, gid)
+    (c,) = _finitos((corte,), 1)
+    f = None if fundo is None else _finitos((fundo,), 1)[0]
+    if c <= 0 or (f is not None and f >= c):
+        raise ValueError(f"faixa inválida: corte {corte!r}, fundo {fundo!r}")
+    _gravar_props(ifc, a, "OBIM_View", {"CutHeight": ("IfcReal", c), "BottomHeight": None if f is None else ("IfcReal", f)})
+
+
+def copiar_faixa(ifc, de, para):
+    """Leva a faixa gravada de uma planta a outra; sem valor (ou ilegível, de fora) não grava os padrões."""
+    try:
+        faixa = ler_faixa(ifc, de)
+        if faixa != (1.2, None):
+            mudar_faixa(ifc, para, *faixa)
+    except ValueError:
+        pass
+
+
 def _mapa_locais(ifc):
     mapa = {}
     for rel in ifc.by_type("IfcRelAssociatesDocument"):
