@@ -728,8 +728,18 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
                     for el in cands:
                         dados = _malha_caixa(formas.get(el.id()))
                         if dados is not None:
-                            if motor_aberturas and (el.is_a("IfcDoor") or el.is_a("IfcWindow")):
-                                if _tem_face_coplanar_w0(dados[0], dados[1], quadro):
+                            if motor_aberturas:
+                                v_el, t_el = dados[0], dados[1]
+                                descartar = False
+                                if el.is_a("IfcDoor") or el.is_a("IfcWindow"):
+                                    descartar = _tem_face_coplanar_w0(v_el, t_el, quadro)
+                                elif el.is_a("IfcWall") and len(v_el):
+                                    w_el = (v_el - quadro.origem) @ quadro.w
+                                    descartar = (
+                                        not ((w_el > 1e-12).any() and (w_el < -1e-12).any())
+                                        and _tem_face_coplanar_w0(v_el, t_el, quadro)
+                                    )
+                                if descartar:
                                     if el.id() in tel["ids_cache"]:
                                         n_pecas_cache -= 1
                                     elif el.id() in tel["ids_fallback"]:

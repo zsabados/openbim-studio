@@ -42,6 +42,11 @@ CLASSES_HIBRIDO_ABAIXO_CORTE = frozenset({
     "IfcSlabStandardCase",
     "IfcGeographicElement",
 })
+CATEGORIAS_PLANTA_UI_OCULTAS = (
+    "IfcMember",
+    "IfcPlate",
+    "IfcMechanicalFastener",
+)
 
 
 def _hibrido_moveis_ativo() -> bool:
@@ -643,14 +648,14 @@ class LigacaoPlanta(QObject):
         return True
 
     def _coletar_hibrido_candidatos(self) -> tuple[dict[str, str], dict[str, str]]:
-        from openbim_app.desenho.selecao import CATEGORIAS_PADRAO_PLANTA_OCULTAS, _candidatos_planta
+        from openbim_app.desenho.selecao import _candidatos_planta
         from openbim_app.sessao_modelo import ModeloOcupado
         if self._params is None:
             return {}, {}
         caixas = self._snapshot_caixas_zmax()
         base_agora = self._base_de_agora()
         z_c = base_agora[1] if base_agora is not None else self._params[1]
-        cats = tuple(getattr(self, "_categorias_ocultas", ()) or ()) + CATEGORIAS_PADRAO_PLANTA_OCULTAS
+        cats = tuple(getattr(self, "_categorias_ocultas", ()) or ()) + CATEGORIAS_PLANTA_UI_OCULTAS
         prontos, pendentes = {}, {}
         try:
             with self._pr.sessao.ler(espera=ESPERA_LER) as a:
@@ -906,7 +911,9 @@ class LigacaoPlanta(QObject):
         try:
             self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
                                           revisao=pr.historico.revisao, leitura=pr.sessao.ler,
-                                          sem_projecao=True, por_peca=True, **so)
+                                          sem_projecao=True, por_peca=True,
+                                          ocultar_secundarias=False,
+                                          categorias_ocultas=CATEGORIAS_PLANTA_UI_OCULTAS, **so)
             self._parcial_em_voo, self._base_em_voo = parcial, agora
             self._excluir_em_voo = set(so.get("excluir_guids") or ())
         except Exception:  # tambem e slot do QTimer: nao pode levantar
