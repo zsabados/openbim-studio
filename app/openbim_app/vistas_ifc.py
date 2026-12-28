@@ -394,6 +394,90 @@ def mudar_profundidade(ifc, gid, profundidade):
     UE.remove_deep2(ifc, antiga)
 
 
+def _corte_vertical(ifc, gid):  # o que se edita pela linha: girado ou inclinado só se vê
+    a, bloco = _corte(ifc, gid)
+    if not ler_quadro(ifc, gid).vertical:
+        raise ValueError(f"corte girado ou inclinado: só dá para ver ({gid})")
+    return a, bloco
+
+
+def _trocar_posicao(ifc, dono, attr, coords, eixo_w, eixo_u):
+    """Posição nova em `dono.attr` (a antiga pode ser compartilhada em IFC importado); só sai o que ficou sem uso."""
+    antiga = getattr(dono, attr)
+    ponto = ifc.create_entity("IfcCartesianPoint", Coordinates=tuple(float(x) for x in coords))
+    setattr(dono, attr, ifc.create_entity("IfcAxis2Placement3D", Location=ponto, Axis=eixo_w, RefDirection=eixo_u))
+    UE.remove_deep2(ifc, antiga)
+
+
+def _lugar_proprio(ifc, a):
+    """A `ObjectPlacement` só desta vista: se outra peça a usa (ou outra vista pende dela), o corte ganha a sua
+    e leva só os desenhos dele."""
+    from openbim_app import desenho2d  # tardio: desenho2d importa este módulo
+    lugar = a.ObjectPlacement
+    desenhos = desenho2d.desenhos_da_vista(a)
+
+    def pendura(x):
+        p = getattr(x, "ObjectPlacement", None)
+        while p is not None and p != lugar:
+            p = getattr(p, "PlacementRelTo", None)
+        return p is not None
+
+    if not (any(getattr(x, "ObjectPlacement", None) == lugar and x != a and x not in desenhos
+                for x in ifc.get_inverse(lugar))
+            or any(x != a and x.ObjectType == "DRAWING" and pendura(x) for x in ifc.by_type("IfcAnnotation"))):
+        return lugar
+    novo = a.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", PlacementRelTo=lugar.PlacementRelTo,
+                                                 RelativePlacement=lugar.RelativePlacement)
+    for d in desenhos:
+        if d.ObjectPlacement.PlacementRelTo == lugar:
+            d.ObjectPlacement.PlacementRelTo = novo
+    return novo
+
+
+def _no_pai(lugar, vetor):  # vetor do mundo nos eixos de quem segura a posição
+    if lugar.PlacementRelTo is None:
+        return vetor
+    r = UP.get_local_placement(lugar.PlacementRelTo)[:3, :3]
+    return tuple(sum(float(r[j, i]) * vetor[j] for j in range(3)) for i in range(3))
+
+
+def mover_corte(ifc, gid, vetor):
+    """Desloca linha, volume e desenhos 2D por (dx, dy) em metros, nos eixos do mundo."""
+    dx, dy = _finitos(vetor if vetor is not None else (), 2)
+    a, _ = _corte_vertical(ifc, gid)
+    k = 1 / float(UU.calculate_unit_scale(ifc))
+    lugar = _lugar_proprio(ifc, a)
+    antiga = lugar.RelativePlacement
+    delta = _no_pai(lugar, (dx * k, dy * k, 0.0))
+    _trocar_posicao(ifc, lugar, "RelativePlacement", [c + d for c, d in zip(antiga.Location.Coordinates, delta)],
+                    antiga.Axis, antiga.RefDirection)
+
+
+def esticar_corte(ifc, gid, umin, umax):
+    """Pontas novas da linha, em metros a partir da origem da vista (que não muda: o desenho 2D fica parado)."""
+    umin, umax = _finitos((umin, umax), 2)
+    if umax - umin < 0.10 - 1e-9:
+        raise ValueError(f"corte curto demais: {umin!r} a {umax!r}")
+    a, bloco = _corte_vertical(ifc, gid)
+    k = 1 / float(UU.calculate_unit_scale(ifc))
+    bloco = _bloco_proprio(ifc, a, bloco)
+    antiga = bloco.Position
+    _trocar_posicao(ifc, bloco, "Position", (umin * k, *antiga.Location.Coordinates[1:]), antiga.Axis,
+                    antiga.RefDirection)
+    bloco.XLength = (umax - umin) * k
+
+
+def inverter_corte(ifc, gid):
+    """Vira o olhar: mesma linha e mesma janela, com a origem na outra ponta em relação à janela."""
+    a, bloco = _corte_vertical(ifc, gid)
+    lugar = _lugar_proprio(ifc, a)
+    m = UP.get_axis2placement(lugar.RelativePlacement)  # no pai: eixos já unitários
+    passo = 2 * bloco.Position.Location.Coordinates[0] + bloco.XLength  # umin + umax
+    eixo_w, eixo_u = (ifc.create_entity("IfcDirection", DirectionRatios=tuple(-float(x) for x in m[:3, i]))
+                      for i in (2, 0))
+    _trocar_posicao(ifc, lugar, "RelativePlacement", [m[i, 3] + m[i, 0] * passo for i in range(3)], eixo_w, eixo_u)
+
+
 def ler_quadro(ifc, gid, deslocamento=(0.0, 0.0, 0.0)):
     a, bloco = _corte(ifc, gid)
     m = UP.get_local_placement(a.ObjectPlacement)
