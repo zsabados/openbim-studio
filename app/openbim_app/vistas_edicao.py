@@ -11,8 +11,6 @@ def _subjacencia(historico, esc, origem, destino=None):
     """Chave de `origem` copiada para `destino`; sem destino, apagada. Passo à parte: a coleção não entra no desfazer."""
     with historico.transacao(esc, desfazivel=False) as t:
         atual = t.lado.obter("subjacencia", "atual")
-        if not atual or origem not in atual:
-            return
         if destino is None:
             del atual[origem]
         else:
@@ -39,9 +37,13 @@ def _copiar(f, gid):
             f.remove(rel)
             UE.remove_deep2(f, ps)
     for rel in list(a.IsDefinedBy):
-        if rel.is_a("IfcRelDefinesByProperties") and rel.RelatingPropertyDefinition.is_a("IfcPropertySet"):
-            ps = UE.copy(f, rel.RelatingPropertyDefinition)
-            ps.HasProperties = [UE.copy(f, p) for p in ps.HasProperties]
+        if not rel.is_a("IfcRelDefinesByProperties"):
+            continue
+        origem = rel.RelatingPropertyDefinition
+        # só os psets da vista; TopHeight é reservado e não se grava (ADR-003 §18)
+        if origem.Name in ("EPset_Drawing", "OBIM_View") and (props := [p for p in origem.HasProperties if p.Name != "TopHeight"]):
+            ps = UE.copy(f, origem)
+            ps.HasProperties = [UE.copy(f, p) for p in props]
             f.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(),
                             RelatedObjects=[b], RelatingPropertyDefinition=ps, **V._kw(f))
     for rel in a.ContainedInStructure:
@@ -56,7 +58,9 @@ def duplicar_vista(sessao, historico, gid):
         V.ler_vista(esc.arquivo, gid)  # recusa antes de abrir o passo
         with historico.transacao(esc, rotulo="Duplicar vista") as t:
             novo = _copiar(t.ifc, gid)
-        _subjacencia(historico, esc, gid, novo)
+            tem = gid in (t.lado.obter("subjacencia", "atual") or {})
+        if tem:
+            _subjacencia(historico, esc, gid, novo)
     return novo
 
 
@@ -66,4 +70,6 @@ def apagar_completo(sessao, historico, gid):
         with historico.transacao(esc, rotulo="Apagar vista") as t:
             V.apagar_vista(t.ifc, gid)
             obim_zip.apagar_vista(t.lado, gid)
-        _subjacencia(historico, esc, gid)
+            tem = gid in (t.lado.obter("subjacencia", "atual") or {})
+        if tem:
+            _subjacencia(historico, esc, gid)
