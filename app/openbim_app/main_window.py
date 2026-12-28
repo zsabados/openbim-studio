@@ -382,6 +382,7 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades.fonte_vista = lambda: None if self.projeto is None else (
             self.projeto.sessao, self.projeto.historico, self._edicao_ligada())
         self.painel_propriedades.painel_vista.editou.connect(lambda r: self._aplicar_resumo(r))
+        self.painel_propriedades.painel_nivel.editou.connect(lambda: self._aplicar_resumo())
         self.painel_modelo.painel_vistas.arvore.itemClicked.connect(self._ao_clicar_vista)
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         ppi = self.painel_propriedades.painel_piso
@@ -2428,6 +2429,7 @@ class MainWindow(QMainWindow):
             if refazer:  # gravar o pendente agora apagaria o que há para refazer
                 self.painel_propriedades.painel_campos.reverter()
                 self.painel_propriedades.painel_vista.reverter()
+                self.painel_propriedades.painel_nivel.reverter()
             elif not self._gravar_campo_pendente():
                 return
             sp = self.painel_modelo.sessao_pastas
@@ -3300,7 +3302,8 @@ class MainWindow(QMainWindow):
 
     def _gravar_campo_pendente(self) -> bool:
         """O texto digitado no painel entra antes de salvar, fechar etc. (menu não tira o foco); False = desistir."""
-        for campos in (self.painel_propriedades.painel_campos, self.painel_propriedades.painel_vista):
+        pp = self.painel_propriedades
+        for campos in (pp.painel_campos, pp.painel_vista, pp.painel_nivel):
             if not campos.gravar_pendente(reverter=False):
                 self._aviso_barra(campos.lbl_erro.text())
                 return False
