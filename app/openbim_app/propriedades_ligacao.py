@@ -32,7 +32,7 @@ class ControladorPropriedades(QObject):
     def refrescar(self) -> None:
         """Refaz a ficha da selecao atual (renomeou) ou limpa se a peca sumiu (apagou)."""
         if self._guids:
-            self._mostrar_selecao(self._guids)
+            self.selecao_mudou(self._guids)  # grava o pendente antes de ler
         else:
             self.refrescar_vista()
 
@@ -49,7 +49,7 @@ class ControladorPropriedades(QObject):
     def vista_clicada(self, gid) -> None:
         """Vista clicada no navegador: o painel é dela, mesmo com peça selecionada."""
         self._painel.painel_campos.gravar_pendente()
-        self._guids, self._clicada = (), gid
+        self._guids, self._clicada = (), gid if gid != self._aba else None
         self._mostrar_vista()
 
     def _mostrar_vista(self) -> None:
@@ -58,15 +58,16 @@ class ControladorPropriedades(QObject):
             p.limpar()
             p.lbl_vazio.setText(self._txt_vazio)
             return
-        p.limpar(manter_vista=True)
-        unidade = self._unidade["comprimento"] if self._unidade else None
+        alvo, unidade = self._clicada or self._aba, self._unidade["comprimento"] if self._unidade else None
         try:
-            lido = p.painel_vista.mostrar(self._clicada or self._aba, *fonte, unidade)
+            lido = p.painel_vista.mostrar(alvo, *fonte, unidade)
         except ModeloOcupado:
+            QTimer.singleShot(150, self, self.refrescar_vista)
+            if p.painel_vista.gid == alvo:  # releitura: o que se está digitando fica
+                return
             p.painel_vista.descartar()  # nunca fica com a vista anterior
             p.limpar()
             p.lbl_vazio.setText(p.tr("Modelo ocupado, tente de novo."))
-            QTimer.singleShot(150, self, self.refrescar_vista)
             return
         if lido is None:  # apagada ou desfeita: volta para a da aba
             p.painel_vista.descartar()
@@ -78,6 +79,7 @@ class ControladorPropriedades(QObject):
             return
         nome, tipo = lido
         tipos = {"PLANTA": p.tr("Planta"), "FORRO": p.tr("Forro"), "CORTE": p.tr("Corte")}
+        p.limpar(manter_vista=True)
         p.definir_vista(nome, f"{tipos.get(tipo, p.tr('Vista'))} · " + (p.tr("vista clicada") if self._clicada else p.tr("vista ativa")))
 
     def definir_unidades(self, escolhas) -> None:

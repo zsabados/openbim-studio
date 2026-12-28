@@ -2133,7 +2133,9 @@ class MainWindow(QMainWindow):
     def _ao_clicar_vista(self, item, _coluna=0) -> None:
         dado = item.data(0, Qt.ItemDataRole.UserRole)
         if dado and dado[0] == "vista":
+            self._pavimento_ativo = None
             self._ctrl_propriedades.vista_clicada(dado[1])
+            self._atualizar_menu_editar()
 
     def _editar_vista(self, passo) -> None:
         """Um passo do navegador (renomear, duplicar, apagar) e o Resumo dele pela janela."""

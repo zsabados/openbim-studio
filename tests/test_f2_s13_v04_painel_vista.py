@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S13-V04: sem peça selecionada, o painel Ajustes mostra a vista ativa e edita nome, escala e profundidade."""
+import ifcopenshell.api.root
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
@@ -243,3 +244,33 @@ def test_projeto_somente_leitura_mostra_cinza(janela7):
     abrir(t, TERREO)
     assert pv(t).edt_nome.text() == TERREO and not pv(t).edt_nome.isEnabled() and not pv(t).cmb_escala.isEnabled()
     t.w.projeto.somente_leitura = False
+
+
+def test_texto_pendente_de_peca_apagada_nao_quebra_e_volta_a_vista(janela7):
+    t = janela7
+    g = parede(t, (0.0, 0.0), (4.0, 0.0))
+    abrir(t, TERREO)
+    t.w._ctrl_propriedades.selecao_mudou((g,))
+    t.w.painel_propriedades.painel_campos.campos["nome"].setText("Outra")
+    aplicar(t, lambda f: ifcopenshell.api.root.remove_product(f, product=f.by_guid(g)))
+    assert not t.w.painel_propriedades.lbl_titulo.text().startswith("Parede")
+
+
+def test_releitura_com_modelo_ocupado_nao_apaga_o_que_se_digita(janela7):
+    t = janela7
+    abrir(t, TERREO)
+    pv(t).edt_nome.setText("Baix")
+    with ocupado(t):
+        t.w._ctrl_propriedades.refrescar_vista()
+        assert pv(t).isVisible() and pv(t).edt_nome.text() == "Baix"
+        assert t.w.painel_propriedades.lbl_titulo.text() == TERREO
+    pv(t).reverter()
+
+
+def test_clicar_a_vista_da_frente_e_o_pavimento_antes(janela7):
+    t = janela7
+    abrir(t, TERREO)
+    t.w._ao_pedir_pavimento(t.niveis["Térreo"])
+    clicar(t, TERREO)
+    assert pv(t).isVisible() and t.w.painel_propriedades.lbl_subtitulo.text() == "Planta · vista ativa"
+    assert t.w._pavimento_ativo is None and not t.w.action_renomear.isEnabled()
