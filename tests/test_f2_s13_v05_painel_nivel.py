@@ -2,6 +2,7 @@
 """F2-S13-V05: nível clicado no navegador mostra nome e cota no painel Ajustes, com o mesmo resultado da janela Níveis."""
 import pytest
 from PySide6.QtCore import QItemSelectionModel, QModelIndex
+from PySide6.QtTest import QTest
 
 import openbim_app.niveis as N
 from openbim_app.dialogo_niveis import COTA, DialogoNiveis
@@ -61,9 +62,17 @@ def test_nome_e_um_passo_e_a_planta_acompanha(janela7):
     assert "Térreo" in niveis(t) and pn(t).edt_nome.text() == "Térreo"
 
 
+def continua(t, cota):  # espera a árvore e o 3D recarregarem: o painel segue no nível
+    QTest.qWait(1500)
+    assert _aguardar(lambda: t.w._grav_cancel is None and not t.w.abertura_em_curso(), 10.0)
+    QTest.qWait(500)
+    ev()
+    assert pn(t).isVisible() and pn(t).gid == t.niveis["Cobertura"] == t.w._pavimento_ativo and pn(t).edt_cota.text() == cota
+
+
 def test_cota_igual_a_da_janela_niveis_e_com_a_mesma_pergunta(janela7, monkeypatch):
     t = janela7
-    parede(t, (0, 0), (3, 0), nivel="Cobertura")
+    g = parede(t, (0, 0), (3, 0), nivel="Cobertura")
     perguntas = respostas(monkeypatch, True)
     pr = t.w.projeto
     d = DialogoNiveis(pr.sessao, pr.historico, "m", 1.0, parent=t.w)
@@ -77,8 +86,15 @@ def test_cota_igual_a_da_janela_niveis_e_com_a_mesma_pergunta(janela7, monkeypat
     ev()
     perguntas.clear()
     clicar(t, "Cobertura")
+    t.w._produtos_3d.setdefault(g, ("IfcWall", None))  # com peça no 3D, mudar a cota recarrega o 3D inteiro
+    recargas, recarregar = [], t.w._recarregar_3d
+    monkeypatch.setattr(t.w, "_recarregar_3d", lambda a: (recargas.append(1), recarregar(a)))
     escrever(pn(t).edt_cota, "4")
-    assert niveis(t) == pela_janela and perguntas == da_janela and pn(t).edt_cota.text() == "+4,00"
+    assert niveis(t) == pela_janela and perguntas == da_janela
+    continua(t, "+4,00")
+    assert recargas
+    t.w.desfazer_global()
+    continua(t, "+3,00")
 
 
 def test_recusar_a_pergunta_nao_muda_nada(janela7, monkeypatch):

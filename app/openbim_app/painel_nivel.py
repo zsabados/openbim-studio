@@ -165,6 +165,7 @@ class PainelNivel(QWidget):
             pass
         avisos = []
         janela = DialogoNiveis(sessao, historico, simbolo, mpu, selecionado=self.gid, parent=self.window(), avisar=avisos.append)
+        janela.setGeometry(self.window().geometry())  # nunca mostrada: sem isto a pergunta abre no canto da tela
         try:
             tabela = janela.tabela_niveis
             linha = tabela.currentRow()  # `selecionado` marca a linha do nível
