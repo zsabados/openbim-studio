@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Seção VISTAS do Navegador do projeto (F2-S13-V01): Plantas, Forros e Cortes, acima do MODELO."""
+"""Seção VISTAS do Navegador do projeto (F2-S13-V01 e V03): Plantas, Forros e Cortes, acima do MODELO."""
 from __future__ import annotations
 
 import unicodedata
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QLabel, QMenu, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from openbim_app import vistas_ifc
+from openbim_app import desenho2d, vistas_ifc
 from openbim_app.icones import icone
 from openbim_app.tema import TOKENS
 
@@ -29,6 +30,13 @@ def ler(arquivo, editavel: bool) -> tuple:
     return tuple(vistas), tuple(sem)
 
 
+def usos(arquivo, lateral, gid) -> tuple:
+    """(pranchas que mostram a vista, no IFC ou no `.obim`; desenhos 2D dela)."""
+    pranchas = {p["numero"] for p in vistas_ifc.listar_pranchas(arquivo) if gid in p["vistas"]}
+    pranchas |= {o["sheet"] for o in (lateral.obter("viewports", i) for i in lateral.ids("viewports")) if o.get("view_guid") == gid}
+    return len(pranchas), len(desenho2d.desenhos_da_vista(arquivo.by_guid(gid)))
+
+
 def _nome(vista: dict) -> str:
     nome = vista.get("nome")
     return nome if isinstance(nome, str) and nome.strip() else vista["gid"]
@@ -42,9 +50,15 @@ class _Delegate(QStyledItemDelegate):
         if self.parent().aberta(index):
             option.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver)
 
+    def setModelData(self, editor, model, index) -> None:  # a linha só muda quando o IFC mudar
+        self.parent().renomeado.emit(index.data(_DADO)[1], editor.text())
+
 
 class _Arvore(QTreeWidget):
     abrir = Signal(QTreeWidgetItem)
+    renomeado = Signal(str, str)  # gid, texto do campo
+    comando = Signal(int, str)  # Qt.Key (F2, D de Ctrl+D, Delete), gid
+    editor_fechado = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -72,7 +86,34 @@ class _Arvore(QTreeWidget):
             pintor.fillRect(opcao.rect, QColor(TOKENS["accent-solid"]))
         super().drawRow(pintor, opcao, index)
 
+    @staticmethod
+    def _atalho(ev) -> bool:
+        mods = ev.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if ev.key() == Qt.Key.Key_D:
+            return mods == Qt.KeyboardModifier.ControlModifier
+        return ev.key() in (Qt.Key.Key_F2, Qt.Key.Key_Delete) and mods == Qt.KeyboardModifier.NoModifier
+
+    def event(self, ev) -> bool:
+        # aceito mesmo sem vista escolhida: um segundo Del não pode cair na peça selecionada no desenho
+        if ev.type() == QEvent.Type.ShortcutOverride and self._atalho(ev):
+            ev.accept()
+            return True
+        return super().event(ev)
+
+    def closeEditor(self, editor, hint) -> None:
+        super().closeEditor(editor, hint)
+        self.editor_fechado.emit()
+
     def keyPressEvent(self, ev) -> None:
+        if self.state() == QAbstractItemView.State.EditingState:
+            return super().keyPressEvent(ev)  # Enter e Ctrl+D sobem do campo de nome: não abrem nem duplicam
+        if self._atalho(ev):
+            item = self.currentItem()
+            a_vista = item is not None and not item.isHidden() and item.parent() is not None and item.parent().isExpanded()
+            dado = item.data(0, _DADO) if a_vista else None  # nunca mexe em linha que não se vê
+            if dado and dado[0] == "vista":
+                self.comando.emit(ev.key(), dado[1])
+            return
         if ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.currentItem() is not None:
             return self.abrir.emit(self.currentItem())
         super().keyPressEvent(ev)
@@ -95,9 +136,14 @@ class _Arvore(QTreeWidget):
 class PainelVistas(QWidget):
     abrir_pedido = Signal(object)  # o dicionário da vista, já lido: abrir não espera a sessão
     criar_pedido = Signal(str, str)  # gid e nome do pavimento sem planta
+    renomear_pedido = Signal(str, str)  # gid e nome novo, já conferido
+    duplicar_pedido = Signal(str)
+    apagar_pedido = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.editavel = lambda: False  # a janela diz se a edição está ligada
+        self._pendente = None  # lista que chegou com o campo de nome aberto
         self._dados = None
         self._termo = ""
         layout = QVBoxLayout(self)
@@ -105,6 +151,11 @@ class PainelVistas(QWidget):
         layout.setSpacing(2)
         self.arvore = _Arvore(self)
         self.arvore.abrir.connect(self._abrir)
+        self.arvore.renomeado.connect(self._renomear)
+        self.arvore.comando.connect(self._comando)
+        self.arvore.editor_fechado.connect(lambda: QTimer.singleShot(0, self, self._aplicar_pendente))
+        self.arvore.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.arvore.customContextMenuRequested.connect(self._abrir_menu)
         for texto, meio in ((self.tr("VISTAS"), self.arvore), (self.tr("MODELO"), None)):
             rotulo = QLabel(texto, self)
             rotulo.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {TOKENS['text-muted']}; padding: 2px 4px;")
@@ -115,11 +166,19 @@ class PainelVistas(QWidget):
         self.hide()
 
     def limpar(self) -> None:
-        self._dados, self._termo = None, ""
+        self._dados, self._termo, self._pendente = None, "", None
         self.arvore.clear()
         self.hide()
 
+    def _aplicar_pendente(self) -> None:
+        if self._pendente is not None:
+            dados, self._pendente = self._pendente, None
+            self.definir(*dados)
+
     def definir(self, vistas: tuple, sem_planta: tuple) -> None:
+        if self.arvore.state() == QAbstractItemView.State.EditingState:  # remontar fecharia o campo
+            self._pendente = (vistas, sem_planta)
+            return
         if (vistas, sem_planta) == self._dados:
             return
         self._dados = (vistas, sem_planta)
@@ -140,6 +199,8 @@ class PainelVistas(QWidget):
             for nome, dado in folhas:
                 item = QTreeWidgetItem(grupo, [nome])
                 item.setData(0, _DADO, dado)
+                if dado[0] == "vista":
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)  # só editItem abre (NoEditTriggers)
                 item.setToolTip(0, self.tr("Duplo clique para criar a planta") if dado[0] == "sem" else nome)
                 if atual is not None and dado == tuple(atual):
                     a.setCurrentItem(item)
@@ -187,6 +248,54 @@ class PainelVistas(QWidget):
         alvo = min(self.sizeHint().height(), max(self.minimumSizeHint().height(), divisor.height() // 2))
         partes[0], partes[1] = alvo, max(0, partes[1] + partes[0] - alvo)
         divisor.setSizes(partes)
+
+    def _item(self, gid):
+        return next((i for _g, folhas in self._itens() for i in folhas if i.data(0, _DADO)[:2] == ("vista", gid)), None)
+
+    def _comando(self, tecla: int, gid: str) -> None:
+        if not self.editavel():
+            return
+        if tecla == Qt.Key.Key_F2:
+            self.arvore.editItem(self._item(gid), 0)
+        else:
+            (self.apagar_pedido if tecla == Qt.Key.Key_Delete else self.duplicar_pedido).emit(gid)
+
+    def _renomear(self, gid: str, texto: str) -> None:
+        nome = texto.strip()
+        nomes = {v["gid"]: _nome(v) for v in self._dados[0]}
+        if nome == nomes.get(gid):
+            return
+        aviso = None
+        if not nome:
+            aviso = self.tr("Dê um nome à vista.")
+        elif any(g != gid and n.strip().casefold() == nome.casefold() for g, n in nomes.items()):
+            aviso = self.tr("Já existe uma vista com este nome.")
+        if aviso is None:
+            return self.renomear_pedido.emit(gid, nome)
+        linha = self.arvore.visualItemRect(self._item(gid))
+        onde = self.arvore.viewport().mapToGlobal(linha.bottomLeft())
+        QTimer.singleShot(0, self, lambda: QToolTip.showText(onde, aviso, self.arvore))  # o fim da edição esconderia o balão
+
+    def menu(self, item):
+        """Menu do botão direito da linha; None em grupo ou pavimento sem planta."""
+        dado = item.data(0, _DADO) if item is not None else None
+        if not dado or dado[0] != "vista":
+            return None
+        menu, gid, edita = QMenu(self), dado[1], self.editavel()
+        menu.addAction(self.tr("Abrir"), lambda: self._abrir(self._item(gid)))
+        for texto, atalho, tecla in ((self.tr("Renomear"), "F2", Qt.Key.Key_F2), (self.tr("Duplicar"), "Ctrl+D", Qt.Key.Key_D),
+                                     (self.tr("Apagar"), "Del", Qt.Key.Key_Delete)):
+            acao = menu.addAction(f"{texto}\t{atalho}", lambda t=tecla: self._comando(t, gid))
+            acao.setEnabled(edita)
+        return menu
+
+    def _abrir_menu(self, pos) -> None:
+        item = self.arvore.itemAt(pos)
+        menu = self.menu(item)
+        if menu is not None:
+            self.arvore.setCurrentItem(item)
+            menu.exec(self.arvore.viewport().mapToGlobal(pos))
+            menu.deleteLater()
 
     def _abrir(self, item) -> None:
         dado = item.data(0, _DADO)

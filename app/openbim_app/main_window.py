@@ -78,7 +78,7 @@ from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.vistas_abas import AbasVistas
-from openbim_app import vistas_painel
+from openbim_app import vistas_edicao, vistas_painel
 from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
@@ -304,6 +304,10 @@ class MainWindow(QMainWindow):
         self._timer_vistas.timeout.connect(self._atualizar_vistas)
         self.painel_modelo.painel_vistas.abrir_pedido.connect(self.abrir_planta)  # como os menus
         self.painel_modelo.painel_vistas.criar_pedido.connect(self._criar_planta_do_pavimento)
+        self.painel_modelo.painel_vistas.editavel = self._edicao_ligada
+        self.painel_modelo.painel_vistas.renomear_pedido.connect(self._renomear_vista)
+        self.painel_modelo.painel_vistas.duplicar_pedido.connect(self._duplicar_vista)
+        self.painel_modelo.painel_vistas.apagar_pedido.connect(self._apagar_vista)
         self.painel_propriedades.setMinimumWidth(240)
         self.painel_modelo.setMinimumWidth(240)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_propriedades)
@@ -2118,6 +2122,49 @@ class MainWindow(QMainWindow):
             registro.log.warning("Falha ao listar as vistas: %s", exc)
             return
         painel.definir(*dados)
+        self.abas.atualizar_titulos(dados[0])
+
+    def _editar_vista(self, passo) -> None:
+        """Um passo do navegador (renomear, duplicar, apagar) e o Resumo dele pela janela."""
+        if not self._edicao_ligada():
+            return
+        h = self.projeto.historico
+        antes = h.ultimo_resumo
+        try:
+            passo(self.projeto)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except Exception as exc:
+            registro.log.warning("Falha ao editar a vista: %s", exc)
+            self._avisar_edicao(self.tr("Não foi possível alterar esta vista."))
+        if h.ultimo_resumo is not antes:
+            self._aplicar_resumo(h.ultimo_resumo)
+
+    def _renomear_vista(self, gid, nome) -> None:
+        def passo(pr):
+            with pr.sessao.escrever(espera=0.2) as esc, pr.historico.transacao(esc, rotulo="Renomear vista") as t:
+                vistas_ifc.renomear_vista(t.ifc, gid, nome)
+        self._editar_vista(passo)
+
+    def _duplicar_vista(self, gid) -> None:
+        self._editar_vista(lambda pr: vistas_edicao.duplicar_vista(pr.sessao, pr.historico, gid))
+
+    def _apagar_vista(self, gid) -> None:
+        def passo(pr):
+            with pr.sessao.ler(espera=0.2) as arq:
+                nome = vistas_ifc.ler_vista(arq, gid)["nome"] or gid
+                pranchas, desenhos = vistas_painel.usos(arq, pr.lateral, gid)
+            if not (pranchas or desenhos) or self._confirmar_apagar_vista(nome, pranchas, desenhos):
+                vistas_edicao.apagar_completo(pr.sessao, pr.historico, gid)
+        self._editar_vista(passo)
+
+    def _confirmar_apagar_vista(self, nome, pranchas, desenhos) -> bool:
+        texto = self.tr("Apagar a vista \"%s\"?\nEla está em %d prancha(s) e tem %d desenho(s) 2D. Ctrl+Z traz de volta.")
+        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Apagar vista"), texto % (nome, pranchas, desenhos), parent=self)
+        sim = box.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
+        box.exec()
+        return box.clickedButton() is sim
 
     def _criar_planta_do_pavimento(self, gid_pav, nome_pav, tipo="PLANTA"):
         if not self._edicao_ligada():
