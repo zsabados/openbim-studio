@@ -428,15 +428,26 @@ def _lugar_proprio(ifc, a):
         return lugar
     novo = a.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", PlacementRelTo=lugar.PlacementRelTo,
                                                  RelativePlacement=lugar.RelativePlacement)
+
+    def sob(p):  # a corrente de `p` até `lugar`, copiada sobre `novo`
+        return novo if p == lugar else ifc.create_entity(
+            "IfcLocalPlacement", PlacementRelTo=sob(p.PlacementRelTo), RelativePlacement=p.RelativePlacement)
+
     for d in desenhos:
-        p = d.ObjectPlacement
-        if p is None or p.PlacementRelTo != lugar:
-            continue
-        if _partilhado(ifc, p):  # posição que também segura desenho de outra vista
-            d.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", PlacementRelTo=novo,
-                                                  RelativePlacement=p.RelativePlacement)
-        else:
-            p.PlacementRelTo = novo
+        if pendura(d):
+            p = d.ObjectPlacement
+            d.ObjectPlacement = sob(p)
+            UE.remove_deep2(ifc, p)
+    filhos = ifc.get_inverse(lugar)
+    if all(x.is_a("IfcLocalPlacement") for x in filhos):  # sem produto (IFC2X3 exige um): os filhos vão ao avô
+        m = UP.get_axis2placement(lugar.RelativePlacement)
+        for filho in filhos:
+            c = m @ UP.get_axis2placement(filho.RelativePlacement)
+            eixo_w, eixo_u = (ifc.create_entity("IfcDirection", DirectionRatios=tuple(float(x) for x in c[:3, i]))
+                              for i in (2, 0))
+            _trocar_posicao(ifc, filho, "RelativePlacement", c[:3, 3], eixo_w, eixo_u)
+            filho.PlacementRelTo = lugar.PlacementRelTo
+        UE.remove_deep2(ifc, lugar)
     return novo
 
 
