@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import unicodedata
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QLabel, QSizePolicy, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
@@ -23,14 +23,15 @@ def _normalizar(texto: str) -> str:
 
 def ler(arquivo, editavel: bool) -> tuple:
     """(vistas, pavimentos sem planta) do IFC, como os menus de Vista; quem chama segura o `ler()` da sessão."""
-    vistas = []
-    for v in vistas_ifc.listar_vistas(arquivo):
-        nome = v.get("nome")
-        nome = nome if isinstance(nome, str) and nome.strip() else v["gid"]
-        vistas.append((v.get("tipo"), v["gid"], nome))
+    vistas = vistas_ifc.listar_vistas(arquivo)
     sem = [(p.GlobalId, p.Name or p.GlobalId)
            for p in vistas_ifc.pavimentos_sem_planta(arquivo)] if editavel else []
     return tuple(vistas), tuple(sem)
+
+
+def _nome(vista: dict) -> str:
+    nome = vista.get("nome")
+    return nome if isinstance(nome, str) and nome.strip() else vista["gid"]
 
 
 class _Delegate(QStyledItemDelegate):
@@ -48,6 +49,7 @@ class _Arvore(QTreeWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.ativa = None  # gid da vista na aba da frente
+        self._altura = 0
         self.setHeaderHidden(True)
         self.setIndentation(14)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # como a busca: não rouba as teclas do desenho
@@ -76,15 +78,22 @@ class _Arvore(QTreeWidget):
         super().keyPressEvent(ev)
 
     def ajustar(self) -> None:
-        """Altura das linhas à mostra, até 8 (o divisor não segue o sizeHint sozinho); acima disso, rola."""
+        """Cresce até as linhas à mostra e encolhe até 3 (janela baixa ou divisor arrastado); o resto rola."""
         linhas, item = 0, self.topLevelItem(0)
-        while item is not None and linhas < 8:
+        while item is not None:
             linhas, item = linhas + (not item.isHidden()), self.itemBelow(item)
-        self.setFixedHeight(linhas * max(self.sizeHintForRow(0), 22) + 4)
+        alto = max(self.sizeHintForRow(0), 22)
+        self._altura = linhas * alto + 4
+        self.setMinimumHeight(min(linhas, 3) * alto + 4)
+        self.setMaximumHeight(self._altura)
+        self.updateGeometry()
+
+    def sizeHint(self) -> QSize:
+        return QSize(200, self._altura)
 
 
 class PainelVistas(QWidget):
-    abrir_pedido = Signal(str)  # gid da vista
+    abrir_pedido = Signal(object)  # o dicionário da vista, já lido: abrir não espera a sessão
     criar_pedido = Signal(str, str)  # gid e nome do pavimento sem planta
 
     def __init__(self, parent=None):
@@ -102,7 +111,7 @@ class PainelVistas(QWidget):
             layout.addWidget(rotulo)
             if meio is not None:
                 layout.addWidget(meio)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         self.hide()
 
     def limpar(self) -> None:
@@ -120,7 +129,7 @@ class PainelVistas(QWidget):
         fechados = {a.topLevelItem(i).text(0) for i in range(a.topLevelItemCount()) if not a.topLevelItem(i).isExpanded()}
         a.clear()
         for tipo, titulo in (("PLANTA", self.tr("Plantas")), ("FORRO", self.tr("Forros")), ("CORTE", self.tr("Cortes"))):
-            folhas = [(nome, ("vista", gid, t)) for t, gid, nome in vistas if t == tipo]
+            folhas = [(_nome(v), ("vista", v["gid"], tipo)) for v in vistas if v.get("tipo") == tipo]
             if tipo == "PLANTA":
                 folhas += [(nome, ("sem", gid, nome)) for gid, nome in sem_planta]
             elif not folhas:
@@ -132,7 +141,7 @@ class PainelVistas(QWidget):
                 item = QTreeWidgetItem(grupo, [nome])
                 item.setData(0, _DADO, dado)
                 item.setToolTip(0, self.tr("Duplo clique para criar a planta") if dado[0] == "sem" else nome)
-                if dado == atual:
+                if atual is not None and dado == tuple(atual):
                     a.setCurrentItem(item)
         self.marcar(a.ativa)
         self.filtrar(self._termo)
@@ -175,4 +184,4 @@ class PainelVistas(QWidget):
         if dado[0] == "sem":
             self.criar_pedido.emit(dado[1], dado[2])
         else:
-            self.abrir_pedido.emit(dado[1])
+            self.abrir_pedido.emit(next(v for v in self._dados[0] if v["gid"] == dado[1]))

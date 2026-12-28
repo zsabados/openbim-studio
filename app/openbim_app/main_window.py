@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
         self._timer_vistas = QTimer(self)  # navegador: remonta fora do clique que causou a mudança
         self._timer_vistas.setSingleShot(True)
         self._timer_vistas.timeout.connect(self._atualizar_vistas)
-        self.painel_modelo.painel_vistas.abrir_pedido.connect(self._abrir_corte)  # abre vista de qualquer tipo
+        self.painel_modelo.painel_vistas.abrir_pedido.connect(self.abrir_planta)  # como os menus
         self.painel_modelo.painel_vistas.criar_pedido.connect(self._criar_planta_do_pavimento)
         self.painel_propriedades.setMinimumWidth(240)
         self.painel_modelo.setMinimumWidth(240)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-S13-V01: o navegador do projeto lista as vistas (Plantas, Forros, Cortes), abre e marca a aba da frente."""
 import threading
+from contextlib import contextmanager
 
 import ifcopenshell
 from PySide6.QtCore import Qt
@@ -52,6 +53,26 @@ def azul(t, nome):
     a = t.w.painel_modelo.painel_vistas.arvore
     r = a.visualItemRect(item(t, nome))
     return a.viewport().grab().toImage().pixelColor(a.viewport().width() - 4, r.center().y()) == QColor("#0D99FF")
+
+
+@contextmanager
+def ocupado(t):
+    """Outra thread segura a escrita da sessão."""
+    presa, soltar = threading.Event(), threading.Event()
+
+    def segurar():
+        with t.w.projeto.sessao.escrever():
+            presa.set()
+            soltar.wait(30)
+
+    th = threading.Thread(target=segurar)
+    th.start()
+    try:
+        assert presa.wait(5)
+        yield
+    finally:
+        soltar.set()
+        th.join(5)
 
 
 def test_grupos_e_ordem(janela7):
@@ -142,23 +163,10 @@ def test_pavimento_sem_planta_aparece_ao_abrir_sem_editar(tmp_path, monkeypatch)
 def test_modelo_ocupado_nao_trava_e_corrige_depois(janela7):
     t = janela7
     gravar(t, cortes_e_forro)
-    presa, soltar = threading.Event(), threading.Event()
-
-    def segurar():
-        with t.w.projeto.sessao.escrever():
-            presa.set()
-            soltar.wait(30)
-
-    th = threading.Thread(target=segurar)
-    th.start()
-    try:
-        assert presa.wait(5)
+    with ocupado(t):
         t.w._agendar_vistas()
         QTest.qWait(300)
         assert list(itens(t)) == ["Plantas"]  # lista antiga continua
-    finally:
-        soltar.set()
-        th.join(5)
     assert _aguardar(lambda: "Cortes" in itens(t), 5.0)
 
 
@@ -168,3 +176,20 @@ def test_enter_abre(janela7):
     a.setCurrentItem(item(t, "Planta Cobertura"))
     QTest.keyClick(a, Qt.Key.Key_Return)
     assert t.w.ligacao_ativa().gid == t.vistas["Planta Cobertura"]["gid"]
+
+
+def test_selecao_sobrevive_a_remontagem(janela7):
+    t = janela7
+    a = t.w.painel_modelo.painel_vistas.arvore
+    a.setCurrentItem(item(t, "Planta Térreo"))
+    aplicar(t, cortes_e_forro)
+    assert a.currentItem() is not None and a.currentItem().text(0) == "Planta Térreo"
+
+
+def test_vista_ja_aberta_vem_para_a_frente_com_o_modelo_ocupado(janela7):
+    t = janela7
+    duplo_clique(t, "Planta Térreo")
+    t.w.abas.barra.setCurrentIndex(0)
+    with ocupado(t):
+        duplo_clique(t, "Planta Térreo")
+        assert t.w.abas.barra.currentIndex() == 1
