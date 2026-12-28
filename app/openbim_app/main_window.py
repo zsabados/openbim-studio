@@ -651,6 +651,8 @@ class MainWindow(QMainWindow):
     def _ferramenta_escolhida(self, nome):
         self._forro_pendente = None  # trocou de ferramenta: o furo/contorno pedido no painel morre
         livres = ("selecionar", "mover", "linha", "area")
+        if nome != "selecionar":
+            self._soltar_corte_marcado()  # Del não pode agir no corte com ferramenta armada
         if nome == "copiar" and self._desenhos_marcados()[1] and not self.viewport_3d.guids_selecionados():
             livres += ("copiar",)  # copiar desenho 2D vale no corte (spec §1); copiar peça não
         if nome not in livres and self._recusar_no_corte():
@@ -2136,6 +2138,7 @@ class MainWindow(QMainWindow):
         dado = item.data(0, Qt.ItemDataRole.UserRole)
         if dado and dado[0] == "vista":
             self._pavimento_ativo = None
+            self._soltar_corte_marcado()
             self._ctrl_propriedades.vista_clicada(dado[1])
             self._atualizar_menu_editar()
 

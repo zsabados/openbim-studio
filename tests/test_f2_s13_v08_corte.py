@@ -277,3 +277,22 @@ def test_corte_que_so_se_ve_nao_muda_a_geometria(planta, monkeypatch):
     assert rev(t) == r
     assert botao_direito(t, pixel(t, 0.3), monkeypatch, escolher=None) == [
         "Abrir", "Renomear", "Alterar profundidade", "Apagar"]
+
+
+@pytest.mark.parametrize("ferramenta", ["parede", "linha"])
+def test_armar_ferramenta_solta_a_marca(planta, ferramenta):
+    t = planta
+    wg = marcar(t)
+    t.w.coluna_ferramentas.escolher_ferramenta(ferramenta)  # a mesma via dos atalhos
+    assert wg.corte_marcado() is None
+    apertar_del(t)
+    assert t.gid in cortes_no_ifc(t)
+
+
+def test_clicar_outra_vista_no_navegador_solta_a_marca(planta):
+    t = planta
+    wg = marcar(t)
+    item = t.w.painel_modelo.painel_vistas._item(t.vistas[PLANTA]["gid"])
+    t.w._ao_clicar_vista(item)
+    assert wg.corte_marcado() is None
+    assert t.w.painel_propriedades.painel_vista.gid == t.vistas[PLANTA]["gid"]
