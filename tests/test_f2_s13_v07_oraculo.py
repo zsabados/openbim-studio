@@ -97,7 +97,7 @@ def _quase(v):
     return pytest.approx(v, abs=1e-6)
 
 
-def _confere(f, gid, linha, janela):
+def _confere(f, gid, linha, janela, v=(0, 6.5), z=-0.5):
     """Linha, olhar, altura e profundidade no mundo, em metros."""
     q = V.ler_quadro(f, gid)
     e, d = (tuple(q.origem[i] + q.u[i] * s for i in range(2)) for s in q.janela[:2])
@@ -105,7 +105,7 @@ def _confere(f, gid, linha, janela):
     assert (-q.w[0], -q.w[1], q.w[2]) == _quase((*linha[2], 0))
     assert q.v == _quase((0, 0, 1)) and q.vertical
     assert q.u == _quase((linha[2][1], -linha[2][0], 0)), "u é a direita de quem olha"
-    assert q.janela == _quase((*janela, 0, 6.5)) and q.origem[2] == _quase(-0.5)
+    assert q.janela == _quase((*janela, *v)) and q.origem[2] == _quase(z)
     assert q.profundidade == _quase(PROF)
     bloco, k = V._bloco(f.by_guid(gid)), UU.calculate_unit_scale(f)
     assert bloco.Position.Location.Coordinates[2] * k == _quase(-PROF), "o volume fica à frente da linha"
@@ -184,6 +184,24 @@ def test_posicao_pendurada_em_outra_girada(f):
         _confere(f, gid, linha, ACOES[acao][2])
         assert f.by_guid(gid).ObjectPlacement.PlacementRelTo == pai
     assert tuple(eixo.Location.Coordinates) == pytest.approx((10 * k, 20 * k, 0)), "o pai não se mexe"
+
+
+def test_corte_de_fora_com_bloco_centrado(f):
+    """Oblíquo com a origem no meio (2,5; 4; 2,75), bloco de -2,5 a 2,5 e de -3,25 a 3,25, direções não unitárias."""
+    k, cv = 1 / UU.calculate_unit_scale(f), {"v": (-3.25, 3.25), "z": 2.75}
+    for acoes, linha, janela in (
+            ((), CRIADO["obliquo"], (-2.5, 2.5)), ((MOVER,), MOVIDO["obliquo"], (-2.5, 2.5)),
+            ((INVERTER,), INVERTIDO["obliquo"], (-2.5, 2.5)),
+            ((ESTICAR,), ((1.9, 3.2), (6.7, 9.6), (-0.8, 0.6)), (-1, 7)),
+            ((ESTICAR, INVERTER), ((6.7, 9.6), (1.9, 3.2), (0.8, -0.6)), (-1, 7))):
+        gid = _criar(f, "obliquo", f"Corte {len(f.by_type('IfcAnnotation'))}")
+        eixo = f.by_guid(gid).ObjectPlacement.RelativePlacement
+        eixo.Location.Coordinates = (2.5 * k, 4.0 * k, 2.75 * k)
+        eixo.Axis.DirectionRatios, eixo.RefDirection.DirectionRatios = (4.0, -3.0, 0.0), (3.0, 4.0, 0.0)
+        V._bloco(f.by_guid(gid)).Position.Location.Coordinates = (-2.5 * k, -3.25 * k, -2.5 * k)
+        for fn in acoes:
+            fn(f, gid)
+        _confere(f, gid, linha, janela, **cv)
 
 
 # ---------- desenho 2D ----------
