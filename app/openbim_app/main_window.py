@@ -78,6 +78,7 @@ from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.vistas_abas import AbasVistas
+from openbim_app import vistas_painel
 from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
@@ -298,6 +299,11 @@ class MainWindow(QMainWindow):
         self._tb_selecao = self._criar_barra_contextual_selecao()
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
+        self._timer_vistas = QTimer(self)  # navegador: remonta fora do clique que causou a mudança
+        self._timer_vistas.setSingleShot(True)
+        self._timer_vistas.timeout.connect(self._atualizar_vistas)
+        self.painel_modelo.painel_vistas.abrir_pedido.connect(self._abrir_corte)  # abre vista de qualquer tipo
+        self.painel_modelo.painel_vistas.criar_pedido.connect(self._criar_planta_do_pavimento)
         self.painel_propriedades.setMinimumWidth(240)
         self.painel_modelo.setMinimumWidth(240)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_propriedades)
@@ -783,6 +789,8 @@ class MainWindow(QMainWindow):
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
+        self.painel_modelo.painel_vistas.marcar(
+            None if self.abas.aba_3d_ativa() else getattr(self.abas.pilha.currentWidget(), "_gid_vista", None))
         if hasattr(self, "action_apagar"):
             self._atualizar_menu_editar()
         self._atualizar_barra_selecao()  # sai do canvas antigo antes de ele ser destruido
@@ -2057,6 +2065,7 @@ class MainWindow(QMainWindow):
 
     def _atualizar_menu_plantas(self, tipo=None):
         if tipo is None:
+            self._agendar_vistas()
             for t in ("PLANTA", "FORRO", "CORTE"):
                 self._atualizar_menu_plantas(t)
             return
@@ -2092,6 +2101,23 @@ class MainWindow(QMainWindow):
             menu.setEnabled(bool(vistas or sem) or tipo == "CORTE")
         except Exception as exc:
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
+
+    def _agendar_vistas(self, ms=0) -> None:
+        self._timer_vistas.start(ms)
+
+    def _atualizar_vistas(self) -> None:
+        painel, pr = self.painel_modelo.painel_vistas, self.projeto
+        if pr is None:
+            return painel.limpar()
+        try:
+            with pr.sessao.ler(espera=0) as arq:
+                dados = vistas_painel.ler(arq, self._edicao_ligada())
+        except ModeloOcupado:  # a lista antiga fica até a sessão soltar
+            return self._agendar_vistas(150)
+        except Exception as exc:
+            registro.log.warning("Falha ao listar as vistas: %s", exc)
+            return
+        painel.definir(*dados)
 
     def _criar_planta_do_pavimento(self, gid_pav, nome_pav, tipo="PLANTA"):
         if not self._edicao_ligada():
@@ -2414,6 +2440,7 @@ class MainWindow(QMainWindow):
                 self.painel_modelo.aplicar_edicao(apagados, nomes)
                 self._ctrl_propriedades.refrescar()
         self._fechar_abas_orfas()
+        self._agendar_vistas()
         if cancelar:
             self.viewport_3d.limpar_selecao()
             self.viewport_3d._medicao_ctrl.limpar()
@@ -3875,6 +3902,7 @@ class MainWindow(QMainWindow):
         self._projeto_anterior = None
         self._camera_anterior = None
         self._abertura_s10 = None
+        self._agendar_vistas()  # só agora a edição está ligada: entram os pavimentos sem planta
         if anterior is not None:
             self._encerrar_projeto(anterior)
         self.barra_estado.encerrar_progresso()

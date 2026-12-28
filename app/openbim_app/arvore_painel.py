@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import threading
-import unicodedata
 from dataclasses import replace
 
 import ifcopenshell
@@ -24,13 +23,10 @@ from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
 from openbim_app.tema import qss_painel, titulo_painel
+from openbim_app.vistas_painel import PainelVistas, _normalizar
 
 CLASSE_CONEXAO = "IfcDistributionPort"
 MARCADOR_OCULTO = " [Oculto]"
-
-
-def _normalizar(texto: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c)).casefold()
 
 
 def _contar_classes(raiz: No) -> dict[str, int]:
@@ -348,11 +344,12 @@ class PainelModelo(QDockWidget):
         self.painel_pastas = PainelPastas(self.sessao_pastas, conteudo)
         self.painel_pastas.selecao_pedida.connect(self.selecao_pedida)
         self.painel_pastas.hide()
+        self.painel_vistas = PainelVistas(conteudo)
+        self.campo_busca.textChanged.connect(self.painel_vistas.filtrar)
         self._divisor = QSplitter(Qt.Orientation.Vertical, conteudo)
-        self._divisor.addWidget(self._pilha)
-        self._divisor.addWidget(self.painel_pastas)
-        self._divisor.setStretchFactor(0, 3)
-        self._divisor.setStretchFactor(1, 1)
+        for parte, peso in ((self.painel_vistas, 0), (self._pilha, 3), (self.painel_pastas, 1)):
+            self._divisor.addWidget(parte)
+            self._divisor.setStretchFactor(self._divisor.count() - 1, peso)
         layout.addWidget(self._divisor, 1)
         self.setWidget(conteudo)
 
@@ -386,6 +383,7 @@ class PainelModelo(QDockWidget):
         self.campo_busca.blockSignals(True)
         self.campo_busca.clear()
         self.campo_busca.blockSignals(False)
+        self.painel_vistas.limpar()
         self._sincronizando = True
         try:
             self._modelo.definir_raiz(None)
