@@ -4,7 +4,7 @@ Os oraculos antigos fixam os dois desligados; aqui os mesmos passos deles rodam 
 - depois de cada passo (e de cada desfazer/refazer) nenhuma peca some nem sobra na planta, as que nao sao movel sao IGUAIS ao
   inteiro do zero, e cada movel e o retangulo calculado da posicao dele no IFC (conta independente do motor);
 - a tela ligada pinta o mesmo que a desligada; reabrir pelo cache 3D da as mesmas malhas da conversao.
-Os `xfail(strict=True)` sao DEFEITOS conhecidos (revisao de 28/12); corrigido o produto, tirar a marca."""
+O `xfail(strict=True)` que resta e DEFEITO conhecido (D4 da revisao de 28/12); corrigido o produto, tirar a marca."""
 import hashlib
 import threading
 import time
@@ -234,7 +234,6 @@ def test_3_tela_ligada_pinta_o_mesmo_que_desligada(casa, monkeypatch):  # noqa: 
     _conferir_comandos({k: v for k, v in ligada.items() if k not in a_mais}, desligada)
 
 
-@pytest.mark.xfail(strict=True, reason="defeito: linhas de vista pintadas por cima do contorno preto do movel cortado")
 def test_4_movel_cortado_nao_ganha_linha_de_vista_sobre_o_contorno(casa):  # noqa: F811
     t = casa
     x = t.lig.widget._completo[t.K]
@@ -287,7 +286,6 @@ def test_7_mudar_a_cota_recarrega_certo_e_desfaz(niveis_3d):  # noqa: F811
     assert _aguardar(lambda: not any(Path(c).exists() for c in x.copias()), 5)
 
 
-@pytest.mark.xfail(strict=True, reason="defeito: a copia temporaria da sessao grava no cache 3D (contrato F2-S03-C6 proibe)")
 def test_8_copia_temporaria_nao_vai_ao_cache(niveis_3d):  # noqa: F811
     x = niveis_3d
     cache0 = sorted(x.cache.rglob("*"))
@@ -296,17 +294,9 @@ def test_8_copia_temporaria_nao_vai_ao_cache(niveis_3d):  # noqa: F811
     assert sorted(x.cache.rglob("*")) == cache0
 
 
-@pytest.mark.parametrize("leitura", [
-    pytest.param(1, id="antes da carga"),
-    pytest.param(2, id="depois da carga"),
-])
-@pytest.mark.xfail(strict=True, reason="defeito: a soma le o arquivo inteiro sem olhar o cancelamento")
-def test_9_cancelar_durante_a_soma_solta_logo(modelo, monkeypatch, tmp_path, leitura):  # noqa: F811
-    """Disco lento (0,1 s por MB, arquivo de 40 MB): cancelar nao pode esperar o resto da leitura."""
+def _soma_lenta(monkeypatch, leitura):
+    """Disco lento: a n-esima leitura inteira do arquivo leva 0,1 s por MB. Devolve o aviso de que ela comecou."""
     from viewport_qrhi import foto_arquivo
-    from viewport_qrhi.carregador import CarregadorMalhas
-    grande = tmp_path / "grande.ifc"
-    grande.write_bytes(Path(modelo.caminho).read_bytes() + (b" " * 1023 + b"\n") * (40 * 1024))
     comecou, vezes = threading.Event(), []
 
     def blake2b(**k):
@@ -321,16 +311,57 @@ def test_9_cancelar_durante_a_soma_solta_logo(modelo, monkeypatch, tmp_path, lei
                 time.sleep(0.1)
         return SimpleNamespace(update=update, hexdigest=h.hexdigest)
     monkeypatch.setattr(foto_arquivo, "hashlib", SimpleNamespace(blake2b=blake2b))
-    car = CarregadorMalhas(str(grande), threads=1)
+    return comecou
+
+
+@pytest.mark.parametrize("leitura, manter, cache", [
+    pytest.param(1, False, True, id="antes da carga"),
+    pytest.param(2, False, True, id="depois da carga"),
+    pytest.param(1, True, False, id="mantendo o arquivo, antes"),
+    pytest.param(2, True, False, id="mantendo o arquivo, depois"),
+])
+def test_9_cancelar_durante_a_soma_solta_logo(modelo, monkeypatch, tmp_path, leitura, manter, cache):  # noqa: F811
+    """Arquivo de 40 MB em disco lento: cancelar nao espera o resto da leitura, sai como cancelada e nao deixa cache."""
+    from viewport_qrhi.carregador import CarregadorMalhas, ResumoCarga
+    grande = tmp_path / "grande.ifc"
+    grande.write_bytes(Path(modelo.caminho).read_bytes() + (b" " * 1023 + b"\n") * (40 * 1024))
+    comecou = _soma_lenta(monkeypatch, leitura)
+    car = CarregadorMalhas(str(grande), threads=1, manter_arquivo=manter, usar_cache=cache)
     car.iniciar()
     try:
         fim = time.perf_counter() + 60.0
         while not comecou.is_set() and time.perf_counter() < fim:
             car.obter(timeout=0.02)
-        if not comecou.is_set():
-            pytest.skip("a leitura nao aconteceu")  # strict nao aceita: sem leitura nao ha o que cancelar
+        assert comecou.is_set(), "pre-condicao: a leitura da soma aconteceu"
         car.cancelar()
         assert car.aguardar(1.0), "a thread segue lendo depois de cancelada"
+        r = car.obter(timeout=1.0)
+        assert isinstance(r, ResumoCarga) and r.estado == "cancelado" and r.erro is None and car.arquivo is None
+        assert not [p for p in (tmp_path / "cache-openbim").rglob("*") if p.is_file()], "cancelada nao deixa cache nem .tmp"
     finally:
         car.cancelar()
         assert car.aguardar(60.0)
+
+
+def test_10_quantas_vezes_a_carga_le_o_arquivo_para_a_soma(modelo, monkeypatch):  # noqa: F811
+    """Par ligado de test_viewport_carregador::test_soma_so_com_manter_arquivo: a soma e a chave do cache, entao a que grava le
+    antes e depois, a que acerta le 1 vez, e quem nao usa o cache (copia temporaria) nao le."""
+    from viewport_qrhi import foto_arquivo
+    pedidos, original = [], foto_arquivo.tirar
+    monkeypatch.setattr(foto_arquivo, "tirar", lambda c, com_soma=True: pedidos.append(com_soma) or original(c, com_soma))
+    for opcoes, somas, acertou in (({"usar_cache": False}, 0, False), ({}, 2, False), ({}, 1, True), ({"usar_cache": False}, 0, False)):
+        pedidos.clear()
+        _l, r, _e = _rodar(modelo, monkeypatch, **opcoes)
+        assert r.estado == "concluido" and r.cache_hit is acertou
+        assert pedidos.count(True) == somas, (opcoes, pedidos)
+
+
+# --- D1: o recorte so tira o que cai sobre o contorno ---
+def test_11_vista_abaixo_do_corte_continua_fora_do_contorno():
+    """Torre cortada com um degrau baixo encostado: o contorno da torre e so corte; os 3 lados livres do degrau seguem inteiros."""
+    from obim_geometria import planta_cache
+    from test_f2_desemp_o2_3_hibrido_moveis_oraculo import _malha_caixa
+    (va, ta), (vb, tb) = _malha_caixa(0, 0, 0, 1, 1, 2), _malha_caixa(1, 0.2, 0, 2, 0.8, 0.7)
+    corte, vista = planta_cache.desenhar_peca_malha(np.vstack([va, vb]), np.vstack([ta, tb + len(va)]), CORTE)
+    assert _mesmo_traco(_uniao(corte), shapely.box(0, 0, 1, 1).exterior)
+    assert _mesmo_traco(_uniao(vista), shapely.LineString([(1, 0.2), (2, 0.2), (2, 0.8), (1, 0.8)]))
