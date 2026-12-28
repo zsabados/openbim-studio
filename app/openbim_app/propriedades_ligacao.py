@@ -49,6 +49,7 @@ class ControladorPropriedades(QObject):
     def vista_clicada(self, gid) -> None:
         """Vista clicada no navegador: o painel é dela, mesmo com peça selecionada."""
         self._painel.painel_campos.gravar_pendente()
+        self._painel.painel_nivel.gravar_pendente()
         self._guids, self._clicada = (), gid if gid != self._aba else None
         self._mostrar_vista()
 
@@ -93,15 +94,20 @@ class ControladorPropriedades(QObject):
         self._guids, self._clicada = (), None
         self._painel.painel_vista.descartar()
         self._painel.painel_campos.descartar()
+        self._painel.painel_nivel.descartar()
         self._painel.limpar()
 
     def definir_sessao(self, sessao) -> None:
         """Passa a ler o modelo da sessao (sob ler()); None desliga."""
+        nivel = self._painel.painel_nivel.gid
+        if sessao is not None and sessao is self._sessao and nivel and self._guids == (nivel,):
+            return self.selecao_mudou(self._guids)  # árvore remontada porque o nível mudou: o painel fica
         self._modelo, self._sessao = (sessao._arquivo if sessao else None), sessao
         self._painel.lbl_vazio.setText(self._txt_vazio)
         self._guids, self._clicada = (), None
         self._painel.painel_vista.descartar()
         self._painel.painel_campos.descartar()
+        self._painel.painel_nivel.descartar()
         self._painel.limpar()
         self.refrescar_vista()
 
@@ -109,6 +115,8 @@ class ControladorPropriedades(QObject):
         """Atualiza o painel de propriedades para os GlobalIds selecionados; sem nenhum, a vista ativa."""
         self._painel.painel_vista.gravar_pendente()
         self._painel.painel_campos.gravar_pendente()  # antes de ler: grava na seleção anterior
+        if tuple(guids) != self._guids:  # releitura do mesmo nível não grava o meio digitado (nem pergunta)
+            self._painel.painel_nivel.gravar_pendente()
         self._clicada = None
         self._mostrar_selecao(guids)
         if not guids:
@@ -136,6 +144,11 @@ class ControladorPropriedades(QObject):
             self._painel.painel_rodape.limpar()
         else:
             self._painel.painel_rodape.mostrar(guids, *varios, self._unidade["comprimento"] if self._unidade else None)
+        vista = self.fonte_vista() if self.fonte_vista and len(guids) == 1 and self._sessao else None
+        if vista is None:
+            self._painel.painel_nivel.limpar()
+        else:  # só aparece se a peça for um nível; somente leitura mostra sem editar
+            self._painel.painel_nivel.mostrar(guids[0], *vista, self._unidade["comprimento"] if self._unidade else None)
         fonte = self.fonte_edicao() if self.fonte_edicao and len(guids) == 1 else None
         if fonte is None:
             self._painel.painel_parede.limpar()

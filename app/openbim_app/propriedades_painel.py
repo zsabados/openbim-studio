@@ -19,6 +19,7 @@ from openbim_app.painel_parede import PainelParede
 from openbim_app.painel_forro import PainelForro
 from openbim_app.painel_piso import PainelPiso
 from openbim_app.painel_rodape import PainelRodape
+from openbim_app.painel_nivel import PainelNivel
 from openbim_app.painel_vista import PainelVista
 from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
@@ -90,6 +91,8 @@ class PainelPropriedades(QDockWidget):
         self.painel_esquadria = PainelEsquadria(conteudo)
         layout.addWidget(self.painel_esquadria)
         layout.addWidget(self.painel_campos)
+        self.painel_nivel = PainelNivel(conteudo)
+        layout.addWidget(self.painel_nivel)
         self.painel_vista = PainelVista(conteudo)
         layout.addWidget(self.painel_vista)
         # tipo e altura são dos campos comuns; os widgets antigos seguem existindo, só escondidos
@@ -233,6 +236,7 @@ class PainelPropriedades(QDockWidget):
         self.painel_estrutura.limpar()
         self.painel_esquadria.limpar()
         self.painel_campos.limpar()
+        self.painel_nivel.limpar()
         self._ficha = None
         self.lbl_titulo.setText("")
         self.lbl_subtitulo.setText("")
