@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Janela do tipo de parede com camadas (F2-S04b-E)."""
 import pytest
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDialog
 
 from openbim_app import paredes
@@ -28,7 +31,7 @@ def test_simples_vira_camadas_grava_e_reabre(qapp, m):
     _parede(m)
     tp = _tipo(m)
     w, _ = _d(m, tp)
-    assert w.camadas.isHidden() and not w.simples.isHidden()
+    assert not w.camadas.isHidden() and len(w._linhas) == 1
     w.btn_add.click()  # simples vira linha de estrutura + acabamento novo (por dentro)
     w._linhas[1][1].setCurrentText("Reboco")
     w._linhas[1][2].setText("1,5")
@@ -91,3 +94,47 @@ def test_tirar_apos_adicionar_tira_a_nova(qapp, m):
     w.btn_add.click()
     w.btn_rem.click()
     assert [x[0] for x in w.camadas_tela()] == ["Bloco", ""] and w._linhas[w._sel_idx][0].styleSheet()
+
+
+def test_dialogos_v4_sem_moldura_sistema(qapp, m):
+    from openbim_app.dialogo_eixos import DialogoEixos
+    from openbim_app.dialogo_niveis import DialogoNiveis
+    from openbim_app.dialogo_preferencias import JanelaConfiguracoes
+    from openbim_app.dialogo_tipo_esquadria import DialogoTipoEsquadria
+    from openbim_app.dialogo_tipo_estrutura import DialogoTipoEstrutura
+    from openbim_app.dialogo_tipo_piso import DialogoTipoPiso
+    from openbim_app.dialogo_tipo_rodape import DialogoTipoRodape
+    from openbim_app.dialogo_tipos import DialogoTipos
+    from openbim_app.preferencias import Preferencias
+
+    dlgs = [
+        JanelaConfiguracoes(Preferencias()),
+        DialogoNiveis(m.s, m.h, *CM[:2]),
+        DialogoEixos(m.s, m.h, *CM[:2]),
+        DialogoTipos(m.s, m.h),
+        DialogoTipoParede(m.s, m.h, CM),
+        DialogoTipoPiso(m.s, m.h, CM),
+        DialogoTipoEstrutura(m.s, m.h, "pilar", CM),
+        DialogoTipoEsquadria(m.s, m.h, "porta", CM),
+        DialogoTipoRodape(m.s, m.h, CM),
+    ]
+    for dlg in dlgs:
+        assert bool(dlg.windowFlags() & Qt.WindowType.FramelessWindowHint) is True
+
+    from openbim_app.tema import CabecalhoAscii
+    cfg = dlgs[0]
+    cfg.move(10, 10)
+    cfg.show()
+    qapp.processEvents()
+    cab = cfg.findChild(CabecalhoAscii)
+    pos0 = cfg.pos()
+    for tipo, gpos in (
+        (QMouseEvent.Type.MouseButtonPress, QPointF(50, 20)),
+        (QMouseEvent.Type.MouseMove, QPointF(90, 60)),
+        (QMouseEvent.Type.MouseButtonRelease, QPointF(90, 60)),
+    ):
+        cab.event(QMouseEvent(tipo, QPointF(20, 10), gpos, Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+    assert cfg.pos() != pos0 and cab._arraste is None
+    QTest.keyClick(cfg, Qt.Key.Key_Escape)
+    qapp.processEvents()
+    assert not cfg.isVisible()

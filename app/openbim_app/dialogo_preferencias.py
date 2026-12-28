@@ -20,7 +20,7 @@ _ICONES_SECAO = ("cube", "cmd", "ct")
 
 def _estilo_v4(t: dict[str, str] = TOKENS) -> str:
     return (
-        f"JanelaConfiguracoes {{ background: {t['bg-canvas']}; color: {t['text-primary']}; }}\n"
+        f"JanelaConfiguracoes {{ background: {t['bg-canvas']}; color: {t['text-primary']}; border: 1px solid {t['border-control']}; }}\n"
         f"#pilula_titulo {{ background: rgba(255,255,255,0.95); border: 1px solid {t['border-divider']}; border-radius: 6px; }}\n"
         f"#titulo_janela {{ font-size: 13px; font-weight: 600; color: {t['text-primary']}; background: transparent; }}\n"
         f"#selo {{ background: rgba(255,255,255,0.95); color: {t['text-secondary']}; border: 1px solid {t['border-control']};"

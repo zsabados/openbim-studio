@@ -8,7 +8,7 @@ import re
 from PySide6.QtCore import QByteArray, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QWidget
 
 TOKENS = {
     "bg-canvas": "#FFFFFF", "bg-panel": "#FFFFFF", "bg-subtle": "#FAFAFA", "bg-field": "#F5F5F5",
@@ -104,6 +104,35 @@ class CabecalhoAscii(QWidget):
     def __init__(self, parent=None, altura: int = 48):
         super().__init__(parent)
         self.setFixedHeight(altura)
+        self._arraste = None
+        if isinstance(parent, QDialog):
+            parent.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+            if parent.layout() is not None:
+                parent.layout().setContentsMargins(1, 1, 1, 1)
+
+    def mousePressEvent(self, ev) -> None:
+        if ev.button() == Qt.MouseButton.LeftButton and (win := self.window()) is not None:
+            if (wh := win.windowHandle()) is not None and wh.startSystemMove():
+                ev.accept()
+                return
+            self._arraste = ev.globalPosition().toPoint() - win.frameGeometry().topLeft()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._arraste is not None and (ev.buttons() & Qt.MouseButton.LeftButton) and (win := self.window()) is not None:
+            win.move(ev.globalPosition().toPoint() - self._arraste)
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:
+        if self._arraste is not None and ev.button() == Qt.MouseButton.LeftButton:
+            self._arraste = None
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
 
     def paintEvent(self, _ev) -> None:
         p = QPainter(self)
@@ -218,7 +247,7 @@ class DelegateTabelaV4(QStyledItemDelegate):
 def qss_dialogo_v4(t: dict[str, str] = TOKENS) -> str:
     """QSS escopado para diálogos v4: cabeçalho ASCII, botões, tabela limpa, rolagem fina e rodapé."""
     return (
-        f"QDialog {{ background: {t['bg-canvas']}; color: {t['text-primary']}; }}\n"
+        f"QDialog {{ background: {t['bg-canvas']}; color: {t['text-primary']}; border: 1px solid {t['border-control']}; }}\n"
         f"#pilula_titulo {{ background: rgba(255, 255, 255, 245); border: 1px solid {t['border-divider']}; border-radius: 6px; }}\n"
         f"#pilula_titulo QLabel, #err_row, #err_row QLabel {{ background: transparent; border: none; }}\n"
         f"#titulo_janela {{ font-family: '{FONTE_TEXTO}'; font-size: 13px; font-weight: 600; color: {t['text-primary']}; }}\n"
