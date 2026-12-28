@@ -372,7 +372,7 @@ class LigacaoPlanta(QObject):
         def de_peca(r):
             guids = {*r.criados, *r.alterados, *r.apagados} - set(r.so_vista)
             lateral = {c for lado in r[3:6] for c, _ in lado}
-            if guids <= self._vistas and (guids or r.so_vista or lateral == {"subjacencia"}):
+            if guids <= self._vistas | self._des_guids and (guids or r.so_vista or lateral == {"subjacencia"}):
                 return False  # passo so de vista: nao muda o desenho das pecas
             return not guids or any(r[3:6]) or not guids <= self._des_guids
 
@@ -402,7 +402,7 @@ class LigacaoPlanta(QObject):
                     except Exception:  # noqa: BLE001  vista apagada ou estragada: fica como esta
                         log.warning("planta %s: vista nao relida", self.gid, exc_info=True)
                     try:
-                        inteiro = any([so_tipo(a, r) for r in passos])
+                        inteiro = any([so_tipo(a, r) for r in passos if de_peca(r)])
                     except Exception:  # noqa: BLE001  na duvida, pedido inteiro
                         log.warning("planta %s: passo nao classificado", self.gid, exc_info=True)
                         inteiro = True
