@@ -228,3 +228,43 @@ def test_desfazer_a_criacao_solta_a_marca(planta):
     wg = marcar(t)
     t.w.desfazer_global()
     assert _aguardar(lambda: not linhas(t), 15.0) and wg.corte_marcado() is None
+
+
+def test_peca_que_a_planta_nao_mostra_solta_a_marca(planta, monkeypatch):
+    t = planta
+    wg = marcar(t)
+    monkeypatch.setattr(wg, "definir_selecao", lambda g: None)  # a ligação não entrega a peça à planta
+    t.v.definir_selecao((t.A,))
+    assert wg.corte_marcado() is None
+
+
+def test_escolher_nivel_solta_a_marca(planta):
+    t = planta
+    wg = marcar(t)
+    with t.w.projeto.sessao.ler() as f:
+        nivel = f.by_type("IfcBuildingStorey")[0].GlobalId
+    t.w._ao_pedir_pavimento(nivel)
+    assert wg.corte_marcado() is None
+
+
+def test_painel_segue_no_corte_depois_de_gravar(planta):
+    t = planta
+    wg = marcar(t)
+    a = pixel(t, 0.3)
+    arrastar(t, a, a + QPoint(0, -50))
+    assert t.lig.aguardar(15.0)
+    QApplication.processEvents()
+    assert wg.corte_marcado() == t.gid and t.w.painel_propriedades.painel_vista.gid == t.gid
+
+
+def test_corte_que_so_se_ve_nao_muda_a_geometria(planta, monkeypatch):
+    t = planta
+    wg = t.lig.widget
+    wg.definir_cortes([c._replace(vertical=False) for c in wg.cortes()])
+    marcar(t)
+    assert not wg.edicao_corte.alcas()
+    r, a = rev(t), pixel(t, 0.3)
+    arrastar(t, a, a + QPoint(0, -50))
+    assert rev(t) == r
+    assert botao_direito(t, pixel(t, 0.3), monkeypatch, escolher=None) == [
+        "Abrir", "Renomear", "Alterar profundidade", "Apagar"]

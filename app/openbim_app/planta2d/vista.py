@@ -634,7 +634,7 @@ class VistaPlanta(QWidget):
         else:
             pt.fillRect(self.rect(), Qt.white)
         cortes, marcado = self.edicao_corte.na_tela(), self.edicao_corte.gid
-        corte_linha.pintar(pt, cortes, self.mundo_para_tela, self._corte_pre, COR_CORTE, COR_REALCE)
+        corte_linha.pintar(pt, [c for c in cortes if c.gid != marcado], self.mundo_para_tela, self._corte_pre, COR_CORTE, COR_REALCE)
         corte_linha.pintar(pt, [c for c in cortes if c.gid == marcado], self.mundo_para_tela, marcado,
                            COR_CORTE, COR_REALCE)
         lote.pintar(pt, lote.montar(self._blocos_realce()), self.width(), self.height(), self._centro, self._mpp)

@@ -373,6 +373,7 @@ class MainWindow(QMainWindow):
         v.selecao_mudou.connect(lambda _g: setattr(self, "_pavimento_ativo", None))
         v.selecao_mudou.connect(lambda _g: (self._atualizar_barra_selecao(), self._tb_selecao.agendar()))
         v.escondidos_mudaram.connect(lambda: self._tb_selecao.agendar())
+        v.selecao_mudou.connect(lambda g: self._soltar_corte_marcado() if g else None)  # peça que a planta não mostra
         self.painel_modelo.pavimento_pedido.connect(self._ao_pedir_pavimento)
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
@@ -2279,6 +2280,10 @@ class MainWindow(QMainWindow):
         lig = self.ligacao_ativa()
         return None if lig is None else lig.widget.corte_marcado()
 
+    def _soltar_corte_marcado(self) -> None:
+        if self._corte_marcado():
+            self.ligacao_ativa().widget.edicao_corte.marcar(None)
+
     def _ao_marcar_corte(self, gid) -> None:
         ctrl = self._ctrl_propriedades
         if gid:
@@ -2326,8 +2331,11 @@ class MainWindow(QMainWindow):
     def _renomear_corte(self, gid) -> None:
         if not self._edicao_ligada():
             return
-        with self.projeto.sessao.ler(espera=0.5) as a:
-            nomes = {v["gid"]: (v["nome"] or "").strip() for v in vistas_ifc.listar_vistas(a)}
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                nomes = {v["gid"]: (v["nome"] or "").strip() for v in vistas_ifc.listar_vistas(a)}
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
         novo, ok = QInputDialog.getText(self, self.tr("Renomear"), self.tr("Nome do corte:"), text=nomes.get(gid, ""))
         novo = novo.strip()
         if not ok or not novo or novo == nomes.get(gid):
@@ -3056,6 +3064,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _ao_pedir_pavimento(self, guid: str) -> None:
+        self._soltar_corte_marcado()
         self._ctrl_propriedades.selecao_mudou((guid,))
         self._pavimento_ativo = guid
         self._atualizar_menu_editar()
