@@ -511,6 +511,8 @@ class LigacaoPlanta(QObject):
             self._limpar_hibrido()
         if completo and gl == self._gl:  # limpeza nao pede desenho sozinha
             self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
+        if lidos and not completo:  # nenhum pedido vai limpar a vista da divida, e a divida impede guardar o cache
+            self._devendo = {g: v for g, v in self._devendo.items() if g not in self._vistas}
         if lidos is None:
             if gl == self._gl:
                 self._des_passos[:0] = passos  # classifica quando conseguir ler

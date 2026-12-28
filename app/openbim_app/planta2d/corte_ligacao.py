@@ -147,7 +147,8 @@ class LigacaoCorte(LigacaoPlanta):
     def _mudar_escala(self, escala) -> None:
         self._escala = self.camada.escala_denominador = escala
         self._rev += 1  # conta em andamento na escala velha fica velha; a fase 2 refaz (o memo so troca a hachura)
-        self._fase_2()  # ja, sem esperar o _t2; escondida, o Show rearma
+        if self._pecas and None not in self._pecas.values():  # peca na coleta ou na fase 1: o fim dela arma o _t2
+            self._fase_2()  # ja, sem esperar o _t2; escondida, o Show rearma
 
     # --- o que o corte nao tem ---
     def pedir_completo(self) -> None:
@@ -431,7 +432,7 @@ class LigacaoCorte(LigacaoPlanta):
                 if self._rev_peca.get(g) == rev:
                     self._pecas[g] = val
                     atualizou = True
-            if atualizou and (self._rev_pedida == rev or rev <= self._rev_f2):
+            if atualizou and ((self._rev_pedida or 0) >= rev or rev <= self._rev_f2):
                 self._rev_pedida = None
                 self._definir_simplificada(True)
                 if self.widget.isVisible():
