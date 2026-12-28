@@ -429,8 +429,14 @@ def _lugar_proprio(ifc, a):
     novo = a.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", PlacementRelTo=lugar.PlacementRelTo,
                                                  RelativePlacement=lugar.RelativePlacement)
     for d in desenhos:
-        if d.ObjectPlacement.PlacementRelTo == lugar:
-            d.ObjectPlacement.PlacementRelTo = novo
+        p = d.ObjectPlacement
+        if p is None or p.PlacementRelTo != lugar:
+            continue
+        if _partilhado(ifc, p):  # posição que também segura desenho de outra vista
+            d.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", PlacementRelTo=novo,
+                                                  RelativePlacement=p.RelativePlacement)
+        else:
+            p.PlacementRelTo = novo
     return novo
 
 
@@ -443,7 +449,7 @@ def _no_pai(lugar, vetor):  # vetor do mundo nos eixos de quem segura a posiçã
 
 def mover_corte(ifc, gid, vetor):
     """Desloca linha, volume e desenhos 2D por (dx, dy) em metros, nos eixos do mundo."""
-    dx, dy = _finitos(vetor if vetor is not None else (), 2)
+    dx, dy = _finitos(vetor, 2)
     a, _ = _corte_vertical(ifc, gid)
     k = 1 / float(UU.calculate_unit_scale(ifc))
     lugar = _lugar_proprio(ifc, a)
