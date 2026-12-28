@@ -5,17 +5,18 @@ import weakref
 
 import ifcopenshell.util.element as E
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QLineEdit, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QLabel, QLineEdit, QMessageBox
 
 from openbim_app import esquadrias, paredes, unidades
 from openbim_app.previa_tipo import (
-    CartaoPrevia2D, definir_cabecalho_tipo, fonte_mono, ligar_fraco, montar_base_tipo, montar_editor_camadas,
-    nova_linha_camada, pref_row_v4, sincronizar_camadas,
+    CartaoPrevia2D, LARGURA_EDICAO, definir_cabecalho_tipo, ligar_fraco, ligar_previa_retratil, montar_base_tipo,
+    montar_editor_camadas, nova_linha_camada, sincronizar_camadas,
 )
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
 
 _ESP_MIN, _ESP_MAX = 0.01, 2.0
+_PADRAO = object()
 
 
 class DialogoTipoParede(QDialog):
@@ -42,6 +43,7 @@ class DialogoTipoParede(QDialog):
         )
         self.previa = self.cartao_previa.previa
         bl.addWidget(self.cartao_previa, 0, Qt.AlignmentFlag.AlignTop)
+        ligar_previa_retratil(self, self.cartao_previa)
 
         self.lbl_alcance = QLabel(corpo)
         self.lbl_alcance.setStyleSheet(
@@ -53,21 +55,12 @@ class DialogoTipoParede(QDialog):
 
         simbolo = unidade[0]
         self._linhas, self._materiais, self._sel_idx = [], [], 0
-        self.edt_espessura, self.cmb_material = QLineEdit(corpo), QComboBox(corpo)
-        self.edt_espessura.setFont(fonte_mono(12))
-        self.edt_espessura.setAlignment(Qt.AlignmentFlag.AlignRight)
-        self.edt_espessura.setFixedSize(92, 28)
-        self.cmb_material.setEditable(True)
-        self.cmb_material.setFixedSize(180, 28)
-        self.simples = QWidget(corpo)
-        ls = QVBoxLayout(self.simples)
-        ls.setContentsMargins(0, 0, 0, 0)
-        ls.setSpacing(0)
-        ls.addWidget(pref_row_v4(self.tr("Espessura (%1)").replace("%1", simbolo), self.tr("Espessura total da parede simples"), self.edt_espessura))
-        ls.addWidget(pref_row_v4(self.tr("Material"), self.tr("Material da camada única"), self.cmb_material, sem_borda=True))
+        self._edt_fallback, self._cmb_fallback = QLineEdit(corpo), QComboBox(corpo)
+        self._cmb_fallback.setEditable(True)
+        self._edt_fallback.hide()
+        self._cmb_fallback.hide()
 
-        bl.addLayout(montar_editor_camadas(self, corpo, simbolo, self.simples, self.lbl_alcance), 1)
-        self.camadas.hide()
+        bl.addLayout(montar_editor_camadas(self, corpo, simbolo, None, self.lbl_alcance), 1)
 
         ref = weakref.ref(self)
         ligar_fraco(self.btn_ok.clicked, ref, lambda s: s.ok())
@@ -77,22 +70,18 @@ class DialogoTipoParede(QDialog):
         ligar_fraco(self.btn_rem.clicked, ref, lambda s: s.remover_camada(s._sel_idx))
         ligar_fraco(self.btn_subir.clicked, ref, lambda s: s.mover_camada(s._sel_idx, -1))
         ligar_fraco(self.btn_descer.clicked, ref, lambda s: s.mover_camada(s._sel_idx, 1))
-        ligar_fraco(self.edt_espessura.textChanged, ref, lambda s: s._atualizar_total())
         QApplication.instance().focusChanged.connect(lambda a, b, r=ref: (s := r()) and s._foco(a, b))
 
         self._nome_atual = self._orig = self._cs0 = None
-        self.valido, self._txt, self._esp, self._nomes = True, None, 0.15, set()
-        self.resize(860, 470)
+        self.valido, self._nomes = True, set()
+        self.resize(LARGURA_EDICAO, 440)
         try:
-            badge = None
+            badge, camadas_init, casas_init = None, [], unidade[2]
             with sessao.ler(espera=0.5) as f:
                 self._materiais = sorted({m.Name for m in f.by_type("IfcMaterial") if m.Name})
-                self.cmb_material.addItems(self._materiais)
-                varias = []
                 self._nomes = {(t.Name or "").strip() for t in f.by_type("IfcWallType")}
                 if tipo is None:
-                    self.cmb_material.setCurrentIndex(-1)
-                    self.cmb_material.setEditText("")
+                    camadas_init = [("", 0.15, "estrutura", None)]
                 else:
                     t = f.by_guid(tipo)
                     if not t.is_a("IfcWallType"):
@@ -116,22 +105,31 @@ class DialogoTipoParede(QDialog):
                         ).format(n=len(cs)))
                     self._cs0 = cs
                     if len(cs) > 1 or not cs[0][0]:
-                        varias = cs[::-1]
+                        camadas_init = [(mat or "", esp, fn, len(cs) - 1 - i) for i, (mat, esp, fn) in enumerate(cs[::-1])]
+                        casas_init = None if unidade[2] is None else unidade[2] + 1
                     else:
-                        self._esp = paredes._esp(f, t)
-                        self.cmb_material.setCurrentText(paredes._camada(t)[1].Material.Name)
-            self._txt = unidades.numero(self._esp / unidade[1], simbolo, unidade[2])
-            self.edt_espessura.setText(self._txt)
-            for i, (mat, esp, fn) in enumerate(varias):
-                self._add_camada(mat or "", esp, fn, len(varias) - 1 - i)
-            if varias:
-                self._marcar(0)
+                        camadas_init = [(cs[0][0], paredes._esp(f, t), cs[0][2], 0)]
+            for mat, esp, fn, origem in camadas_init:
+                self._add_camada(mat, esp, fn, origem, casas=casas_init)
+            if tipo is None:
+                self.cmb_material.setCurrentIndex(-1)
+                self.cmb_material.setEditText("")
+            else:
                 self._orig = self.camadas_tela()
+            self._marcar(0)
         except Exception as e:  # noqa: BLE001
             self.valido = False
             self._erro(None, str(e) or self.tr("Não foi possível abrir este tipo."))
             for b in (self.btn_ok, self.btn_add, self.btn_novo):
                 b.setEnabled(False)
+
+    @property
+    def edt_espessura(self):
+        return self._linhas[0][2] if self._linhas else self._edt_fallback
+
+    @property
+    def cmb_material(self):
+        return self._linhas[0][1] if self._linhas else self._cmb_fallback
 
     def _marcar(self, i):
         if not self._linhas:
@@ -145,32 +143,26 @@ class DialogoTipoParede(QDialog):
             if agora is not None and x[0].isAncestorOf(agora):
                 return self._marcar(i)
 
-    def _add_camada(self, material="", espessura=0.02, funcao="acabamento", origem=None):
+    def _add_camada(self, material="", espessura=0.02, funcao="acabamento", origem=None, casas=_PADRAO):
         if len(self._linhas) >= 10:
             return
-        simbolo, mpu, casas = self._u
-        esp_txt = unidades.numero(espessura / mpu, simbolo, None if casas is None else casas + 1)
+        simbolo, mpu, casas_u = self._u
+        if casas is _PADRAO:
+            casas = None if casas_u is None else casas_u + 1
+        esp_txt = unidades.numero(espessura / mpu, simbolo, casas)
         tupla = nova_linha_camada(self.camadas, self, self._materiais, material, esp_txt, funcao)
         linha, edt = tupla[0], tupla[2]
         linha.setProperty("origem", origem)
         edt.setProperty("original", (edt.text(), float(espessura)))
         self._linhas.append(tupla)
         self._lay_camadas.addWidget(linha)
-        self.simples.hide()
-        self.camadas.show()
         self._marcar(len(self._linhas) - 1)
         self._atualizar_total()
 
     def adicionar_camada(self):
-        if not self._linhas:
-            try:
-                esp = self._espessura()
-            except ValueError:
-                return self._erro(self.edt_espessura, self.tr("Espessura inválida."))
-            fn, origem = ("estrutura", None) if self._cs0 is None else (self._cs0[0][2], 0)
-            self._add_camada(self.cmb_material.currentText().strip(), esp, fn, origem)
         self._add_camada()
-        self._linhas[self._sel_idx][1].setFocus()
+        if self._linhas:
+            self._linhas[self._sel_idx][1].setFocus()
 
     def remover_camada(self, i):
         if len(self._linhas) <= 1 or not 0 <= i < len(self._linhas):
@@ -213,19 +205,14 @@ class DialogoTipoParede(QDialog):
         if self._linhas:
             sincronizar_camadas(self._linhas)
         try:
-            partes = [(e, fn) for _, e, fn in self.camadas_tela()] if self._linhas else [(self._espessura(), "estrutura")]
-            v = unidades.formatar(math.fsum(e for e, _ in partes) / mpu, simbolo, None if casas is None else casas + 1)
-        except (ValueError, TypeError):
+            partes = [(e, fn) for _, e, fn in self.camadas_tela()]
+            v = f"{unidades.numero(math.fsum(e for e, _ in partes) / mpu, simbolo, None if casas is None else casas + 1)} {simbolo}"
+        except (ValueError, TypeError, OverflowError):
             partes, v = [], "—"
         self.cartao_previa.atualizar(partes, v)
         self.lbl_total.setText(self.tr("Espessura total: {v}").format(v=v))
         n = len(self._linhas) or 1
         self.lbl_resumo.setText((self.tr("{n} camada · {v}") if n == 1 else self.tr("{n} camadas · {v}")).format(n=n, v=v))
-
-    def _espessura(self):
-        if self.edt_espessura.text() == self._txt:
-            return self._esp
-        return unidades.ler_comprimento(self.edt_espessura.text(), self._u[0]) * self._u[1]
 
     def _caixa(self, lista):
         nomes = "\n".join(f"{a} ({b})" for a, b in lista)
@@ -242,7 +229,7 @@ class DialogoTipoParede(QDialog):
         return cx.clickedButton() is sim
 
     def _erro(self, campo, txt):
-        for c in (self.edt_nome, self.edt_espessura):
+        for c in (self.edt_nome, self._edt_fallback, *(x[2] for x in self._linhas)):
             c.setProperty("invalido", False)
             c.setStyleSheet("")
         if campo is not None:
@@ -257,46 +244,56 @@ class DialogoTipoParede(QDialog):
 
     def ok(self, _=False, novo=False):
         tipo = None if novo else self._tipo
-        nome, mat = self.edt_nome.text().strip(), self.cmb_material.currentText().strip()
+        nome = self.edt_nome.text().strip()
         if not nome or len(nome) > 255:
             return self._erro(self.edt_nome, self.tr("Dê um nome ao tipo (até 255 letras)."))
         if novo and nome == self._nome_atual:
             return self._erro(self.edt_nome, self.tr("Dê um nome novo para salvar como novo."))
         if nome in self._nomes:
             return self._erro(self.edt_nome, self.tr("Já existe um tipo com este nome."))
-        origem = None
-        if self._linhas:
+        if not self._linhas:
+            return self._erro(None, self.tr("Tipo inválido."))
+        simbolo, mpu, _ = self._u
+        tela, mudadas = [], []
+        for _, mat_cmb, edt, fn, *_ in self._linhas:
+            orig_txt, orig_esp = edt.property("original")
+            mudou_txt = edt.text() != orig_txt
             try:
-                tela = self.camadas_tela()
-            except ValueError:
-                return self._erro(None, self.tr("Espessura de camada inválida."))
-            novas = None
-            if tela != self._orig:
-                if not all(m for m, _, _ in tela):
-                    return self._erro(None, self.tr("Escolha ou digite um material em todas as camadas."))
-                if not all(0.001 <= e <= _ESP_MAX for _, e, _ in tela):
-                    return self._erro(None, self.tr("Cada camada deve ficar entre 1 mm e 2 m."))
-                if not _ESP_MIN <= math.fsum(e for _, e, _ in tela) <= _ESP_MAX:
-                    return self._erro(None, self.tr("A espessura total deve ficar entre 1 cm e 2 m."))
-                novas = tela[::-1]
-                origem = [x[0].property("origem") for x in self._linhas][::-1]
+                esp = unidades.ler_comprimento(edt.text(), simbolo) * mpu if mudou_txt else float(orig_esp)
+                if not math.isfinite(esp):
+                    raise ValueError
+            except (ValueError, OverflowError):
+                return self._erro(edt, self.tr("Espessura inválida.") if len(self._linhas) == 1 else self.tr("Espessura de camada inválida."))
+            tela.append((mat_cmb.currentText().strip(), float(esp), fn.currentData()))
+            mudadas.append((edt, mudou_txt, esp))
+        if len(tela) == 1:
+            edt, mudou_txt, esp = mudadas[0]
+            if (mudou_txt or self._tipo is None or len(self._cs0 or ()) != 1) and not _ESP_MIN <= esp <= _ESP_MAX:
+                return self._erro(edt, self.tr("A espessura deve ficar entre 1 cm e 2 m."))
+            if not tela[0][0]:
+                return self._erro(None, self.tr("Escolha ou digite um material."))
+        elif tela != self._orig:
+            if not all(m for m, _, _ in tela):
+                return self._erro(None, self.tr("Escolha ou digite um material em todas as camadas."))
+            for (edt, _, _), (_, e, _) in zip(mudadas, tela):
+                if not 0.001 <= e <= _ESP_MAX:
+                    return self._erro(edt, self.tr("Cada camada deve ficar entre 1 mm e 2 m."))
+            if not _ESP_MIN <= math.fsum(e for _, e, _ in tela) <= _ESP_MAX:
+                return self._erro(None, self.tr("A espessura total deve ficar entre 1 cm e 2 m."))
+        novas = None if tela == self._orig else tela[::-1]
+        origem = None if novas is None else [x[0].property("origem") for x in self._linhas][::-1]
+        simples_1 = len(tela) == 1 and (
+            (self._cs0 is None and tela[0][2] == "estrutura")
+            or (self._cs0 is not None and len(self._cs0) == 1 and self._cs0[0][0] and tela[0][2] == self._cs0[0][2])
+        )
+        if not novo and simples_1:
+            mat, esp, _ = tela[0]
+            criar = lambda: paredes.criar_tipo(self._s, self._h, nome, esp, mat)  # noqa: E731
+            editar = lambda **kw: paredes.editar_tipo(self._s, self._h, self._tipo, nome, esp, mat, **kw)  # noqa: E731
+        else:
             criar = lambda: paredes.criar_tipo_camadas(self._s, self._h, nome, novas)  # noqa: E731
             editar = lambda **kw: paredes.editar_tipo_camadas(  # noqa: E731
                 self._s, self._h, self._tipo, nome=nome, camadas=novas, origem=origem, **kw)
-        else:
-            try:
-                esp = self._espessura()
-            except ValueError:
-                return self._erro(self.edt_espessura, self.tr("Espessura inválida."))
-            if self.edt_espessura.text() != self._txt and not _ESP_MIN <= esp <= _ESP_MAX:
-                return self._erro(self.edt_espessura, self.tr("A espessura deve ficar entre 1 cm e 2 m."))
-            if not mat:
-                return self._erro(None, self.tr("Escolha ou digite um material."))
-            criar = lambda: paredes.criar_tipo(self._s, self._h, nome, esp, mat)  # noqa: E731
-            editar = lambda **kw: paredes.editar_tipo(self._s, self._h, self._tipo, nome, esp, mat, **kw)  # noqa: E731
-            novas = None
-            if self._cs0 and (self.edt_espessura.text() != self._txt or mat != (self._cs0[0][0] or "").strip()):
-                novas, origem = [(mat, esp, self._cs0[0][2])], [0]
         if novo:
             criar = lambda: paredes.salvar_tipo_como(self._s, self._h, self._tipo, nome, novas, origem)  # noqa: E731
         self._erro(None, "")

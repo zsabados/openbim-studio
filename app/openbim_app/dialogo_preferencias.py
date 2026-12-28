@@ -20,11 +20,11 @@ _ICONES_SECAO = ("cube", "cmd", "ct")
 
 def _estilo_v4(t: dict[str, str] = TOKENS) -> str:
     return (
-        f"JanelaConfiguracoes {{ background: {t['bg-canvas']}; color: {t['text-primary']}; }}\n"
+        f"JanelaConfiguracoes {{ background: {t['bg-canvas']}; color: {t['text-primary']}; border: 1px solid {t['border-control']}; }}\n"
         f"#pilula_titulo {{ background: rgba(255,255,255,0.95); border: 1px solid {t['border-divider']}; border-radius: 6px; }}\n"
-        f"#titulo_janela {{ font-size: 13px; font-weight: 600; color: {t['text-primary']}; background: transparent; }}\n"
+        f"#titulo_janela {{ font-size: 12.5px; font-weight: 600; color: {t['text-primary']}; background: transparent; }}\n"
         f"#selo {{ background: rgba(255,255,255,0.95); color: {t['text-secondary']}; border: 1px solid {t['border-control']};"
-        f" border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 500; }}\n"
+        f" border-radius: 5px; padding: 1px 7px; font-size: 11px; font-weight: 500; }}\n"
         f"#btn_esc {{ background: rgba(255,255,255,0.95); color: {t['text-secondary']}; border: 1px solid {t['border-control']};"
         f" border-radius: 4px; padding: 2px 7px; font-family: '{FONTE_MONO}'; font-size: 10.5px; font-weight: 600; }}\n"
         f"#btn_esc:hover {{ background: {t['bg-hover']}; }}\n"
@@ -110,16 +110,16 @@ class JanelaConfiguracoes(QDialog):
         self.sincronizar_preferencias(preferencias)
 
     def _montar_cabecalho(self) -> CabecalhoAscii:
-        cab = CabecalhoAscii(self, altura=48)
+        cab = CabecalhoAscii(self, altura=36)
         topo = QHBoxLayout(cab)
         topo.setContentsMargins(14, 0, 14, 0)
         pilula = QFrame(cab)
         pilula.setObjectName("pilula_titulo")
         lay_p = QHBoxLayout(pilula)
-        lay_p.setContentsMargins(10, 4, 10, 4)
+        lay_p.setContentsMargins(8, 2, 8, 2)
         lay_p.setSpacing(6)
         ico_gear = QLabel(pilula)
-        ico_gear.setPixmap(icone("gear", 16, "repouso").pixmap(16, 16))
+        ico_gear.setPixmap(icone("gear", 14, "repouso").pixmap(14, 14))
         titulo = QLabel(self.tr("Configurações do OpenBIM Studio"), pilula)
         titulo.setObjectName("titulo_janela")
         lay_p.addWidget(ico_gear)

@@ -8,7 +8,7 @@ import re
 from PySide6.QtCore import QByteArray, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QIcon, QImage, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QStyle, QStyleOptionViewItem, QStyledItemDelegate, QWidget
 
 TOKENS = {
     "bg-canvas": "#FFFFFF", "bg-panel": "#FFFFFF", "bg-subtle": "#FAFAFA", "bg-field": "#F5F5F5",
@@ -101,9 +101,38 @@ def _linhas_ascii() -> tuple[str, ...]:
 class CabecalhoAscii(QWidget):
     """Faixa superior com recorte 1:1 da arte ASCII oficial e borda inferior v4."""
 
-    def __init__(self, parent=None, altura: int = 48):
+    def __init__(self, parent=None, altura: int = 36):
         super().__init__(parent)
         self.setFixedHeight(altura)
+        self._arraste = None
+        if isinstance(parent, QDialog):
+            parent.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+            if parent.layout() is not None:
+                parent.layout().setContentsMargins(1, 1, 1, 1)
+
+    def mousePressEvent(self, ev) -> None:
+        if ev.button() == Qt.MouseButton.LeftButton and (win := self.window()) is not None:
+            if (wh := win.windowHandle()) is not None and wh.startSystemMove():
+                ev.accept()
+                return
+            self._arraste = ev.globalPosition().toPoint() - win.frameGeometry().topLeft()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._arraste is not None and (ev.buttons() & Qt.MouseButton.LeftButton) and (win := self.window()) is not None:
+            win.move(ev.globalPosition().toPoint() - self._arraste)
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev) -> None:
+        if self._arraste is not None and ev.button() == Qt.MouseButton.LeftButton:
+            self._arraste = None
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
 
     def paintEvent(self, _ev) -> None:
         p = QPainter(self)
@@ -153,18 +182,18 @@ def icone_cor(codigo: str, tamanho: int, cor_hex: str) -> QIcon:
 
 
 def cabecalho_dialogo(pai, titulo: str, codigo_icone: str, ao_fechar) -> CabecalhoAscii:
-    """Faixa ASCII de 48 px com pílula de título (ícone HiDPI 2x) e botão Esc."""
+    """Faixa ASCII de 36 px com pílula de título (ícone HiDPI 2x) e botão Esc."""
     from openbim_app.icones import icone
-    cab = CabecalhoAscii(pai, altura=48)
+    cab = CabecalhoAscii(pai, altura=36)
     hl = QHBoxLayout(cab)
     hl.setContentsMargins(14, 0, 14, 0)
     pil = QFrame(cab)
     pil.setObjectName("pilula_titulo")
     pl = QHBoxLayout(pil)
-    pl.setContentsMargins(10, 4, 10, 4)
+    pl.setContentsMargins(8, 2, 8, 2)
     pl.setSpacing(6)
     ic = QLabel(pil)
-    pm = icone(codigo_icone, 32, "repouso").pixmap(32, 32)
+    pm = icone(codigo_icone, 28, "repouso").pixmap(28, 28)
     pm.setDevicePixelRatio(2)
     ic.setPixmap(pm)
     lbl = QLabel(titulo, pil)
@@ -218,11 +247,11 @@ class DelegateTabelaV4(QStyledItemDelegate):
 def qss_dialogo_v4(t: dict[str, str] = TOKENS) -> str:
     """QSS escopado para diálogos v4: cabeçalho ASCII, botões, tabela limpa, rolagem fina e rodapé."""
     return (
-        f"QDialog {{ background: {t['bg-canvas']}; color: {t['text-primary']}; }}\n"
+        f"QDialog {{ background: {t['bg-canvas']}; color: {t['text-primary']}; border: 1px solid {t['border-control']}; }}\n"
         f"#pilula_titulo {{ background: rgba(255, 255, 255, 245); border: 1px solid {t['border-divider']}; border-radius: 6px; }}\n"
         f"#pilula_titulo QLabel, #err_row, #err_row QLabel {{ background: transparent; border: none; }}\n"
-        f"#titulo_janela {{ font-family: '{FONTE_TEXTO}'; font-size: 13px; font-weight: 600; color: {t['text-primary']}; }}\n"
-        f"#btn_esc {{ font-family: '{FONTE_MONO}'; font-size: 10.5px; font-weight: 600; color: {t['text-secondary']}; background: rgba(255, 255, 255, 245); border: 1px solid {t['border-control']}; border-radius: 4px; padding: 3px 7px; }}\n"
+        f"#titulo_janela {{ font-family: '{FONTE_TEXTO}'; font-size: 12.5px; font-weight: 600; color: {t['text-primary']}; }}\n"
+        f"#btn_esc {{ font-family: '{FONTE_MONO}'; font-size: 10.5px; font-weight: 600; color: {t['text-secondary']}; background: rgba(255, 255, 255, 245); border: 1px solid {t['border-control']}; border-radius: 4px; padding: 2px 7px; }}\n"
         f"#btn_esc:hover {{ background: {t['bg-hover']}; }}\n"
         f"#modal_body {{ background: {t['bg-canvas']}; border: none; }}\n"
         f"#modal_body QPushButton {{ height: 28px; min-height: 28px; max-height: 28px; padding: 0 10px; border-radius: 6px; background: {t['bg-canvas']}; border: 1px solid {t['border-control']}; color: {t['text-primary']}; font-size: 12px; }}\n"

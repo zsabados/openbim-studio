@@ -39,7 +39,7 @@ class DialogoTipos(QDialog):
     def __init__(self, sessao, historico, *, selecionado=None, parent=None, aplicar=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("Tipos do projeto"))
-        self.resize(560, 470)
+        self.resize(580, 470)
         self._s, self._h, self._aplicar = sessao, historico, aplicar or (lambda resumo: None)
         self.editar = None
         _, corpo, bl, lbl_res, fechar, self.btn_duplicar, self.btn_editar = montar_base_tipo(

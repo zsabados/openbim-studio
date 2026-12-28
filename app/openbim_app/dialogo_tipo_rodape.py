@@ -23,7 +23,7 @@ class DialogoTipoRodape(QDialog):
         self.setWindowTitle(self.tr("Editar tipo de rodapé") if tipo else self.tr("Novo tipo de rodapé"))
         prev = PT.PreviaPerfilRodape()
         prev._ico = "rd"
-        cab, corpo, _bl, ed_col, ref = PT.montar_painel_tipo(self, "vertical", [self.tr("Perfil reto")], self.tr("Seção do perfil"), prev, 176, (720, 420))
+        cab, corpo, _bl, ed_col, ref = PT.montar_painel_tipo(self, "vertical", [self.tr("Perfil reto")], self.tr("Seção do perfil"), prev, 176, (PT.LARGURA_EDICAO, 420))
 
         self.cmb_perfil = QComboBox(corpo)
         self.cmb_perfil.setFixedSize(176, 28)

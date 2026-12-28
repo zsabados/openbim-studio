@@ -12,6 +12,10 @@ from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
 from openbim_app import unidades
 from openbim_app.tema import FONTE_MONO, FONTE_TEXTO, TOKENS, cabecalho_dialogo, icone_cor, qss_dialogo_v4
 
+LARGURA_EDICAO = 580
+LARGURA_PREVIA = 260
+LARGURA_COM_PREVIA = 858
+
 
 def fonte_mono(px: int = 12) -> QFont:
     f = QFont(FONTE_MONO)
@@ -350,11 +354,33 @@ def ler_m_pos(edt: QLineEdit, u: tuple) -> float:
     except ValueError:
         return 0.0
 
-def montar_painel_tipo(dlg, orient: str, legenda: list, titulo_previa: str, previa: QWidget, nome_w: int = 164, tam: tuple[int, int] = (720, 390)):
+def ligar_previa_retratil(dlg, cartao: CartaoPrevia2D) -> None:
+    """Adiciona botão retrátil no canto esquerdo do rodapé e inicia prévia oculta."""
+    foot = dlg._foot
+    btn = dlg.btn_previa = _btn(dlg.tr("▸ Prévia"), "btn_previa", foot, no_focus=True)
+    btn.setCheckable(True)
+    btn.setChecked(False)
+    btn.setToolTip(dlg.tr("Mostrar ou ocultar prévia 2D"))
+    foot.layout().insertWidget(0, btn, 0, Qt.AlignmentFlag.AlignVCenter)
+    cartao.hide()
+    r_dlg, r_cart, r_btn = weakref.ref(dlg), weakref.ref(cartao), weakref.ref(btn)
+
+    def _alternar(vis: bool) -> None:
+        d, c, b = r_dlg(), r_cart(), r_btn()
+        if d is None or c is None or b is None:
+            return
+        c.setVisible(vis)
+        b.setText(d.tr("◂ Prévia") if vis else d.tr("▸ Prévia"))
+        d.resize(LARGURA_COM_PREVIA if vis else LARGURA_EDICAO, d.height())
+
+    btn.toggled.connect(_alternar)
+
+
+def montar_painel_tipo(dlg, orient: str, legenda: list, titulo_previa: str, previa: QWidget, nome_w: int = 164, tam: tuple[int, int] = (LARGURA_EDICAO, 390)):
     """Monta janela v4 com cartão 2D à esquerda e coluna direita."""
     dlg.resize(*tam)
     cab, corpo, bl, dlg.lbl_resumo, dlg.btn_cancelar, _, dlg.btn_ok = montar_base_tipo(dlg, dlg.windowTitle(), previa._ico)
-    dlg.cartao_previa = CartaoPrevia2D(orient, legenda, titulo_previa, previa, 240, corpo)
+    dlg.cartao_previa = CartaoPrevia2D(orient, legenda, titulo_previa, previa, LARGURA_PREVIA, corpo)
     dlg.previa = previa
     dlg.edt_nome, dlg.cmb_material = QLineEdit(corpo), QComboBox(corpo)
     dlg.cmb_material.setEditable(True)
@@ -364,6 +390,7 @@ def montar_painel_tipo(dlg, orient: str, legenda: list, titulo_previa: str, prev
     ed_col, ref = _lay(QVBoxLayout), weakref.ref(dlg)
     bl.addWidget(dlg.cartao_previa, 0, Qt.AlignmentFlag.AlignTop)
     bl.addLayout(ed_col, 1)
+    ligar_previa_retratil(dlg, dlg.cartao_previa)
     ligar_fraco(dlg.btn_ok.clicked, ref, lambda s: s.ok())
     ligar_fraco(dlg.btn_cancelar.clicked, ref, lambda s: s.reject())
     return cab, corpo, bl, ed_col, ref
@@ -372,6 +399,9 @@ def montar_painel_tipo(dlg, orient: str, legenda: list, titulo_previa: str, prev
 def qss_tipos_v4(t: dict[str, str] = TOKENS) -> str:
     return qss_dialogo_v4(t) + (
         f"#badge_n {{ background: {t['bg-field']}; border: 1px solid {t['border-divider']}; border-radius: 4px; padding: 1px 6px; font-family: '{FONTE_MONO}'; font-size: 10.5px; font-weight: 500; color: {t['text-secondary']}; }}\n"
+        f"#btn_previa {{ height: 26px; min-height: 26px; max-height: 26px; padding: 0 9px; border-radius: 5px; background: {t['bg-canvas']}; border: 1px solid {t['border-control']}; color: {t['text-secondary']}; font-size: 11.5px; font-weight: 500; }}\n"
+        f"#btn_previa:hover {{ background: #F2F2F2; }}\n"
+        f"#btn_previa:checked {{ background: {t['accent-tint']}; border-color: {t['accent-solid']}; color: #0B7FD4; }}\n"
         f"#btn_cancelar, #btn_novo {{ height: 30px; min-height: 30px; max-height: 30px; padding: 0 12px; border-radius: 6px; background: {t['bg-canvas']}; border: 1px solid {t['border-control']}; color: {t['text-primary']}; font-size: 12.5px; font-weight: 500; }}\n"
         f"#btn_cancelar:hover, #btn_novo:hover {{ background: {t['bg-hover']}; border-color: {t['border-hover']}; }}\n"
         f"#btn_novo:disabled {{ background: {t['bg-field']}; border-color: {t['border-frame']}; color: {t['text-disabled']}; }}\n"
@@ -412,7 +442,8 @@ def montar_base_tipo(dlg, titulo: str, cod_icone: str, *, com_novo: bool = False
     cab = cabecalho_dialogo(dlg, titulo, cod_icone, lambda: (d := ref()) and d.reject())
     (corpo := QWidget(dlg)).setObjectName("modal_body")
     bl = _lay(QHBoxLayout, corpo, (18, 16, 18, 16), 18)
-    foot, fl = _frame("modal_foot", dlg, QHBoxLayout, (18, 10, 18, 10), 8)
+    foot, fl = _frame("modal_foot", dlg, QHBoxLayout, (14, 10, 14, 10), 6)
+    dlg._foot = foot
     lbl_resumo, btn_cancelar = _lbl("", "lbl_resumo", foot), _btn(dlg.tr("Cancelar"), "btn_cancelar", foot)
     btn_novo = _btn(dlg.tr("Salvar como novo"), "btn_novo", foot) if com_novo else None
     (btn_ok := _btn(dlg.tr("Salvar tipo"), "btn_ok", foot)).setDefault(True)

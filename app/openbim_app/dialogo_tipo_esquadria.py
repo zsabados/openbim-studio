@@ -26,7 +26,7 @@ class DialogoTipoEsquadria(QDialog):
         prev = PT.PreviaVaoEsquadria()
         prev._ico = "po" if eh_porta else "ja"
         leg = [self.tr("Porta de abrir · 1 folha") if eh_porta else self.tr("Janela · 2 folhas")]
-        cab, corpo, _bl, ed_col, ref = PT.montar_painel_tipo(self, "horizontal", leg, self.tr("Elevação do vão"), prev, tam=(720, 370))
+        cab, corpo, _bl, ed_col, ref = PT.montar_painel_tipo(self, "horizontal", leg, self.tr("Elevação do vão"), prev, tam=(PT.LARGURA_EDICAO, 390))
 
         simbolo, mpu, casas = self._u
         self.edt_larg, self.edt_alt = (PT.edt_mono_v4(corpo, unidades.numero(v / mpu, simbolo, casas)) for v in ((0.80, 2.10) if eh_porta else (1.20, 1.20)))

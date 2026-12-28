@@ -110,7 +110,7 @@ class DialogoNiveis(QDialog):
         corpo = QWidget(self)
         corpo.setObjectName("modal_body")
         cl = QVBoxLayout(corpo)
-        cl.setContentsMargins(20, 16, 20, 16)
+        cl.setContentsMargins(18, 16, 18, 16)
         cl.setSpacing(12)
         topo = QHBoxLayout()
         topo.setSpacing(6)
@@ -131,7 +131,7 @@ class DialogoNiveis(QDialog):
         base.addWidget(self.btn_ok)
         base.addWidget(self.btn_cancelar)
         raiz.addWidget(foot)
-        self.resize(680, 390)
+        self.resize(580, 390)
         self._render()
         self.tabela_niveis.setCurrentItem(None)  # sem célula azul de foco ao abrir
         for i, r in enumerate(self._rows):

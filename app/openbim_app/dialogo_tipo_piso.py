@@ -9,8 +9,8 @@ from PySide6.QtWidgets import QDialog, QMessageBox
 
 from openbim_app import forros, paredes, pisos, unidades
 from openbim_app.previa_tipo import (
-    CartaoPrevia2D, definir_cabecalho_tipo, ligar_fraco, montar_base_tipo, montar_editor_camadas, nova_linha_camada,
-    sincronizar_camadas,
+    CartaoPrevia2D, LARGURA_EDICAO, definir_cabecalho_tipo, ligar_fraco, ligar_previa_retratil, montar_base_tipo,
+    montar_editor_camadas, nova_linha_camada, sincronizar_camadas,
 )
 from openbim_app.sessao_modelo import ModeloOcupado
 
@@ -43,6 +43,7 @@ class DialogoTipoPiso(QDialog):
         self.cartao_previa = CartaoPrevia2D("vertical", legenda, parent=corpo)
         self.previa = self.cartao_previa.previa
         bl.addWidget(self.cartao_previa, 0, Qt.AlignmentFlag.AlignTop)
+        ligar_previa_retratil(self, self.cartao_previa)
 
         self._materiais, self._nomes, self._linhas, self._sel_idx = [], set(), [], 0
         bl.addLayout(montar_editor_camadas(self, corpo, unidade[0]), 1)
@@ -56,7 +57,7 @@ class DialogoTipoPiso(QDialog):
         ligar_fraco(self.btn_cancelar.clicked, ref, lambda s: s.reject())
 
         self.valido = True
-        self.resize(860, 440)
+        self.resize(LARGURA_EDICAO, 440)
         try:
             with sessao.ler(espera=0.5) as f:
                 k = paredes._k(f)
