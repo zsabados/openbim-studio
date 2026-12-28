@@ -16,7 +16,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
 
-from openbim_app import esquadrias as ES, juncoes, paredes as P, pisos, rodapes
+from openbim_app import esquadrias as ES, juncoes, paredes as P, pisos, rodapes, vistas_ifc
 from openbim_app.planta2d import corte_linha, desenho2d_camada, leve, materiais
 from openbim_app.planta2d.vista import VistaPlanta, calcular_hachuras
 from openbim_app.viewport.captura_geometria import MAX_TRIANGULOS_CAPTURA
@@ -274,6 +274,7 @@ class LigacaoPlanta(QObject):
         self._parcial_em_voo, self._base_em_voo = False, None
         self._corte = None  # (pavimento, altura do corte) relidos a cada passo
         self._devendo, self._base = {}, None  # guid -> revisao do passo ainda sem desenho; base do completo (None = pedir inteiro)
+        self._vistas, self._faixa = set(), None  # vistas e grupos delas (acumula: apagado some do arquivo); faixa da propria
         self._pegadas, self._motor_pecas = None, None  # cache de pegadas por guid e ids do motor rapido
         self._hibrido, self._hibrido_cls, self._hibrido_guids, self._hibrido_base = {}, {}, set(), None
         self._hibrido_pendentes: dict[str, str] = {}
@@ -369,8 +370,11 @@ class LigacaoPlanta(QObject):
         caixas_map = self._snapshot_caixas_zmax() if hibrido_ativo else {}
 
         def de_peca(r):
-            guids = {*r.criados, *r.alterados, *r.apagados}
-            return not guids or any(r[3:]) or not guids <= self._des_guids
+            guids = {*r.criados, *r.alterados, *r.apagados} - set(r.so_vista)
+            lateral = {c for lado in r[3:6] for c, _ in lado}
+            if guids <= self._vistas and (guids or r.so_vista or lateral == {"subjacencia"}):
+                return False  # passo so de vista: nao muda o desenho das pecas
+            return not guids or any(r[3:6]) or not guids <= self._des_guids
 
         def so_tipo(a, r):  # edicao so de tipo: as pecas dele nao vem no resumo (por passo, nao no acumulado)
             es = {g: a.by_guid(g) for g in {*r.criados, *r.alterados} - {*r.so_vista, *r.apagados}}
@@ -380,12 +384,23 @@ class LigacaoPlanta(QObject):
         def fn():
             from openbim_app.sessao_modelo import ModeloOcupado
             inteiro = False
-            hib_acao = None
+            hib_acao = escala = None
             try:
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
                     lidos = self._ler_desenhos(a), self._ler_cortes(a)
                     self._des_guids.update(c.gid for c in lidos[1])  # mexer só no corte não pede o completo
+                    faixa_mudou = False
+                    try:
+                        vistas = [v for v in a.by_type("IfcAnnotation") if v.ObjectType == "DRAWING"]
+                        grupos = [g for g in a.by_type("IfcGroup") if g.ObjectType == "DRAWING"]
+                        self._vistas.update(x.GlobalId for x in (*vistas, *grupos))
+                        escala = leve.escala_denominador(vistas_ifc.ler_vista(a, self.gid)["escala"])
+                        if self._tipo == "PLANTA":
+                            faixa = vistas_ifc.ler_faixa(a, self.gid)
+                            faixa_mudou, self._faixa = bool(passos) and faixa != self._faixa, faixa
+                    except Exception:  # noqa: BLE001  vista apagada ou estragada: fica como esta
+                        log.warning("planta %s: vista nao relida", self.gid, exc_info=True)
                     try:
                         inteiro = any([so_tipo(a, r) for r in passos])
                     except Exception:  # noqa: BLE001  na duvida, pedido inteiro
@@ -477,17 +492,20 @@ class LigacaoPlanta(QObject):
                             elif so_hib:
                                 completo = False
                                 hib_acao = (tuple(sorted(tocadas)), tuple(apagar_hib), atualizar_hib, ())
+                    completo = completo or faixa_mudou
             except ModeloOcupado:
-                return gl, passos, False, None, False, None
+                return gl, passos, False, None, False, None, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
                 log.warning("planta %s: leitura do desenho 2D falhou", self.gid, exc_info=True)
-                return gl, passos, bool(passos), (), bool(passos), None
-            return gl, passos, completo, (lidos,), inteiro, hib_acao
+                return gl, passos, bool(passos), (), bool(passos), None, escala
+            return gl, passos, completo, (lidos,), inteiro, hib_acao, escala
         if self._aberta:
             self._submeter(fn, self._desenhos_lidos, sempre=True)  # nao depende da cena: a limpeza nao descarta
 
     def _desenhos_lidos(self, r) -> None:
-        gl, passos, completo, lidos, inteiro, hib_acao = r
+        gl, passos, completo, lidos, inteiro, hib_acao, escala = r
+        if escala is not None and escala != self._escala:
+            self._mudar_escala(escala)
         if inteiro:  # invalida tambem o que esta em voo
             self._base = self._base_em_voo = None
             self._limpar_hibrido()
@@ -880,6 +898,27 @@ class LigacaoPlanta(QObject):
             self.planta_atualizada.emit()
             if not desp_list:
                 self._atualizar_cache_completo_lru()
+
+    def _mudar_escala(self, escala) -> None:
+        """So a hachura muda: a da leve e refeita aqui; a do completo, pelo _trocar."""
+        self._escala = self.camada.escala_denominador = escala
+
+        def recolher(_):  # na tela, depois de toda conta pedida antes da troca (pode ter saido na escala velha)
+            pecas = {g: dict(d) for g, d in self.camada._p.items() if d["aneis"]}
+            mats = dict(self.materiais)
+
+            def hachurar():
+                for g, d in pecas.items():
+                    d["hachura"] = leve.hachura_com_teto(d["aneis"], mats.get(g), escala)
+                return pecas
+            self._submeter(hachurar, aplicar)
+
+        def aplicar(pecas):
+            atuais = self.camada._p
+            self.camada.aplicar({g: d for g, d in pecas.items() if g in atuais and atuais[g]["aneis"] is d["aneis"]})
+            self._trocar()
+            self.planta_atualizada.emit()
+        self._submeter(lambda: True, recolher)
 
     def pedir_completo(self) -> None:
         if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
