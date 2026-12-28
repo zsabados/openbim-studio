@@ -22,6 +22,8 @@ Recusas, antes de mudar qualquer coisa: gid que não é vista -> `VistaInexisten
 (`QuadroCorte.vertical` falso), número não finito ou em quantidade errada -> ValueError.
 
 Conta à mão: corte criado por p1-p2 olhando para `lado`; a ponta E é a da esquerda de quem olha, a D a da direita. Todos têm 5 m."""
+from collections import Counter
+
 import ifcopenshell.util.placement as UP
 import ifcopenshell.util.unit as UU
 import pytest
@@ -291,6 +293,62 @@ def test_lugar_partilhado_cada_desenho_segue_o_seu_corte(f, acao):
     _confere_desenho(f, db, DESENHO_DEPOIS[acao])
     _confere_desenho(f, da, DESENHO)
     _confere(f, a, CRIADO["norte"], (0, 5))
+
+
+@pytest.mark.parametrize("como", ["direto", "intermediaria"])
+@pytest.mark.parametrize("acao", ACOES)
+def test_lugar_partilhado_desenho_de_fora_segue_o_seu_corte(f, acao, como):
+    """O desenho de BB usa a própria posição partilhada, ou pende dela por uma intermediária (identidade): vai com BB, o de AA fica."""
+    a, b = _criar(f), _criar(f, titulo="Corte BB")
+    _partilhar(f, a, b, "lugar")
+    c = _abrir(f)
+    da, db = (desenho2d.criar_linha(c.s, c.h, g, PONTOS, "media") for g in (a, b))
+    lugar = f.by_guid(a).ObjectPlacement
+    with c.s.escrever() as esc, c.h.transacao(esc):
+        for d in map(f.by_guid, (da, db)):
+            if como == "direto":
+                velha, d.ObjectPlacement = d.ObjectPlacement, lugar
+                V.UE.remove_deep2(f, velha)
+            else:
+                eixo = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None)
+                d.ObjectPlacement.PlacementRelTo = f.createIfcLocalPlacement(lugar, eixo)
+    for g in (da, db):
+        _confere_desenho(f, g, DESENHO)
+    soltos = _soltos(f)
+    _ida_e_volta(c, lambda: _passo(c, ACOES[acao][0], b))
+    _confere_desenho(f, db, DESENHO_DEPOIS[acao])
+    _confere_desenho(f, da, DESENHO)
+    _confere(f, b, ACOES[acao][1]["norte"], ACOES[acao][2])
+    _confere(f, a, CRIADO["norte"], (0, 5))
+    assert _soltos(f) <= soltos, "ficou entidade solta"
+
+
+def _erros(f):  # por classe e atributo: o número das entidades muda
+    import ifcopenshell.validate
+    log = ifcopenshell.validate.json_logger()
+    ifcopenshell.validate.validate(f, log)
+    return Counter((s.get("type"), str(s.get("attribute"))) for s in log.statements)
+
+
+@pytest.mark.parametrize("acao", ACOES)
+def test_vista_pendurada_no_corte_fica_e_o_arquivo_segue_valido(f, acao):
+    """BB pende da posição de AA (identidade). Editar AA não leva BB; no IFC2X3 toda posição precisa de um produto (`PlacesObject` [1:1])."""
+    a, b = _criar(f), _criar(f, titulo="Corte BB")
+    lb, velha = f.by_guid(b).ObjectPlacement, f.by_guid(b).ObjectPlacement.RelativePlacement
+    lb.PlacementRelTo = f.by_guid(a).ObjectPlacement
+    lb.RelativePlacement = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None)
+    V.UE.remove_deep2(f, velha)
+    c = _abrir(f)
+    da, db = (desenho2d.criar_linha(c.s, c.h, g, PONTOS, "media") for g in (a, b))
+    _confere(f, b, CRIADO["norte"], (0, 5))
+    erros, soltos = _erros(f), _soltos(f)
+    _ida_e_volta(c, lambda: _passo(c, ACOES[acao][0], a))
+    _confere(f, a, ACOES[acao][1]["norte"], ACOES[acao][2])
+    _confere(f, b, CRIADO["norte"], (0, 5))
+    _confere_desenho(f, da, DESENHO_DEPOIS[acao])
+    _confere_desenho(f, db, DESENHO)
+    assert _erros(f) - erros == Counter(), "erro novo no validador"
+    assert _soltos(f) <= soltos, "ficou entidade solta"
 
 
 # ---------- recusas ----------
