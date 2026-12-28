@@ -1093,7 +1093,7 @@ def trocar_nivel(f, e, n):
 def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
     """Recalcula pisos, forros e rodapés depois de mexer em paredes. Devolve guids que viraram soltos."""
     from openbim_app import rodapes
-    rodapes.seguir(f, lado, mexidas)
+    rodapes.seguir(f, lado)  # sem filtro: parede ou janela que muda corta rodapé que não a cita
     return sorted(g for fam in (PISO, FORRO) for g in _seguir(f, lado, fam, mexidas, ignorar))
 
 

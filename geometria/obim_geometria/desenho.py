@@ -791,8 +791,6 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
         except Exception:
             pols_linhas, pols_tampas, motor_ids = [], [], []
             n_pecas_cache, n_pecas_fallback = 0, 0
-            if incl_podada is not None:
-                incl = incl_podada
         motor_s = time.perf_counter() - t_m0
     elif motor_visivel and geo_ok:
         incl = incl_podada
