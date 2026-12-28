@@ -590,10 +590,27 @@ def test_07_lacunas_b1_corridas_fallbacks_completo_hach_e_lru(janela7, monkeypat
     entrada_lru = next(iter(t.w._cache_completo.values()))
     assert entrada_lru[5][4] == {}
 
-    # (g) rem_hib e desc_pend em _ao_lote (remocao de pendente e descarte por malha invalida)
+    # (g) _processar_hibrido descarta malhas invalidas (ndim != 2 e shape[1] < 3) sem crash
+    z_c_lru = lig_lru2._base_de_agora()[1]
+    grupos_inv, hach_inv, fb_inv = lig_lru2._processar_hibrido(
+        {
+            "M_2D": (np.zeros((4, 2), dtype=np.float64), np.array([[0, 1, 2]], dtype=np.int64)),
+            "M_1D": (np.zeros((12,), dtype=np.float64), np.array([[0, 1, 2]], dtype=np.int64)),
+        },
+        {"M_2D": "IfcFurniture", "M_1D": "IfcSlab"},
+        z_c_lru,
+        {},
+        lig_lru2.camada.escala_denominador,
+    )
+    assert grupos_inv == {} and hach_inv == {} and set(fb_inv) == {"M_2D", "M_1D"}
+
+    # rem_hib e descartados_pend em _ao_lote (remocao de pendente e IfcSlab pendente com zmax > z_c)
     lig_lru2._hibrido_pendentes = {"REM_PEND_01": "IfcFurniture", g3: "IfcSlab"}
-    v_2d = np.zeros((4, 2), dtype=np.float64)  # shape < 3 -> descartado em _ao_lote
+    lig_lru2._hibrido_guids.discard(g3)
     verts_rec = np.zeros(4, dtype=[("pos", np.float32, (3,))])
+    verts_rec["pos"][1:, 0] = 1.0
+    verts_rec["pos"][2:, 1] = 1.0
+    verts_rec["pos"][1:, 2] = z_c_lru + 2.0
     objs_rec = np.array(
         [(g3.encode("ascii").ljust(36, b"\0"), 0, 4, 0, 3)],
         dtype=[("guid", "S36"), ("primeiro_vertice", np.int32), ("n_vertices", np.int32),
@@ -605,11 +622,10 @@ def test_07_lacunas_b1_corridas_fallbacks_completo_hach_e_lru(janela7, monkeypat
         objetos=objs_rec,
         deslocamento=np.array(DESL, dtype=np.float64),
     )
-    # Sem verts válidos no lote (e.g. out-of-storey / zmax > z_c): descarta g3 e remove REM_PEND_01
     t.v.pecas_mudaram.emit(lote_rem, ("REM_PEND_01",))
     assert lig_lru2.aguardar(15.0)
-    assert "REM_PEND_01" not in lig_lru2._hibrido_pendentes and g3 not in lig_lru2._hibrido_pendentes
-    assert v_2d.shape[1] == 2
+    assert "REM_PEND_01" not in lig_lru2._hibrido_pendentes
+    assert g3 not in lig_lru2._hibrido_pendentes and g3 not in lig_lru2._hibrido_guids
     assert erros == []
 
 
