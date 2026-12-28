@@ -122,7 +122,7 @@ def test_durante_a_carga_espera_o_primeiro_lote(janela7, monkeypatch):
     t.v.aplicar_camera(outra)
     with monkeypatch.context() as m:  # desfaz antes de a janela fechar
         m.setattr(t.w, "abertura_em_curso", lambda: True)
-        t.w._primeiro_lote_3d = False
+        t.w._primeiro_lote_3d = t.w._vp_pronto = False
         abrir_salva(t, "Vista 3D")
         igual(t, outra)  # sem o 1o lote o deslocamento da cena ainda não é o dela
         t.w._ao_primeiro_lote()
@@ -139,3 +139,35 @@ def test_a_vista_recem_salva_fica_a_vista_na_lista(janela7):
     painel = t.w.painel_modelo.painel_vistas
     linha = painel.arvore.visualItemRect(painel._item(gid))
     assert painel.arvore.viewport().rect().contains(linha.center())
+
+
+def test_vista_apagada_avisa_sem_quebrar(janela7):
+    t = janela7
+    avisos = []
+    t.v.aviso_estado.connect(lambda m, *_: avisos.append(m))
+    t.w.abrir_planta({"gid": "0" * 22, "tipo": "3D"})
+    assert avisos and t.w.vistas_3d.gid is None
+
+
+def test_na_recarga_do_3d_nao_grava_e_abre_depois(janela7):
+    t = janela7
+    salvar(t)
+    outra = EstadoCamera((0.0, 0.0, 0.0), 3.0, 0.0, 0.0)
+    t.v.aplicar_camera(outra)
+    antes = passo(t)
+    t.w._vp_pronto = t.w._primeiro_lote_3d = False  # recarga: o deslocamento da cena está zerado
+    pv(t).btn_atualizar_3d.click()
+    t.w.vistas_3d.salvar()
+    abrir_salva(t, "Vista 3D")
+    assert passo(t) is antes
+    igual(t, outra)
+    t.w._ao_primeiro_lote()  # sem vista guardada da recarga: só a pendente
+    ev()
+    igual(t, CAM)
+
+
+def test_carga_de_outro_projeto_esquece_a_vista(janela7):
+    t = janela7
+    t.w.vistas_3d.pendente = salvar(t)
+    t.w._preparar_carga_3d(t.w.projeto.caminho, iniciar_viewport=False)
+    assert t.w.vistas_3d.gid is None and t.w.vistas_3d.pendente is None

@@ -319,7 +319,6 @@ class MainWindow(QMainWindow):
         self.controle_visibilidade = ControladorVisibilidade(self.painel_modelo, self.viewport_3d)
         self._vp_pronto = False
         self._primeiro_lote_3d = False
-        self._vista_3d = self._vista_3d_pendente = None  # vista 3D salva aberta; a que espera o 1º lote
         self._arvore_iniciada = False
         self._produtos_3d = {}
         self._eixos_ult = None
@@ -384,10 +383,11 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades.fonte_vista = lambda: None if self.projeto is None else (
             self.projeto.sessao, self.projeto.historico, self._edicao_ligada())
         self.painel_propriedades.painel_vista.editou.connect(lambda r: self._aplicar_resumo(r))
-        self.painel_propriedades.painel_vista.atualizar_3d.connect(self._atualizar_vista_3d)
-        self.painel_propriedades.btn_salvar_3d.clicked.connect(lambda: self._salvar_vista_3d())
+        self.vistas_3d = vistas_painel.Vistas3D(self)
+        self.painel_propriedades.painel_vista.atualizar_3d.connect(self.vistas_3d.atualizar)
+        self.painel_propriedades.btn_salvar_3d.clicked.connect(lambda: self.vistas_3d.salvar())
         self._ctrl_propriedades.na_3d = lambda: self.abas.aba_3d_ativa()
-        self.abas.barra.tabBarClicked.connect(lambda i: i == 0 and self._usar_vista_3d(None))
+        self.abas.barra.tabBarClicked.connect(lambda i: i == 0 and self.vistas_3d.usar(None))
         self.painel_propriedades.painel_nivel.editou.connect(lambda: self._aplicar_resumo())
         self.painel_modelo.painel_vistas.arvore.itemClicked.connect(self._ao_clicar_vista)
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
@@ -806,7 +806,7 @@ class MainWindow(QMainWindow):
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
-        gid = self._vista_3d if self.abas.aba_3d_ativa() else getattr(self.abas.pilha.currentWidget(), "_gid_vista", None)
+        gid = self.vistas_3d.gid if self.abas.aba_3d_ativa() else getattr(self.abas.pilha.currentWidget(), "_gid_vista", None)
         self.painel_modelo.painel_vistas.marcar(gid)
         self._ctrl_propriedades.aba_mudou(gid)
         if hasattr(self, "action_apagar"):
@@ -2398,64 +2398,9 @@ class MainWindow(QMainWindow):
         self._aplicar_resumo(t.resumo)
         return True
 
-    def _usar_vista_3d(self, gid) -> None:
-        """A vista salva que a aba 3D mostra (None = 3D solto): linha azul e painel dela."""
-        self._vista_3d = gid
-        if self.abas.aba_3d_ativa():
-            self.painel_modelo.painel_vistas.marcar(gid)
-            self._ctrl_propriedades.aba_mudou(gid)
-
-    def _abrir_vista_3d(self, gid) -> None:
-        if self.projeto is None:
-            return
-        try:
-            with self.projeto.sessao.ler(espera=0.5) as a:
-                cam = vistas_ifc.ler_camera(a, gid, self.viewport_3d._adaptador.deslocamento)
-        except ModeloOcupado:
-            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-        except ValueError as exc:  # sem posição (IFC de fora) ou já apagada
-            registro.log.warning("Vista 3D não abre: %s", exc)
-            return self._avisar_edicao(self.tr("Esta vista 3D não tem posição: não dá para abrir."))
-        self._vista_3d = gid
-        self.abas.barra.setCurrentIndex(0)
-        if self.abertura_em_curso() and not self._primeiro_lote_3d:  # o deslocamento da cena vem no 1º lote
-            self._vista_3d_pendente = gid
-        else:
-            self.viewport_3d.aplicar_camera(cam)
-            self.viewport_3d.marcar_navegacao()
-        self._usar_vista_3d(gid)
-
-    def _aplicar_vista_3d_pendente(self) -> None:
-        gid, self._vista_3d_pendente = self._vista_3d_pendente, None
-        if gid and self.abas.aba_3d_ativa():
-            self._abrir_vista_3d(gid)
-
-    def _salvar_vista_3d(self) -> None:
-        cam, desl = self.viewport_3d.estado_camera(), self.viewport_3d._adaptador.deslocamento
-
-        def passo(pr):
-            with pr.sessao.escrever(espera=0.2) as esc, pr.historico.transacao(esc, rotulo="Salvar vista 3D") as t:
-                usados = {(v["nome"] or "").casefold() for v in vistas_ifc.listar_vistas(t.ifc)}
-                base = nome = self.tr("Vista 3D")
-                n = 2
-                while nome.casefold() in usados:
-                    nome, n = f"{base} ({n})", n + 1
-                self._vista_3d = vistas_ifc.criar_vista_3d(t.ifc, nome, cam, desl)
-        self._editar_vista(passo)
-        self.painel_modelo.painel_vistas.revelar = self._vista_3d  # a lista se remonta depois
-        self._usar_vista_3d(self._vista_3d)
-
-    def _atualizar_vista_3d(self, gid) -> None:
-        cam, desl = self.viewport_3d.estado_camera(), self.viewport_3d._adaptador.deslocamento
-
-        def passo(pr):
-            with pr.sessao.escrever(espera=0.2) as esc, pr.historico.transacao(esc, rotulo="Atualizar vista 3D") as t:
-                vistas_ifc.atualizar_camera(t.ifc, gid, cam, desl)
-        self._editar_vista(passo)
-
     def abrir_planta(self, vista):
         if vista.get("tipo") == "3D":  # não tem aba própria: leva a câmera da aba 3D
-            return self._abrir_vista_3d(vista["gid"])
+            return self.vistas_3d.abrir(vista["gid"])
         i = self.abas.abrir_planta(vista)
         if self.projeto is not None and self.ligacao_planta(vista["gid"]) is None:
             from openbim_app.planta2d.corte_ligacao import LigacaoCorte  # tardio: puxa obim_geometria (regra 9)
@@ -3882,6 +3827,7 @@ class MainWindow(QMainWindow):
         self._desligar_parede()
         self._eixos_ult = None
         self.viewport_3d.definir_eixos([], [])
+        self.vistas_3d.esquecer()
         self._vp_pronto = False
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
@@ -3977,6 +3923,7 @@ class MainWindow(QMainWindow):
 
     def _preparar_carga_3d(self, ifc_path, *, limpar_viewport=False, iniciar_viewport=True):
         self._soltar_recarga()
+        self.vistas_3d.esquecer()
         self._vp_pronto = False
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
@@ -4121,7 +4068,6 @@ class MainWindow(QMainWindow):
         self._camera_anterior = None
         self._abertura_s10 = None
         self._agendar_vistas()  # só agora a edição está ligada: entram os pavimentos sem planta
-        self._aplicar_vista_3d_pendente()  # modelo sem peça não tem 1º lote
         if anterior is not None:
             self._encerrar_projeto(anterior)
         self.barra_estado.encerrar_progresso()
@@ -4583,7 +4529,7 @@ class MainWindow(QMainWindow):
                 self._abortar_projeto_por_erro(self.projeto, exc)
             return
         self._iniciar_arvore()
-        self._aplicar_vista_3d_pendente()
+        self.vistas_3d.aplicar_pendente()
 
     def _iniciar_arvore(self) -> None:
         """Uma vez por abertura: no primeiro lote ou, sem lote, no concluido."""
@@ -4730,6 +4676,7 @@ class MainWindow(QMainWindow):
             self._iniciar_arvore()
             self._tentar_iniciar_visibilidade()
             self._tentar_fechar_abertura()
+            self.vistas_3d.aplicar_pendente()  # modelo sem peça não tem 1º lote
 
     def _definir_pecas_sem_desenho(self, pecas) -> None:
         self._pecas_sem_desenho = pecas

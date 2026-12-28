@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import unicodedata
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QLabel, QMenu, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from openbim_app import desenho2d, vistas_ifc
+from openbim_app import desenho2d, registro, vistas_ifc
 from openbim_app.icones import icone
+from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
 
 _DADO = Qt.ItemDataRole.UserRole  # ("vista", gid, tipo) ou ("sem", gid do pavimento, nome)
@@ -310,3 +311,82 @@ class PainelVistas(QWidget):
             self.criar_pedido.emit(dado[1], dado[2])
         else:
             self.abrir_pedido.emit(next(v for v in self._dados[0] if v["gid"] == dado[1]))
+
+
+class Vistas3D(QObject):
+    """A vista 3D salva na janela (V11): abrir leva a câmera da aba 3D; salvar e atualizar gravam o ângulo atual."""
+
+    def __init__(self, janela):
+        super().__init__(janela)
+        self.j = janela
+        self.gid = self.pendente = None  # a salva que a aba 3D mostra; a que espera o 1º lote
+
+    def esquecer(self) -> None:
+        self.gid = self.pendente = None
+
+    def usar(self, gid) -> None:
+        """None = 3D solto. Linha azul e painel seguem."""
+        self.gid = gid
+        if self.j.abas.aba_3d_ativa():
+            self.j.painel_modelo.painel_vistas.marcar(gid)
+            self.j._ctrl_propriedades.aba_mudou(gid)
+
+    def _situada(self) -> bool:
+        """O deslocamento da cena vem no 1º lote; antes dele (carga ou recarga) o ângulo não se converte."""
+        return self.j._vp_pronto or self.j._primeiro_lote_3d
+
+    def abrir(self, gid) -> None:
+        j, v = self.j, self.j.viewport_3d
+        if j.projeto is None:
+            return
+        try:
+            with j.projeto.sessao.ler(espera=0.5) as a:
+                cam = vistas_ifc.ler_camera(a, gid, v._adaptador.deslocamento)
+        except ModeloOcupado:
+            if self.pendente == gid:
+                return QTimer.singleShot(150, self, self.aplicar_pendente)
+            return j._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except (KeyError, ValueError) as exc:  # apagada, ou sem posição (IFC de fora)
+            self.pendente = None
+            registro.log.warning("Vista 3D não abre: %s", exc)
+            return j._avisar_edicao(self.tr("Não dá para abrir esta vista 3D: ela não existe mais ou não tem posição."))
+        j.abas.barra.setCurrentIndex(0)
+        if self._situada():
+            self.pendente = None
+            v.aplicar_camera(cam)
+            v.marcar_navegacao()
+        else:
+            self.pendente = gid
+        self.usar(gid)
+
+    def aplicar_pendente(self) -> None:
+        if self.pendente and self.j.abas.aba_3d_ativa():
+            self.abrir(self.pendente)
+        else:
+            self.pendente = None
+
+    def _gravar(self, rotulo, mudar) -> None:
+        """Um passo com o ângulo atual: `mudar(ifc, câmera, deslocamento)`."""
+        if not self._situada():
+            return self.j._avisar_edicao(self.tr("O 3D ainda está carregando, tente de novo."))
+        cam, desl = self.j.viewport_3d.estado_camera(), self.j.viewport_3d._adaptador.deslocamento
+
+        def passo(pr):
+            with pr.sessao.escrever(espera=0.2) as esc, pr.historico.transacao(esc, rotulo=rotulo) as t:
+                mudar(t.ifc, cam, desl)
+        self.j._editar_vista(passo)
+
+    def salvar(self) -> None:
+        def mudar(f, cam, desl):
+            usados = {(x["nome"] or "").casefold() for x in vistas_ifc.listar_vistas(f)}
+            base = nome = self.tr("Vista 3D")
+            n = 2
+            while nome.casefold() in usados:
+                nome, n = f"{base} ({n})", n + 1
+            self.gid = vistas_ifc.criar_vista_3d(f, nome, cam, desl)
+        self._gravar("Salvar vista 3D", mudar)
+        self.j.painel_modelo.painel_vistas.revelar = self.gid  # a lista se remonta depois
+        self.usar(self.gid)
+
+    def atualizar(self, gid) -> None:
+        self._gravar("Atualizar vista 3D", lambda f, cam, desl: vistas_ifc.atualizar_camera(f, gid, cam, desl))
