@@ -22,6 +22,7 @@ import pytest
 import openbim_app.vistas_ifc as V
 import test_f2_v2d_b3_oraculo as B3
 import test_f2_v2d_c8c_oraculo as C8
+from openbim_app import desenho2d, vistas_edicao
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_s13_v01_navegador import ocupado
 from test_f2_v2d_b3_oraculo import base, corte, gravar  # noqa: F401  (fixtures)
@@ -323,6 +324,83 @@ def test_11_criar_e_apagar_a_mesma_vista(planta, erros):  # noqa: F811
     assert len(t.ger.pedidos) == n and erros == []
 
 
+def test_11b_apagar_vista_com_desenho_2d(planta, erros):  # noqa: F811
+    """O passo traz a vista e os desenhos dela juntos (revisão Opus, item 1)."""
+    t, lig, cob = planta, planta.lig, planta.vistas[COBERTURA]["gid"]
+    desenho2d.criar_linha(t.w.projeto.sessao, t.w.projeto.historico, cob, [(0.0, 0.0), (2.0, 0.0)], "media")
+    t.w._aplicar_resumo(t.w.projeto.historico.ultimo_resumo)
+    sossegar(t, lig)
+    n = len(t.ger.pedidos)
+    vistas_edicao.apagar_completo(t.w.projeto.sessao, t.w.projeto.historico, cob)
+    resumo = t.w.projeto.historico.ultimo_resumo
+    assert len(resumo.apagados) >= 3, "vista, grupo e desenho"
+    t.w._aplicar_resumo(resumo)
+    for depois in (lambda: None, t.w.desfazer_global, lambda: t.w.desfazer_global(refazer=True)):
+        depois()
+        sossegar(t, lig)
+        assert len(t.ger.pedidos) == n, "nenhuma peça mudou"
+        hachuras(t, 50)
+    assert erros == []
+
+
+def responder_com_base(t, p):
+    """Resposta que serve de base: a próxima edição pede só o trecho. No pedido de trecho, só as peças pedidas."""
+    so = p.opcoes.get("so_guids")
+    vivas = [g for g in t.lig.camada.guids() if so is None or g in so]
+    dados = {"svg": C8.svg_de(t.lig, vivas), "revisao": p.revisao, "incompleta": False, "faltantes": [], "tempos": {},
+             "motor_pecas": []}
+    t.ger.pronto.emit(p.chave, dados if so is None else {**dados, "so_guids": so})
+    sossegar(t, t.lig)
+
+
+@pytest.fixture
+def com_base(atraso_curto, com_cena):  # noqa: F811
+    t = com_cena
+    responder_com_base(t, t.ger.da_vista(t.lig.gid)[0])
+    hachuras(t, 50)
+    return t
+
+
+def renomear_e_apagar_antes_de_ler(t):
+    """Dois passos gravados antes de o fundo ler o primeiro: a vista renomeada já não está no arquivo."""
+    cob = t.vistas[COBERTURA]["gid"]
+    _, r1 = gravar(t, lambda f: V.renomear_vista(f, cob, "Cobre"))
+    vistas_edicao.apagar_completo(t.w.projeto.sessao, t.w.projeto.historico, cob)
+    r2 = t.w.projeto.historico.ultimo_resumo
+    assert cob in r1.alterados and cob in r2.apagados
+    t.lig.passo(r1)
+    t.lig.passo(r2)
+    sossegar(t, t.lig)
+
+
+def test_11c_vista_renomeada_e_apagada_nao_joga_fora_a_base(com_base, erros):
+    """Revisão Opus, item 2a: a próxima edição de peça continua pedindo só o trecho."""
+    t, n = com_base, len(com_base.ger.pedidos)
+    renomear_e_apagar_antes_de_ler(t)
+    assert len(t.ger.pedidos) == n
+    C8.mover(t, [t.A], 0.5)
+    sossegar(t, t.lig)
+    (p,) = t.ger.pedidos[n:]
+    assert t.A in p.opcoes.get("so_guids", ()), "pediu a planta inteira"
+    responder_com_base(t, p)
+    hachuras(t, 50)
+    assert len(t.ger.pedidos) == n + 1 and erros == []
+
+
+def test_11d_vista_renomeada_e_apagada_com_o_trecho_em_voo(com_base, erros):
+    """Revisão Opus, item 2b: a resposta do trecho continua valendo."""
+    t, n = com_base, len(com_base.ger.pedidos)
+    C8.mover(t, [t.A], 0.5)
+    sossegar(t, t.lig)
+    (p,) = t.ger.pedidos[n:]
+    assert t.A in p.opcoes["so_guids"]
+    renomear_e_apagar_antes_de_ler(t)
+    responder_com_base(t, p)
+    assert len(t.ger.pedidos) == n + 1, "descartou o trecho e pediu a planta inteira"
+    hachuras(t, 50)
+    assert erros == []
+
+
 # ---------- guardas: o que continua pedindo ----------
 
 def subir_nivel(f, gid):
@@ -370,6 +448,8 @@ def test_13_guarda_vista_e_peca_em_passos_seguidos(planta, erros):  # noqa: F811
 # ---------- corte ----------
 
 def corte_na_escala(t, den):
+    # a aba que volta a aparecer refaz a conta 300 ms depois, sem aviso: espera a hachura, e só então confere
+    _aguardar(lambda: espaco(t.lig.camada.peca(t.K).hachura) == esperado(den, GENERICA_MM), 5.0)
     assert t.lig.camada.escala_denominador == den
     assert espaco(t.lig.camada.peca(t.K).hachura) == esperado(den, GENERICA_MM)
     assert espaco(B3.linhas(t.lig, "hachura", t.K)) == esperado(den, GENERICA_MM), "o que a tela desenha"
@@ -414,6 +494,30 @@ def test_21_corte_com_a_conta_em_andamento(corte, erros):  # noqa: F811
     corte_na_escala(t, 20)
     B3.vista(lig, t.B, B3.B_ATRAS_DE_A2)
     assert erros == []
+
+
+def test_21b_corte_vazio_nao_fica_simplificado(base, monkeypatch, erros):  # noqa: F811
+    """Revisão Opus, item 3: sem nenhuma peça, a escala troca com a primeira conta em andamento."""
+    t, sessao = base, base.w.projeto.sessao
+    ler, presa, soltar = sessao.ler, threading.Event(), threading.Event()
+    lig = t.lig = B3.nova_ligacao(t, t.gid)
+    assert _aguardar(lig.pronta, 15.0) and lig.simplificada()
+
+    def preso(*a, **k):  # a próxima leitura do fundo é a da primeira conta; para antes de entrar, e o passo consegue gravar
+        if threading.current_thread() is not threading.main_thread() and not presa.is_set():
+            presa.set()
+            soltar.wait(15)
+        return ler(*a, **k)
+    monkeypatch.setattr(sessao, "ler", preso)
+    try:
+        assert _aguardar(presa.is_set, 5.0)
+        escala(t, t.gid, "1:20")
+        assert _aguardar(lambda: lig.camada.escala_denominador == 20, 5.0)
+        assert lig.simplificada(), "a conta ainda está presa"
+    finally:
+        soltar.set()
+    assert _aguardar(lambda: not lig.simplificada(), 5.0), "o aviso ficou preso"
+    assert lig.camada.guids() == [] and erros == []
 
 
 def test_22_corte_com_a_aba_escondida(corte, erros):  # noqa: F811
