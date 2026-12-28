@@ -6,6 +6,7 @@ import json
 import threading
 
 import numpy as np
+import pytest
 
 import obim_geometria.desenho as D
 import obim_geometria.faixas as F
@@ -15,6 +16,12 @@ from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f1_s08_c6a2_oraculo_a import _aguardar
 from test_f2_desemp_planta_oraculo import Ajudantes
 from test_f2_v2d_c7_oraculo import DESL, _pastas_isoladas, abrir, erros, janela7, ligar_cena  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _hibrido_desligado(monkeypatch):
+    """Ambiente deste oraculo: moveis no motor completo. O programa com o hibrido ligado: test_f2_desemp_ligado_oraculo.py."""
+    monkeypatch.setenv("OBIM_HIBRIDO_MOVEIS", "0")
 
 
 def _comandos(lig):

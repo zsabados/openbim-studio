@@ -236,6 +236,12 @@ def test_forma_canonica_gira_o_triangulo_mas_nao_troca_o_sentido():
     assert _triangulo_canonico(a, b, c) != _triangulo_canonico(a, c, b)  # sentido trocado = face virada = diferente
 
 
+@pytest.fixture(autouse=True)
+def _cache_3d_desligado(monkeypatch):
+    """Ambiente deste oraculo: toda abertura converte. Com o cache 3D ligado: test_f2_desemp_ligado_oraculo.py."""
+    monkeypatch.setenv("OBIM_CACHE_3D", "0")
+
+
 def test_controle_normal_contra_normal(modelo, monkeypatch):
     """Duas aberturas do produto de hoje, mesmos fios: forma canônica exata igual. Se falhar, parar e reportar a causa."""
     a = _rodar(modelo, monkeypatch)

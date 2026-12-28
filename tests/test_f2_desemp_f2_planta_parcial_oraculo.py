@@ -31,6 +31,12 @@ from test_f2_v2d_c7_oraculo import _pastas_isoladas, erros, janela7  # noqa: F40
 TELA = {"pesados": "silhueta", "componentes": True, "motor_visivel": True, "sem_projecao": True, "por_peca": True}
 
 
+@pytest.fixture(autouse=True)
+def _hibrido_desligado(monkeypatch):
+    """Ambiente deste oraculo: moveis no motor completo. O programa com o hibrido ligado: test_f2_desemp_ligado_oraculo.py."""
+    monkeypatch.setenv("OBIM_HIBRIDO_MOVEIS", "0")
+
+
 def _mover_el(el, dx, dy):
     loc = el.ObjectPlacement.RelativePlacement.Location
     x, y, z = loc.Coordinates
