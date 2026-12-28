@@ -193,3 +193,13 @@ def test_vista_ja_aberta_vem_para_a_frente_com_o_modelo_ocupado(janela7):
     with ocupado(t):
         duplo_clique(t, "Planta Térreo")
         assert t.w.abas.barra.currentIndex() == 1
+
+
+def test_com_espaco_a_lista_mostra_tudo_sem_rolar(janela7):
+    t = janela7
+    t.w.resize(1400, 900)
+    t.w.resizeDocks([t.w.painel_propriedades, t.w.painel_modelo], [300, 500], Qt.Orientation.Vertical)
+    QApplication.processEvents()
+    aplicar(t, cortes_e_forro)
+    a = t.w.painel_modelo.painel_vistas.arvore
+    assert _aguardar(lambda: a.viewport().rect().contains(a.visualItemRect(item(t, "Corte A"))), 3.0)

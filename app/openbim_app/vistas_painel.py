@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import unicodedata
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QSizePolicy, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QAbstractItemView, QLabel, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from openbim_app import vistas_ifc
@@ -61,7 +61,7 @@ class _Arvore(QTreeWidget):
         )
         self.itemDoubleClicked.connect(lambda i, _c: self.abrir.emit(i))
         for sinal in (self.itemExpanded, self.itemCollapsed):
-            sinal.connect(lambda _i: self.ajustar())
+            sinal.connect(lambda _i: self.ajustar())  # a altura segue o que está aberto
 
     def aberta(self, index) -> bool:
         dado = index.data(_DADO)
@@ -176,6 +176,17 @@ class PainelVistas(QWidget):
             if termo:
                 grupo.setExpanded(True)
         self.arvore.ajustar()
+        QTimer.singleShot(0, self, self._repartir)  # depois do leiaute, com a altura real
+
+    def _repartir(self) -> None:
+        """O divisor não segue o sizeHint sozinho: dá à lista o que ela pede, até metade do painel."""
+        divisor = self.parentWidget()
+        if not isinstance(divisor, QSplitter) or not self.isVisible():
+            return
+        partes = divisor.sizes()
+        alvo = min(self.sizeHint().height(), max(self.minimumSizeHint().height(), divisor.height() // 2))
+        partes[0], partes[1] = alvo, max(0, partes[1] + partes[0] - alvo)
+        divisor.setSizes(partes)
 
     def _abrir(self, item) -> None:
         dado = item.data(0, _DADO)
