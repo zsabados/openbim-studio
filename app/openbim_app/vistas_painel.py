@@ -7,7 +7,7 @@ import unicodedata
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QLineEdit, QMenu, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
+    QAbstractItemView, QLabel, QMenu, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -172,10 +172,12 @@ class PainelVistas(QWidget):
         self.arvore.clear()
         self.hide()
 
-    def gravar_pendente(self) -> None:
-        """Entrega o campo de nome aberto: Ctrl+S e fechar não tiram o foco dele."""
+    def gravar_pendente(self):
+        """Entrega o campo de nome aberto: Ctrl+S e fechar não tiram o foco dele. Nome recusado: campo fica, devolve a frase."""
         a = self.arvore
-        if a.state() == QAbstractItemView.State.EditingState and (campo := a.findChild(QLineEdit)):
+        if a.state() == QAbstractItemView.State.EditingState and (campo := a.indexWidget(a.currentIndex())):
+            if aviso := self._aviso_nome(a.currentItem().data(0, _DADO)[1], campo.text().strip()):
+                return aviso
             a.commitData(campo)
             a.closeEditor(campo, QStyledItemDelegate.EndEditHint.NoHint)
 
@@ -285,19 +287,22 @@ class PainelVistas(QWidget):
 
     def _renomear(self, gid: str, texto: str) -> None:
         nome = texto.strip()
-        nomes = {v["gid"]: _nome(v) for v in self._dados[0]}
-        if nome == nomes.get(gid):
+        if nome == next((_nome(v) for v in self._dados[0] if v["gid"] == gid), None):
             return
-        aviso = None
-        if not nome:
-            aviso = self.tr("Dê um nome à vista.")
-        elif any(g != gid and n.strip().casefold() == nome.casefold() for g, n in nomes.items()):
-            aviso = self.tr("Já existe uma vista com este nome.")
+        aviso = self._aviso_nome(gid, nome)
         if aviso is None:
             return self.renomear_pedido.emit(gid, nome)
         linha = self.arvore.visualItemRect(self._item(gid))
         onde = self.arvore.viewport().mapToGlobal(linha.bottomLeft())
         QTimer.singleShot(0, self, lambda: QToolTip.showText(onde, aviso, self.arvore))  # o fim da edição esconderia o balão
+
+    def _aviso_nome(self, gid: str, nome: str):
+        """Por que o nome não serve; None = serve."""
+        if not nome:
+            return self.tr("Dê um nome à vista.")
+        if any(v["gid"] != gid and _nome(v).strip().casefold() == nome.casefold() for v in self._dados[0]):
+            return self.tr("Já existe uma vista com este nome.")
+        return None
 
     def menu(self, item):
         """Menu do botão direito da linha; None em grupo ou pavimento sem planta."""

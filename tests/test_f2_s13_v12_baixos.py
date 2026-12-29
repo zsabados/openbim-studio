@@ -61,18 +61,34 @@ def test_gravar_pendente_leva_o_nome_do_campo_aberto_na_lista(janela7):
     assert t.w._gravar_campo_pendente()  # Ctrl+S e fechar passam por aqui
     ev()
     assert "Planta nova" in nomes(t)
+    clicar(t, "Planta nova")
+    tecla(t, Qt.Key.Key_F2)
+    campo = arvore(t).indexWidget(arvore(t).currentIndex())
+    campo.setText("Planta Cobertura")  # repetido
+    assert not t.w._gravar_campo_pendente() and campo.isVisible() and campo.text() == "Planta Cobertura"
 
 
 def test_editar_apagar_com_a_vista_clicada_apaga_a_vista_e_nao_a_peca(janela7):
     t = janela7
     g = parede(t, (0.0, 0.0), (4.0, 0.0))
     salvar(t)
-    t.v.definir_selecao((g,))
+    t.v._definir_sel((g,))  # offscreen a peça não tem malha: entra direto
     ev()
     clicar(t, "Vista 3D")
     t.w._atualizar_menu_editar()
     t.w.action_apagar.trigger()
     ev()
-    assert "3D" not in grupos(t)
+    assert "3D" not in grupos(t) and t.v.guids_selecionados() == (g,)
     with t.w.projeto.sessao.ler() as a:
         assert a.by_guid(g)
+    salvar(t)
+    clicar(t, "Vista 3D")
+    QTest.mouseClick(t.v._superficies[0], Qt.MouseButton.LeftButton)
+    t.v._definir_sel((g,))  # offscreen a peça não tem malha: entra direto
+    ev()
+    t.w._atualizar_menu_editar()
+    t.w.action_apagar.trigger()
+    ev()
+    assert "3D" in grupos(t)
+    with t.w.projeto.sessao.ler() as a:
+        assert not a.by_type("IfcWall")

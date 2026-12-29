@@ -3404,7 +3404,9 @@ class MainWindow(QMainWindow):
 
     def _gravar_campo_pendente(self) -> bool:
         """O texto digitado no painel entra antes de salvar, fechar etc. (menu não tira o foco); False = desistir."""
-        self.painel_modelo.painel_vistas.gravar_pendente()
+        if aviso := self.painel_modelo.painel_vistas.gravar_pendente():
+            self._aviso_barra(aviso)
+            return False
         pp = self.painel_propriedades
         for campos in (pp.painel_campos, pp.painel_vista, pp.painel_nivel):
             if not campos.gravar_pendente(reverter=False):
