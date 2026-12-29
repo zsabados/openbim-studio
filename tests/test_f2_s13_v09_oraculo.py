@@ -14,6 +14,7 @@ Aba aberta: `mudar_faixa`, desfazer, refazer e mexer nas peças valem sem reabri
 do completo pedida antes da mudança não traz a peça de volta. Modelo ocupado: vale quando solta.
 FORRO: nada muda, nem com BottomHeight gravado nele.
 `LigacaoPlanta._calcular(fake, malhas, remover, params, gl, gp)` segue aceitando `params` de 4 a 6 itens (oráculos antigos).
+`esquadria_da_entidade` segue com 10 itens, aceitos assim em `esq_info` (S07 D5): a altura para o fundo vai por fora.
 Painel (`PainelVista`), só na PLANTA: `edt_corte` e `edt_fundo` (QLineEdit), também em `campos["corte"]` e `campos["fundo"]`.
   Na unidade do projeto, contados do nível. Fundo sem limite = campo vazio com texto de fundo (placeholder); apagar o texto
   grava "sem limite". 1 passo por campo; valor igual não grava; corte <= 0 ou fundo >= corte: recusa com frase em `lbl_erro`.
