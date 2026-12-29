@@ -5,6 +5,7 @@ a) Malha aberta (superficie sem espessura): a linha do corte aparece como corte,
 b) Peca com partes acima e abaixo do corte, sem nenhum triangulo no plano: arestas de vista so da parte de baixo.
 c) Peca do nivel da vista entra quando a base fica abaixo do topo da faixa OU do plano de corte (nivel seguinte mais baixo que o corte).
    Vale na conta (_calcular) e no pedido de malha (_carga_inicial). De outro nivel, nada muda.
+   Na planta, quem começa acima do corte não aparece (F2-S13-V09).
 d) Peca acima de 200 mil triangulos sai com o desenho real; a carga inicial mostra as outras antes de calcular a pesada.
 Tudo sintetico, numeros calculados a mao. Continua valendo test_f2_v2d_c2_oraculo_c: corte que some (faces duplicadas) = retangulo."""
 import contextlib
@@ -200,11 +201,12 @@ def test_planta_de_forro_segue_a_mesma_regra(monkeypatch):
     assert {g for g, d in c.preparado.items() if d is not None} == CORTADAS  # "entre" fica abaixo do corte: nao e forro
 
 
-def test_nivel_alto_continua_ate_o_topo_da_faixa(monkeypatch):
+@pytest.mark.parametrize("tipo, na_tela", [("PLANTA", set()), ("FORRO", {"alta"})])
+def test_nivel_alto_continua_ate_o_topo_da_faixa(monkeypatch, tipo, na_tela):
     pecas = {"alta": (_caixa(0, 0, 2.5, 1, 1, 2.9), NV, "IfcFlowTerminal"), "passou": (_caixa(3, 0, 3.1, 4, 1, 3.4), NV, "IfcFlowTerminal")}
-    lig = _Lig(monkeypatch, pecas, 3.0)
+    lig = _Lig(monkeypatch, pecas, 3.0, tipo)
     lig.carregar()
-    assert set(lig.pedidos) == {"alta"} == set(lig.camada.guids())
+    assert set(lig.pedidos) == {"alta"} and set(lig.camada.guids()) == na_tela
 
 
 # ---------- d) peca pesada ----------
