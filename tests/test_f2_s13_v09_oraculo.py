@@ -391,8 +391,8 @@ def test_15_guarda_planta_de_forro_nao_muda(casa, com_fundo):
     """O forro olha para cima: tudo o que passa do corte, em qualquer altura; a faixa da planta não chega nele."""
     t = casa
     gid = bruto(t, lambda f: V.criar_planta_do_pavimento(f, f.by_guid(t.niveis["Térreo"]), "Forro", tipo="FORRO"))
-    if com_fundo:  # só um IFC de fora teria isto; 2,55 esconderia quase tudo
-        bruto(t, lambda f: V._gravar_props(f, f.by_guid(gid), "OBIM_View", {"BottomHeight": ("IfcReal", 1.1)}))
+    if com_fundo:  # só um IFC de fora teria isto; aplicado ao forro, 2,50 esconderia armário, aéreo e portas
+        bruto(t, lambda f: V._gravar_props(f, f.by_guid(gid), "OBIM_View", {"BottomHeight": ("IfcReal", 2.5)}))
         faixa(t, 0.5, 0.2)
     with t.pr.sessao.ler() as a:
         t.vistas["Forro"] = next(v for v in V.listar_vistas(a) if v["gid"] == gid)
