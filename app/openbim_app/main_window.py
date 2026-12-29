@@ -2504,7 +2504,8 @@ class MainWindow(QMainWindow):
             ac.setEnabled(bool(pode))
         sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
         corte = bool(self._edicao_ligada() and self._corte_marcado())
-        self.action_apagar.setEnabled(sel > 0 or corte or bool(self._edicao_ligada() and self._desenhos_marcados()[1]))
+        vista = bool(self._edicao_ligada() and self.painel_modelo.painel_vistas.vista_marcada())
+        self.action_apagar.setEnabled(sel > 0 or corte or vista or bool(self._edicao_ligada() and self._desenhos_marcados()[1]))
         self.action_renomear.setEnabled(sel == 1 or corte or (self._edicao_ligada() and self._pavimento_ativo is not None))
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
@@ -2950,6 +2951,8 @@ class MainWindow(QMainWindow):
     def apagar_selecao(self) -> None:
         if self._foco_em_texto():
             return
+        if self._edicao_ligada() and (vista := self.painel_modelo.painel_vistas.vista_marcada()):
+            return self._apagar_vista(vista)
         lig, des = self._desenhos_marcados()
         if (corte := self._corte_marcado()) and not des and not self.viewport_3d.guids_selecionados():
             return self._apagar_vista(corte)
@@ -3401,6 +3404,9 @@ class MainWindow(QMainWindow):
 
     def _gravar_campo_pendente(self) -> bool:
         """O texto digitado no painel entra antes de salvar, fechar etc. (menu não tira o foco); False = desistir."""
+        if aviso := self.painel_modelo.painel_vistas.gravar_pendente():
+            self._aviso_barra(aviso)
+            return False
         pp = self.painel_propriedades
         for campos in (pp.painel_campos, pp.painel_vista, pp.painel_nivel):
             if not campos.gravar_pendente(reverter=False):
@@ -3894,6 +3900,8 @@ class MainWindow(QMainWindow):
         self._estado_inicial_pendente = None
         if pr is not None:
             self._encerrar_projeto(pr)
+        self.vistas_3d.esquecer()
+        self._ctrl_propriedades.definir_sessao(None)
         self._desvincular_paineis_projeto(limpar_visibilidade=True)
         self._atualizar_titulo()
 
