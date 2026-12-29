@@ -7,9 +7,13 @@ from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton, QVBox
 
 from openbim_app import registro, unidades, vistas_ifc, vistas_painel
 from openbim_app.painel_campos import PainelCampos
-from openbim_app.planta2d import leve
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
+
+def _ler_faixa(f, gid):
+    from openbim_app.planta2d import leve  # tardio: a janela abre sem planta2d
+    return leve.ler_faixa(f, gid)
+
 
 _ESCALAS = ("1:20", "1:25", "1:50", "1:75", "1:100", "1:200", "1:500")
 
@@ -90,7 +94,7 @@ class PainelVista(QWidget):
             except ValueError:  # corte sem volume (IFC de fora)
                 quadro = None
             try:
-                faixa = leve.ler_faixa(f, gid) if vista["tipo"] == "PLANTA" else None
+                faixa = _ler_faixa(f, gid) if vista["tipo"] == "PLANTA" else None
             except Exception:  # CutHeight estragado (IFC de fora): sem campos
                 faixa = None
         novo = gid != self.gid
@@ -211,7 +215,7 @@ class PainelVista(QWidget):
         gid = self.gid
 
         def passo(f):
-            corte, fundo = leve.ler_faixa(f, gid)
+            corte, fundo = _ler_faixa(f, gid)
             corte, fundo = (valor, fundo) if nome == "corte" else (corte, valor)
             if not 0 < corte < float("inf") or (fundo is not None and not float("-inf") < fundo < corte):
                 raise _Faixa

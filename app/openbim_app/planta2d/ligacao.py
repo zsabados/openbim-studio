@@ -217,6 +217,12 @@ def na_faixa(zmin, zmax, faixa) -> bool:
     return zmax >= faixa[0] - _EPS and zmin < faixa[1]
 
 
+def _mesmas_cotas(a, b) -> bool:
+    """Altura do corte e fundo (absolutos) iguais entre dois `params` de _ler_params."""
+    return all(x == y if x is None or y is None else math.isclose(x, y, abs_tol=1e-9)
+               for x, y in ((a[1], b[1]), (a[6], b[6])))
+
+
 def _eixos_das_paredes(a, guids, desl) -> dict:
     """guid -> linha de localizacao em coords locais, ou None para parede travada; o que nao e parede fica de fora."""
     saida, (dx, dy) = {}, desl[:2]
@@ -411,7 +417,10 @@ class LigacaoPlanta(QObject):
                         inteiro = True
                     if passos and self._params is not None:
                         try:
-                            self._corte = self._ler_params(a, self._params[3])[:2]  # storey movido: nenhuma peca avisa
+                            novos = self._ler_params(a, self._params[3])  # storey movido: nenhuma peca avisa
+                            self._corte = novos[:2]
+                            # a leve e as ocultas sairam do corte e do fundo absolutos de _params
+                            faixa_mudou |= self._tipo == "PLANTA" and not _mesmas_cotas(self._params, novos)
                         except Exception:  # noqa: BLE001  sem saber o corte: o proximo pedido e inteiro
                             log.warning("planta %s: altura do corte nao relida", self.gid, exc_info=True)
                             self._corte = (None, None)
@@ -534,7 +543,7 @@ class LigacaoPlanta(QObject):
         """Faixa nova: descarta o que foi calculado ou pedido e refaz como na abertura (o que volta a aparecer
         so existe no 3D). shortcut: a planta pisca; recalcular so o que mudou quando isso incomodar."""
         self._ao_limpar()
-        self._params, self._carregada = None, False
+        self._params, self._carregada, self._lidos = None, False, set()
         gl, desl = self._gl, self._desl_3d()
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), gl, None, desl))
         self._completo_apos_leve()
