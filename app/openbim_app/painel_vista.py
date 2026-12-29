@@ -219,7 +219,10 @@ class PainelVista(QWidget):
             corte, fundo = (valor, fundo) if nome == "corte" else (corte, valor)
             if not 0 < corte < float("inf") or (fundo is not None and not float("-inf") < fundo < corte):
                 raise _Faixa
-            vistas_ifc.mudar_faixa(f, gid, corte, fundo)
+            if nome == "corte" and fundo is None:  # nao apaga BottomHeight ilegivel, de fora
+                vistas_ifc._gravar_props(f, f.by_guid(gid), "OBIM_View", {"CutHeight": ("IfcReal", corte)})
+            else:
+                vistas_ifc.mudar_faixa(f, gid, corte, fundo)
         return self._passo(nome, "Mudar faixa da vista", passo)
 
     def _gravar_nome(self, novo) -> bool:

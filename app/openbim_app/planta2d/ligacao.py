@@ -407,7 +407,7 @@ class LigacaoPlanta(QObject):
                         escala = leve.escala_denominador(vistas_ifc.ler_vista(a, self.gid)["escala"])
                         if self._tipo == "PLANTA":
                             faixa = leve.ler_faixa(a, self.gid)
-                            faixa_mudou, self._faixa = bool(passos) and faixa != self._faixa, faixa
+                            faixa_mudou, self._faixa = self._faixa is not None and faixa != self._faixa, faixa
                     except Exception:  # noqa: BLE001  vista apagada ou estragada: fica como esta
                         log.warning("planta %s: vista nao relida", self.gid, exc_info=True)
                     try:
@@ -415,7 +415,7 @@ class LigacaoPlanta(QObject):
                     except Exception:  # noqa: BLE001  na duvida, pedido inteiro
                         log.warning("planta %s: passo nao classificado", self.gid, exc_info=True)
                         inteiro = True
-                    if passos and self._params is not None:
+                    if self._params is not None:  # sem passo tambem: a limpeza do 3D esvazia os passos
                         try:
                             novos = self._ler_params(a, self._params[3])  # storey movido: nenhuma peca avisa
                             self._corte = novos[:2]
@@ -516,7 +516,7 @@ class LigacaoPlanta(QObject):
 
     def _desenhos_lidos(self, r) -> None:
         gl, passos, completo, lidos, inteiro, hib_acao, escala, faixa_mudou = r
-        if faixa_mudou and gl == self._gl and self._aberta:
+        if faixa_mudou and self._aberta:  # mesmo apos limpeza: _params pode ser o velho
             self._recarregar()
             completo, hib_acao = False, None  # a recarga ja pede tudo
         if escala is not None and escala != self._escala:
@@ -1298,7 +1298,8 @@ class LigacaoPlanta(QObject):
 
     def definir_subjacencia(self, gid) -> None:
         from openbim_app.sessao_modelo import ModeloOcupado
-        if gid == self.subjacencia():
+        atual = self.subjacencia() if self._params is not None else self._ate if self._ligado else None  # recarga
+        if gid == atual:
             return
         pr = self._pr
         try:
