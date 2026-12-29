@@ -144,6 +144,12 @@ class LigacaoCorte(LigacaoPlanta):
             linhas += [(x0 + du * fator, sobe(y0), x1 + du * fator, sobe(y1)) for x0, y0, x1, y1 in lados]
         return linhas
 
+    def _mudar_escala(self, escala) -> None:
+        self._escala = self.camada.escala_denominador = escala
+        self._rev += 1  # conta em andamento na escala velha fica velha; a fase 2 refaz (o memo so troca a hachura)
+        if None not in self._pecas.values() and (self._pecas or self._rev_pedida is not None):  # peca na coleta ou na fase 1: o fim dela arma o _t2
+            self._fase_2()  # ja, sem esperar o _t2; escondida, o Show rearma
+
     # --- o que o corte nao tem ---
     def pedir_completo(self) -> None:
         pass
@@ -328,7 +334,7 @@ class LigacaoCorte(LigacaoPlanta):
         self._f1.set()  # fase 1 de antes da limpeza nem roda
 
     def eventFilter(self, obj, ev) -> bool:
-        if (ev.type() == QEvent.Type.Show and self._aberta and self._q is not None and self._simpl
+        if (ev.type() == QEvent.Type.Show and self._aberta and self._q is not None
                 and self._rev_pedida != self._rev):
             self._t2.start()
         return False
@@ -426,7 +432,7 @@ class LigacaoCorte(LigacaoPlanta):
                 if self._rev_peca.get(g) == rev:
                     self._pecas[g] = val
                     atualizou = True
-            if atualizou and (self._rev_pedida == rev or rev <= self._rev_f2):
+            if atualizou and ((self._rev_pedida or 0) >= rev or rev <= self._rev_f2):
                 self._rev_pedida = None
                 self._definir_simplificada(True)
                 if self.widget.isVisible():
