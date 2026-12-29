@@ -7,7 +7,7 @@ import unicodedata
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QMenu, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
+    QAbstractItemView, QLabel, QLineEdit, QMenu, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
@@ -172,6 +172,23 @@ class PainelVistas(QWidget):
         self.arvore.clear()
         self.hide()
 
+    def gravar_pendente(self) -> None:
+        """Entrega o campo de nome aberto: Ctrl+S e fechar não tiram o foco dele."""
+        a = self.arvore
+        if a.state() == QAbstractItemView.State.EditingState and (campo := a.findChild(QLineEdit)):
+            a.commitData(campo)
+            a.closeEditor(campo, QStyledItemDelegate.EndEditHint.NoHint)
+
+    def vista_marcada(self):
+        """gid da vista que o usuário marcou por último (o foco ainda está na lista); None = não é vista."""
+        a = self.arvore
+        item = a.currentItem()
+        if a.window().focusWidget() is not a or item is None or item.isHidden() or not item.parent() \
+                or not item.parent().isExpanded():
+            return None
+        dado = item.data(0, _DADO)
+        return dado[1] if dado and dado[0] == "vista" else None
+
     def _aplicar_pendente(self) -> None:
         if self._pendente is not None:
             dados, self._pendente = self._pendente, None
@@ -326,6 +343,8 @@ class Vistas3D(QObject):
 
     def usar(self, gid) -> None:
         """None = 3D solto. Linha azul e painel seguem."""
+        if gid is None:
+            self.pendente = None
         self.gid = gid
         if self.j.abas.aba_3d_ativa():
             self.j.painel_modelo.painel_vistas.marcar(gid)
@@ -362,8 +381,8 @@ class Vistas3D(QObject):
     def aplicar_pendente(self) -> None:
         if self.pendente and self.j.abas.aba_3d_ativa():
             self.abrir(self.pendente)
-        else:
-            self.pendente = None
+        elif self.pendente:  # saiu do 3D antes do 1º desenho: a vista não está mais aberta
+            self.pendente = self.gid = None
 
     def _gravar(self, rotulo, mudar) -> None:
         """Um passo com o ângulo atual: `mudar(ifc, câmera, deslocamento)`."""
