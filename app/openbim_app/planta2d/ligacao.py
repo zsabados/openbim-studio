@@ -87,9 +87,12 @@ def eh_hibrido_movel(ent, *, zmax_local=None, z_c_local=None) -> bool:
     if cls in CLASSES_HIBRIDO_ABAIXO_CORTE:
         return _abaixo_do_corte(zmax_local, z_c_local)
     return False
+FOLGA_FUNDO = 1e-3  # o topo a menos de 1 mm abaixo do fundo ainda aparece
+
+
 # gl: geracao da limpeza; gp: do parcial (None com cena); refs: niveis em subjacencia; guarda: (malhas a guardar, guids a tirar)
-Calculo = namedtuple("Calculo", "gl gp params preparado remover refs guarda materiais unioes camadas eixos mesmas",
-                     defaults=((), ({}, ()), None, None, None, None, False))  # mesmas: so a subjacencia mudou, as pecas nao
+Calculo = namedtuple("Calculo", "gl gp params preparado remover refs guarda materiais unioes camadas eixos mesmas ocultas",
+                     defaults=((), ({}, ()), None, None, None, None, False, ()))  # mesmas: so a subjacencia mudou, as pecas nao
 
 
 def esquadria_da_entidade(a, ent, desl=(0.0, 0.0, 0.0), verts=None, caixa=None):
@@ -275,6 +278,7 @@ class LigacaoPlanta(QObject):
         self._corte = None  # (pavimento, altura do corte) relidos a cada passo
         self._devendo, self._base = {}, None  # guid -> revisao do passo ainda sem desenho; base do completo (None = pedir inteiro)
         self._vistas, self._faixa = set(), None  # vistas e grupos delas (acumula: apagado some do arquivo); faixa da propria
+        self._ocultas = set()  # fora da faixa da vista: nem o completo nem o motor rapido as mostram
         self._pegadas, self._motor_pecas = None, None  # cache de pegadas por guid e ids do motor rapido
         self._hibrido, self._hibrido_cls, self._hibrido_guids, self._hibrido_base = {}, {}, set(), None
         self._hibrido_pendentes: dict[str, str] = {}
@@ -383,21 +387,20 @@ class LigacaoPlanta(QObject):
 
         def fn():
             from openbim_app.sessao_modelo import ModeloOcupado
-            inteiro = False
+            inteiro = faixa_mudou = False
             hib_acao = escala = None
             try:
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
                     lidos = self._ler_desenhos(a), self._ler_cortes(a)
                     self._des_guids.update(c.gid for c in lidos[1])  # mexer só no corte não pede o completo
-                    faixa_mudou = False
                     try:
                         vistas = [v for v in a.by_type("IfcAnnotation") if v.ObjectType == "DRAWING"]
                         grupos = [g for g in a.by_type("IfcGroup") if g.ObjectType == "DRAWING"]
                         self._vistas.update(x.GlobalId for x in (*vistas, *grupos))
                         escala = leve.escala_denominador(vistas_ifc.ler_vista(a, self.gid)["escala"])
                         if self._tipo == "PLANTA":
-                            faixa = vistas_ifc.ler_faixa(a, self.gid)
+                            faixa = leve.ler_faixa(a, self.gid)
                             faixa_mudou, self._faixa = bool(passos) and faixa != self._faixa, faixa
                     except Exception:  # noqa: BLE001  vista apagada ou estragada: fica como esta
                         log.warning("planta %s: vista nao relida", self.gid, exc_info=True)
@@ -494,16 +497,19 @@ class LigacaoPlanta(QObject):
                                 hib_acao = (tuple(sorted(tocadas)), tuple(apagar_hib), atualizar_hib, ())
                     completo = completo or faixa_mudou
             except ModeloOcupado:
-                return gl, passos, False, None, False, None, None
+                return gl, passos, False, None, False, None, None, False
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
                 log.warning("planta %s: leitura do desenho 2D falhou", self.gid, exc_info=True)
-                return gl, passos, bool(passos), (), bool(passos), None, escala
-            return gl, passos, completo, (lidos,), inteiro, hib_acao, escala
+                return gl, passos, bool(passos), (), bool(passos), None, escala, faixa_mudou
+            return gl, passos, completo, (lidos,), inteiro, hib_acao, escala, faixa_mudou
         if self._aberta:
             self._submeter(fn, self._desenhos_lidos, sempre=True)  # nao depende da cena: a limpeza nao descarta
 
     def _desenhos_lidos(self, r) -> None:
-        gl, passos, completo, lidos, inteiro, hib_acao, escala = r
+        gl, passos, completo, lidos, inteiro, hib_acao, escala, faixa_mudou = r
+        if faixa_mudou and gl == self._gl and self._aberta:
+            self._recarregar()
+            completo, hib_acao = False, None  # a recarga ja pede tudo
         if escala is not None and escala != self._escala:
             self._mudar_escala(escala)
         if inteiro:  # invalida tambem o que esta em voo
@@ -523,6 +529,15 @@ class LigacaoPlanta(QObject):
                 self._entregar_desenhos()
             if hib_acao is not None and gl == self._gl and self._aberta:
                 self._tratar_acao_hibrida(*hib_acao)
+
+    def _recarregar(self) -> None:
+        """Faixa nova: descarta o que foi calculado ou pedido e refaz como na abertura (o que volta a aparecer
+        so existe no 3D). shortcut: a planta pisca; recalcular so o que mudou quando isso incomodar."""
+        self._ao_limpar()
+        self._params, self._carregada = None, False
+        gl, desl = self._gl, self._desl_3d()
+        self._submeter(lambda: self._trabalho(lambda a: ({}, ()), gl, None, desl))
+        self._completo_apos_leve()
 
     def _ler_desenhos(self, a) -> tuple:
         return desenho2d_camada.ler(a, self.gid)
@@ -1092,6 +1107,7 @@ class LigacaoPlanta(QObject):
             rev_h = self._hibrido_rev.get(g, -1)
             if r.get(g, -1) <= rev_h and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA:
                 mostrar[g] = x
+        mostrar = {g: x for g, x in mostrar.items() if g not in getattr(self, "_ocultas", ())}
         mats = getattr(self, "materiais", None)
         self.widget.definir_completo(mostrar, materiais=mats, pronto=getattr(self, "_hach", None), calcular=False)
         if mats:
@@ -1313,7 +1329,9 @@ class LigacaoPlanta(QObject):
         while ref is not None:
             abaixo.append(ref)
             ref = faixa_referencia(a, ref[0], desl[2])
-        return niv, z_c, faixa_do_nivel(a, niv, desl[2]), tuple(desl), abaixo[0] if abaixo else None, tuple(abaixo)
+        fundo = None if self._tipo != "PLANTA" else leve.ler_faixa(a, self.gid)[1]
+        zf = None if fundo is None else _z_nivel(a, a.by_guid(niv), desl[2]) + fundo
+        return niv, z_c, faixa_do_nivel(a, niv, desl[2]), tuple(desl), abaixo[0] if abaixo else None, tuple(abaixo), zf
 
     def _trabalho(self, obter, gl, gp, desl):
         """Fundo: sob ler() pega itens/remover, niveis e parametros; fora da trava corta. itens: guid -> (verts, tris[, caixa])."""
@@ -1338,7 +1356,7 @@ class LigacaoPlanta(QObject):
             params = self._params
             if params is None or not np.allclose(desl, params[3]):
                 params = self._ler_params(a, desl)  # 1a vez ou deslocamento novo
-            esq_info = {}
+            esq_info, alturas = {}, {}
             for g in itens:
                 try:
                     ent = a.by_guid(g)
@@ -1361,6 +1379,10 @@ class LigacaoPlanta(QObject):
                             v_it = it[0] if it[0] is not None and len(it[0]) else None
                             cx_it = it[2] if len(it) > 2 else None
                             esq_info[g] = esquadria_da_entidade(a, ent, desl, v_it, cx_it)
+                            if v_it is not None:
+                                alturas[g] = v_it[:, 2].min(), v_it[:, 2].max()
+                            elif cx_it is not None:
+                                alturas[g] = cx_it[2], cx_it[5]
                         else:
                             esq_info[g] = None
             camadas = self._camadas_leves(a, {*itens, *remover}, params, gl)
@@ -1381,7 +1403,7 @@ class LigacaoPlanta(QObject):
                 malhas[g] = leve.Malha(v, t, niveis[g], cx, g in pisos_g, g in vigas_g, g in forros_g, g in rodapes_g)
         mats_malhas = {g: mats.get(g) for g in malhas}
         rem = (*remover, *(g for g in itens if g not in malhas and g not in esq_g))
-        calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info)._replace(
+        calc = self._calcular(malhas, rem, params, gl, gp, mats_malhas, esq_info=esq_info, alturas=alturas)._replace(
             materiais=mats_malhas, unioes=unioes, camadas=camadas, eixos=eixos)  # sem malha a peca sai: sem material orfao
         with self._tr:
             if gl == self._gl:
@@ -1422,7 +1444,7 @@ class LigacaoPlanta(QObject):
                 self._cam, self._cam_grupos, self._cam_params = cam, grupos, chave
         return cam
 
-    def _calcular(self, malhas, remover, params, gl, gp, materiais=None, esq_info=None) -> Calculo:
+    def _calcular(self, malhas, remover, params, gl, gp, materiais=None, esq_info=None, alturas=None) -> Calculo:
         nivel, z_c, faixa, _ = params[:4]
         ref = params[4] if len(params) > 4 else None
         forro = getattr(self, "_tipo", "PLANTA") == "FORRO"  # planta de forro: olha para cima, sem nivel de baixo
@@ -1430,7 +1452,12 @@ class LigacaoPlanta(QObject):
         escolhidos, de_baixo = LigacaoPlanta._escolhidos(self, abaixo), {g for g, _ in abaixo}
         refs = tuple(g for g, _ in escolhidos)
         escala = getattr(self, "_escala", leve.ESCALA_PADRAO)
-        dentro, fora, guarda = {}, [], {}
+        dentro, fora, guarda, ocultas = {}, [], {}, set()
+        zf = params[6] if len(params) > 6 else None
+
+        def fora_da_vista(z0, z1, niv):  # so a planta: acima do corte, ou abaixo do fundo fora da subjacencia
+            return not forro and (z0 > z_c + leve.FOLGA_PLANO
+                                  or (zf is not None and niv not in refs and z1 < zf - FOLGA_FUNDO))
         for g, m in malhas.items():
             z0, z1 = (m.verts[:, 2].min(), m.verts[:, 2].max()) if m.verts is not None else (m.caixa[2], m.caixa[5])
             eh_viga = bool(getattr(m, "eh_viga", False))
@@ -1445,7 +1472,10 @@ class LigacaoPlanta(QObject):
                 meu = False
             if guardar and not getattr(m, "eh_forro", False):
                 guarda[g] = m  # o religar refaz daqui, sem pedir ao 3D
-            if meu or baixo:
+            if fora_da_vista(z0, z1, m.nivel):
+                ocultas.add(g)
+                fora.append(g)
+            elif meu or baixo:
                 dentro[g] = m
             else:
                 fora.append(g)
@@ -1453,6 +1483,9 @@ class LigacaoPlanta(QObject):
             nivel, z_c, faixa, niveis_referencia=refs, escala_denominador=escala, max_triangulos=leve.MAX_TRIANGULOS_PLANTA
         ).preparar(dentro, materiais)  # rascunho: o corte nao toca a real
         for g, info in (esq_info or {}).items():
+            if info is not None and g in (alturas or {}) and fora_da_vista(*alturas[g], nivel):
+                ocultas.add(g)
+                info = None
             d_esq = None if info is None else leve.preparar_esquadria(nivel, *info, z_c)
             if d_esq is None:
                 fora.append(g)
@@ -1465,7 +1498,8 @@ class LigacaoPlanta(QObject):
                         leve._hachura_vista_de(d)
                     except Exception:
                         log.warning("planta %s: hachura_vista falhou em %s", self.gid, g, exc_info=True)
-        return Calculo(gl, gp, params, prep, (*remover, *fora), refs, (guarda, (*remover, *(g for g in malhas if g not in guarda))))
+        return Calculo(gl, gp, params, prep, (*remover, *fora), refs, (guarda, (*remover, *(g for g in malhas if g not in guarda))),
+                       ocultas=ocultas)
 
     def calcular(self, malhas, remover=(), materiais=None) -> Calculo:
         if self._params is None:
@@ -1520,6 +1554,8 @@ class LigacaoPlanta(QObject):
         self.camada.niveis_referencia = frozenset(calculo.refs)
         if calculo.gp is not None:
             self._pend = []
+        self._ocultas.difference_update(calculo.remover, calculo.preparado)
+        self._ocultas.update(calculo.ocultas)
         self.camada.remover(calculo.remover)
         self.camada.aplicar(calculo.preparado)
         self._eixos.update(calculo.eixos or {})
@@ -1529,7 +1565,8 @@ class LigacaoPlanta(QObject):
         self.widget.invalidar_cotas()
         if calculo.unioes is not None:
             self.widget.definir_unioes(calculo.unioes)
-        mudaram = set() if calculo.camadas is None else self.widget.definir_camadas(calculo.camadas)
+        mudaram = set() if calculo.camadas is None else self.widget.definir_camadas(
+            {g: s for g, s in calculo.camadas.items() if g not in self._ocultas})
         for g in calculo.remover:
             if g not in calculo.guarda[0]:  # referencia so desligada fica: ao religar nada le o material de novo
                 self.materiais.pop(g, None)
@@ -1695,6 +1732,7 @@ class LigacaoPlanta(QObject):
         self._timer.stop()  # limpeza nao pede desenho sozinha
         self._cancelar_pedido()
         self._completo, self._rev_leve, self._hach = None, {}, {}
+        self._ocultas.clear()
         self._devendo, self._base = {}, None
         self._pegadas, self._motor_pecas = None, None
         self._limpar_hibrido()

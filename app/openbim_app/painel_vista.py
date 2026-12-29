@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Campos da vista no painel Ajustes, sem peça selecionada (F2-S13-V04): nome, escala e, no corte, profundidade.
+Na planta, altura do corte e fundo (V09).
 Na vista 3D salva (V11): nome e o botão de regravar o ângulo."""
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from openbim_app import registro, unidades, vistas_ifc, vistas_painel
 from openbim_app.painel_campos import PainelCampos
+from openbim_app.planta2d import leve
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import TOKENS
 
@@ -47,6 +49,13 @@ class PainelVista(QWidget):
         self.lbl_unidade = QLabel(self)
         self.lbl_unidade.setStyleSheet(f"color: {TOKENS['text-muted']}")
         g.addWidget(self.lbl_unidade, 3, 2)
+        self._l_corte, self.edt_corte = linha(4, self.tr("Altura do corte"), QLineEdit(self))
+        self._l_fundo, self.edt_fundo = linha(5, self.tr("Fundo"), QLineEdit(self))
+        self.edt_fundo.setPlaceholderText(self.tr("sem limite"))
+        self._unidades_faixa = QLabel(self), QLabel(self)
+        for i, rotulo in enumerate(self._unidades_faixa, 4):
+            rotulo.setStyleSheet(f"color: {TOKENS['text-muted']}")
+            g.addWidget(rotulo, i, 2)
         self.btn_atualizar_3d = QPushButton(self.tr("Atualizar com o ângulo atual"), self)
         self.btn_atualizar_3d.clicked.connect(lambda: self.atualizar_3d.emit(self.gid))
         v.addWidget(self.btn_atualizar_3d, 0, Qt.AlignmentFlag.AlignLeft)
@@ -55,7 +64,8 @@ class PainelVista(QWidget):
             rotulo.setWordWrap(True)
             rotulo.setStyleSheet(f"color: {TOKENS[cor]}")
             v.addWidget(rotulo)
-        self.campos = {"nome": self.edt_nome, "profundidade": self.edt_profundidade}
+        self.campos = {"nome": self.edt_nome, "profundidade": self.edt_profundidade,
+                       "corte": self.edt_corte, "fundo": self.edt_fundo}
         for nome, ed in self.campos.items():
             ed.setAlignment(Qt.AlignmentFlag.AlignRight)
             ed.installEventFilter(self)
@@ -79,6 +89,10 @@ class PainelVista(QWidget):
                 quadro = vistas_ifc.ler_quadro(f, gid) if vista["tipo"] == "CORTE" else None
             except ValueError:  # corte sem volume (IFC de fora)
                 quadro = None
+            try:
+                faixa = leve.ler_faixa(f, gid) if vista["tipo"] == "PLANTA" else None
+            except Exception:  # CutHeight estragado (IFC de fora): sem campos
+                faixa = None
         novo = gid != self.gid
         self.gid, self._ctx = gid, (sessao, historico, editavel, unidade)
         antes, self._ocupado = self._ocupado, True  # esconder campo com foco dispara editingFinished
@@ -88,6 +102,8 @@ class PainelVista(QWidget):
         planta = vista["tipo"] in ("PLANTA", "FORRO")
         textos = {"nome": vistas_painel._nome(vista),
                   "profundidade": unidades.numero(quadro.profundidade / mpu, simbolo, casas) if quadro else ""}
+        for nome, valor in zip(("corte", "fundo"), faixa or (None, None)):
+            textos[nome] = "" if valor is None else unidades.numero(valor / mpu, simbolo, casas)
         for nome, ed in self.campos.items():
             self._base[nome] = textos[nome]
             ed.setText(pendentes.get(nome, textos[nome]))
@@ -95,6 +111,10 @@ class PainelVista(QWidget):
         self.edt_profundidade.setReadOnly(bool(quadro) and not quadro.vertical)
         for w in (self._l_prof, self.edt_profundidade, self.lbl_unidade):
             w.setVisible(quadro is not None)
+        for w in (self._l_corte, self.edt_corte, self._l_fundo, self.edt_fundo, *self._unidades_faixa):
+            w.setVisible(faixa is not None)
+        for w in self._unidades_faixa:
+            w.setText(simbolo)
         for w in (self._l_pav, self.lbl_pavimento):
             w.setVisible(planta and pavimento is not None)
         self.lbl_pavimento.setText(pavimento or "")
@@ -144,7 +164,7 @@ class PainelVista(QWidget):
 
     def eventFilter(self, obj, ev):
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_Escape:
-            base = self._base.get("nome" if obj is self.edt_nome else "profundidade", "")
+            base = self._base.get(next(n for n, e in self.campos.items() if e is obj), "")
             if obj.text() != base or not self.lbl_erro.isHidden():
                 if ev.type() == QEvent.Type.KeyPress:
                     obj.setText(base)
@@ -165,6 +185,12 @@ class PainelVista(QWidget):
         if nome == "nome":
             return self._gravar_nome(ed.text().strip())
         simbolo, mpu, casas = self._ctx[3] or ("m", 1.0, 2)
+        if nome == "fundo" and not ed.text().strip():
+            if not self._base[nome]:
+                ed.clear()
+                self.lbl_erro.hide()
+                return True
+            return self._gravar_faixa(nome, None)
         try:
             valor = unidades.ler_comprimento(ed.text(), simbolo)
         except ValueError:
@@ -173,11 +199,24 @@ class PainelVista(QWidget):
             ed.setText(self._base[nome])
             self.lbl_erro.hide()
             return True
+        if nome != "profundidade":
+            return self._gravar_faixa(nome, valor * mpu)
         if not 0 < valor * mpu < float("inf"):
             return self._erro(self.tr("A profundidade precisa ser maior que zero."))
         gid = self.gid
         return self._passo("profundidade", "Mudar profundidade do corte",
                            lambda f: vistas_ifc.mudar_profundidade(f, gid, valor * mpu))
+
+    def _gravar_faixa(self, nome, valor) -> bool:
+        gid = self.gid
+
+        def passo(f):
+            corte, fundo = leve.ler_faixa(f, gid)
+            corte, fundo = (valor, fundo) if nome == "corte" else (corte, valor)
+            if not 0 < corte < float("inf") or (fundo is not None and not float("-inf") < fundo < corte):
+                raise _Faixa
+            vistas_ifc.mudar_faixa(f, gid, corte, fundo)
+        return self._passo(nome, "Mudar faixa da vista", passo)
 
     def _gravar_nome(self, novo) -> bool:
         if novo == self._base["nome"]:
@@ -212,6 +251,8 @@ class PainelVista(QWidget):
                 mudar(t.ifc)
         except ModeloOcupado:
             return self._erro(self.tr("Modelo ocupado, tente de novo."))
+        except _Faixa:
+            return self._erro(self.tr("O corte precisa ser maior que zero e ficar acima do fundo."))
         except _Repetido:
             return self._erro(self.tr("Já existe uma vista com este nome."))
         except Exception as exc:
@@ -225,4 +266,8 @@ class PainelVista(QWidget):
 
 
 class _Repetido(ValueError):
+    pass
+
+
+class _Faixa(ValueError):
     pass
