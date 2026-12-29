@@ -542,10 +542,25 @@ class LigacaoPlanta(QObject):
     def _recarregar(self) -> None:
         """Faixa nova: descarta o que foi calculado ou pedido e refaz como na abertura (o que volta a aparecer
         so existe no 3D). shortcut: a planta pisca; recalcular so o que mudou quando isso incomodar."""
+        from openbim_app.sessao_modelo import ModeloOcupado
+        if not self._aberta:
+            return
         self._ao_limpar()
         self._params, self._carregada, self._lidos = None, False, set()
         gl, desl = self._gl, self._desl_3d()
-        self._submeter(lambda: self._trabalho(lambda a: ({}, ()), gl, None, desl))
+
+        def fn():
+            try:
+                return self._trabalho(lambda a: ({}, ()), gl, None, desl)
+            except ModeloOcupado:
+                return False
+
+        def depois(calc):
+            if calc is not False:
+                self._depois_calculo(calc)
+            elif gl == self._gl:  # a camada ja foi limpa: sem nova tentativa a planta ficaria em branco
+                QTimer.singleShot(150, self._recarregar)
+        self._submeter(fn, depois)
         self._completo_apos_leve()
 
     def _ler_desenhos(self, a) -> tuple:
