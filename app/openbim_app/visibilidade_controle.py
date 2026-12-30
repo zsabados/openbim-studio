@@ -278,6 +278,10 @@ class ControladorVisibilidade:
             canto_inf_dir = ancora.mapToGlobal(QPoint(ancora.width(), ancora.height()))
             pop.move(canto_inf_dir.x() - pop.width(), canto_inf_dir.y() + 4)
         pop.show()
+        alvo_estado = getattr(ancora.parent(), "definir_camadas_abertas", None) if ancora is not None else None
+        if callable(alvo_estado):
+            alvo_estado(True)
+            pop.fechado.connect(lambda: shiboken6.isValid(ancora) and alvo_estado(False))
         self._popover = pop
         return pop
 
