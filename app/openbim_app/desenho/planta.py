@@ -288,6 +288,7 @@ def gerar_planta(
     pegadas_cache: dict | None = None,
     motor_pecas_anterior: Iterable[int] | None = None,
     excluir_guids: Iterable[str] | None = None,
+    guids_extra: Iterable[str] = (),
     _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
     # Com `leitura` (sessao.ler embrulhado): a janela abre aqui, cobre selecao, chave do cache e IFC reduzido,
@@ -328,7 +329,8 @@ def gerar_planta(
     h = _altura_corte(ifc, anotacao)
 
     scale = float(ifcopenshell.util.unit.calculate_unit_scale(ifc))
-    sel = selecao.selecionar(ifc, gid_vista, categorias_ocultas=cats, sessao=sessao_selecao, filho=filho)
+    sel = selecao.selecionar(ifc, gid_vista, categorias_ocultas=cats, sessao=sessao_selecao, filho=filho,
+                             guids_extra=guids_extra)
     excluir_set: set[str] = set()
     if excluir_guids is not None:
         excluir_set = set(excluir_guids)

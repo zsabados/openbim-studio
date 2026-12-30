@@ -107,6 +107,9 @@ jobs:
           - {grupo: g3, partes: "2 11 12 13", principal: false}
           - {grupo: g4, partes: "14 15 16", principal: false}
           - {grupo: g5, partes: "17 18", principal: false}
+          - {grupo: g6, partes: "19", principal: false}
+          - {grupo: g7, partes: "20", principal: false}
+          - {grupo: g8, partes: "21", principal: false}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -295,6 +298,8 @@ jobs:
           - {grupo: w5, partes: "4 5 15", principal: false}
           - {grupo: w6, partes: "16", principal: false}
           - {grupo: w7, partes: "17", principal: false}
+          - {grupo: w8, partes: "18", principal: false}
+          - {grupo: w9, partes: "19", principal: false}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:

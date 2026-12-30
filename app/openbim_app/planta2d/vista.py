@@ -178,12 +178,15 @@ class VistaPlanta(QWidget):
         self._desenhos: tuple = ()  # desenho2d_estilo.Desenho, na ordem de criacao (F2-S11)
         self._cortes, self._corte_pre = (), None  # corte_linha.LinhaCorte (B7) e o gid sob o cursor
         self.edicao_corte = corte_edicao.EdicaoCorte(self, LIMITE_ARRASTO_PX)
+        self._niveis, self._janela_u = (), (0.0, 0.0)  # aba do corte: ((texto, v), ...) e a largura do corte
         self._desenhos_prontos = None  # (escala, desenhos, preparados, pendente)
         self._fundo_pixmap = None  # (base_montado, des_prontos, (w, h, dpr, centro, mpp, esc, corte), QPixmap)
         self._sel_des: tuple = ()
         self._des_indice = None  # (desenhos, selecao2d.Desenhos)
         self._ciclo = selecao2d.Ciclo()
         self._caixa = None  # (x0, y0, x1, y1) em px
+        self._cx_blocos = None  # (camada, versao, {guid: blocos}) do realce durante a caixa
+        self._cx_pintado = None  # (camada, chave, QPixmap) do mesmo realce: quadro sem peca nova so copia
         self._press = None  # (pos QPointF, ctrl, candidato) do botao esquerdo
         self._mv = None  # {"base": ponto do snap no aperto, "delta": (dx, dy), "ativo": bool} do arrasto de mover
         self._pan = None  # ultima posicao do arrasto com o botao do meio
@@ -394,6 +397,14 @@ class VistaPlanta(QWidget):
                 self.edicao_corte.marcar(None)
             self.update()
 
+    def niveis(self) -> tuple:
+        return self._niveis
+
+    def definir_niveis(self, niveis, janela_u):
+        if (novo := (tuple(niveis), tuple(janela_u))) != (self._niveis, self._janela_u):
+            self._niveis, self._janela_u = novo
+            self.update()
+
     def _soltar_corte(self):
         if self._corte_pre is not None:
             self._corte_pre = None
@@ -435,6 +446,9 @@ class VistaPlanta(QWidget):
             return
         x0, y0 = min(c[0] for c in caixas), min(c[1] for c in caixas)
         x1, y1 = max(c[2] for c in caixas), max(c[3] for c in caixas)
+        if self._niveis:  # o texto do nível (mm de papel, à direita) e os níveis acima das peças
+            x1 = max(x1, self._janela_u[1] + 0.03 * getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO))
+            y0, y1 = min(y0, *(v for _, v in self._niveis)), max(y1, *(v for _, v in self._niveis))
         w, h = self.width(), self.height()
         uw = w - 2 * margem_px if w > 2 * margem_px else w
         uh = h - 2 * margem_px if h > 2 * margem_px else h
@@ -580,10 +594,23 @@ class VistaPlanta(QWidget):
         self._base = self.camada, self.camada.versao, lote.montar(blocos), blocos
         return self._base
 
-    def _blocos_realce(self):
+    def _blocos_realce(self, achado=None, com_caixa=True):
         """O que muda sem a planta mudar: preselecao, selecao, fantasma, ferramenta e previa."""
         esc, saida, des = set(self._esc), [], self._indice_des().por
-        for tipo, guids in (("preselecao", (self._pre,) if self._pre else ()), ("selecao", (*self._sel, *self._sel_des))):
+        pre, sel = (self._pre,) if self._pre else (), (*self._sel, *self._sel_des)
+        if self._caixa:  # o que o soltar vai selecionar; sem Ctrl a marcada antiga sai, entao apaga
+            pre = ()
+            if achado := achado or self._achado_caixa():
+                pecas, desenhos = achado
+                if com_caixa:
+                    saida = self._blocos_caixa(pecas, desenhos)
+                if not (self._press and self._press[1]):
+                    sel = ()
+                elif pecas:  # com Ctrl pecas e desenhos continuam nunca juntos
+                    sel = self._sel
+                elif desenhos:
+                    sel = self._sel_des
+        for tipo, guids in (("preselecao", pre), ("selecao", sel)):
             for g in guids:
                 if g in des:
                     saida += self._bloco(tipo, g, des[g], COR_REALCE, LARGURA_REALCE)
@@ -618,6 +645,50 @@ class VistaPlanta(QWidget):
                 saida += self._bloco(tipo, None, linhas, COR_REALCE, LARGURA_REALCE if cheio else LARGURA_FANTASMA, not cheio)
         return saida
 
+    @staticmethod
+    def _arrastou(x0, y0, x1, y1):
+        """Alem disto (px) o soltar vale como caixa; aquem, como clique."""
+        return math.hypot(x1 - x0, y1 - y0) > LIMITE_ARRASTO_PX
+
+    def _na_caixa(self, x0, y0, x1, y1):
+        """(pecas, desenhos) da caixa em px: o criterio unico do realce e do soltar. Com peca, so pecas."""
+        a, b = self.tela_para_mundo(x0, y0), self.tela_para_mundo(x1, y1)
+        if pecas := selecao2d.caixa(self.camada, a, b, self._esc):
+            return pecas, ()
+        return (), self._indice_des().na_caixa(a, b)
+
+    def _achado_caixa(self):
+        return self._na_caixa(*self._caixa) if self._caixa and self._arrastou(*self._caixa) else None
+
+    def _pintar_realce_caixa(self, pt, achado):
+        w, h, dpr = self.width(), self.height(), self.devicePixelRatioF()
+        chave = (achado, self.camada.versao, tuple(self._centro), self._mpp, w, h, dpr)
+        c = self._cx_pintado
+        if c is None or c[0] is not self.camada or c[1] != chave:
+            pm = QPixmap(self.size() * dpr)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            lote.pintar(p, lote.montar(self._blocos_caixa(*achado)), w, h, self._centro, self._mpp)
+            p.end()
+            c = self._cx_pintado = self.camada, chave, pm
+        pt.drawPixmap(0, 0, c[2])
+
+    def _blocos_caixa(self, pecas, desenhos):
+        """Contorno de cada peca na caixa, montado uma vez por arrasto (modelo grande)."""
+        c = self._cx_blocos
+        if c is None or c[0] is not self.camada or c[1] != self.camada.versao:
+            c = self._cx_blocos = self.camada, self.camada.versao, {}
+        saida, por = [], self._indice_des().por
+        for g in desenhos:
+            saida += self._bloco("preselecao", g, por[g], COR_REALCE, LARGURA_REALCE)
+        for g in pecas:
+            if (b := c[2].get(g)) is None:
+                b = c[2][g] = self._bloco("preselecao", g, self._contorno(self.camada.peca(g)), COR_REALCE, LARGURA_REALCE)
+            saida += b
+        return saida
+
     def comandos_desenho(self):
         cmds = [c for b in (*self._desenho_base()[3], *self._blocos_realce()) for c in self._expandir(b)]
         if self._caixa:
@@ -634,10 +705,16 @@ class VistaPlanta(QWidget):
         else:
             pt.fillRect(self.rect(), Qt.white)
         cortes, marcado = self.edicao_corte.na_tela(), self.edicao_corte.gid
-        corte_linha.pintar(pt, [c for c in cortes if c.gid != marcado], self.mundo_para_tela, self._corte_pre, COR_CORTE, COR_REALCE)
+        mm = corte_linha.px_por_mm(getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO), self._mpp)
+        if self._niveis:
+            corte_linha.pintar_niveis(pt, self._niveis, self._janela_u, self.mundo_para_tela, COR_VISTA, mm)
+        corte_linha.pintar(pt, [c for c in cortes if c.gid != marcado], self.mundo_para_tela, self._corte_pre, COR_CORTE,
+                           COR_REALCE, mm)
         corte_linha.pintar(pt, [c for c in cortes if c.gid == marcado], self.mundo_para_tela, marcado,
-                           COR_CORTE, COR_REALCE)
-        lote.pintar(pt, lote.montar(self._blocos_realce()), self.width(), self.height(), self._centro, self._mpp)
+                           COR_CORTE, COR_REALCE, mm)
+        if achado := self._achado_caixa():
+            self._pintar_realce_caixa(pt, achado)
+        lote.pintar(pt, lote.montar(self._blocos_realce(achado, False)), self.width(), self.height(), self._centro, self._mpp)
         if self._caixa:
             x0, y0, x1, y1 = self._caixa
             pt.setPen(QPen(QColor(COR_REALCE), 1.0, Qt.DashLine if x1 < x0 else Qt.SolidLine, Qt.SquareCap))
@@ -1084,6 +1161,7 @@ class VistaPlanta(QWidget):
         elif ev.button() == Qt.LeftButton and self._press:
             mv, self._mv = self._mv, None
             (p0, ctrl, cand, abre_caixa), self._press, self._caixa = self._press, None, None
+            self._cx_blocos = self._cx_pintado = None
             pos = ev.position()
             if mv is not None and mv["ativo"]:  # soltar grava UM passo pela mesma via do MM; a selecao nao muda
                 dx, dy = mv["delta"]
@@ -1092,7 +1170,7 @@ class VistaPlanta(QWidget):
                     self.mover_pedido.emit(tuple(self._sel_des if mv["des"] else self._sel), (dx, dy))
                 return
             sel, des = self._sel, self._sel_des  # pecas e desenhos nunca juntos (PO, 23/12)
-            if math.hypot(pos.x() - p0.x(), pos.y() - p0.y()) <= LIMITE_ARRASTO_PX:
+            if not self._arrastou(p0.x(), p0.y(), pos.x(), pos.y()):
                 if cand is None:
                     if not ctrl:
                         sel = des = ()
@@ -1101,10 +1179,10 @@ class VistaPlanta(QWidget):
                 else:
                     sel, des = selecao2d.clique(sel, cand, ctrl), ()
             elif abre_caixa:
-                a, b = self.tela_para_mundo(p0.x(), p0.y()), self.tela_para_mundo(pos.x(), pos.y())
-                if selecao2d.caixa(self.camada, a, b, self._esc):  # com peca na caixa, so pecas
-                    sel, des = selecao2d.caixa(self.camada, a, b, self._esc, sel, ctrl), ()
-                elif (novos := self._indice_des().na_caixa(a, b)) or not ctrl:
+                pecas, novos = self._na_caixa(p0.x(), p0.y(), pos.x(), pos.y())
+                if pecas:
+                    sel, des = tuple(dict.fromkeys((*sel, *pecas))) if ctrl else pecas, ()
+                elif novos or not ctrl:
                     sel, des = (), tuple(dict.fromkeys((*des, *novos))) if ctrl else novos
             else:
                 self.update()

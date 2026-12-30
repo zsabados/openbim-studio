@@ -1,0 +1,13 @@
+tests/test_f2_s13_v01_navegador.py
+tests/test_f2_s13_v02_oraculo.py
+tests/test_f2_s13_v03_editar_vistas.py
+tests/test_f2_s13_v04_painel_vista.py
+tests/test_f2_s13_v05_painel_nivel.py
+tests/test_f2_s13_v06_oraculo.py
+tests/test_f2_s13_v07_oraculo.py
+tests/test_f2_s13_v08_corte.py
+tests/test_f2_s13_v09_oraculo.py
+tests/test_f2_s13_v09_recarga.py
+tests/test_f2_s13_v10_oraculo.py
+tests/test_f2_s13_v11_vista3d.py
+tests/test_f2_s13_v12_baixos.py

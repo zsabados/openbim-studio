@@ -4,7 +4,8 @@ a) Malha aberta (superficie sem espessura): a linha do corte aparece como corte,
    o ima (CamadaLeve.segmentos). A folha da porta, que tambem e linha de corte sem anel, continua sem atrair.
 b) Peca com partes acima e abaixo do corte, sem nenhum triangulo no plano: arestas de vista so da parte de baixo.
 c) Peca do nivel da vista entra quando a base fica abaixo do topo da faixa OU do plano de corte (nivel seguinte mais baixo que o corte).
-   Vale na conta (_calcular) e no pedido de malha (_carga_inicial). De outro nivel, nada muda.
+   Vale na conta (_calcular) e no pedido de malha (_carga_inicial). De outro nivel (F2-AJ-MOV, PO 30/12): entra, em vista ou cortada,
+   quem passa do piso e comeca abaixo do corte, mesmo acima do topo da faixa.
    Na planta, quem começa acima do corte não aparece (F2-S13-V09).
 d) Peca acima de 200 mil triangulos sai com o desenho real; a carga inicial mostra as outras antes de calcular a pesada.
 Tudo sintetico, numeros calculados a mao. Continua valendo test_f2_v2d_c2_oraculo_c: corte que some (faces duplicadas) = retangulo."""
@@ -174,17 +175,19 @@ def test_nivel_seguinte_abaixo_do_corte_nao_esconde_peca_do_nivel(monkeypatch):
     lig = _Lig(monkeypatch, pecas, 0.5)
     c = lig._calcular({g: leve.Malha(*m, n, eh_viga=k == "IfcBeam") for g, (m, n, k) in pecas.items()}, (), lig._params, 0, None)
     ficou = {g for g, d in c.preparado.items() if d is not None}
-    assert ficou == CORTADAS | {"entre", "viga_de_cima"}  # viga cortada ate 0,5 m acima do topo: regra que ja existe
-    assert {g for g in ficou if len(c.preparado[g]["aneis"]) == 1} == ficou - {"entre"}
-    assert len(c.preparado["entre"]["segs"]) == 0 and len(c.preparado["entre"]["ar"]) == 4
-    assert set(c.remover) == {"acima", "cruza_de_cima", "viga_perto"}
+    em_vista = {"entre", "viga_perto"}
+    assert ficou == CORTADAS | em_vista | {"viga_de_cima", "cruza_de_cima"}  # as de cima tambem: F2-AJ-MOV
+    assert {g for g in ficou if len(c.preparado[g]["aneis"]) == 1} == ficou - em_vista
+    for g in em_vista:
+        assert len(c.preparado[g]["segs"]) == 0 and len(c.preparado[g]["ar"]) == 4
+    assert set(c.remover) == {"acima"}
 
 
 def test_carga_inicial_pede_a_malha_dessas_pecas(monkeypatch):
     lig = _Lig(monkeypatch, _baixas(), 0.5)
     lig.carregar()
-    assert set(lig.pedidos) == CORTADAS | {"entre", "viga_de_cima", "viga_perto"}
-    assert set(lig.camada.guids()) >= CORTADAS | {"entre"}
+    todas = CORTADAS | {"entre", "viga_de_cima", "viga_perto", "cruza_de_cima"}
+    assert set(lig.pedidos) == todas and set(lig.camada.guids()) == todas
     assert not any(lig.camada.peca(g).provisoria for g in lig.camada.guids())
 
 

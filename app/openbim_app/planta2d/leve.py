@@ -169,7 +169,8 @@ def _arestas_de_vista(v: np.ndarray, t: np.ndarray, teto: int) -> np.ndarray:
 
 class CamadaLeve:
     def __init__(self, nivel, z_c, faixa, *, max_triangulos=MAX_TRIANGULOS_CAPTURA, niveis_referencia=(),
-                 escala_denominador=ESCALA_PADRAO):
+                 escala_denominador=ESCALA_PADRAO, z_min_outro=None):
+        self.z_min_outro = z_min_outro  # topo minimo da peca de outro nivel; None = acima do piso da faixa
         self.nivel, self.z_c, self.faixa, self.max_triangulos = nivel, z_c, faixa, max_triangulos
         self.niveis_referencia = frozenset(niveis_referencia)  # nivel de baixo: entra em vista mesmo sem cruzar o plano
         self.escala_denominador = float(escala_denominador)
@@ -259,7 +260,9 @@ class CamadaLeve:
             z0, z1 = float(v[:, 2].min()), float(v[:, 2].max())
         eh_viga = bool(getattr(m, "eh_viga", False))
         cruza = z0 < zp < z1
-        if outro and not cruza and m.nivel not in self.niveis_referencia and not (eh_viga and z1 > zp):
+        z_min = self.faixa[0] + 1e-3 if self.z_min_outro is None else self.z_min_outro
+        visivel = z0 <= zp and z1 >= z_min
+        if outro and not (cruza or visivel) and m.nivel not in self.niveis_referencia and not (eh_viga and z1 > zp):
             return None
         base = {"nivel": m.nivel, "outro": outro, "eixo": None, "z_topo": float(z1), "eh_viga": eh_viga,
                 "eh_rodape": bool(getattr(m, "eh_rodape", False))}
@@ -327,6 +330,10 @@ class CamadaLeve:
                 d["hachura_vista"] = d["hachura_vista"] + (dx, dy, dx, dy)
             d["prov"] = True
             self._por(g, d)
+
+    def caixa_de(self, guid):
+        """So a caixa, sem as copias de peca(): a selecao por caixa roda a cada quadro do arrasto."""
+        return tuple(self._p[guid]["caixa"])
 
     def consultar_caixa(self, xmin, ymin, xmax, ymax):
         i0, j0, i1, j1 = (int(np.floor(c / _CELULA)) for c in (xmin, ymin, xmax, ymax))

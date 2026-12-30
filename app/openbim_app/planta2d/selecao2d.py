@@ -150,7 +150,7 @@ def caixa(camada, p0, p1, escondidos=(), atual=(), ctrl=False):
     for g in camada.consultar_caixa(xmin, ymin, xmax, ymax):
         if g in esc or camada.eh_referencia(g) and not len(camada.peca(g).segmentos):
             continue
-        c = camada.peca(g).caixa
+        c = camada.caixa_de(g)
         if janela and not (c[0] >= xmin - _TOL and c[1] >= ymin - _TOL and c[2] <= xmax + _TOL and c[3] <= ymax + _TOL):
             continue
         novos.append(g)
