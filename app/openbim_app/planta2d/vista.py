@@ -660,20 +660,31 @@ class VistaPlanta(QWidget):
     def _achado_caixa(self):
         return self._na_caixa(*self._caixa) if self._caixa and self._arrastou(*self._caixa) else None
 
-    def _pintar_realce_caixa(self, pt, achado):
-        w, h, dpr = self.width(), self.height(), self.devicePixelRatioF()
-        chave = (achado, self.camada.versao, tuple(self._centro), self._mpp, w, h, dpr)
+    def _pintar_cortes(self, pt, cortes):
+        """Linhas de nivel e de corte: o que fica entre o fundo e o realce."""
+        marcado = self.edicao_corte.gid
+        mm = corte_linha.px_por_mm(getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO), self._mpp)
+        if self._niveis:
+            corte_linha.pintar_niveis(pt, self._niveis, self._janela_u, self.mundo_para_tela, COR_VISTA, mm)
+        corte_linha.pintar(pt, [c for c in cortes if c.gid != marcado], self.mundo_para_tela, self._corte_pre, COR_CORTE,
+                           COR_REALCE, mm)
+        corte_linha.pintar(pt, [c for c in cortes if c.gid == marcado], self.mundo_para_tela, marcado,
+                           COR_CORTE, COR_REALCE, mm)
+
+    def _com_realce_caixa(self, fundo, cortes, achado):
+        """Copia opaca do fundo com o realce da caixa: camada transparente a parte mudaria o antialias."""
+        chave = (achado, self.camada.versao, fundo.cacheKey(), cortes, self.edicao_corte.gid, self._corte_pre,
+                 self._niveis, self._janela_u)
         c = self._cx_pintado
         if c is None or c[0] is not self.camada or c[1] != chave:
-            pm = QPixmap(self.size() * dpr)
-            pm.setDevicePixelRatio(dpr)
-            pm.fill(Qt.transparent)
+            pm = QPixmap(fundo)
             p = QPainter(pm)
             p.setRenderHint(QPainter.Antialiasing)
-            lote.pintar(p, lote.montar(self._blocos_caixa(*achado)), w, h, self._centro, self._mpp)
+            self._pintar_cortes(p, cortes)
+            lote.pintar(p, lote.montar(self._blocos_caixa(*achado)), self.width(), self.height(), self._centro, self._mpp)
             p.end()
             c = self._cx_pintado = self.camada, chave, pm
-        pt.drawPixmap(0, 0, c[2])
+        return c[2]
 
     def _blocos_caixa(self, pecas, desenhos):
         """Contorno de cada peca na caixa, montado uma vez por arrasto (modelo grande)."""
@@ -698,22 +709,17 @@ class VistaPlanta(QWidget):
 
     def paintEvent(self, ev):
         pm = self._obter_fundo_pixmap()
+        cortes, achado = self.edicao_corte.na_tela(), self._achado_caixa()
+        if pronto := achado and pm is not None:
+            pm = self._com_realce_caixa(pm, cortes, achado)
         pt = QPainter(self)
         pt.setRenderHint(QPainter.Antialiasing)
         if pm is not None:
             pt.drawPixmap(0, 0, pm)
         else:
             pt.fillRect(self.rect(), Qt.white)
-        cortes, marcado = self.edicao_corte.na_tela(), self.edicao_corte.gid
-        mm = corte_linha.px_por_mm(getattr(self.camada, "escala_denominador", leve.ESCALA_PADRAO), self._mpp)
-        if self._niveis:
-            corte_linha.pintar_niveis(pt, self._niveis, self._janela_u, self.mundo_para_tela, COR_VISTA, mm)
-        corte_linha.pintar(pt, [c for c in cortes if c.gid != marcado], self.mundo_para_tela, self._corte_pre, COR_CORTE,
-                           COR_REALCE, mm)
-        corte_linha.pintar(pt, [c for c in cortes if c.gid == marcado], self.mundo_para_tela, marcado,
-                           COR_CORTE, COR_REALCE, mm)
-        if achado := self._achado_caixa():
-            self._pintar_realce_caixa(pt, achado)
+        if not pronto:
+            self._pintar_cortes(pt, cortes)
         lote.pintar(pt, lote.montar(self._blocos_realce(achado, False)), self.width(), self.height(), self._centro, self._mpp)
         if self._caixa:
             x0, y0, x1, y1 = self._caixa

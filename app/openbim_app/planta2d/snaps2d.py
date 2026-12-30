@@ -156,9 +156,12 @@ def _paralelos(seg, cursor, inicio, raio_m) -> list[tuple[tuple[float, float], t
         return []
     pes, dist, seg_ok = proj
     idxs = np.argsort(dist, kind="stable")
+    pes, seg_ok = np.ascontiguousarray(pes[idxs]), seg_ok[idxs]
+    # grade ortogonal: milhares de retas dão o mesmo pé; o repetido exato sai aqui, a grade o recusaria um a um
+    primeiros = np.sort(np.unique(pes.view(np.complex128)[:, 0], return_index=True)[1])
     grade = _Grade2D()
     out = []
-    for p, s in zip(pes[idxs].tolist(), seg_ok[idxs].tolist()):
+    for p, s in zip(pes[primeiros].tolist(), seg_ok[primeiros].tolist()):
         x, y = p[0], p[1]
         if grade.aceitar(x, y):
             out.append(((x, y), (s[0], s[1], s[2], s[3])))
