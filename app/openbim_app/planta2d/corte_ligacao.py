@@ -260,12 +260,14 @@ class LigacaoCorte(LigacaoPlanta):
             self._iniciar_coleta_tudo(self._q)
             return
         if rev == self._rev:
-            self._pecas = {g: val for g, val in coletadas.items() if g in self._v._caixas}
+            self._pecas = {g: val for g, val in coletadas.items() if self._v._caixas.get(g) is val[2]}
         else:
             for g, val in coletadas.items():
-                if self._rev_peca.get(g, 0) <= rev and g in self._v._caixas:
+                if self._rev_peca.get(g, 0) <= rev and self._v._caixas.get(g) is val[2]:
                     self._pecas[g] = val
         self.camada.remover([g for g in self.camada.guids() if g not in self._pecas])
+        self._rev_pedida = None  # fase 2 pedida no meio da coleta saiu parcial
+        self._definir_simplificada(True)
         self._t2.start()
         self.planta_atualizada.emit()
 
@@ -411,7 +413,11 @@ class LigacaoCorte(LigacaoPlanta):
                     return None
                 if not calcular_corte:
                     return gl, rev, 0, None, None, None, pecas_f1
-                return calcula(pecas_f1)
+                try:
+                    return calcula(pecas_f1)
+                except Exception:  # a malha ja veio: a fase 2 tenta com ela
+                    log.warning("corte %s: fase 1 falhou", self.gid, exc_info=True)
+                    return gl, rev, 0, None, None, None, pecas_f1
             finally:
                 f1.set()
         self._submeter(fn, self._calculado, fila=self._fila2 if fase == 2 else None)
@@ -426,7 +432,7 @@ class LigacaoCorte(LigacaoPlanta):
                 if self._rev_peca.get(g) == rev:
                     self._pecas[g] = val
                     atualizou = True
-            if atualizou and (self._rev_pedida == rev or rev <= self._rev_f2):
+            if atualizou and ((self._rev_pedida or 0) >= rev or rev <= self._rev_f2):
                 self._rev_pedida = None
                 self._definir_simplificada(True)
                 if self.widget.isVisible():
