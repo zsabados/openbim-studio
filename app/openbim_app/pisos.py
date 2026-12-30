@@ -1093,7 +1093,7 @@ def trocar_nivel(f, e, n):
 def seguir_paredes(f, lado, mexidas=None, *, ignorar=()):
     """Recalcula pisos, forros e rodapés depois de mexer em paredes. Devolve guids que viraram soltos."""
     from openbim_app import rodapes
-    rodapes.seguir(f, lado, mexidas)
+    rodapes.seguir(f, lado)  # sem filtro: parede ou janela que muda corta rodapé que não a cita
     return sorted(g for fam in (PISO, FORRO) for g in _seguir(f, lado, fam, mexidas, ignorar))
 
 
@@ -1104,9 +1104,13 @@ def _seguir(f, lado, fam, mexidas, ignorar):
     lado = _lado_de(lado)
     ign = set(ignorar or ())
     mex = None if mexidas is None else set(mexidas)
+    if mex is not None and not mex:
+        return []
     soltos = []
     for i, g, r in registros(lado, fam.colecao):
         if g in ign:
+            continue
+        if mex is not None and (not _reg_ok(r) or r["solto"] or not (set(r["paredes"]) & mex)):
             continue
         try:
             s = f.by_guid(g)
@@ -1115,9 +1119,7 @@ def _seguir(f, lado, fam, mexidas, ignorar):
         if s is None or s.is_a() not in fam.classes:
             lado.apagar(fam.colecao, i)
             continue
-        if not _reg_ok(r) or r["solto"]:
-            continue
-        if mex is not None and not (set(r["paredes"]) & mex):
+        if mex is None and (not _reg_ok(r) or r["solto"]):
             continue
         mot, geo_atual = _analisar(f, g, fam)
         if mot is not None or geo_atual.tipo is None:
