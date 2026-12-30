@@ -10,7 +10,7 @@ import ifcopenshell
 from PySide6.QtCore import (
     QAbstractItemModel, QByteArray, QItemSelection, QItemSelectionModel, QMimeData, QModelIndex, QSize, Qt, Signal,
 )
-from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QPushButton, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QTreeView, QVBoxLayout,
@@ -348,6 +348,18 @@ class PainelModelo(QDockWidget):
         self.lbl_vazio = QLabel(self.tr("Nenhum projeto aberto."), self._pilha)
         self.lbl_vazio.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.arvore_view = QTreeView(self._pilha)
+        pal_arvore = self.arvore_view.palette()
+        pal_arvore.setColor(QPalette.ColorRole.Highlight, QColor(TOKENS["accent-tint"]))
+        pal_arvore.setColor(QPalette.ColorRole.HighlightedText, QColor("#1A1A1A"))
+        self.arvore_view.setPalette(pal_arvore)
+        self.arvore_view.setStyleSheet(
+            f"QTreeView {{ background: {TOKENS['bg-canvas']}; border: none; outline: 0;"
+            f" show-decoration-selected: 1; selection-background-color: {TOKENS['accent-tint']};"
+            " selection-color: #1A1A1A; }\n"
+            "QTreeView::item { min-height: 24px; border-radius: 0px; }\n"
+            f"QTreeView::item:hover {{ background: {TOKENS['bg-field']}; }}\n"
+            f"QTreeView::item:selected {{ background: {TOKENS['accent-tint']}; color: #1A1A1A; }}\n"
+        )
         self._modelo = ModeloArvore(self.arvore_view)
         self.arvore_view.setModel(self._modelo)
         self.arvore_view.setItemDelegate(DelegateArvore(self.arvore_view))

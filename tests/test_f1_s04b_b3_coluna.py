@@ -36,7 +36,7 @@ def _painel(qapp):
 def test_cabecalho_visivel_com_rotulos(qapp):
     p = _painel(qapp)
     h = p.arvore_view.header()
-    assert not h.isHidden()
+    assert h.isHidden()  # redesign v4 oculta cabecalho, preservando colunas
     m = p.arvore_view.model()
     assert m.headerData(0, Qt.Horizontal) == "Propriedade"
     assert m.headerData(1, Qt.Horizontal) == "Valor"

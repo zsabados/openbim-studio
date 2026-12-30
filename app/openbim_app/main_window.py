@@ -22,7 +22,8 @@ import shiboken6
 from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
+    QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QTabWidget, QToolBar, QWidget,
 )
 
 from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
@@ -75,6 +76,7 @@ from openbim_app.preferencias import (
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import configurar_abas_dock_v4
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.vistas_abas import AbasVistas
@@ -160,9 +162,9 @@ class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("OpenBIM Studio"))
-        icone = icone_aplicacao()
-        if not icone.isNull():
-            self.setWindowIcon(icone)
+        ic_app = icone_aplicacao()
+        if not ic_app.isNull():
+            self.setWindowIcon(ic_app)
         self.resize(1024, 700)
         self._profundidade_corte = None  # F2-V2D-B5: a última usada, em metros
         self.setAcceptDrops(True)
@@ -310,6 +312,13 @@ class MainWindow(QMainWindow):
         self.painel_modelo.painel_vistas.apagar_pedido.connect(self._apagar_vista)
         self.painel_propriedades.setMinimumWidth(240)
         self.painel_modelo.setMinimumWidth(240)
+        self.painel_propriedades.setWindowIcon(icone("adj", 15, "repouso"))
+        self.painel_modelo.setWindowIcon(icone("tree", 15, "repouso"))
+        self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+        self._abas_dock_v4 = configurar_abas_dock_v4(self, {
+            self.painel_modelo: "tree",
+            self.painel_propriedades: "adj",
+        })
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_propriedades)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_modelo)
         self.splitDockWidget(self.painel_propriedades, self.painel_modelo, Qt.Orientation.Vertical)
