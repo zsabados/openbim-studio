@@ -8,7 +8,7 @@ import logging
 import math
 import queue
 import threading
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 LETRAS_SNAP = frozenset("EMIPCL")
 ESPERA_LER = 5.0
 ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desenho completo (C8c)
+LIMITE_CACHE_COMPLETO = 4
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
 # gl: geracao da limpeza; gp: do parcial (None com cena); refs: niveis em subjacencia; guarda: (malhas a guardar, guids a tirar)
@@ -334,12 +335,52 @@ class LigacaoPlanta(QObject):
         gl = self._gl
         self._submeter(lambda: gl, chegou)
 
+    def _cache_completo(self):
+        c = getattr(self._j, "_cache_completo", None)
+        return c if isinstance(c, OrderedDict) else None
+
+    def _chave_cache_completo(self, rev):
+        if self._params is None or self._tipo == "FORRO":
+            return None
+        base = self._base_de_agora()
+        if base is None or any(x is None for x in base):
+            return None
+        return (self.gid, self._tipo, base, self._params[2], self._escala, rev)
+
+    def _guardar_cache_completo(self, rev, grupos, hach, incompleta, motor) -> None:
+        cache = self._cache_completo()
+        chave = self._chave_cache_completo(rev)
+        if cache is None or chave is None or incompleta:
+            return
+        cache[chave] = (dict(grupos), dict(hach), bool(incompleta), list(motor) if motor is not None else None)
+        cache.move_to_end(chave)
+        while len(cache) > LIMITE_CACHE_COMPLETO:
+            cache.popitem(last=False)
+
+    def _restaurar_cache_completo(self, rev, base) -> bool:
+        cache = self._cache_completo()
+        chave = self._chave_cache_completo(rev)
+        if cache is None or chave is None or chave not in cache:
+            return False
+        cache.move_to_end(chave)
+        grupos, hach, incompleta, motor = cache[chave]
+        self._completo, self._hach = (rev, dict(grupos)), dict(hach)
+        self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
+        self._base = base if motor == [] and not incompleta else None
+        self._hach_pedida = None
+        self._definir_simplificada(bool(incompleta))
+        self._trocar()
+        self.planta_atualizada.emit()
+        return True
+
     def pedir_completo(self) -> None:
         if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
             return
         pr = self._pr
         agora = self._base_de_agora()
         parcial = self._completo is not None and self._base is not None and self._base == agora
+        if not parcial and self._restaurar_cache_completo(pr.historico.revisao, agora):
+            return
         so = {"so_guids": sorted(self._devendo)} if parcial else {}
         try:
             self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
@@ -425,6 +466,7 @@ class LigacaoPlanta(QObject):
             self._completo, self._hach = (rev, grupos), hach
             self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
             self._base = self._base_em_voo if motor == [] and not incompleta else None
+            self._guardar_cache_completo(rev, grupos, hach, incompleta, motor)
         self._hach_pedida = None
         self._definir_simplificada(c is None or c[2])
         self._trocar()
@@ -453,6 +495,9 @@ class LigacaoPlanta(QObject):
             if self._completo is completo:  # outro completo ou limpeza: descarta
                 self._hach_pedida = None
                 self._hach.update(hach)
+                cache, chave = self._cache_completo(), self._chave_cache_completo(completo[0])
+                if cache is not None and chave in cache:
+                    cache[chave][1].update(hach)
                 self._trocar()
         self._submeter(lambda: calcular_hachuras(faltam, mats, esc), chegou)
 

@@ -457,11 +457,22 @@ def _com_registro(lado, guids):
     return regs
 
 
+def _usa_parede(r, mex):
+    return (r["parede"] in mex
+            or any(isinstance(r.get(k), list) and len(r[k]) >= 2 and r[k][0] == "canto" and r[k][1] in mex
+                   for k in ("ini", "fim")))
+
+
 def seguir(f, lado, mexidas=None):
     """Recalcula os rodapés depois de qualquer mudança. Dentro de transação.
-    `mexidas` não filtra: a mudança numa parede mexe no canto das outras, e porta apagada só traz os guids dela."""
+    Quando `mexidas` é passado, filtra registros ligados às paredes mexidas (vazio retorna rápido; None = cheio)."""
+    mex = None if mexidas is None else set(mexidas)
+    if mex is not None and not mex:
+        return
     lado, cache = pisos._lado_de(lado), {}
     for i, g, r in pisos.registros(lado, COLECAO):
+        if mex is not None and g not in mex and not (_reg_ok(r) and _usa_parede(r, mex)):
+            continue
         if _por(f, g) is None:
             lado.apagar(COLECAO, i)
         elif _reg_ok(r) and _analisar(f, g)[0] is None:  # peça editada fora fica como está

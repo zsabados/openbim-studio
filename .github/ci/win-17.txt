@@ -114,3 +114,4 @@ tests/test_f2_v4_c7a2_oraculo.py
 tests/test_f2_v4_c7b_oraculo_a.py
 tests/test_f2_v4_c7c_oraculo.py
 tests/test_f2_v4_c7d_oraculo.py
+tests/test_f2_desemp_f1_oraculo.py
