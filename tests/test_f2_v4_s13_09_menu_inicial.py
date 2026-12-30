@@ -122,3 +122,78 @@ def test_menu_inicial_drag_and_drop_ifc(tmp_path, monkeypatch):
         w.tela_inicial.dropEvent(drop)
         assert drop.isAccepted()
         assert chamadas == [str(tmp_path / "Modelo.ifc")]
+
+
+def test_menu_inicial_oculta_superficies_e_flutuantes_3d_no_obimcore(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import shiboken6
+    from PySide6.QtCore import QEvent
+    from PySide6.QtGui import QWindow
+    from openbim_app.viewport import painel_3d
+
+    janelas = []
+
+    class _Cena:
+        def __init__(self, gl):
+            self.w = QWidget()
+            self._host = QWindow()
+            self._host.resize(200, 200)
+            self._host.show()
+            j = QWindow(self._host)
+            j.resize(200, 200)
+            j.show()
+            janelas.append(j)
+
+        def viewport_ptr(self):
+            return shiboken6.getCppPointer(self.w)[0]
+
+        def __getattr__(self, nome):
+            if nome not in ("iniciar", "parar", "limpar", "enquadrar", "parar_animacao", "definir_estilo_destaque", "definir_tampa_corte"):
+                raise AttributeError(nome)
+            return lambda *a, **k: None
+
+    monkeypatch.setattr(painel_3d, "_nome_plataforma", lambda: "xcb")
+    monkeypatch.setattr(painel_3d, "_carregar_obimcore", lambda: SimpleNamespace(Cena=_Cena, agora=lambda: 0.0))
+
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        w.resize(1120, 680)
+        w.show()
+        QApplication.processEvents()
+
+        v = w.viewport_3d
+        assert v.motor_ativo() == "obimcore"
+        assert len(v._superficies) == 2
+        assert v._oculto_por_sobreposicao is True
+        assert all(not s.isVisible() for s in v._superficies)
+        assert not v.cubo_vistas.isVisible()
+        assert not v.botao_corte.isVisible()
+        assert w.abas.isVisible()
+        assert w.viewport_3d.isVisible()
+
+        QApplication.sendEvent(v._superficies[0], QEvent(QEvent.FocusOut))
+        v.navegacao.dica_mudou.emit("Pronto")
+        assert "Escolha um projeto recente" in w.statusBar().currentMessage()
+
+        w.projeto = object()
+        w._sincronizar_tela_inicial()
+        QApplication.processEvents()
+
+        assert not w.tela_inicial.isVisible()
+        assert v._oculto_por_sobreposicao is False
+        assert all(s.isVisible() for s in v._superficies)
+        assert v.cubo_vistas.isVisible()
+        assert v.botao_corte.isVisible()
+
+        w.projeto = None
+        w._sincronizar_tela_inicial()
+        QApplication.processEvents()
+
+        assert w.tela_inicial.isVisible()
+        assert v._oculto_por_sobreposicao is True
+        assert all(not s.isVisible() for s in v._superficies)
+        assert not v.cubo_vistas.isVisible()
+        assert not v.botao_corte.isVisible()
+
+    for j in janelas:
+        if shiboken6.isValid(j) and j.parent() is not None:
+            j.parent().destroy()

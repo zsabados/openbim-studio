@@ -175,6 +175,7 @@ class MainWindow(QMainWindow):
         self._resumo = ""
         self._caminho_ifc = None
         self.projeto = None
+        self._lote_avulso_3d = False
         self._projeto_anterior = None
         self._camera_anterior = None
         self._geracao_abertura = 0
@@ -380,7 +381,9 @@ class MainWindow(QMainWindow):
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.parede_criada.connect(self._parede_criada)
-        v.dica_mudou.connect(self.barra_estado.definir_dica)
+        v.dica_mudou.connect(self._ao_receber_dica_3d)
+        if hasattr(v, "pecas_mudaram"):
+            v.pecas_mudaram.connect(self._ao_mudar_pecas_3d)
         if hasattr(v, "medida_mudou"):
             v.medida_mudou.connect(self.barra_estado.definir_medida)
         v.voo_mudou.connect(self._voo_mudou)
@@ -1812,16 +1815,33 @@ class MainWindow(QMainWindow):
         if self.tela_inicial.isVisible():
             self.tela_inicial.raise_()
 
+    def _tela_inicial_visivel(self) -> bool:
+        return self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d
+
+    def _ao_receber_dica_3d(self, texto: str) -> None:
+        if texto == "Pronto" and self._tela_inicial_visivel() and self.statusBar().currentMessage():
+            return
+        self.barra_estado.definir_dica(texto)
+
+    def _ao_mudar_pecas_3d(self, lote, _remover) -> None:
+        if lote is not None and self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d:
+            self._lote_avulso_3d = True
+            self._sincronizar_tela_inicial()
+
     def _sincronizar_tela_inicial(self) -> None:
         if not hasattr(self, "tela_inicial"):
             return
-        mostrar = self.projeto is None and not self.abertura_em_curso()
+        mostrar = self._tela_inicial_visivel()
+        self.viewport_3d.definir_oculto_por_sobreposicao(mostrar)
         if mostrar:
             self.tela_inicial.atualizar()
             self.tela_inicial.show()
             self._posicionar_tela_inicial()
+            if not self.statusBar().currentMessage() and not self.last_error:
+                self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
         else:
             self.tela_inicial.hide()
+            self.viewport_3d._posicionar_cubo()
         if hasattr(self, "barra_superior"):
             self.barra_superior.atualizar()
 
@@ -3940,6 +3960,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.cancelar_carga()
         self._soltar_recarga()
         self._resetar_camera_inicial()
+        self._lote_avulso_3d = False
         self._atualizar_titulo()
         self._sincronizar_tela_inicial()
 
@@ -3981,6 +4002,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.definir_eixos([], [])
         pr = self.projeto
         self.projeto = None
+        self._lote_avulso_3d = False
         self._atualizar_menu_plantas()
         self._parcial_pend, self._parcial_gen = [], self._parcial_gen + 1  # resultado do parcial em curso é descartado
         self._estado_inicial_pendente = None
@@ -4026,6 +4048,7 @@ class MainWindow(QMainWindow):
         self._produtos_3d = {}
         self._arvore_pronta = False
         self._modelo_ifc = None
+        self._lote_avulso_3d = False
         self._estado_inicial_pendente = None
         self._resumo = ""
         self._definir_pecas_sem_desenho([])

@@ -138,7 +138,7 @@ class ControladorParede(QObject):
         p = self._p
         p._atualizar_linhas()
         f = self._d.fantasma() if self._d else None
-        if f is None or not p.isVisible() or not p._superficies:
+        if f is None or not p.isVisible() or getattr(p, "_oculto_por_sobreposicao", False) or not p._superficies:
             self.cartao.hide()
             return
         self.cartao.setStyleSheet(self.cartao.styleSheet().split(" /*")[0] + (" /*x*/ QLabel { color: #C00000; }" if self._d.texto_invalido else ""))
