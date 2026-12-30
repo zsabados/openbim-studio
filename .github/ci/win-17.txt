@@ -117,3 +117,4 @@ tests/test_f2_v4_c7d_oraculo.py
 tests/test_f2_desemp_f1_oraculo.py
 tests/test_f2_desemp_f2_planta_parcial_oraculo.py
 tests/test_f2_planta_teto_parcial_oraculo.py
+tests/test_c4_visib_nativo_equivalencia_oraculo.py

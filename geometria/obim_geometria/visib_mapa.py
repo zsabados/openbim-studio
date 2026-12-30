@@ -22,8 +22,9 @@ _obter_chamadas_py = visib_nativo.obter_chamadas_py
 _zerar_chamadas_py = visib_nativo.zerar_chamadas_py
 
 
-def _mapa_z_conservador(A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, mx_x, mx_y, res_c):
-    """Constroi z_full em blocos: limite inferior garantido de Z em toda a extensao da celula."""
+def _mapa_z_conservador_py(A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, mx_x, mx_y, res_c):
+    """Constroi z_full em blocos: limite inferior garantido de Z em toda a extensao da celula (versao Python)."""
+    visib_nativo.registrar_chamada_py("mapa_z_conservador")
     Wc = int(math.ceil((mx_x - mn_x) / res_c)) + 2
     Hc = int(math.ceil((mx_y - mn_y) / res_c)) + 2
     zf = np.full((Hc, Wc), -np.inf, dtype=np.float64)
@@ -68,8 +69,20 @@ def _mapa_z_conservador(A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y
     return zf, Wc, Hc
 
 
-def _varrer_cels_triangulos(cand, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, cg, Wc, Hc):
-    """Varre faixas de linhas de `cand` retornando colunas cobertas (com 1 celula de folga)."""
+def _mapa_z_conservador(A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, mx_x, mx_y, res_c):
+    """Constroi z_full: limite inferior garantido de Z em toda a extensao da celula."""
+    if visib_nativo.visib_nativo_ligado():
+        fn = visib_nativo.exigir("mapa_z_conservador")
+        arrs = [np.asarray(v, dtype=np.float64) for v in (A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1)]
+        zf = fn(*arrs, float(mn_x), float(mn_y), float(mx_x), float(mx_y), float(res_c))
+        Hc, Wc = zf.shape
+        return zf, int(Wc), int(Hc)
+    return _mapa_z_conservador_py(A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, mx_x, mx_y, res_c)
+
+
+def _varrer_cels_triangulos_py(cand, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, cg, Wc, Hc):
+    """Varre faixas de linhas de `cand` retornando colunas cobertas (versao Python)."""
+    visib_nativo.registrar_chamada_py("varrer_cels_triangulos")
     iy0 = np.maximum(0, np.floor((ty0[cand] - mn_y) / cg).astype(np.int64) - 1)
     iy1 = np.minimum(Hc - 1, np.floor((ty1[cand] - mn_y) / cg).astype(np.int64) + 1)
     rows = iy1 - iy0 + 1
@@ -96,6 +109,87 @@ def _varrer_cels_triangulos(cand, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y,
         return cov, z, z, z, z
     loc_a, iy_a, ix0_a, ix1_a = (np.concatenate(x) for x in zip(*faixas))
     return cov, loc_a, iy_a, ix0_a, ix1_a
+
+
+def _varrer_cels_triangulos(cand, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, cg, Wc, Hc):
+    """Varre faixas de linhas de `cand` retornando colunas cobertas (com 1 celula de folga)."""
+    if visib_nativo.visib_nativo_ligado():
+        fn = visib_nativo.exigir("varrer_cels_triangulos")
+        return fn(
+            np.asarray(cand, dtype=np.int64),
+            *(np.asarray(v, dtype=np.float64) for v in (nx_, ny_, cc_, tx0, tx1, ty0, ty1)),
+            float(mn_x), float(mn_y), float(cg), int(Wc), int(Hc),
+        )
+    return _varrer_cels_triangulos_py(cand, nx_, ny_, cc_, tx0, tx1, ty0, ty1, mn_x, mn_y, cg, Wc, Hc)
+
+
+def _cull_tris_py(kept, ea_, eb_, kx0, kx1, ky0, ky1, mn_x, mn_y, dx_dom, dy_dom, n=512):
+    """Mantem triangulos cuja caixa toca celula coberta pela caixa de alguma aresta (versao Python)."""
+    visib_nativo.registrar_chamada_py("cull_tris")
+    if len(kept) == 0 or len(ea_) == 0:
+        return kept[:0]
+    c = max(dx_dom, dy_dom, 1e-9) / n
+    W = int(dx_dom / c) + 3
+    H = int(dy_dom / c) + 3
+
+    def ij(x, y):
+        return (
+            np.clip(np.floor((x - mn_x) / c).astype(np.int64), 0, W - 1),
+            np.clip(np.floor((y - mn_y) / c).astype(np.int64), 0, H - 1),
+        )
+
+    pad = max(3.0 * c, 1e-6)
+    bx0 = float(min(ea_[:, 0].min(), eb_[:, 0].min())) - pad
+    bx1 = float(max(ea_[:, 0].max(), eb_[:, 0].max())) + pad
+    by0 = float(min(ea_[:, 1].min(), eb_[:, 1].min())) - pad
+    by1 = float(max(ea_[:, 1].max(), eb_[:, 1].max())) + pad
+    sel = np.nonzero((kx1 >= bx0) & (kx0 <= bx1) & (ky1 >= by0) & (ky0 <= by1))[0]
+    if len(sel) == 0:
+        return kept[:0]
+    kept = kept[sel]
+    ex0, ey0 = ij(np.minimum(ea_[:, 0], eb_[:, 0]), np.minimum(ea_[:, 1], eb_[:, 1]))
+    ex1, ey1 = ij(np.maximum(ea_[:, 0], eb_[:, 0]), np.maximum(ea_[:, 1], eb_[:, 1]))
+    ex0 = np.maximum(ex0 - 1, 0)
+    ey0 = np.maximum(ey0 - 1, 0)
+    ex1 = np.minimum(ex1 + 1, W - 1)
+    ey1 = np.minimum(ey1 + 1, H - 1)
+    gx0, gx1 = int(ex0.min()), int(ex1.max())
+    gy0, gy1 = int(ey0.min()), int(ey1.max())
+    qx0, qy0 = ij(kx0[sel], ky0[sel])
+    qx1, qy1 = ij(kx1[sel], ky1[sel])
+    ok_ov = (qx1 >= gx0) & (qx0 <= gx1) & (qy1 >= gy0) & (qy0 <= gy1)
+    if not np.any(ok_ov):
+        return kept[:0]
+    kept = kept[ok_ov]
+    Hl, Wl = gy1 - gy0 + 1, gx1 - gx0 + 1
+    ex0_l, ex1_l = ex0 - gx0, ex1 - gx0
+    ey0_l, ey1_l = ey0 - gy0, ey1 - gy0
+    dif = np.zeros((Hl + 1, Wl + 1), np.int64)
+    np.add.at(dif, (ey0_l, ex0_l), 1)
+    np.add.at(dif, (ey0_l, ex1_l + 1), -1)
+    np.add.at(dif, (ey1_l + 1, ex0_l), -1)
+    np.add.at(dif, (ey1_l + 1, ex1_l + 1), 1)
+    occ = (dif.cumsum(0).cumsum(1)[:Hl, :Wl] > 0).astype(np.int64)
+    sat = np.zeros((Hl + 1, Wl + 1), np.int64)
+    sat[1:, 1:] = occ.cumsum(0).cumsum(1)
+    cx0 = np.maximum(qx0[ok_ov], gx0) - gx0
+    cx1 = np.minimum(qx1[ok_ov], gx1) - gx0
+    cy0 = np.maximum(qy0[ok_ov], gy0) - gy0
+    cy1 = np.minimum(qy1[ok_ov], gy1) - gy0
+    tot = sat[cy1 + 1, cx1 + 1] - sat[cy0, cx1 + 1] - sat[cy1 + 1, cx0] + sat[cy0, cx0]
+    return kept[tot > 0]
+
+
+def _cull_tris_dispatch(kept, ea_, eb_, kx0, kx1, ky0, ky1, mn_x, mn_y, dx_dom, dy_dom, n=512):
+    """Despachante de cull de triangulos por celula."""
+    if visib_nativo.visib_nativo_ligado():
+        fn = visib_nativo.exigir("cull_tris")
+        return fn(
+            np.asarray(kept, dtype=np.int64),
+            *(np.asarray(v, dtype=np.float64) for v in (ea_, eb_, kx0, kx1, ky0, ky1)),
+            float(mn_x), float(mn_y), float(dx_dom), float(dy_dom), int(n),
+        )
+    return _cull_tris_py(kept, ea_, eb_, kx0, kx1, ky0, ky1, mn_x, mn_y, dx_dom, dy_dom, n)
 
 
 def _unir_intervalos_py(He: np.ndarray, Hlo: np.ndarray, Hhi: np.ndarray):
