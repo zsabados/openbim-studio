@@ -208,10 +208,11 @@ class PainelPropriedades(QDockWidget):
         self.btn_salvar_3d.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_salvar_3d.hide()
         cab_v.addWidget(self.btn_salvar_3d)
+        self.painel_campos = PainelCampos(conteudo)
+        self.painel_campos.topo_mudou.connect(self._sincronizar_cabecalho_tipo)
+        cab_v.addWidget(self.painel_campos.topo)
         self._cab_ajuste.hide(); layout.addWidget(self._cab_ajuste)
 
-        self.painel_campos = PainelCampos(conteudo)
-        layout.addWidget(self.painel_campos.topo)
         self.painel_parede = PainelParede(conteudo)
         layout.addWidget(self.painel_parede)
         self.painel_piso = PainelPiso(conteudo)
@@ -233,13 +234,9 @@ class PainelPropriedades(QDockWidget):
         for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
                   self.painel_estrutura, self.painel_esquadria):
             p.cmb_tipo.hide()
+            p.btn_mais_tipo.hide()
             self.painel_campos.novo_botao_tipo(p.btn_editar_tipo)
-            p.cont_tipo.layout().addStretch(1)  # sem a lista, "Editar tipo…" fica à esquerda
-            if p.layout():
-                p.layout().setContentsMargins(8, 4, 8, 4)
-        for w in (self.painel_campos.topo, self.painel_campos):
-            if w.layout():
-                w.layout().setContentsMargins(8, 4, 8, 4)
+            p.cont_tipo.hide()
         for w in (self.painel_parede.edt_altura, self.painel_parede.rad_fixa, self.painel_parede.rad_nivel):
             w.hide()
         self.painel_estrutura.sem_altura = True
@@ -466,6 +463,24 @@ class PainelPropriedades(QDockWidget):
         self._pilha.show()
         self._pilha.setCurrentWidget(self.lbl_vazio)
 
+    def _sincronizar_cabecalho_tipo(self, visivel: bool) -> None:
+        if self._ficha is None:
+            return
+        sub = self.tr("Pavimento") if self._ficha.classe == "IfcBuildingStorey" and self._ficha.classe_pt == "IfcBuildingStorey" else self._ficha.classe_pt
+        if visivel:
+            self.lbl_tipo.hide()
+            self.lbl_subtitulo.setText(
+                self.tr("{0} · {1} no projeto").format(sub, self._ficha.tipo_contagem) if self._ficha.tipo_contagem else sub
+            )
+            return
+        self.lbl_subtitulo.setText(sub)
+        if self._ficha.tipo_nome:
+            self.lbl_tipo.setText(f"{self._ficha.tipo_nome} · {self._ficha.tipo_contagem} no projeto")
+            self.lbl_tipo.show()
+        else:
+            self.lbl_tipo.setText("")
+            self.lbl_tipo.hide()
+
     def definir_ficha(self, ficha: Ficha | None) -> None:
         """Exibe a ficha informada ou limpa o painel quando `ficha` for None."""
         if ficha is None:
@@ -476,14 +491,7 @@ class PainelPropriedades(QDockWidget):
         self._lbl_icone.setPixmap(icone(_ICONES_CLASSE.get(ficha.classe, "cube"), 16, "repouso").pixmap(16, 16))
         self._cab_ajuste.show()
         self.lbl_titulo.setText(ficha.nome)
-        sub = self.tr("Pavimento") if ficha.classe == "IfcBuildingStorey" and ficha.classe_pt == "IfcBuildingStorey" else ficha.classe_pt
-        self.lbl_subtitulo.setText(sub)
-        if ficha.tipo_nome:
-            self.lbl_tipo.setText(f"{ficha.tipo_nome} · {ficha.tipo_contagem} no projeto")
-            self.lbl_tipo.show()
-        else:
-            self.lbl_tipo.setText("")
-            self.lbl_tipo.hide()
+        self._sincronizar_cabecalho_tipo(not self.painel_campos.topo.isHidden())
         self._reconstruir_modelo()
         self._sec_outras.show()
         self._atualizar_outras_vis()
