@@ -14,6 +14,7 @@ quando o filho para ou cai é a acusada).
 """
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 import sys
 import time
@@ -220,13 +221,16 @@ def _converter(enviar, params):
     tb = params["tamanho_bloco"] if params["tamanho_bloco"] > 0 and not isolado else max(total, 1)
     estado = {"desl": params.get("desl"), "indice": 0}  # o pai passa o deslocamento do primeiro lote às reinicializações
 
+    def _garantir_desl(grupo):
+        if estado["desl"] is None:  # centro da caixa do primeiro lote, em float64, arredondado ao metro
+            mn = np.min([p[2].min(axis=0) for p in grupo], axis=0)
+            mx = np.max([p[2].max(axis=0) for p in grupo], axis=0)
+            estado["desl"] = np.rint((mn + mx) / 2.0).astype(np.float64)
+            estado["desl"].flags.writeable = False
+
     def emitir(prods, feitos):
         for grupo in _agrupar(prods, params["max_bytes_lote"]):
-            if estado["desl"] is None:  # centro da caixa do primeiro lote, em float64, arredondado ao metro
-                mn = np.min([p[2].min(axis=0) for p in grupo], axis=0)
-                mx = np.max([p[2].max(axis=0) for p in grupo], axis=0)
-                estado["desl"] = np.rint((mn + mx) / 2.0).astype(np.float64)
-                estado["desl"].flags.writeable = False
+            _garantir_desl(grupo)
             enviar("lote", montar_lote(estado["indice"], grupo, estado["desl"], feitos, total))
             estado["indice"] += 1
 
@@ -264,17 +268,53 @@ def _converter(enviar, params):
         if os.environ.get("OBIM_TESTE_MATAR_NO_FIM"):  # gancho de teste: cai depois do último lote
             os._exit(3)
     else:
+        max_bytes = params["max_bytes_lote"]
         for ini in range(0, total, tb):
             bloco = produtos[ini:ini + tb]
             _RETIDO.clear()  # fim do bloco anterior: a memória do gancho de crescimento volta ao sistema
             enviar("fase", "convertendo")  # antes de criar o iterador: a primeira peça é convertida em initialize()
             enviar("bloco", {"rss_mb": pico_memoria_mb(atual=True), "t": time.time(), "pos_emitir_mb": pos_emitir})  # memória de partida do bloco
-            prods, sem = _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, None, crescer)
+            lotes_bloco, atual, bytes_ = [], [], 0
+
+            def empacotar(grupo):
+                _garantir_desl(grupo)
+                lotes_bloco.append(montar_lote(estado["indice"], grupo, estado["desl"], 0, total))
+                estado["indice"] += 1
+
+            def juntar_normal(q):  # empacota float64 -> LoteMalha (float32) em blocos menores sem segurar todo o bloco
+                nonlocal atual, bytes_
+                try:
+                    for p in _dividir(q, max_bytes):
+                        b = len(p[2]) * DTYPE_VERTICE.itemsize
+                        if atual and bytes_ + b > max_bytes:
+                            empacotar(atual)
+                            atual, bytes_ = [], 0
+                        atual.append(p)
+                        bytes_ += b
+                except BaseException:
+                    atual.clear()
+                    bytes_ = 0
+                    raise
+
+            try:
+                _, sem = _bloco(
+                    ifcopenshell, cfg, arq, bloco, {**params, "isolado": False},
+                    enviar, lentas, matar, juntar_normal, crescer,
+                )
+                if atual:
+                    empacotar(atual)
+                    atual.clear()
+            except BaseException:
+                atual.clear()
+                lotes_bloco.clear()
+                raise
             enviar("bloco_fim", {"rss_mb": pico_memoria_mb(atual=True)})  # o pai pode estar atrasado na fila: a medida vem do filho
             feitos += len(bloco)
             if sem:
                 enviar("sem_malha", sem)
-            emitir(prods, feitos)
+            for lt in lotes_bloco:
+                enviar("lote", replace(lt, produtos_feitos=feitos))
+            lotes_bloco.clear()
             pos_emitir = pico_memoria_mb(atual=True)
     tempos["geometria_s"] = time.perf_counter() - t
     try:
@@ -284,28 +324,70 @@ def _converter(enviar, params):
     enviar("fim", {"tempos": tempos, "pico_memoria_mb": pico_memoria_mb(), "mensagens": mensagens, "pos_emitir_mb": pos_emitir})
 
 
+class _ErroEntregar(Exception):
+    pass
+
+
 def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entregar=None, crescer=None):
     """Converte os produtos de um bloco com UM iterador. Devolve (lista ordenada por id, lista de sem malha).
-    Com `entregar` (modo isolado) cada peça sai logo depois do aviso `feitos` e a lista devolvida fica vazia."""
+    Com `entregar`, cada peça sai logo depois do aviso `feitos` (no modo normal em ordem de id) e a lista devolvida fica vazia."""
     porid = {p.id(): p for p in bloco}
-    achados, sem = {}, []
+    isolado = bool(params["isolado"]) if "isolado" in params else bool(entregar)
+    ordem = sorted(porid) if entregar and not isolado else None
+    prox = 0
+    achados, vistos, com_malha, sem = {}, set(), set(), []
 
     def falhou(ids, motivo):
         sem.extend((i, porid[i].GlobalId, porid[i].is_a(), motivo) for i in ids)
+
+    def _entregar(pid, item):
+        try:
+            entregar(item)
+        except BaseException as exc:
+            raise _ErroEntregar() from exc
+        com_malha.add(pid)
+
+    def escoar(tudo=False):
+        nonlocal prox
+        if ordem is None:
+            return
+        while prox < len(ordem) and ordem[prox] in achados:
+            pid = ordem[prox]
+            item = achados.pop(pid)
+            prox += 1
+            if item is not None:
+                _entregar(pid, item)
+        if tudo and achados:
+            for pid in sorted(achados):
+                item = achados.pop(pid)
+                if item is not None:
+                    _entregar(pid, item)
 
     try:
         it = ifcopenshell.geom.iterator(cfg, arq, params["threads"], include=bloco, geometry_library=params["biblioteca"])
         try:
             if not it.initialize():
                 log = " | ".join(str(ifcopenshell.get_log()).splitlines()[-3:])
-                falhou(list(porid), MOTIVO_SEM_GEOMETRIA if entregar else
+                falhou(list(porid), MOTIVO_SEM_GEOMETRIA if isolado else
                        "initialize() falhou" + (f": {log}" if log else ""))
                 return [], sem
             while True:
                 s = it.get()
+                if s.id in vistos:
+                    if not it.next():
+                        break
+                    continue
                 r = produto_para_numpy(s.geometry, paleta_da_peca(s.geometry))
-                if r is not None and s.id in porid:
-                    achados[s.id] = None if entregar else r
+                if s.id in porid:
+                    vistos.add(s.id)
+                    if r is not None:
+                        if ordem is not None:
+                            achados[s.id] = (s.id, porid[s.id].GlobalId, *r)
+                        elif not entregar:
+                            achados[s.id] = r
+                            com_malha.add(s.id)
+                    elif ordem is not None:
+                        achados[s.id] = None
                 guid = porid[s.id].GlobalId if s.id in porid else None
                 if guid is not None and guid == matar:
                     os._exit(3)
@@ -315,19 +397,26 @@ def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entrega
                     _RETIDO.append(np.ones(crescer[guid] * 2**20, dtype=np.uint8))
                 if guid is not None:
                     enviar("feitos", s.id)
-                    if entregar and r is not None and s.id in porid:
-                        entregar((s.id, guid, *r))
+                    if entregar:
+                        if ordem is not None:
+                            escoar()
+                        elif r is not None and s.id in porid:
+                            _entregar(s.id, (s.id, guid, *r))
                 if not it.next():
                     break
+            escoar(tudo=True)
         finally:
             del it
+    except _ErroEntregar as e:
+        raise e.__cause__
     except Exception as e:
-        if entregar and len(porid) > 1:  # não dá para dizer qual peça deu erro: cai, e o pai confirma uma a uma
+        escoar(tudo=True)
+        if isolado and len(porid) > 1:  # não dá para dizer qual peça deu erro: cai, e o pai confirma uma a uma
             enviar("nota", f"erro em um bloco de {len(porid)} peças ({type(e).__name__}: {e}); o filho cai para o pai testar uma a uma")
             os._exit(3)
-        falhou([i for i in porid if i not in achados], f"o conversor falhou nesta peça: {type(e).__name__}: {e}")
+        falhou([i for i in porid if i not in com_malha], f"o conversor falhou nesta peça: {type(e).__name__}: {e}")
     else:
-        falhou([i for i in porid if i not in achados], "o conversor não devolveu geometria para esta peça")
+        falhou([i for i in porid if i not in com_malha], "o conversor não devolveu geometria para esta peça")
     return [] if entregar else [(i, porid[i].GlobalId, *achados[i]) for i in sorted(achados)], sem
 
 

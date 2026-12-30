@@ -13,7 +13,7 @@ import ifcopenshell.util.unit
 from openbim_app import vistas_ifc
 from openbim_app.desenho import auxiliar, selecao
 from openbim_app.desenho.cache import CacheCancelado, assinatura_arquivo, resolver_assinatura
-from openbim_app.desenho.planta import _guardar_no_cache, _registrar_telemetria
+from openbim_app.desenho.planta import _guardar_no_cache, _liberar_memoria, _registrar_telemetria
 from openbim_app.desenho.selecao import (
     Selecao,
     SelecaoInvalida,
@@ -253,18 +253,21 @@ def gerar_corte(
         if (arq_cache is not None and sig_chave is not None)
         else ((None, None),)
     )
-    for idx, (caminho_atual, sig_atual) in enumerate(tentativas):
-        try:
-            return _gerar_corte_uma_vez(
-                ifc, gid_vista, cats, scale, threads, limite_triangulos, limite_s,
-                cancelar, executor, caminho_atual, sig_atual, moveis_caixa2d, profundidade_corte,
-                faixas, cache, motor_visivel, sessao_selecao,
-                filho if caminho_atual is not None else None,
-                str(pasta_cache_geometria) if pasta_cache_geometria is not None else "",
-            )
-        except auxiliar.Divergente:
-            if idx + 1 >= len(tentativas):
-                raise
-            if sessao_selecao is not None:
-                sessao_selecao.invalidar()
-    raise AssertionError("unreachable")
+    try:
+        for idx, (caminho_atual, sig_atual) in enumerate(tentativas):
+            try:
+                return _gerar_corte_uma_vez(
+                    ifc, gid_vista, cats, scale, threads, limite_triangulos, limite_s,
+                    cancelar, executor, caminho_atual, sig_atual, moveis_caixa2d, profundidade_corte,
+                    faixas, cache, motor_visivel, sessao_selecao,
+                    filho if caminho_atual is not None else None,
+                    str(pasta_cache_geometria) if pasta_cache_geometria is not None else "",
+                )
+            except auxiliar.Divergente:
+                if idx + 1 >= len(tentativas):
+                    raise
+                if sessao_selecao is not None:
+                    sessao_selecao.invalidar()
+        raise AssertionError("unreachable")
+    finally:
+        _liberar_memoria()

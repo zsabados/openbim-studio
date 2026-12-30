@@ -2262,7 +2262,7 @@ class MainWindow(QMainWindow):
     def gerente_planta(self):
         if self._gerente_planta is None:
             from openbim_app.desenho.gerente import GerenteDesenho  # tardio (ADR-004)
-            self._gerente_planta = GerenteDesenho(parent=self)
+            self._gerente_planta = GerenteDesenho(teto_memoria_mb=3800.0, parent=self)
         return self._gerente_planta
 
     def _atualizar_aviso_planta(self, *_) -> None:
