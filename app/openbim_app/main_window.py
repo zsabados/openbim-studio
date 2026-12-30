@@ -1844,6 +1844,9 @@ class MainWindow(QMainWindow):
             self.viewport_3d._posicionar_cubo()
         if hasattr(self, "barra_superior"):
             self.barra_superior.atualizar()
+        if not mostrar or self.isVisible():
+            self.coluna_ferramentas.definir_projeto_aberto(not mostrar)
+            self.barra_estado.definir_projeto_aberto(not mostrar)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

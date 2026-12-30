@@ -7,12 +7,12 @@ from functools import lru_cache
 from PySide6.QtCore import QByteArray, QCoreApplication, QElapsedTimer, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QFontMetrics, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStatusBar, QToolButton, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QStatusBar, QToolButton, QWidget
 
 from openbim_app.icones import PASTA as _PASTA_ICONES
 from openbim_app.tema import FONTE_MONO, TOKENS
 
-ALTURA_BARRA = 27
+ALTURA_BARRA = 26
 # ordem da barra; sem icone de intersecao no pacote, "x" (cruz) e o mais proximo
 _SNAPS = (("final", "snapEnd"), ("meio", "snapMid"), ("intersecao", "x"), ("perpendicular", "snapPerp"))
 _TR_CONTEXTO = "BarraEstadoStudio"
@@ -95,6 +95,29 @@ def formatar_fps(fps: int | None) -> str:
     return "FPS -" if fps is None else f"FPS {fps}"
 
 
+class _RotuloElide(QLabel):
+    """QLabel que preserva `text()` completo e elide apenas na pintura quando a barra estreita."""
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(0, super().minimumSizeHint().height())
+
+    def paintEvent(self, _ev) -> None:
+        p = QPainter(self)
+        p.setFont(self.font())
+        p.setPen(self.palette().windowText().color())
+        r = self.contentsRect()
+        txt = QFontMetrics(self.font()).elidedText(self.text(), Qt.TextElideMode.ElideRight, max(0, r.width()))
+        p.drawText(r, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+        p.end()
+
+
+def _separador_vertical() -> QFrame:
+    sep = QFrame()
+    sep.setFixedSize(1, 12)
+    sep.setStyleSheet("background: #E0E0E0; border: none;")
+    return sep
+
+
 class BarraEstadoStudio(QObject):
     cancelar_pedido = Signal()
     sem_desenho_pedido = Signal()
@@ -104,8 +127,10 @@ class BarraEstadoStudio(QObject):
     def __init__(self, barra: QStatusBar, parent=None):
         super().__init__(parent)
         mono = QFont(FONTE_MONO)
+        mono.setPixelSize(11)
         mono.setStyleHint(QFont.StyleHint.Monospace)  # fallback monoespacado
-        self._dica_lbl = QLabel()
+        self._dica_lbl = _RotuloElide()
+        self._dica_lbl.setContentsMargins(6, 0, 6, 0)
         self._dica_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # encolhe, nao empurra o resto
         self._medida = QLabel()
         self._unidade = QLabel("Unidade: m")
@@ -118,6 +143,7 @@ class BarraEstadoStudio(QObject):
         self._escala = QLabel("1:50")  # shortcut: escala fixa do design; sem fonte de escala da vista ainda
         self._snaps = {}
         self._snap_ativo = None
+        self._projeto_aberto = True
         for tipo, cod in _SNAPS:
             btn = QToolButton()
             btn.setCheckable(True)
@@ -128,7 +154,7 @@ class BarraEstadoStudio(QObject):
             btn.setFixedSize(20, 20)
             btn.setIconSize(QSize(14, 14))
             btn.setToolTip(tipo.capitalize())
-            btn.setIcon(QIcon(_icone_cor(cod, TOKENS["accent-snap"])))
+            btn.setIcon(QIcon(_icone_cor(cod, TOKENS["accent-solid"])))
             btn.toggled.connect(lambda ligado, t=tipo: self._ao_alternar_snap(t, ligado))
             self._snaps[tipo] = btn
 
@@ -169,18 +195,30 @@ class BarraEstadoStudio(QObject):
 
         for rot in (self._medida, self._fps, self._eco, self._xy, self._escala):
             rot.setFont(mono)
+        self._grupo_dir = QWidget()
+        lay_dir = QHBoxLayout(self._grupo_dir)
+        lay_dir.setContentsMargins(0, 0, 8, 0)
+        lay_dir.setSpacing(8)
+        snaps_box = QWidget()
+        lay_snaps = QHBoxLayout(snaps_box)
+        lay_snaps.setContentsMargins(0, 0, 0, 0)
+        lay_snaps.setSpacing(3)
+        for btn in self._snaps.values():
+            lay_snaps.addWidget(btn)
+        lay_dir.addWidget(snaps_box)
+        for rot in (self._xy, self._fps, self._escala, self._unidade):
+            lay_dir.addWidget(_separador_vertical())
+            lay_dir.addWidget(rot)
+
+        barra.setSizeGripEnabled(False)
         barra.addWidget(self._dica_lbl, 1)  # instrucao a esquerda; o aviso temporario a esconde
         for rot in (
             self._progresso_box,
             self._btn_sem_desenho,
             self._eco,
             self._voo,
-            *self._snaps.values(),
             self._medida,
-            self._xy,
-            self._fps,
-            self._escala,
-            self._unidade,
+            self._grupo_dir,
         ):
             barra.addPermanentWidget(rot)
         self._medida.hide()
@@ -200,14 +238,17 @@ class BarraEstadoStudio(QObject):
         self._modo = "oculto"
         self._cancelavel = True
         self._aplicar_modo("oculto")
-        # aviso = mensagem temporaria da propria barra (expira sozinha); peso 600, cor escura, sem fundo
         barra.setFixedHeight(ALTURA_BARRA)
-        barra.setStyleSheet(f"QStatusBar {{ font-weight: 600; color: {TOKENS['text-primary']}; background: transparent; }}"
-                            " QStatusBar QLabel { font-weight: 400; }"
-                            " QStatusBar::item { border: none; }"
-                            " QStatusBar QPushButton { padding: 0px 8px; min-height: 18px; max-height: 20px; }"
-                            " QStatusBar QToolButton { border: none; border-radius: 4px; background: transparent; padding: 0px; }"
-                            f" QStatusBar QToolButton:checked {{ background: {TOKENS['accent-tint']}; }}")
+        barra.setStyleSheet(
+            f"QStatusBar {{ font-size: 12px; font-weight: 400; color: {TOKENS['text-primary']};"
+            f" background: {TOKENS['bg-subtle']}; border-top: 1px solid {TOKENS['border-frame']}; padding-left: 4px; }}"
+            f" QStatusBar QLabel {{ font-weight: 400; color: {TOKENS['text-primary']}; background: transparent; }}"
+            " QStatusBar::item { border: none; }"
+            " QStatusBar QPushButton { padding: 0px 8px; min-height: 18px; max-height: 20px; }"
+            " QStatusBar QToolButton { border: none; border-radius: 4px; background: transparent; padding: 0px; }"
+            f" QStatusBar QToolButton:checked {{ background: {TOKENS['accent-tint']}; }}"
+            " QStatusBar QToolButton:disabled { background: transparent; }"
+        )
 
     def definir_xy(self, x: float | None, y: float | None, z: float | None = None) -> None:
         self._xy.setText(formatar_xy(x, y, z))
@@ -215,18 +256,28 @@ class BarraEstadoStudio(QObject):
     def definir_escala(self, texto: str) -> None:
         self._escala.setText(texto)
 
+    def definir_projeto_aberto(self, aberto: bool) -> None:
+        self._projeto_aberto = bool(aberto)
+        for tipo, btn in self._snaps.items():
+            btn.setEnabled(self._projeto_aberto)
+            self._atualizar_snap_btn(tipo)
+
     def _atualizar_snap_btn(self, tipo: str) -> None:
         btn = self._snaps[tipo]
         cod = dict(_SNAPS)[tipo]
+        if not btn.isEnabled():
+            btn.setStyleSheet("")
+            btn.setIcon(QIcon(_icone_cor(cod, TOKENS["text-disabled"])))
+            return
         cap = self._snap_ativo is not None and self._snap_ativo[0] == tipo
         forcado = bool(self._snap_ativo[1]) if cap else False
         ligado = btn.isChecked()
         if cap:
-            borda = f"1px solid {TOKENS['accent-snap']}" if forcado else f"1px solid {TOKENS['border-hover']}"
+            borda = f"1px solid {TOKENS['accent-solid']}" if forcado else f"1px solid {TOKENS['border-hover']}"
             btn.setStyleSheet(f"background: {TOKENS['accent-tint']}; border: {borda}; border-radius: 4px;")
         else:
             btn.setStyleSheet("")
-        btn.setIcon(QIcon(_icone_cor(cod, TOKENS["accent-snap" if (ligado or cap) else "text-muted"])))
+        btn.setIcon(QIcon(_icone_cor(cod, TOKENS["accent-solid" if (ligado or cap) else "text-muted"])))
 
     def _ao_alternar_snap(self, tipo: str, ligado: bool) -> None:
         self._atualizar_snap_btn(tipo)
@@ -269,7 +320,6 @@ class BarraEstadoStudio(QObject):
         self._aviso_temp = True
         self._barra.showMessage(texto, duracao_ms)
         fonte = QFont(self._barra.font())
-        fonte.setWeight(QFont.Weight.DemiBold)  # a barra desenha o aviso em peso 600
         x = QFontMetrics(fonte).horizontalAdvance(texto) + 16
         self.botao_desfazer.adjustSize()
         self.botao_desfazer.move(min(x, max(0, self._barra.width() - self.botao_desfazer.width() - 4)),

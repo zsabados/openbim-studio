@@ -36,4 +36,5 @@ def icone(codigo: str, tamanho: int = 16, estado: str | None = None) -> QIcon:
     ic.addPixmap(pixmap(codigo, tamanho, "repouso"), QIcon.Normal, QIcon.Off)
     ic.addPixmap(pixmap(codigo, tamanho, "ativo"), QIcon.Normal, QIcon.On)
     ic.addPixmap(pixmap(codigo, tamanho, "desativado"), QIcon.Disabled, QIcon.Off)
+    ic.addPixmap(pixmap(codigo, tamanho, "desativado"), QIcon.Disabled, QIcon.On)
     return ic
