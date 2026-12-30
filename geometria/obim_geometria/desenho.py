@@ -3,8 +3,11 @@
 import contextlib
 import functools
 import inspect
+import json
 import math
+import multiprocessing
 import os
+import queue
 import re
 import threading
 import time
@@ -1872,11 +1875,14 @@ _AJUDANTES = 2  # acima disso nao ajuda: o piso e a peca mais lenta
 _FOLGA_MUDA = 0.01  # cobre curva facetada
 # shortcut: lote + refazer cabem nos 180 s do pai (auxiliar.LIMITE_PADRAO_S); rever se maquina lenta estourar
 _LIMITE_LOTE_S, _LIMITE_REFAZER_S = 90.0, 60.0
+_LIMITE_PECA_S = float(os.environ.get("OBIM_PECA_LIMITE_S", "30.0"))
+_ORCAMENTO_POR_PECA_S = float(os.environ.get("OBIM_PECA_ORCAMENTO_S", "140.0"))
+_RODAR_FILHO_ORIG = faixas.rodar_filho
 
 
 def _pedidos_pecas(base: dict, pecas) -> dict:
     """Um pedido por peca, sem o que so o pai usa; o lote abre o IFC uma vez."""
-    fora = ("pesados", "limiar_pesado", "motor_visivel", "por_peca", "caixas_coords")
+    fora = ("pesados", "limiar_pesado", "motor_visivel", "por_peca", "caixas_coords", "pegadas_cache", "reduzido_ids")
     q = {**{k: v for k, v in base.items() if k not in fora}, "threads": 1}
     return {"protocolo": base.get("protocolo", 1), "op": "desenho_lote", "pedidos": [{**q, "elementos": [list(e)]} for e in pecas]}
 
@@ -1892,6 +1898,168 @@ def _rodar_lote(base: dict, pecas, limite_s: float = _LIMITE_LOTE_S) -> tuple[li
     if not isinstance(itens, list):
         itens = [r] * len(pecas)
     return [itens[i] if i < len(itens) else None for i in range(len(pecas))], time.perf_counter() - t0
+
+
+def _entrar_pecas(rx, tx, base_json: str) -> None:
+    """Ajudante persistente de `_planta_por_peca`: abre o IFC uma vez e puxa 1 peca por vez."""
+    from obim_geometria import processo
+
+    processo._morrer_com_o_pai()
+    try:
+        tx.send_bytes(b'{"tipo":"pronto"}')
+        dormir = os.environ.get("OBIM_TESTE_AUX_DORMIR_S")
+        if dormir:
+            time.sleep(float(dormir))
+        sair = os.environ.get("OBIM_TESTE_AUX_SAIR")
+        if sair:
+            os._exit(int(sair))
+        levantar = os.environ.get("OBIM_TESTE_AUX_LEVANTAR")
+        if levantar:
+            raise RuntimeError(levantar)
+
+        base = json.loads(base_json)
+        arq = base.get("arquivo")
+        pav = (base.get("vista") or {}).get("pavimento")
+        cache = {}
+        if arq:
+            cache[(str(arq), pav, False)] = ifcopenshell.open(arq)
+        _LOTE_TLS.cache = cache
+        try:
+            while True:
+                try:
+                    bruto = rx.recv_bytes()
+                except (EOFError, OSError):
+                    break
+                peca = json.loads(bruto.decode("utf-8"))
+                if peca is None:
+                    break
+                q = {**base, "elementos": [peca]}
+                try:
+                    resp = processo.anotar_telemetria_visib(q, processar(q))
+                except Exception as e:
+                    resp = {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
+                tx.send_bytes(json.dumps({"tipo": "resposta", "dados": resp}).encode("utf-8"))
+        finally:
+            _LOTE_TLS.cache = None
+    except Exception:
+        pass
+    finally:
+        for c in (rx, tx):
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
+class _AjudantePecas:
+    """Mantem um processo filho vivo para puxar pecas da fila dinamica com timeout por peca."""
+
+    def __init__(self, base_json: str, limite_s: float):
+        self._base_json, self._limite_s = base_json, float(limite_s)
+        self._proc = self._w_req = self._r_resp = None
+
+    def _iniciar(self, limite_s: float | None = None) -> None:
+        lim = self._limite_s if limite_s is None else float(limite_s)
+        ctx = multiprocessing.get_context("spawn")
+        r_req, w_req = ctx.Pipe(duplex=False)
+        r_resp, w_resp = ctx.Pipe(duplex=False)
+        proc = None
+        try:
+            proc = ctx.Process(target=_entrar_pecas, args=(r_req, w_resp, self._base_json), daemon=True)
+            atual = multiprocessing.current_process()
+            with faixas._SPAWN:
+                antigo = atual.daemon
+                if antigo:
+                    atual.daemon = False
+                try:
+                    proc.start()
+                finally:
+                    atual.daemon = antigo
+            r_req.close()
+            w_resp.close()
+            r_req = w_resp = None
+            self._proc, self._w_req, self._r_resp = proc, w_req, r_resp
+            w_req = r_resp = None
+            inicio = time.monotonic()
+            while time.monotonic() - inicio <= lim:
+                if self._r_resp.poll(0.05):
+                    self._r_resp.recv_bytes()
+                    return
+                if not proc.is_alive():
+                    raise RuntimeError("ajudante encerrou ao iniciar")
+            raise TimeoutError("ajudante nao respondeu ao iniciar")
+        except BaseException:
+            for c in (r_req, w_req, r_resp, w_resp):
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+            self.fechar()
+            if proc is not None and self._proc is None:
+                try:
+                    if proc.is_alive():
+                        proc.kill()
+                    proc.join(timeout=5.0)
+                except Exception:
+                    pass
+            raise
+
+    def rodar(self, peca, limite_s: float | None = None) -> tuple[dict, float]:
+        t0 = time.perf_counter()
+        lim = self._limite_s if limite_s is None else float(limite_s)
+        try:
+            if self._proc is None or not self._proc.is_alive():
+                self.fechar()
+                self._iniciar(lim)
+            self._w_req.send_bytes(json.dumps(list(peca)).encode("utf-8"))
+            inicio = time.monotonic()
+            while True:
+                if time.monotonic() - inicio > lim:
+                    self.fechar()
+                    return faixas._erro("AuxiliarEstourouTempo", f"peca excedeu {lim:g} s"), time.perf_counter() - t0
+                if self._r_resp.poll(0.02):
+                    msg = json.loads(self._r_resp.recv_bytes().decode("utf-8"))
+                    if isinstance(msg, dict) and msg.get("tipo") == "resposta":
+                        return msg.get("dados"), time.perf_counter() - t0
+                elif not self._proc.is_alive():
+                    if self._r_resp.poll(0.01):
+                        msg = json.loads(self._r_resp.recv_bytes().decode("utf-8"))
+                        if isinstance(msg, dict) and msg.get("tipo") == "resposta":
+                            return msg.get("dados"), time.perf_counter() - t0
+                    self.fechar()
+                    return faixas._erro("AuxiliarCaiu", "ajudante saiu sem resposta"), time.perf_counter() - t0
+        except Exception as e:
+            self.fechar()
+            return faixas._erro(type(e).__name__, str(e)), time.perf_counter() - t0
+
+    def fechar(self) -> None:
+        proc, w_req, r_resp = self._proc, self._w_req, self._r_resp
+        self._proc = self._w_req = self._r_resp = None
+        if w_req is not None:
+            try:
+                if proc is not None and proc.is_alive():
+                    w_req.send_bytes(b"null")
+            except Exception:
+                pass
+            try:
+                w_req.close()
+            except Exception:
+                pass
+        if r_resp is not None:
+            try:
+                r_resp.close()
+            except Exception:
+                pass
+        if proc is not None:
+            try:
+                if proc.is_alive():
+                    proc.join(timeout=0.3)
+                if proc.is_alive():
+                    proc.kill()
+                proc.join(timeout=5.0)
+            except Exception:
+                pass
 
 
 def _motor_por_grupos(f, pedido: dict, grupos, formas: dict) -> tuple[list[str], list[int], set[int], float]:
@@ -1913,10 +2081,9 @@ def _motor_por_grupos(f, pedido: dict, grupos, formas: dict) -> tuple[list[str],
     return svg, ids, fora, s
 
 
-def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list) -> dict:
+def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list, peg_out: dict | None = None) -> dict:
     """Planta da tela: so a peca que pode ter linha vai aos ajudantes, sozinha (spec F2-DESEMP planta rapida).
-    Nada aqui calcula peca no processo pai: a que derruba um derrubaria tudo.
-    shortcut: fila dividida por peso em 2 lotes; fila dinamica se um ajudante ficar parado demais."""
+    Nada aqui calcula peca no processo pai: a que derruba um derrubaria tudo."""
     h = float(pedido["vista"]["altura_corte_m"])
     certas, limite = [], []
     for i, guid in restantes:
@@ -1929,31 +2096,80 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list)
         elif m[4] >= h - _FOLGA_MUDA and m[3] <= h + _FOLGA_MUDA:
             limite.append([i, guid])  # topo no corte ou logo abaixo: espera o motor, senao sai duas vezes
 
-    resultados, falhas, futuros, relogios = [], set(), [], []
+    resultados, falhas, relogios = [], set(), []
     motor_svg, motor_ids, fora, motor_s, grupos, agrupar_s = [], [], set(), 0.0, [restantes] if restantes else [], 0.0
+    fila: queue.Queue = queue.Queue()
+    itens_ordem: list = []
+    slots: dict[int, tuple] = {}
+    slots_tr = threading.Lock()
+    parar = threading.Event()
+    prazo = time.monotonic() + _ORCAMENTO_POR_PECA_S
+    em_teste = faixas.rodar_filho is not _RODAR_FILHO_ORIG
+    base_peca = {**{k: v for k, v in base.items() if k not in ("pesados", "limiar_pesado", "motor_visivel", "por_peca", "caixas_coords", "pegadas_cache", "reduzido_ids")}, "threads": 1}
+    base_json = json.dumps(base_peca)
+
+    def enfileirar(pecas) -> None:
+        base_idx = len(itens_ordem)
+        itens_ordem.extend(pecas)
+        pares = sorted(
+            enumerate(pecas, start=base_idx),
+            key=lambda it: -_peso_grupo([it[1]], formas),
+        )
+        for idx, peca in pares:
+            fila.put((idx, peca))
+
+    def trabalhador() -> None:
+        ajudante = None if em_teste else _AjudantePecas(base_json, _LIMITE_PECA_S)
+        try:
+            while (item := fila.get()) is not None:
+                if parar.is_set():
+                    continue
+                idx, peca = item
+                restante = prazo - time.monotonic()
+                if restante <= 0.05:
+                    r, relogio = faixas._erro("AuxiliarEstourouTempo", "orcamento do desenho esgotado"), 0.0
+                else:
+                    lim = min(_LIMITE_PECA_S, restante)
+                    if em_teste:
+                        itens_r, relogio = _rodar_lote(base, [peca], lim)
+                        r = itens_r[0]
+                    else:
+                        r, relogio = ajudante.rodar(peca, limite_s=lim)
+                with slots_tr:
+                    slots[idx] = (peca, r, relogio)
+        finally:
+            if ajudante is not None:
+                ajudante.fechar()
+
+    enfileirar(certas)
     with ThreadPoolExecutor(max_workers=_AJUDANTES) as ex:
-        def pedir(pecas, n_lotes):
-            grupos_1 = [[e] for e in pecas]
-            for indices in _repartir_lotes(grupos_1, formas, min(n_lotes, len(pecas))) if pecas else []:
-                lote = [pecas[i] for i in indices]
-                futuros.append((lote, ex.submit(_rodar_lote, base, lote)))
+        trab_futuros = [ex.submit(trabalhador) for _ in range(_AJUDANTES)]
+        try:
+            if pedido.get("motor_visivel") and restantes:
+                from obim_geometria import componentes
 
-        pedir(certas, _AJUDANTES)
-        if pedido.get("motor_visivel") and restantes:
-            from obim_geometria import componentes
+                t0 = time.perf_counter()
+                grupos = componentes.dividir_elementos(
+                    pedido.get("arquivo"), restantes, threads=pedido.get("threads"), formas=formas, f=f, peg_out=peg_out)
+                agrupar_s = time.perf_counter() - t0
+                motor_svg, motor_ids, fora, motor_s = _motor_por_grupos(f, pedido, grupos, formas)
+            enfileirar([e for e in limite if e[0] not in fora.union(motor_ids)])  # fora: base acima do corte
+        except BaseException:
+            parar.set()
+            while True:
+                try:
+                    fila.get_nowait()
+                except queue.Empty:
+                    break
+            raise
+        finally:
+            for _ in range(_AJUDANTES):
+                fila.put(None)
+            for fut in trab_futuros:
+                fut.result()
 
-            t0 = time.perf_counter()
-            grupos = componentes.dividir_elementos(
-                pedido.get("arquivo"), restantes, threads=pedido.get("threads"), formas=formas, f=f)
-            agrupar_s = time.perf_counter() - t0
-            motor_svg, motor_ids, fora, motor_s = _motor_por_grupos(f, pedido, grupos, formas)
-        pedir([e for e in limite if e[0] not in fora.union(motor_ids)], 1)  # fora: base acima do corte
-
-        refazer = []
-        for lote, futuro in futuros:
-            itens, relogio = futuro.result()
-            relogios.append(relogio)
-            refazer += zip(lote, itens)
+        refazer = [slots[idx][:2] for idx in range(len(itens_ordem)) if idx in slots]
+        relogios = [slots[idx][2] for idx in range(len(itens_ordem)) if idx in slots]
         for tentativa in (1, 2):  # a que falhou volta uma vez, sozinha, em ajudante novo
             ruins = []
             for peca, r in refazer:
@@ -1966,7 +2182,12 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list)
             if tentativa == 2:
                 falhas = {i for i, _ in ruins}
                 break
-            refazer = [(p, itens[0]) for p, (itens, _s) in zip(ruins, ex.map(lambda p: _rodar_lote(base, [p], _LIMITE_REFAZER_S), ruins))]
+            restante = prazo - time.monotonic()
+            if restante <= 0.1:
+                falhas = {i for i, _ in ruins}
+                break
+            lim_ref = min(_LIMITE_REFAZER_S, restante)
+            refazer = [(p, itens[0]) for p, (itens, _s) in zip(ruins, ex.map(lambda p: _rodar_lote(base, [p], lim_ref), ruins))]
 
     # as do motor rapido entram como mais um resultado (por ultimo: o esqueleto e o de uma peca, se houver)
     svg = _injetar_silhuetas(_normalizar_svg_vazio(""), motor_svg)
@@ -1976,6 +2197,31 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list)
         "resultados": resultados, "falhas": falhas, "grupos": grupos, "agrupar_s": agrupar_s,
         "max_lote_s": max(relogios, default=0.0),
     }
+
+
+def _juntar_svgs_planta(svgs_ok: list[str], extra_svg: list[str], elementos) -> str:
+    if any(faixas._PROJ.search(s) for s in svgs_ok):
+        svg = faixas.unir_planta(svgs_ok)
+    else:
+        svg = svgs_ok[0]
+        extras = [m.group(0) for s in svgs_ok[1:] for m in _GRUPO_ELEM.finditer(s)]
+        if extras:
+            idx = svg.rfind("</svg>")
+            bloco = "\n" + "\n".join(extras) + "\n"
+            svg = (svg[:idx] + bloco + svg[idx:]) if idx != -1 else (svg + bloco)
+    svg = _injetar_silhuetas(svg, extra_svg)
+    ordem = {guid: idx for idx, (_i, guid) in enumerate(elementos)}
+    matches = list(_GRUPO_ELEM.finditer(svg))
+    if len(matches) > 1:
+        ordenados = [m.group(0) for m in sorted(matches, key=lambda m: ordem.get(m.group(1), len(ordem)))]
+        partes, pos = [], 0
+        for m, novo in zip(matches, ordenados):
+            partes.append(svg[pos : m.start()])
+            partes.append(novo)
+            pos = m.end()
+        partes.append(svg[pos:])
+        svg = "".join(partes)
+    return svg
 
 
 def _planta_por_componentes(pedido: dict, fase, f=None, abrir_s: float | None = None) -> dict:
