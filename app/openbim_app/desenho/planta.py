@@ -74,6 +74,10 @@ class Planta:
     secoes_parciais: int = 0
     so_guids: tuple[str, ...] | None = None  # parcial: tudo o que foi refeito; None = desenho inteiro
     motor_pecas: tuple[int, ...] | None = None  # None = desconhecido
+    pegadas: dict | None = None
+    pegadas_atualizadas: dict | None = None
+    pegadas_removidas: tuple[str, ...] = ()
+    motor_removidos: tuple[str, ...] = ()
 
     @property
     def incompleta(self) -> bool:
@@ -263,6 +267,8 @@ def gerar_planta(
     so_guids: Iterable[str] | None = None,
     por_peca: bool = False,
     leitura=None,
+    pegadas_cache: dict | None = None,
+    motor_pecas_anterior: Iterable[int] | None = None,
     _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
     # Com `leitura` (sessao.ler embrulhado): a janela abre aqui, cobre selecao, chave do cache e IFC reduzido,
@@ -316,6 +322,24 @@ def gerar_planta(
     refeitas = None if so is None else tuple(sorted(so))
 
     if not sel.ids:
+        if so is not None and pegadas_cache is not None:
+            rem_peg = tuple(sorted(pegadas_cache))
+            rem_mot = tuple(sorted(g for g, ent in pegadas_cache.items() if ent[3] & 32))
+            return Planta(
+                svg=_SVG_VAZIO,
+                n_paths=0,
+                selecao=sel,
+                tempos={"geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0},
+                unidade_escala=scale,
+                altura_corte=altura_corte,
+                caixas=(),
+                em_cache=(),
+                so_guids=tuple(sorted(set(refeitas or ()) | set(rem_peg))),
+                motor_pecas=(),
+                pegadas_atualizadas={},
+                pegadas_removidas=rem_peg,
+                motor_removidos=rem_mot,
+            )
         return Planta(
             svg=_SVG_VAZIO,
             n_paths=0,
@@ -327,6 +351,7 @@ def gerar_planta(
             em_cache=(),
             so_guids=refeitas,
             motor_pecas=(),
+            pegadas={} if (so is None and por_peca) else None,
         )
 
     # lido já, com a janela aberta: depois do filho o modelo não está travado
@@ -372,8 +397,11 @@ def gerar_planta(
         pedido["sem_projecao"] = True
     if por_peca:  # tela: so as pecas com linha, uma por vez
         pedido["por_peca"] = True
+    usar_peg_cache = (pegadas_cache is not None and sem_projecao and not moveis_como_caixa)
     if so is not None:  # o filho prova e desenha num pedido so; a chave do cache leria o pavimento todo com o modelo preso
         pedido["so_ids"] = [i for i, g in pedido["elementos"] if g in so]
+        if usar_peg_cache:
+            pedido["pegadas_cache"] = pegadas_cache
         cache = None
 
     if caminho_ifc is None:
@@ -388,10 +416,29 @@ def gerar_planta(
     if por_peca and caminho_ifc is None:
         t0 = time.perf_counter()
         try:
-            texto = reduzido.texto_reduzido(ifc, [i for i, _g in pedido["elementos"]], anotacao.id(), cancelar)
+            ids_para_texto = None
+            if so is not None and usar_peg_cache:
+                try:
+                    from obim_geometria.pecas import ids_reduzido_parcial
+                    ids_para_texto = ids_reduzido_parcial(
+                        ifc, pedido["elementos"], pedido["so_ids"], pegadas_cache, altura_corte,
+                        moveis_como_caixa=bool(moveis_como_caixa),
+                        usar_silhueta=(pesados == "silhueta"),
+                        limiar_pesado=limiar_pesado,
+                        motor_visivel=bool(motor_visivel),
+                        motor_janelas=bool(pedido.get("motor_janelas")),
+                        threads=threads,
+                    )
+                    pedido["reduzido_ids"] = ids_para_texto
+                except Exception:  # noqa: BLE001
+                    ids_para_texto = None
+            if ids_para_texto is None:
+                ids_para_texto = [i for i, _g in pedido["elementos"]]
+            texto = reduzido.texto_reduzido(ifc, ids_para_texto, anotacao.id(), cancelar)
         except CacheCancelado as exc:
             raise auxiliar.DesenhoCancelado("Operação cancelada na cópia do modelo") from exc
         except Exception:  # noqa: BLE001  caminho antigo: chave pelo modelo e, se preciso, IFC inteiro
+            pedido.pop("reduzido_ids", None)
             registro.log.warning("planta: cópia reduzida não montada", exc_info=True)
         texto_s = time.perf_counter() - t0
 
@@ -483,15 +530,30 @@ def gerar_planta(
         r, _, divergente, _ = _executar_com_retry(_preparar_planta(arq_cache, sig_chave))
     janela.close()  # acerto de cache: nao ha filho, a janela fecha aqui
 
+    pedido.pop("reduzido_ids", None)
+    peg_cache_usada = pedido.pop("pegadas_cache", None)
     if pedido.pop("so_ids", None) is not None:  # nao segue para o refino das pesadas (repetiria a prova)
         parcial = r.get("parcial")
         if parcial is None:  # sem prova: veio o inteiro
             refeitas = None
+            motor_pecas_res = () if not motor_visivel else None if r.get("motor_pecas") is None else tuple(r["motor_pecas"])
         else:
             sel = dataclasses.replace(sel, ids=tuple(parcial))
             pedido["elementos"] = [e for e in pedido["elementos"] if e[0] in set(parcial)]
             pedido.pop("motor_visivel", None)
-            motor_visivel = False
+            if r.get("parcial_guids"):
+                refeitas = tuple(sorted(set(refeitas or ()) | set(r["parcial_guids"])))
+            if peg_cache_usada is not None and motor_visivel:
+                novos_m = set(r.get("motor_pecas") or ())
+                rems_m = set(r.get("motor_removidos_ids") or ())
+                if motor_pecas_anterior is not None:
+                    motor_pecas_res = tuple(sorted((set(motor_pecas_anterior) - rems_m) | novos_m))
+                else:
+                    motor_pecas_res = tuple(sorted(novos_m))
+            else:
+                motor_pecas_res = ()
+    else:
+        motor_pecas_res = () if not motor_visivel else None if r.get("motor_pecas") is None else tuple(r["motor_pecas"])
 
     _registrar_telemetria("planta", r)
     return Planta(
@@ -512,5 +574,9 @@ def gerar_planta(
         n_faltantes=int(r.get("n_faltantes") or 0),
         secoes_parciais=int(r.get("secoes_parciais") or 0),
         so_guids=refeitas,
-        motor_pecas=() if not motor_visivel else None if r.get("motor_pecas") is None else tuple(r["motor_pecas"]),
+        motor_pecas=motor_pecas_res,
+        pegadas=r.get("pegadas"),
+        pegadas_atualizadas=r.get("pegadas_atualizadas"),
+        pegadas_removidas=tuple(r.get("pegadas_removidas") or ()),
+        motor_removidos=tuple(r.get("motor_removidos") or ()),
     )

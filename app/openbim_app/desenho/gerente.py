@@ -99,6 +99,14 @@ def _motor_padrao(tipo, ifc, vista_guid, opcoes, *, cancelar, progresso, cache, 
             dados["so_guids"] = list(refeitas)
         if (motor := getattr(r, "motor_pecas", None)) is not None:
             dados["motor_pecas"] = list(motor)
+        if (peg := getattr(r, "pegadas", None)) is not None:
+            dados["pegadas"] = peg
+        if (peg_at := getattr(r, "pegadas_atualizadas", None)) is not None:
+            dados["pegadas_atualizadas"] = peg_at
+        if (peg_rem := getattr(r, "pegadas_removidas", None)):
+            dados["pegadas_removidas"] = list(peg_rem)
+        if (mot_rem := getattr(r, "motor_removidos", None)):
+            dados["motor_removidos"] = list(mot_rem)
         faltantes = [int(x) for x in (getattr(r, "faltantes", ()) or ())]
         dados["faltantes"] = faltantes
         dados["incompleta"] = bool(getattr(r, "incompleta", False) or faltantes)
