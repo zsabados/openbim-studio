@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tema global v4 (docs/design/s09/v4/DESIGN.md): tokens, paleta, QSS e fontes opcionais."""
+from functools import lru_cache
 from pathlib import Path
+import xml.etree.ElementTree as ET
 
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtWidgets import (
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLayout, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+)
 
 TOKENS = {
     "bg-canvas": "#FFFFFF", "bg-panel": "#FFFFFF", "bg-subtle": "#FAFAFA", "bg-field": "#F5F5F5",
@@ -47,16 +52,251 @@ def titulo_painel(texto: str, pai, t: dict[str, str] = TOKENS) -> QLabel:
     return lbl
 
 
+def qss_menu_v4(t: dict[str, str] = TOKENS) -> str:
+    """QSS branco puro v4 para menus de contexto e filtro."""
+    return (
+        f"QMenu {{ background: {t['bg-canvas']}; border: 1px solid {t['border-control']};"
+        f" border-radius: 6px; padding: 4px; }}\n"
+        f"QMenu::item {{ padding: 5px 12px; border-radius: 4px; color: {t['text-primary']}; background: transparent; }}\n"
+        f"QMenu::item:selected {{ background: #F2F2F2; color: {t['text-primary']}; }}\n"
+        f"QMenu::item:disabled {{ color: {t['text-disabled']}; }}\n"
+        f"QMenu::separator {{ height: 1px; background: {t['border-divider']}; margin: 3px 6px; }}\n"
+    )
+
+
+def _fonte_px(familia: str, px: int) -> QFont:
+    f = QFont(familia)
+    f.setPixelSize(px)
+    return f
+
+
+@lru_cache(maxsize=1)
+def _linhas_ascii() -> tuple[str, ...]:
+    raiz = ET.fromstring((Path(__file__).parent / "recursos" / "ascii-art-01.svg").read_text("utf-8"))
+    return tuple("".join(el.itertext()) for el in raiz.iter() if el.tag.endswith("text"))
+
+
+class CabecalhoAscii(QWidget):
+    """Faixa de cabeçalho 36 px com arte ASCII oficial e arraste para QDialog sem borda."""
+
+    def __init__(self, parent=None, altura: int = 36) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(altura)
+        self._arrasto = None
+        if isinstance(parent, QDialog):
+            parent.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+
+    def paintEvent(self, _ev) -> None:
+        p, w, h = QPainter(self), self.width(), self.height()
+        p.fillRect(self.rect(), QColor(TOKENS["bg-canvas"]))
+        cor = QColor(TOKENS["accent-solid"])
+        cor.setAlphaF(0.55)
+        p.setPen(cor)
+        p.setFont(_fonte_px(FONTE_MONO, 12))
+        for i, linha in enumerate(_linhas_ascii()[23:]):
+            if (y := 10 + i * 10) - 12 > h:
+                break
+            p.drawText(0, y, linha)
+        p.setPen(QPen(QColor(TOKENS["border-control"]), 1))
+        p.drawLine(0, h - 1, w, h - 1)
+        if isinstance(self.window(), QDialog):
+            p.drawLines([QRect(0, 0, w - 1, h - 1).topLeft(), QRect(0, 0, w - 1, h - 1).topRight(),
+                         QRect(0, 0, w - 1, h - 1).topLeft(), QRect(0, 0, w - 1, h - 1).bottomLeft(),
+                         QRect(0, 0, w - 1, h - 1).topRight(), QRect(0, 0, w - 1, h - 1).bottomRight()])
+        p.end()
+
+    def mousePressEvent(self, ev) -> None:
+        win = self.window()
+        if ev.button() == Qt.MouseButton.LeftButton and isinstance(win, QDialog):
+            wh = win.windowHandle()
+            if wh is None or not wh.startSystemMove():
+                self._arrasto = ev.globalPosition().toPoint() - win.frameGeometry().topLeft()
+
+    def mouseMoveEvent(self, ev) -> None:
+        if self._arrasto is not None and ev.buttons() & Qt.MouseButton.LeftButton:
+            self.window().move(ev.globalPosition().toPoint() - self._arrasto)
+
+    def mouseReleaseEvent(self, _ev) -> None:
+        self._arrasto = None
+
+
+def cabecalho_dialogo(pai, titulo: str, codigo_icone: str | None, ao_fechar) -> CabecalhoAscii:
+    """Faixa 36 px com arte ASCII, pílula #pilula_titulo e botão #btn_esc."""
+    cab = CabecalhoAscii(pai, altura=36)
+    hl = QHBoxLayout(cab); hl.setContentsMargins(10, 5, 10, 5); hl.setSpacing(8)
+    pilula = QFrame(cab); pilula.setObjectName("pilula_titulo")
+    pilula.setStyleSheet(f"QFrame#pilula_titulo {{ background: rgba(255,255,255,245); border: 1px solid {TOKENS['border-divider']}; border-radius: 6px; padding: 2px 8px; }}")
+    pl = QHBoxLayout(pilula); pl.setContentsMargins(0, 0, 0, 0); pl.setSpacing(6)
+    if codigo_icone:
+        from openbim_app.icones import icone
+        ic = QLabel(pilula); ic.setPixmap(icone(codigo_icone, 14, "repouso").pixmap(14, 14)); ic.setStyleSheet("background: transparent; border: none;")
+        pl.addWidget(ic)
+    lbl = QLabel(titulo, pilula); lbl.setStyleSheet("font-size: 12.5px; font-weight: 600; color: #1A1A1A; background: transparent; border: none;")
+    pl.addWidget(lbl); hl.addWidget(pilula); hl.addStretch(1)
+    esc = QPushButton("Esc", cab); esc.setObjectName("btn_esc"); esc.setFocusPolicy(Qt.FocusPolicy.NoFocus); esc.setCursor(Qt.CursorShape.PointingHandCursor)
+    esc.setStyleSheet(f"QPushButton#btn_esc {{ font-family: '{FONTE_MONO}'; font-size: 10.5px; font-weight: 500; color: {TOKENS['text-secondary']}; background: rgba(255,255,255,245); border: 1px solid {TOKENS['border-control']}; border-radius: 4px; padding: 2px 6px; }} QPushButton#btn_esc:hover {{ background: {TOKENS['bg-field']}; color: #1A1A1A; }}")
+    if ao_fechar is not None:
+        esc.clicked.connect(ao_fechar)
+    hl.addWidget(esc)
+    return cab
+
+
+class MenuV4(QMenu):
+    """Menu de contexto v4: fundo branco, atalhos mono #8C8C8C e divisor antes de item perigo."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint)
+        self.setMouseTracking(True)
+
+    def _layout_itens(self) -> tuple[list[tuple], QSize]:
+        fm_t, fm_k = QFontMetrics(_fonte_px(FONTE_TEXTO, 12)), QFontMetrics(_fonte_px(FONTE_MONO, 11))
+        pares, tem_key, max_t, max_k = [], False, 0, 0
+        for ac in self.actions():
+            if not ac.isSeparator() and ac.isVisible():
+                txt, _, key = ac.text().partition("\t")
+                key = key or ac.shortcut().toString()
+                tem_key = tem_key or bool(key)
+                max_t, max_k = max(max_t, fm_t.horizontalAdvance(txt)), max(max_k, fm_k.horizontalAdvance(key) if key else 0)
+                pares.append((ac, txt, key))
+        larg = max(196 if tem_key else 150, max_t + (36 + max_k if tem_key else 0) + 28)
+        itens, y, viu_div = [], 5, False
+        for idx, (ac, txt, key) in enumerate(pares):
+            div_y = None
+            if ac.property("perigo") and not viu_div and idx > 0:
+                viu_div, div_y, y = True, y + 3, y + 7
+            itens.append((ac, QRect(5, y, larg - 10, 26), div_y, txt, key))
+            y += 27
+        return itens, QSize(larg, max(y + 4, 16))
+
+    def _acao_em(self, pos):
+        return next((a for a, r, *_ in self._layout_itens()[0] if r.contains(pos)), None)
+
+    def sizeHint(self) -> QSize:
+        return self._layout_itens()[1]
+
+    def actionGeometry(self, ac) -> QRect:
+        return next((r for a, r, *_ in self._layout_itens()[0] if a is ac), QRect())
+
+    def paintEvent(self, _ev) -> None:
+        itens, _ = self._layout_itens()
+        p, w, h = QPainter(self), self.width(), self.height()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(QColor(TOKENS["bg-canvas"])); p.setPen(QPen(QColor(TOKENS["border-control"]), 1))
+        p.drawRoundedRect(0.5, 0.5, w - 1, h - 1, 6, 6)
+        f_txt, f_key = _fonte_px(FONTE_TEXTO, 12), _fonte_px(FONTE_MONO, 11)
+        for ac, r, div_y, txt, key in itens:
+            if div_y is not None:
+                p.setPen(QPen(QColor(TOKENS["border-divider"]), 1)); p.drawLine(8, div_y, w - 8, div_y)
+            perigo = bool(ac.property("perigo"))
+            if ac is self.activeAction() and ac.isEnabled():
+                p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor(TOKENS["danger-bg"] if perigo else "#F2F2F2")); p.drawRoundedRect(r, 4, 4)
+            inner = r.adjusted(9, 0, -9, 0)
+            p.setFont(f_txt); p.setPen(QColor(TOKENS["text-disabled"] if not ac.isEnabled() else TOKENS["danger"] if perigo else "#1A1A1A"))
+            p.drawText(inner, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, txt)
+            if key:
+                p.setFont(f_key); p.setPen(QColor(TOKENS["text-disabled"] if not ac.isEnabled() else "#8C8C8C"))
+                p.drawText(inner, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, key)
+        p.end()
+
+    def mouseMoveEvent(self, ev) -> None:
+        self.setActiveAction(self._acao_em(ev.position().toPoint())); self.update()
+
+    def mouseReleaseEvent(self, ev) -> None:
+        if (ac := self._acao_em(ev.position().toPoint())) is not None and ac.isEnabled():
+            self.close(); ac.trigger()
+        else:
+            super().mouseReleaseEvent(ev)
+
+    def leaveEvent(self, _ev) -> None:
+        self.setActiveAction(None); self.update()
+
+
+class _DialogoConfirmarV4(QMessageBox):
+    """Diálogo de confirmação v4 sobre QMessageBox para compatibilidade com testes."""
+
+    def __init__(self, titulo: str, texto: str, rotulo_acao: str, parent=None) -> None:
+        super().__init__(QMessageBox.Icon.NoIcon, titulo, texto, parent=parent)
+        self.sim = self.addButton(rotulo_acao, QMessageBox.ButtonRole.DestructiveRole)
+        self.nao = self.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole)
+        self.setDefaultButton(self.nao)
+        for w in self.findChildren(QWidget):
+            w.hide()
+        lay = self.layout()
+        while lay.count():
+            lay.takeAt(0)
+        lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(0); lay.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
+        self.setStyleSheet(f"QMessageBox {{ background: {TOKENS['bg-canvas']}; }}")
+        moldura = QWidget(self); moldura.setFixedWidth(380)
+        raiz = QVBoxLayout(moldura); raiz.setContentsMargins(0, 0, 0, 0); raiz.setSpacing(0)
+        raiz.addWidget(cabecalho_dialogo(self, titulo, None, self.reject))
+        titulo_msg, _, corpo_msg = texto.partition("\n")
+        corpo = QFrame(moldura)
+        corpo.setStyleSheet(f"QFrame {{ background: {TOKENS['bg-canvas']}; border-left: 1px solid {TOKENS['border-control']}; border-right: 1px solid {TOKENS['border-control']}; }}")
+        cl = QVBoxLayout(corpo); cl.setContentsMargins(20, 18, 20, 18); cl.setSpacing(6)
+        for msg, css in ((titulo_msg, "font-size: 13px; font-weight: 600; color: #1A1A1A; border: none;"),
+                         (corpo_msg, f"font-size: 12px; color: {TOKENS['text-secondary']}; border: none;")):
+            if msg:
+                lbl = QLabel(msg, corpo); lbl.setWordWrap(True); lbl.setStyleSheet(css); cl.addWidget(lbl)
+        raiz.addWidget(corpo)
+        rodape = QFrame(moldura)
+        rodape.setStyleSheet(f"QFrame {{ background: #F7F7F7; border: 1px solid {TOKENS['border-control']}; border-top: 1px solid {TOKENS['border-divider']}; }}")
+        rl = QHBoxLayout(rodape); rl.setContentsMargins(18, 10, 18, 10); rl.setSpacing(8); rl.addStretch(1)
+        for alvo, rotulo, css in (
+            (self.nao, self.nao.text(), f"QPushButton {{ background: #FFFFFF; color: #1A1A1A; border: 1px solid {TOKENS['border-control']}; border-radius: 6px; padding: 0 14px; font-size: 12px; font-weight: 500; }} QPushButton:hover {{ background: #F5F5F5; }}"),
+            (self.sim, rotulo_acao, "QPushButton { background: #C92A2A; color: #FFFFFF; border: none; border-radius: 6px; padding: 0 14px; font-size: 12px; font-weight: 500; } QPushButton:hover { background: #A61E1E; }"),
+        ):
+            btn = QPushButton(rotulo, rodape)
+            btn.setFixedHeight(30); btn.setCursor(Qt.CursorShape.PointingHandCursor); btn.setStyleSheet(css)
+            btn.clicked.connect(alvo.click)
+            rl.addWidget(btn)
+        raiz.addWidget(rodape); lay.addWidget(moldura, 0, 0)
+
+    def showEvent(self, ev) -> None:
+        QDialog.showEvent(self, ev)
+
+
+def faixa_secao(titulo: str, pai, direito=None) -> QFrame:
+    """Faixa de seção v4 (#nav_sec_hd, 24 px) com título e widget opcional à direita."""
+    faixa = QFrame(pai)
+    faixa.setObjectName("nav_sec_hd")
+    faixa.setFixedHeight(24)
+    hl = QHBoxLayout(faixa)
+    hl.setContentsMargins(10, 0, 6, 0)
+    hl.setSpacing(6)
+    hl.addWidget(QLabel(titulo, faixa))
+    hl.addStretch(1)
+    if direito is not None:
+        hl.addWidget(direito)
+    return faixa
+
+
 def qss_painel(t: dict[str, str] = TOKENS) -> str:
-    """QSS local dos painéis direito/esquerdo: busca, árvore compacta, campos silenciosos e erro."""
+    """QSS local dos painéis direito/esquerdo: busca, árvore compacta, scrollbars e seções v4."""
     return (
         f"QLineEdit {{ background: {t['bg-field']}; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; }}\n"
         f"QLineEdit:hover {{ border: 1px solid {t['border-control']}; }}\n"
         f"QLineEdit:focus {{ background: {t['accent-tint']}; border: 1px solid {t['accent-solid']}; }}\n"
-        f"QTreeView {{ background: {t['bg-canvas']}; border: none; outline: 0; }}\n"
-        f"QTreeView::item {{ min-height: 22px; border-radius: 5px; }}\n"
-        f"QTreeView::item:hover {{ background: {t['bg-hover']}; }}\n"
-        f"QTreeView::item:selected {{ background: {t['accent-pressed']}; color: {t['text-on-accent']}; }}\n"
+        f"QTreeView, QTreeWidget {{ background: {t['bg-canvas']}; border: none; outline: 0; }}\n"
+        f"QTreeView::item, QTreeWidget::item {{ min-height: 24px; border-radius: 5px; }}\n"
+        f"QTreeView::item:hover, QTreeWidget::item:hover {{ background: {t['bg-field']}; }}\n"
+        f"QTreeView::item:selected, QTreeWidget::item:selected {{ background: {t['accent-tint']}; color: #1A1A1A; }}\n"
+        f"QSplitter::handle {{ height: 1px; background: {t['border-divider']}; }}\n"
+        f"QFrame#nav_sec_hd {{ background: #F7F7F7; border: none;"
+        f" border-top: 1px solid {t['border-divider']}; border-bottom: 1px solid {t['border-divider']}; }}\n"
+        f"QFrame#nav_sec_hd QLabel {{ color: {t['text-secondary']}; font-size: 11px; font-weight: 600;"
+        f" background: transparent; border: none; }}\n"
+        "QScrollBar:vertical { width: 8px; background: transparent; margin: 2px 1px; border: none; }\n"
+        "QScrollBar:horizontal { height: 8px; background: transparent; margin: 1px 2px; border: none; }\n"
+        "QScrollBar::handle:vertical, QScrollBar::handle:horizontal {"
+        f" background: {t['border-control']}; border-radius: 3px; min-height: 24px; min-width: 24px; }}\n"
+        f"QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {{ background: {t['text-disabled']}; }}\n"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,"
+        " QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical,"
+        " QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal,"
+        " QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {"
+        " width: 0px; height: 0px; border: none; background: transparent; }\n"
     )
 
 

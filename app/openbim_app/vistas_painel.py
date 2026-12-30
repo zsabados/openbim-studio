@@ -4,17 +4,17 @@ from __future__ import annotations
 
 import unicodedata
 
-from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPalette
 from PySide6.QtWidgets import (
-    QAbstractItemView, QLabel, QMenu, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
+    QAbstractItemView, QSizePolicy, QSplitter, QStyle, QStyledItemDelegate, QToolTip, QTreeWidget,
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from openbim_app import desenho2d, registro, vistas_ifc
 from openbim_app.icones import icone
 from openbim_app.sessao_modelo import ModeloOcupado
-from openbim_app.tema import TOKENS
+from openbim_app.tema import TOKENS, MenuV4, faixa_secao
 
 _DADO = Qt.ItemDataRole.UserRole  # ("vista", gid, tipo) ou ("sem", gid do pavimento, nome)
 
@@ -48,8 +48,15 @@ class _Delegate(QStyledItemDelegate):
 
     def initStyleOption(self, option, index) -> None:
         super().initStyleOption(option, index)
+        dado = index.data(_DADO)
         if self.parent().aberta(index):
             option.state &= ~(QStyle.StateFlag.State_Selected | QStyle.StateFlag.State_MouseOver)
+            option.palette.setColor(QPalette.ColorRole.Text, QColor("#FFFFFF"))
+            option.palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#FFFFFF"))
+        elif dado and dado[0] == "sem":
+            option.font.setItalic(True)
+            if not (option.state & QStyle.StateFlag.State_Selected):
+                option.palette.setColor(QPalette.ColorRole.Text, QColor("#8C8C8C"))
 
     def setModelData(self, editor, model, index) -> None:  # a linha só muda quando o IFC mudar
         self.parent().renomeado.emit(index.data(_DADO)[1], editor.text())
@@ -70,10 +77,7 @@ class _Arvore(QTreeWidget):
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # como a busca: não rouba as teclas do desenho
         self.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setItemDelegate(_Delegate(self))
-        self.setStyleSheet(
-            "QTreeView { show-decoration-selected: 0; }\n"
-            f"QTreeView::item:selected {{ background: {TOKENS['bg-hover']}; color: {TOKENS['text-primary']}; }}"
-        )
+        self.setStyleSheet("QTreeView { show-decoration-selected: 0; }")
         self.itemDoubleClicked.connect(lambda i, _c: self.abrir.emit(i))
         for sinal in (self.itemExpanded, self.itemCollapsed):
             sinal.connect(lambda _i: self.ajustar())  # a altura segue o que está aberto
@@ -84,7 +88,12 @@ class _Arvore(QTreeWidget):
 
     def drawRow(self, pintor, opcao, index) -> None:
         if self.aberta(index):
-            pintor.fillRect(opcao.rect, QColor(TOKENS["accent-solid"]))
+            pintor.save()
+            pintor.setRenderHint(QPainter.RenderHint.Antialiasing)
+            caminho = QPainterPath()
+            caminho.addRoundedRect(QRectF(opcao.rect).adjusted(3, 1, -3, -1), 5, 5)
+            pintor.fillPath(caminho, QColor(TOKENS["accent-solid"]))
+            pintor.restore()
         super().drawRow(pintor, opcao, index)
 
     @staticmethod
@@ -124,7 +133,7 @@ class _Arvore(QTreeWidget):
         linhas, item = 0, self.topLevelItem(0)
         while item is not None:
             linhas, item = linhas + (not item.isHidden()), self.itemBelow(item)
-        alto = max(self.sizeHintForRow(0), 22)
+        alto = max(self.sizeHintForRow(0), 24)
         self._altura = linhas * alto + 4
         self.setMinimumHeight(min(linhas, 3) * alto + 4)
         self.updateGeometry()
@@ -150,7 +159,7 @@ class PainelVistas(QWidget):
         self._altura_usuario = None  # escolhida arrastando a divisória
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        layout.setSpacing(0)
         self.arvore = _Arvore(self)
         self.arvore.abrir.connect(self._abrir)
         self.arvore.renomeado.connect(self._renomear)
@@ -160,12 +169,9 @@ class PainelVistas(QWidget):
         self.arvore.editor_fechado.connect(lambda: QTimer.singleShot(0, self, self._aplicar_pendente))
         self.arvore.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.arvore.customContextMenuRequested.connect(self._abrir_menu)
-        for texto, meio in ((self.tr("VISTAS"), self.arvore), (self.tr("MODELO"), None)):
-            rotulo = QLabel(texto, self)
-            rotulo.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {TOKENS['text-muted']}; padding: 2px 4px;")
-            layout.addWidget(rotulo)
-            if meio is not None:
-                layout.addWidget(meio)
+        layout.addWidget(faixa_secao(self.tr("Vistas"), self))
+        layout.addWidget(self.arvore)
+        layout.addWidget(faixa_secao(self.tr("Modelo"), self))
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.hide()
 
@@ -219,12 +225,20 @@ class PainelVistas(QWidget):
                 continue
             grupo = QTreeWidgetItem(a, [titulo])
             grupo.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            grupo.setIcon(0, icone({"PLANTA": "plan", "FORRO": "fo", "CORTE": "cut", "3D": "cube"}[tipo], 15, "repouso"))
+            f_grupo = grupo.font(0)
+            f_grupo.setWeight(QFont.Weight.Medium)
+            grupo.setFont(0, f_grupo)
             grupo.setExpanded(titulo not in fechados)
             for nome, dado in folhas:
                 item = QTreeWidgetItem(grupo, [nome])
                 item.setData(0, _DADO, dado)
                 if dado[0] == "vista":
                     item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)  # só editItem abre (NoEditTriggers)
+                else:
+                    f_sem = item.font(0)
+                    f_sem.setItalic(True)
+                    item.setFont(0, f_sem)
                 item.setToolTip(0, self.tr("Duplo clique para criar a planta") if dado[0] == "sem" else nome)
                 if atual is not None and dado == tuple(atual):
                     a.setCurrentItem(item)
@@ -245,10 +259,10 @@ class PainelVistas(QWidget):
             for item in folhas:
                 especie, alvo, tipo = item.data(0, _DADO)
                 aberta = especie == "vista" and alvo == gid
-                cor = "#FFFFFF" if aberta else TOKENS["text-muted"] if especie == "sem" else None
+                cor = "#FFFFFF" if aberta else "#8C8C8C" if especie == "sem" else None
                 item.setData(0, Qt.ItemDataRole.ForegroundRole, QBrush(QColor(cor)) if cor else None)
                 estado = "ativo" if aberta else "desativado" if especie == "sem" else "repouso"
-                item.setIcon(0, icone({"CORTE": "cut", "3D": "cube"}.get(tipo, "plan"), 16, estado))
+                item.setIcon(0, icone({"CORTE": "cut", "3D": "cube", "FORRO": "fo"}.get(tipo, "plan"), 16, estado))
         self.arvore.viewport().update()
 
     def filtrar(self, termo: str) -> None:
@@ -278,7 +292,13 @@ class PainelVistas(QWidget):
         if self._altura_usuario is not None:
             piso = divisor.widget(1).minimumSizeHint().height() if partes[1] else 0  # não esconde o MODELO sozinho
             alvo = max(minimo, min(self._altura_usuario, partes[0] + partes[1] - piso))
-        partes[0], partes[1] = alvo, max(0, partes[1] + partes[0] - alvo)
+            partes[0], partes[1] = alvo, max(0, partes[1] + partes[0] - alvo)
+        elif len(partes) > 2 and partes[2] > 0:
+            resto = max(0, sum(partes) - alvo)
+            pastas = min(partes[2], max(88, resto * 36 // 100))
+            partes = [alvo, max(0, resto - pastas), pastas]
+        else:
+            partes[0], partes[1] = alvo, max(0, partes[1] + partes[0] - alvo)
         divisor.setSizes(partes)
         gid, self.revelar = self.revelar, None
         if (item := self._item(gid)) is not None:
@@ -319,12 +339,14 @@ class PainelVistas(QWidget):
         dado = item.data(0, _DADO) if item is not None else None
         if not dado or dado[0] != "vista":
             return None
-        menu, gid, edita = QMenu(self), dado[1], self.editavel()
+        menu, gid, edita = MenuV4(self), dado[1], self.editavel()
         menu.addAction(self.tr("Abrir"), lambda: self._abrir(self._item(gid)))
         for texto, atalho, tecla in ((self.tr("Renomear"), "F2", Qt.Key.Key_F2), (self.tr("Duplicar"), "Ctrl+D", Qt.Key.Key_D),
                                      (self.tr("Apagar"), "Del", Qt.Key.Key_Delete)):
             acao = menu.addAction(f"{texto}\t{atalho}", lambda t=tecla: self._comando(t, gid))
             acao.setEnabled(edita)
+            if tecla == Qt.Key.Key_Delete:
+                acao.setProperty("perigo", True)
         return menu
 
     def _abrir_menu(self, pos) -> None:
