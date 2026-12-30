@@ -253,3 +253,213 @@ class EscritorCacheMalhas:
                 self._tmp.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _eh_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _eh_int_nao_neg(v) -> bool:
+    return _eh_int(v) and v >= 0
+
+
+_INVALIDO = object()
+
+
+def _validar_meta(meta, chave: str, meta_offset: int):
+    if not isinstance(meta, dict):
+        return _INVALIDO
+    if meta.get("chave") != chave or meta.get("versao") != VERSAO_FORMATO:
+        return _INVALIDO
+    if meta.get("erros") != []:
+        return _INVALIDO
+    for campo in ("produtos_total", "triangulos", "vertices", "produtos_com_malha"):
+        if not _eh_int_nao_neg(meta.get(campo)):
+            return _INVALIDO
+    produtos = meta.get("produtos")
+    sem_malha = meta.get("sem_malha")
+    lotes = meta.get("lotes")
+    if not isinstance(produtos, list) or not isinstance(sem_malha, list) or not isinstance(lotes, list):
+        return _INVALIDO
+    if len(produtos) != meta["produtos_total"]:
+        return _INVALIDO
+    for p in produtos:
+        if (not isinstance(p, (list, tuple)) or len(p) != 4 or not _eh_int(p[0])
+                or not isinstance(p[1], str) or not isinstance(p[2], str)
+                or not (p[3] is None or isinstance(p[3], str))):
+            return _INVALIDO
+    for s in sem_malha:
+        if (not isinstance(s, (list, tuple)) or len(s) != 4 or not _eh_int(s[0])
+                or not isinstance(s[1], str) or not isinstance(s[2], str) or not isinstance(s[3], str)):
+            return _INVALIDO
+    desl_raw = meta.get("deslocamento")
+    if lotes or desl_raw is not None:
+        if (not isinstance(desl_raw, list) or len(desl_raw) != 3
+                or not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in desl_raw)):
+            return _INVALIDO
+        desl = np.array(desl_raw, dtype=np.float64)
+        if not np.all(np.isfinite(desl)):
+            return _INVALIDO
+        desl.flags.writeable = False
+    else:
+        desl = None
+
+    payload_esperado = 0
+    soma_verts = 0
+    soma_tris = 0
+    for lt in lotes:
+        if not isinstance(lt, dict):
+            return _INVALIDO
+        nv, ni, no, feitos = lt.get("n_verts"), lt.get("n_idx"), lt.get("n_objs"), lt.get("feitos")
+        if not (_eh_int_nao_neg(nv) and _eh_int_nao_neg(ni) and _eh_int_nao_neg(no) and _eh_int_nao_neg(feitos)):
+            return _INVALIDO
+        if ni % 3 != 0 or feitos > meta["produtos_total"]:
+            return _INVALIDO
+        payload_esperado += nv * DTYPE_VERTICE.itemsize + ni * 4 + no * DTYPE_OBJETO.itemsize
+        soma_verts += nv
+        soma_tris += ni // 3
+    if payload_esperado != meta_offset - _CABECALHO.size:
+        return _INVALIDO
+    if soma_verts != meta["vertices"] or soma_tris != meta["triangulos"]:
+        return _INVALIDO
+    return desl
+
+
+def _ler_array(arq, dtype, count: int) -> np.ndarray:
+    if count == 0:
+        return np.empty(0, dtype=dtype)
+    arr = np.fromfile(arq, dtype=dtype, count=count)
+    if len(arr) != count:
+        raise ValueError(f"leitura curta no cache 3D ({len(arr)} != {count})")
+    return arr
+
+
+def _ler_exato(arq, mv: memoryview, cancelar) -> bool:
+    pos = 0
+    total = len(mv)
+    while pos < total:
+        if cancelar is not None:
+            cancelar()
+        lidos = arq.readinto(mv[pos:])
+        if not lidos:
+            return False
+        pos += lidos
+    return True
+
+
+def _indices_validos(indices: np.ndarray, n_verts: int) -> bool:
+    return len(indices) == 0 or (n_verts > 0 and int(indices.max()) < n_verts)
+
+
+def _objetos_validos(objs: np.ndarray, n_verts: int, n_idx: int) -> bool:
+    if len(objs) == 0:
+        return True
+    pv = objs["primeiro_vertice"].astype(np.int64)
+    nv = objs["n_vertices"].astype(np.int64)
+    pi = objs["primeiro_indice"].astype(np.int64)
+    ni = objs["n_indices"].astype(np.int64)
+    return not (np.any(pv + nv > n_verts) or np.any(pi + ni > n_idx) or np.any(ni % 3 != 0))
+
+
+def _validar_payload(arq, lotes: list[dict], meta_offset: int, hash_payload_esp: bytes, cancelar) -> bool:
+    arq.seek(_CABECALHO.size)
+    payload_bytes = meta_offset - _CABECALHO.size
+    buf = bytearray(min(_BLOCO_HASH, max(payload_bytes, DTYPE_OBJETO.itemsize)))
+    mv = memoryview(buf)
+    hasher = hashlib.blake2b(digest_size=16)
+
+    def _passar(n_itens: int, item_bytes: int, validar=None) -> bool:
+        cap = max(1, len(buf) // item_bytes)
+        rest = n_itens
+        while rest > 0:
+            q = min(cap, rest)
+            sub = mv[: q * item_bytes]
+            if not _ler_exato(arq, sub, cancelar):
+                return False
+            hasher.update(sub)
+            if validar is not None and not validar(sub):
+                return False
+            rest -= q
+        return True
+
+    for lt in lotes:
+        nv, ni, no = lt["n_verts"], lt["n_idx"], lt["n_objs"]
+        if not _passar(nv, DTYPE_VERTICE.itemsize):
+            return False
+        if not _passar(ni, 4, lambda sub, n=nv: _indices_validos(np.frombuffer(sub, dtype="<u4"), n)):
+            return False
+        if not _passar(
+            no,
+            DTYPE_OBJETO.itemsize,
+            lambda sub, n=nv, m=ni: _objetos_validos(np.frombuffer(sub, dtype=DTYPE_OBJETO), n, m),
+        ):
+            return False
+    return hasher.digest() == hash_payload_esp
+
+
+def ler_cache_streaming(pasta: Path | str, chave: str, *, ao_metadados, ao_lote, cancelar=None) -> bool:
+    """Valida cabeçalho, trailer, JSON, BLAKE2b e limites de todos os lotes antes do lote 0; no hit emite em streaming."""
+    destino = Path(pasta) / f"{chave}{EXTENSAO}"
+    try:
+        arq = open(destino, "rb")
+    except OSError:
+        return False
+    with arq:
+        try:
+            st_size = os.fstat(arq.fileno()).st_size
+            if st_size < 60:
+                return False
+            cab = arq.read(_CABECALHO.size)
+            if len(cab) != _CABECALHO.size:
+                return False
+            magica, versao = _CABECALHO.unpack(cab)
+            if magica != _MAGICA or versao != VERSAO_FORMATO:
+                return False
+            arq.seek(st_size - _TRAILER.size)
+            trl = arq.read(_TRAILER.size)
+            if len(trl) != _TRAILER.size:
+                return False
+            meta_offset, meta_len, hash_meta_esp, hash_payload_esp, fim = _TRAILER.unpack(trl)
+            if fim != _FIM or meta_offset < _CABECALHO.size or not (2 <= meta_len <= _MAX_META_BYTES):
+                return False
+            if meta_offset + meta_len + _TRAILER.size != st_size:
+                return False
+            arq.seek(meta_offset)
+            meta_bytes = arq.read(meta_len)
+            if len(meta_bytes) != meta_len:
+                return False
+            if hashlib.blake2b(meta_bytes, digest_size=16).digest() != hash_meta_esp:
+                return False
+            meta = json.loads(meta_bytes.decode("utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return False
+
+        desl = _validar_meta(meta, chave, meta_offset)
+        if desl is _INVALIDO:
+            return False
+
+        if not _validar_payload(arq, meta["lotes"], meta_offset, hash_payload_esp, cancelar):
+            return False
+
+        try:
+            os.utime(destino, None)
+        except OSError:
+            pass
+
+        ao_metadados(meta, desl)
+        arq.seek(_CABECALHO.size)
+        produtos_total = meta["produtos_total"]
+        for indice_lote, lt in enumerate(meta["lotes"]):
+            if cancelar is not None:
+                cancelar()
+            verts = _ler_array(arq, DTYPE_VERTICE, lt["n_verts"])
+            indices = _ler_array(arq, "<u4", lt["n_idx"])
+            objs = _ler_array(arq, DTYPE_OBJETO, lt["n_objs"])
+            if not _indices_validos(indices, lt["n_verts"]):
+                raise ValueError("índice fora dos limites do lote no cache 3D")
+            if not _objetos_validos(objs, lt["n_verts"], lt["n_idx"]):
+                raise ValueError("objeto com faixa fora dos limites do lote no cache 3D")
+            for a in (verts, indices, objs):
+                a.flags.writeable = False
+            ao_lote(LoteMalha(indice_lote, verts, indices, objs, desl, lt["feitos"], produtos_total))
+        return True
