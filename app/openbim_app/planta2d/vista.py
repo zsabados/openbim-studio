@@ -680,6 +680,7 @@ class VistaPlanta(QWidget):
             pm = QPixmap(fundo)
             p = QPainter(pm)
             p.setRenderHint(QPainter.Antialiasing)
+            p.setFont(self.font())  # o pixmap não herda a fonte da tela
             self._pintar_cortes(p, cortes)
             lote.pintar(p, lote.montar(self._blocos_caixa(*achado)), self.width(), self.height(), self._centro, self._mpp)
             p.end()
