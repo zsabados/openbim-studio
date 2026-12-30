@@ -237,6 +237,13 @@ def _com_pilha(fn):
     return f
 
 
+def _cabe_na_janela(pedido, so, pegadas_cache) -> bool:
+    """ADR-004 emenda 4: a janela só triangula até o teto; acima, a cópia leva o pavimento e o auxiliar faz a conta."""
+    from openbim_app.viewport.atualizacao_3d import TETO_PECAS  # tardio: o módulo puxa o carregador 3D
+
+    return sum(g in so or g not in pegadas_cache or pegadas_cache[g][4] != i for i, g in pedido["elementos"]) <= TETO_PECAS
+
+
 @_com_pilha
 def gerar_planta(
     ifc: ifcopenshell.file,
@@ -417,7 +424,7 @@ def gerar_planta(
         t0 = time.perf_counter()
         try:
             ids_para_texto = None
-            if so is not None and usar_peg_cache:
+            if so is not None and usar_peg_cache and _cabe_na_janela(pedido, so, pegadas_cache):
                 try:
                     from obim_geometria.pecas import ids_reduzido_parcial
                     ids_para_texto = ids_reduzido_parcial(

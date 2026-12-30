@@ -74,3 +74,6 @@ O filho de geometria deixa de ser descartavel por pedido: um processo por docume
 
 ## Emenda 3, 2026-12-24 (aprovada pelo PO): calculo do corte dentro do app
 `app/openbim_app/planta2d/corte2d.py`, e so ele, pode importar `obim_geometria.visibilidade` e rodar o calculo das linhas visiveis e escondidas do corte no processo da janela. Condicoes: so para o corte; sem abrir o IFC; fora da thread da janela; motor de linhas C++ pode ser usado, como ja e nas plantas (PO, 24/12); se a medicao mostrar peso de memoria ou tela lenta, o calculo vai para processo separado. O resto da regra 9 nao muda (`test_s06_t07e_auxiliar_oraculo.py`, caso 10).
+
+## Emenda 4, 2026-12-30 (aprovada pelo PO): teto na planta parcial
+Estende a emenda 1 da regra 9 (geometria de edicao pequena no processo da janela, ate 500 pecas) ao desenho parcial da planta: a janela so calcula formas para montar a copia minima se as pecas a triangular (mexidas, ausentes do cache de pegadas e com id mudado) forem ate 500; acima disso o processo auxiliar faz a conta.
