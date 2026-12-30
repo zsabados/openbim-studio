@@ -188,7 +188,7 @@ def _janela_isolada(tmp_path: Path, monkeypatch, *, desativar_adaptador: bool = 
     w.preferencias.modo_mouse = "A"
     aberturas_3d: list[str] = []
     if desativar_adaptador:
-        def _abrir_falso(cam):
+        def _abrir_falso(cam, **_):
             aberturas_3d.append(str(cam))
             if concluir_3d:
                 # S08: 3D falso termina na hora, para a abertura da S10 fechar (D2).

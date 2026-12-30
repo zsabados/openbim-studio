@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PySide6.QtWidgets import QApplication
 
-import obimcore
+obimcore = pytest.importorskip("obimcore")  # guarda: roda nos jobs com o módulo (m2)
 from openbim_app.viewport.formato_malha import DTYPE_OBJETO, DTYPE_VERTICE
 from openbim_app.viewport.viewport_qrhi import adaptador as mod_adaptador
 from openbim_app.viewport.viewport_qrhi.adaptador import AdaptadorCarga, ORCAMENTO_LOTE_S
