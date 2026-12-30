@@ -1313,23 +1313,23 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       if (q < 255) alvo[guid] = float(q) / 255.0f;
     }
     if (!falta.empty()) {
-      for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
-      if (!falta.empty()) throw std::invalid_argument("definir_transparencias: GUID fora da cena: " + *falta.begin());
+      if (auto g = m_->cena_.primeiro_ausente(falta))
+        throw std::invalid_argument("definir_transparencias: GUID fora da cena: " + *g);
     }
     { std::lock_guard<std::mutex> l(m_->ms_); m_->transparentes_ = std::move(alvo); ++m_->transpv_; }
     m_->acordar();
   }
   void definir_ocultos(const std::vector<std::string>& guids) {  // TROCA o conjunto; tudo é validado antes (GUID fora da cena = invalid_argument, nada muda)
-    std::set<std::string> alvo(guids.begin(), guids.end()), falta = alvo;
-    for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
-    if (!falta.empty()) throw std::invalid_argument("definir_ocultos: GUID fora da cena: " + *falta.begin());
+    std::set<std::string> alvo(guids.begin(), guids.end());
+    if (auto g = m_->cena_.primeiro_ausente(alvo))
+      throw std::invalid_argument("definir_ocultos: GUID fora da cena: " + *g);
     { std::lock_guard<std::mutex> l(m_->ms_); m_->ocultos_ = std::move(alvo); ++m_->ocultosv_; }
     m_->acordar();
   }
   void definir_selecao(const std::vector<std::string>& guids) {  // TROCA o conjunto; tudo é validado antes (GUID fora da cena = invalid_argument, nada muda)
-    std::set<std::string> alvo(guids.begin(), guids.end()), falta = alvo;
-    for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
-    if (!falta.empty()) throw std::invalid_argument("definir_selecao: GUID fora da cena: " + *falta.begin());
+    std::set<std::string> alvo(guids.begin(), guids.end());
+    if (auto g = m_->cena_.primeiro_ausente(alvo))
+      throw std::invalid_argument("definir_selecao: GUID fora da cena: " + *g);
     { std::lock_guard<std::mutex> l(m_->ms_); m_->sel_ = std::move(alvo); ++m_->selv_; }
     m_->acordar();
   }
@@ -1404,7 +1404,7 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
     return obim::visiveis(m_->cena_.lotes(), q.c, q.perto, pontos, n, oc.empty() ? nullptr : &oc, pl.data(), np);
   }
   std::optional<MalhaObjeto> geometria(const std::string& guid, int64_t max_triangulos) {
-    return obim::geometria_objeto(m_->cena_.lotes(), guid, max_triangulos);
+    return obim::geometria_objeto(m_->cena_.buscar(guid), guid, max_triangulos);
   }
   std::vector<double> projetar(const double* pontos, size_t n) {
     Motor::Quadro q; const double r = quadro_atual_(q, "projetar");

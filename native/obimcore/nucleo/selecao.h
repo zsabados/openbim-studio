@@ -41,9 +41,9 @@ std::vector<bool> visiveis(
     const double* pontos, size_t n, const std::set<std::string>* ocultos = nullptr,
     const float* planos = nullptr, int nplanos = 0);
 
-// Junta todas as entradas do GUID nos lotes (índices reajustados, coordenadas locais); nullopt se passar de `max_triangulos`.
+// Junta todas as entradas do GUID nas refs (índices reajustados, coordenadas locais); nullopt se passar de `max_triangulos`.
 std::optional<MalhaObjeto> geometria_objeto(
-    const std::vector<std::shared_ptr<Dados>>& lotes, const std::string& guid, int64_t max_triangulos);
+    std::vector<RefObjeto> refs, const std::string& guid, int64_t max_triangulos);
 
 // Projeta `n` pontos 3D locais (3 doubles cada) em pixels lógicos (2 doubles cada); atrás/no plano da câmera dá NaN.
 std::vector<double> projetar_pontos(

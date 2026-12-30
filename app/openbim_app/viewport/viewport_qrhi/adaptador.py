@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Liga o `CarregadorMalhas` (thread de trabalho) ao `Viewport` (thread da interface).
 
-Um temporizador da interface tira no máximo 1 lote por disparo (16 ms) e o entrega ao viewport.
+Um temporizador da interface (16 ms) drena lotes em lote dentro do orçamento de 8 ms por disparo.
 """
 from __future__ import annotations
+
+import time
 
 import numpy as np
 from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
@@ -11,6 +13,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QTimer, Signal
 from .carregador import CarregadorMalhas, LoteMalha, ResumoCarga
 
 INTERVALO_MS = 16
+ORCAMENTO_LOTE_S = 0.008
 
 
 class AdaptadorCarga(QObject):
@@ -95,32 +98,43 @@ class AdaptadorCarga(QObject):
         c = self.carregador
         if c is None:
             return
-        x = c.obter(timeout=0.0)
-        fase = getattr(c, "fase", None)
-        if fase is not None and fase != self._ultima_etapa:
-            self._ultima_etapa = fase
-            self.etapa.emit(fase)
-            if self.carregador is not c:
-                return
-        if isinstance(x, LoteMalha):
-            if not self._emitir_produtos() or self.carregador is not c:
-                return
-            self.viewport.adicionar_lote(x)
-            if self._primeiro:
-                self._primeiro = False
-                self.deslocamento = np.array(x.deslocamento, float)
-                self.primeiro_lote.emit()
-                if self.carregador is not c:
+        inicio = time.perf_counter()
+        while self.carregador is c and self._em_curso:
+            x = c.obter(timeout=0.0)
+            fase = getattr(c, "fase", None)
+            if fase is not None and fase != self._ultima_etapa:
+                self._ultima_etapa = fase
+                self.etapa.emit(fase)
+                if self.carregador is not c or not self._em_curso:
                     return
-                self.viewport.enquadrar()
-            self.progresso.emit(x.produtos_feitos, x.produtos_total)
-            if self.carregador is not c:
+            if isinstance(x, LoteMalha):
+                if not self._emitir_produtos() or self.carregador is not c or not self._em_curso:
+                    return
+                self.viewport.adicionar_lote(x)
+                if self.carregador is not c or not self._em_curso:
+                    return
+                if self._primeiro:
+                    self._primeiro = False
+                    self.deslocamento = np.array(x.deslocamento, float)
+                    self.primeiro_lote.emit()
+                    if self.carregador is not c or not self._em_curso:
+                        return
+                    self.viewport.enquadrar()
+                    if self.carregador is not c or not self._em_curso:
+                        return
+                self.progresso.emit(x.produtos_feitos, x.produtos_total)
+                if self.carregador is not c or not self._em_curso:
+                    return
+                if time.perf_counter() - inicio >= ORCAMENTO_LOTE_S:
+                    break
+            elif isinstance(x, ResumoCarga):
+                self._timer.stop()
+                if x.estado == "concluido" and (not self._emitir_produtos() or self.carregador is not c or not self._em_curso):
+                    return
+                self._em_curso = False
+                self.terminou.emit(x)
+                if x.estado == "concluido" and self.carregador is c:
+                    self.viewport.enquadrar()
                 return
-        elif isinstance(x, ResumoCarga):
-            self._timer.stop()
-            if x.estado == "concluido" and (not self._emitir_produtos() or self.carregador is not c):
-                return
-            self._em_curso = False
-            self.terminou.emit(x)
-            if x.estado == "concluido" and self.carregador is c:
-                self.viewport.enquadrar()
+            else:
+                break

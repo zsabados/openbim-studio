@@ -201,46 +201,45 @@ std::vector<bool> visiveis(
 }
 
 std::optional<MalhaObjeto> geometria_objeto(
-    const std::vector<std::shared_ptr<Dados>>& lotes, const std::string& guid, int64_t max_triangulos) {
-  bool encontrou = false;
-  uint64_t total_tris = 0, total_verts = 0;
-  for (const auto& d : lotes) {
-    for (const auto& o : d->objs) {
-      if (o.guid != guid) continue;
-      encontrou = true;
-      total_tris += uint64_t(o.ni) / 3;
-      total_verts += uint64_t(o.nv);
-    }
+    std::vector<RefObjeto> refs, const std::string& guid, int64_t max_triangulos) {
+  if (refs.empty()) throw std::invalid_argument("geometria: GUID desconhecido: " + guid);
+  if (refs.size() > 1) {
+    std::sort(refs.begin(), refs.end(), [](const RefObjeto& a, const RefObjeto& b) {
+      return a.first->seq != b.first->seq ? a.first->seq < b.first->seq : a.second < b.second;
+    });
   }
-  if (!encontrou) throw std::invalid_argument("geometria: GUID desconhecido: " + guid);
+  uint64_t total_tris = 0, total_verts = 0;
+  for (const auto& [d, idx_obj] : refs) {
+    const auto& o = d->objs[idx_obj];
+    total_tris += uint64_t(o.ni) / 3;
+    total_verts += uint64_t(o.nv);
+  }
   if (max_triangulos < 0 || total_tris > uint64_t(max_triangulos)) return std::nullopt;
   MalhaObjeto m;
   m.pontos.reserve(total_verts * 3);
   m.triangulos.reserve(total_tris * 3);
-  for (const auto& d : lotes) {
-    for (const auto& o : d->objs) {
-      if (o.guid != guid) continue;
-      const uint32_t base_v = uint32_t(m.pontos.size() / 3);
-      for (uint32_t j = 0; j < o.nv; ++j) {
-        float pos[3];
-        std::memcpy(pos, d->v.data() + size_t(o.pv + j) * BYTES_VERTICE, 12);
-        m.pontos.push_back(double(pos[0])); m.pontos.push_back(double(pos[1])); m.pontos.push_back(double(pos[2]));
-      }
-      std::unordered_map<uint32_t, uint32_t> extras;
-      for (uint32_t k = 0; k < o.ni; ++k) {
-        const uint32_t idx = d->i[o.pi + k];
-        if (idx >= o.pv && idx < o.pv + o.nv) {
-          m.triangulos.push_back(base_v + (idx - o.pv));
-        } else {
-          auto [it, novo] = extras.emplace(idx, 0);
-          if (novo) {
-            it->second = uint32_t(m.pontos.size() / 3);
-            float pos[3];
-            std::memcpy(pos, d->v.data() + size_t(idx) * BYTES_VERTICE, 12);
-            m.pontos.push_back(double(pos[0])); m.pontos.push_back(double(pos[1])); m.pontos.push_back(double(pos[2]));
-          }
-          m.triangulos.push_back(it->second);
+  for (const auto& [d, idx_obj] : refs) {
+    const auto& o = d->objs[idx_obj];
+    const uint32_t base_v = uint32_t(m.pontos.size() / 3);
+    for (uint32_t j = 0; j < o.nv; ++j) {
+      float pos[3];
+      std::memcpy(pos, d->v.data() + size_t(o.pv + j) * BYTES_VERTICE, 12);
+      m.pontos.push_back(double(pos[0])); m.pontos.push_back(double(pos[1])); m.pontos.push_back(double(pos[2]));
+    }
+    std::unordered_map<uint32_t, uint32_t> extras;
+    for (uint32_t k = 0; k < o.ni; ++k) {
+      const uint32_t idx = d->i[o.pi + k];
+      if (idx >= o.pv && idx < o.pv + o.nv) {
+        m.triangulos.push_back(base_v + (idx - o.pv));
+      } else {
+        auto [it, novo] = extras.emplace(idx, 0);
+        if (novo) {
+          it->second = uint32_t(m.pontos.size() / 3);
+          float pos[3];
+          std::memcpy(pos, d->v.data() + size_t(idx) * BYTES_VERTICE, 12);
+          m.pontos.push_back(double(pos[0])); m.pontos.push_back(double(pos[1])); m.pontos.push_back(double(pos[2]));
         }
+        m.triangulos.push_back(it->second);
       }
     }
   }

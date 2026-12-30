@@ -226,7 +226,7 @@ jobs:
           OBIM_CI=1 OBIM_S04_V1C_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_v1c_sublotes_oraculo.py
           OBIM_CI=1 OBIM_S04_T07E_OBRIGATORIO=1 pytest -q -rsP tests/test_s04_t07e_parar_oraculo.py
           # F2-DESEMP: nas partes sem o módulo estes pulam; aqui rodam (o A1 é a prova do render sob demanda).
-          OBIM_CI=1 pytest -q -rsP tests/test_f2_desemp_a1_sob_demanda_oraculo.py
+          OBIM_CI=1 pytest -q -rsP tests/test_f2_desemp_a1_sob_demanda_oraculo.py tests/test_f2_desemp_o2_1_oraculo.py
       - name: Tempo total
         if: always()
         run: |
@@ -593,7 +593,7 @@ jobs:
           export OBIM_S04_TELA_VIRTUAL=1 QSG_RHI_BACKEND=d3d11 QSG_RHI_PREFER_SOFTWARE_RENDERER=1
           OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_viewport.py tests/test_s04_selecao_c.py tests/test_s04_viewport_software.py tests/test_s04_abertura.py tests/test_s04_cena.py tests/test_s04_selecao.py tests/test_f1_s02_n9c_oraculo.py tests/test_f1_s05_n3a_oraculo.py tests/test_f1_s05_n3c1_painel.py tests/test_f1_s05_n3b_oraculo.py tests/test_f1_s05_n3c2_oraculo.py tests/test_f1_s05_n3c3_painel.py tests/test_f1_s05_n6_destaque_transparente_oraculo.py
           OBIM_CI=1 pytest -q -rsP --durations=10 tests/test_s04_metas.py
-          OBIM_CI=1 pytest -q -rsP tests/test_f2_desemp_a1_sob_demanda_oraculo.py
+          OBIM_CI=1 pytest -q -rsP tests/test_f2_desemp_a1_sob_demanda_oraculo.py tests/test_f2_desemp_o2_1_oraculo.py
       - name: Tempo total
         if: always()
         shell: bash
