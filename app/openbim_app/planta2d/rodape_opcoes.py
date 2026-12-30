@@ -3,7 +3,7 @@
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QWidget
 
-from openbim_app import rodapes
+from openbim_app import opcoes_v4, rodapes
 
 FORMAS = ("comodo", "parede")
 
@@ -27,6 +27,7 @@ class BarraOpcoesRodape(QWidget):
         for rotulo, w in ((self.tr("Tipo"), self._cb_t), (self.tr("Forma"), self._cb_forma)):
             lay.addWidget(QLabel(rotulo))
             lay.addWidget(w)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(self, "rd", self.tr("Rodapé"))
         self._cb_forma.addItems([self.tr("Cômodo"), self.tr("Parede")])
         self._cb_t.activated.connect(lambda i: self.escolher_tipo(self._tipos[i][0]))
         self._cb_forma.activated.connect(lambda i: self.definir_forma(FORMAS[i]))

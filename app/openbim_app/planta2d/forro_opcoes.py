@@ -24,6 +24,7 @@ class BarraOpcoesForro(BarraOpcoesPiso):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("BarraOpcoesForro")
+        self._pilula.definir("fo", self.tr("Forro"))
         lay = self.layout()
         lay.itemAt(lay.indexOf(self._ed_topo) - 1).widget().setText(self.tr("Altura"))
         self._ck_solo.hide()
