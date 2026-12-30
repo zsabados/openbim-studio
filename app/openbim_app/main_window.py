@@ -31,7 +31,7 @@ from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.exportar_ifc2x3 import exportar as exportar_ifc2x3
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
-from openbim_app.barra_superior import BarraSuperior
+from openbim_app.barra_superior import BarraMenuV4, BarraSuperior
 from openbim_app.barra_estado import BarraEstadoStudio, texto_etapa
 from openbim_app.caminhos import ErroCaminho
 from openbim_app.camera_3d import EstadoCamera
@@ -161,6 +161,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle(self.tr("OpenBIM Studio"))
         ic_app = icone_aplicacao()
         if not ic_app.isNull():
@@ -440,6 +441,7 @@ class MainWindow(QMainWindow):
         self._timer_fps.timeout.connect(self._atualizar_fps)
         self._timer_fps.start()
 
+        self.setMenuBar(BarraMenuV4(self))
         self._build_menus()
         self.barra_superior = BarraSuperior(self)
         self.statusBar().showMessage(self.tr("Pronto"))
@@ -470,6 +472,8 @@ class MainWindow(QMainWindow):
             self._filtro_atalhos.installEventFilter(self)
 
     def eventFilter(self, obj, ev):
+        if hasattr(self, "barra_superior") and self.barra_superior.filtrar_evento(obj, ev):
+            return True
         # Filtro no QApplication: as teclas da superficie do viewport nao passam pela janela.
         if (ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton
                 and self._clique_no_vazio(obj, ev)):
@@ -1994,7 +1998,7 @@ class MainWindow(QMainWindow):
                 self._atualizar_titulo()
 
     def _build_menus(self):
-        file_menu = self.menuBar().addMenu(self.tr("&Arquivo"))
+        file_menu = self.menuBar().addMenu(self.tr("Arquivo"))
         self.action_new = QAction(self.tr("Novo projeto…"), self)
         self.action_new.setShortcut(QKeySequence.StandardKey.New)
         self.action_new.triggered.connect(lambda _checked=False: self._novo_projeto())
@@ -2028,7 +2032,7 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
 
-        self.menu_editar = self.menuBar().addMenu(self.tr("&Editar"))
+        self.menu_editar = self.menuBar().addMenu(self.tr("Editar"))
         self.menu_editar.aboutToShow.connect(self._atualizar_menu_editar)
         self.action_desfazer, self.action_refazer, self.action_apagar, self.action_renomear = (
             self._acao_editar(self.tr(t), teclas, fn) for t, teclas, fn in (
@@ -2039,7 +2043,7 @@ class MainWindow(QMainWindow):
             )
         )
         self.menu_editar.insertSeparator(self.action_apagar)
-        self.menu_modelo = self.menuBar().addMenu(self.tr("&Modelo"))
+        self.menu_modelo = self.menuBar().addMenu(self.tr("Modelo"))
         self.acao_niveis = self.menu_modelo.addAction(self.tr("Níveis…"))
         self.acao_niveis.triggered.connect(lambda _c=False: self.abrir_niveis())
         self.acao_eixos = self.menu_modelo.addAction(self.tr("Eixos…"))
@@ -2053,7 +2057,7 @@ class MainWindow(QMainWindow):
         self.barra_estado.botao_desfazer.clicked.connect(self.desfazer_global)
         self.viewport_3d.selecao_mudou.connect(lambda _g: self._atualizar_menu_editar())
 
-        view_menu = self.menuBar().addMenu(self.tr("&Vista"))
+        view_menu = self.menuBar().addMenu(self.tr("Vista"))
         for nome in FACES_PT:
             self._add_view_action(view_menu, nome, nome)
         self._add_view_action(view_menu, "Isométrica", "iso")
@@ -2082,7 +2086,7 @@ class MainWindow(QMainWindow):
         self.menu_cortes.aboutToShow.connect(lambda: self._atualizar_menu_plantas("CORTE"))
         view_menu.aboutToShow.connect(lambda: self._atualizar_menu_plantas())  # submenu cinza nunca se atualizaria sozinho
 
-        help_menu = self.menuBar().addMenu(self.tr("A&juda"))
+        help_menu = self.menuBar().addMenu(self.tr("Ajuda"))
         self.action_about = QAction(self.tr("Sobre"), self)
         self.action_about.triggered.connect(self._show_about)
         help_menu.addAction(self.action_about)
