@@ -61,6 +61,24 @@ def pytest_terminal_summary(terminalreporter):
 
 import pytest  # noqa: E402
 
+# O render 3D é sob demanda (cena parada = 0 quadros). Estes arquivos contam quadros com a cena parada (régua anterior):
+# só eles rodam no modo contínuo. O sob demanda é provado em test_f2_desemp_a1_sob_demanda_oraculo.py.
+_QUADROS_CONTINUOS = frozenset("""
+test_f1_s02_n9c_oraculo test_f1_s05_n3a_oraculo test_f1_s05_n3b_oraculo test_f1_s05_n3c2_oraculo
+test_f1_s05_n6_destaque_transparente_oraculo test_f1_s06_n10_oraculo test_f1_s06_n1a_oraculo test_f1_s06_n1b_oraculo
+test_f1_s06_n2_oraculo test_f1_s06_n3_oraculo test_f1_s06_tampa_oraculo_a test_f1_s06_tampa_oraculo_b
+test_f1_s07_n1_oraculo test_s04_cena test_s04_fluxo_a test_s04_fluxo_a_camera_selecao test_s04_fluxo_b_janela
+test_s04_metas test_s04_t07e_parar_oraculo test_s04_viewport test_s04_viewport_b
+""".split())
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _render_continuo(request):
+    with pytest.MonkeyPatch.context() as mp:
+        if request.path.stem in _QUADROS_CONTINUOS:
+            mp.setenv("OBIM_RENDER_CONTINUO", "1")  # os subprocessos dos casos herdam
+        yield
+
 
 def _recolher_janelas_fechadas():
     """MainWindow fechada nao se libera sozinha (laco C++/Python via lambdas): sem isto o shard acumula centenas de janelas,

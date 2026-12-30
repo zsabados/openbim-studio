@@ -286,6 +286,7 @@ void registrar_viewport(nb::module_& m) {
         return r;
       })
       .def("travar_desenho_teste", &Viewport::travar_desenho_teste, nb::arg("ms"))
+      .def("definir_sob_demanda", &Viewport::definir_sob_demanda, nb::arg("ativa"))
       .def("perder_contexto", &Viewport::perder_contexto).def("info", &Viewport::info)
       .def("desenho_por_software", &Viewport::desenho_por_software).def("aviso", &Viewport::aviso);
 
