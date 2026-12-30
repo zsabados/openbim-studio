@@ -135,3 +135,33 @@ def refinar_peca(pedido: dict, id_step, executor=None, limite_s: float = 3600.0,
         return _com_motor({"ok": True, "grupo": grupo, "tempos": tempos})
     except Exception as e:
         return _com_motor({"ok": False, "grupo": None, "tempos": tempos, "erro": f"{type(e).__name__}: {e}"})
+
+
+def ids_reduzido_parcial(
+    ifc,
+    elementos,
+    so_ids,
+    pegadas_cache: dict,
+    altura_corte_m: float,
+    *,
+    moveis_como_caixa: bool = False,
+    usar_silhueta: bool = True,
+    limiar_pesado: int | None = None,
+    motor_visivel: bool = True,
+    motor_janelas: bool = False,
+    threads: int | None = None,
+) -> list[int]:
+    """IDs minimos para copia reduzida de um parcial com `pegadas_cache`."""
+    from obim_geometria import componentes, silhueta
+
+    limiar = silhueta.LIMIAR_PADRAO if limiar_pesado is None else int(limiar_pesado)
+    plano = componentes.planejar_parcial(
+        ifc, elementos, so_ids, pegadas_cache, float(altura_corte_m),
+        moveis_como_caixa=bool(moveis_como_caixa),
+        usar_silhueta=bool(usar_silhueta),
+        limiar_pesado=limiar,
+        motor_visivel=bool(motor_visivel),
+        motor_janelas=bool(motor_janelas),
+        threads=threads,
+    )
+    return list(plano["ids_reduzido"])
