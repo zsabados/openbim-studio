@@ -5,7 +5,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPalette, QPen
+from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QDialog, QDockWidget, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu,
     QMessageBox, QPushButton, QTabBar, QVBoxLayout, QWidget,
@@ -80,15 +80,29 @@ def _linhas_ascii() -> tuple[str, ...]:
 class CabecalhoAscii(QWidget):
     """Faixa de cabeçalho 36 px com arte ASCII oficial e arraste para QDialog sem borda."""
 
-    def __init__(self, parent=None, altura: int = 36) -> None:
+    def __init__(self, parent=None, altura: int = 36, raio: int = 0) -> None:
         super().__init__(parent)
         self.setFixedHeight(altura)
+        self._raio = raio
         self._arrasto = None
-        if isinstance(parent, QDialog):
+        if isinstance(parent, QDialog) and not (parent.windowFlags() & Qt.WindowType.FramelessWindowHint):
             parent.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
 
     def paintEvent(self, _ev) -> None:
         p, w, h = QPainter(self), self.width(), self.height()
+        if self._raio > 0:
+            r = float(self._raio)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            clip = QPainterPath()
+            clip.moveTo(0.5, h)
+            clip.lineTo(0.5, 0.5 + r)
+            clip.arcTo(0.5, 0.5, r * 2, r * 2, 180, -90)
+            clip.lineTo(w - 0.5 - r, 0.5)
+            clip.arcTo(w - 0.5 - r * 2, 0.5, r * 2, r * 2, 90, -90)
+            clip.lineTo(w - 0.5, h)
+            clip.closeSubpath()
+            p.save()
+            p.setClipPath(clip)
         p.fillRect(self.rect(), QColor(TOKENS["bg-canvas"]))
         cor = QColor(TOKENS["accent-solid"])
         cor.setAlphaF(0.55)
@@ -98,12 +112,26 @@ class CabecalhoAscii(QWidget):
             if (y := 10 + i * 10) - 12 > h:
                 break
             p.drawText(0, y, linha)
-        p.setPen(QPen(QColor(TOKENS["border-control"]), 1))
-        p.drawLine(0, h - 1, w, h - 1)
-        if isinstance(self.window(), QDialog):
-            p.drawLines([QRect(0, 0, w - 1, h - 1).topLeft(), QRect(0, 0, w - 1, h - 1).topRight(),
-                         QRect(0, 0, w - 1, h - 1).topLeft(), QRect(0, 0, w - 1, h - 1).bottomLeft(),
-                         QRect(0, 0, w - 1, h - 1).topRight(), QRect(0, 0, w - 1, h - 1).bottomRight()])
+        if self._raio > 0:
+            p.restore()
+            p.setPen(QPen(QColor(TOKENS["border-control"]), 1))
+            r = float(self._raio)
+            borda = QPainterPath()
+            borda.moveTo(0.5, h)
+            borda.lineTo(0.5, 0.5 + r)
+            borda.arcTo(0.5, 0.5, r * 2, r * 2, 180, -90)
+            borda.lineTo(w - 0.5 - r, 0.5)
+            borda.arcTo(w - 0.5 - r * 2, 0.5, r * 2, r * 2, 90, -90)
+            borda.lineTo(w - 0.5, h)
+            p.drawPath(borda)
+            p.drawLine(0, h - 1, w, h - 1)
+        else:
+            p.setPen(QPen(QColor(TOKENS["border-control"]), 1))
+            p.drawLine(0, h - 1, w, h - 1)
+            if isinstance(self.window(), QDialog):
+                p.drawLines([QRect(0, 0, w - 1, h - 1).topLeft(), QRect(0, 0, w - 1, h - 1).topRight(),
+                             QRect(0, 0, w - 1, h - 1).topLeft(), QRect(0, 0, w - 1, h - 1).bottomLeft(),
+                             QRect(0, 0, w - 1, h - 1).topRight(), QRect(0, 0, w - 1, h - 1).bottomRight()])
         p.end()
 
     def mousePressEvent(self, ev) -> None:
@@ -121,9 +149,9 @@ class CabecalhoAscii(QWidget):
         self._arrasto = None
 
 
-def cabecalho_dialogo(pai, titulo: str, codigo_icone: str | None, ao_fechar) -> CabecalhoAscii:
+def cabecalho_dialogo(pai, titulo: str, codigo_icone: str | None, ao_fechar, *, raio: int = 0) -> CabecalhoAscii:
     """Faixa 36 px com arte ASCII, pílula #pilula_titulo e botão #btn_esc."""
-    cab = CabecalhoAscii(pai, altura=36)
+    cab = CabecalhoAscii(pai, altura=36, raio=raio)
     hl = QHBoxLayout(cab); hl.setContentsMargins(10, 5, 10, 5); hl.setSpacing(8)
     pilula = QFrame(cab); pilula.setObjectName("pilula_titulo")
     pilula.setStyleSheet(f"QFrame#pilula_titulo {{ background: rgba(255,255,255,245); border: 1px solid {TOKENS['border-divider']}; border-radius: 6px; padding: 2px 8px; }}")

@@ -8,8 +8,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PySide6.QtWidgets import (
+    QDialog, QFrame, QHBoxLayout, QLabel, QLayout, QListWidget, QListWidgetItem,
+    QMessageBox, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout, QWidget,
+)
 
 
 class AberturaCancelada(Exception):
@@ -288,33 +292,262 @@ class PonteDialogosAbertura(QObject):
         self._abrir_caixa(box, pedido, {btn_usar: "usar_obim", btn_sem: "abrir_sem_obim"})
 
 
+class _DelegateModeloProjeto(QStyledItemDelegate):
+    """Pinta cada modelo com pílula selecionada (#E8F5FF / #9AD3FF), check e tag mono."""
+
+    def __init__(self, parent: QWidget, obter_tag) -> None:
+        super().__init__(parent)
+        self._obter_tag = obter_tag
+
+    def sizeHint(self, option, _index) -> QSize:
+        return QSize(option.rect.width(), 36)
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        from openbim_app.icones import pixmap as icone_pixmap
+        from openbim_app.tema import FONTE_MONO
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(option.rect).adjusted(0.5, 1.0, -0.5, -1.0)
+        selecionado = bool(option.state & QStyle.StateFlag.State_Selected)
+        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if selecionado:
+            painter.setBrush(QColor("#E8F5FF"))
+            painter.setPen(QPen(QColor("#9AD3FF"), 1))
+            painter.drawRoundedRect(r, 6.0, 6.0)
+            pm = icone_pixmap("check", 14, "destaque")
+            painter.drawPixmap(int(r.left() + 10), int(r.center().y() - pm.height() / 2), pm)
+        elif hover:
+            painter.setBrush(QColor("#F7F7F7"))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(r, 6.0, 6.0)
+
+        modelo = index.data(Qt.ItemDataRole.UserRole)
+        tag = self._obter_tag(modelo) if modelo is not None else ""
+        f_tag = QFont(FONTE_MONO)
+        f_tag.setPixelSize(11)
+        larg_tag = QFontMetrics(f_tag).horizontalAdvance(tag) + 12 if tag else 0
+
+        x_txt = int(r.left() + 34)
+        w_txt = max(20, int(r.right() - 12 - larg_tag - x_txt))
+        f_nome = QFont(option.font)
+        f_nome.setPixelSize(12)
+        f_nome.setWeight(QFont.Weight.DemiBold if selecionado else QFont.Weight.Normal)
+        painter.setFont(f_nome)
+        painter.setPen(QColor("#111111" if selecionado else "#222222"))
+        nome = QFontMetrics(f_nome).elidedText(
+            index.data(Qt.ItemDataRole.DisplayRole) or "", Qt.TextElideMode.ElideRight, w_txt
+        )
+        painter.drawText(
+            QRect(x_txt, int(r.top()), w_txt, int(r.height())),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            nome,
+        )
+        if tag:
+            painter.setFont(f_tag)
+            painter.setPen(QColor("#0D99FF" if selecionado else "#666666"))
+            painter.drawText(
+                QRect(int(r.right() - 12 - larg_tag), int(r.top()), larg_tag, int(r.height())),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                tag,
+            )
+        painter.restore()
+
+
 class DialogoNovoProjeto(QDialog):
     """Escolha do modelo do projeto novo; vem marcado o do pais do sistema, senao o sem pais."""
 
     def __init__(self, modelos, regiao: str | None, idioma: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
+        super().__init__(parent, Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         from openbim_app import novo_projeto
+        from openbim_app.icones import pixmap as icone_pixmap
+        from openbim_app.tema import FONTE_MONO, cabecalho_dialogo
 
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setObjectName("dialogo_novo_projeto")
         self.setWindowTitle(self.tr("Novo projeto"))
+        self.setFixedWidth(580)
         self._modelos = list(modelos)
-        self.lista = QListWidget(self)
+
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        raiz.setSpacing(0)
+
+        self.cabecalho = cabecalho_dialogo(self, self.tr("Novo projeto"), "plus", self.reject, raio=10)
+        raiz.addWidget(self.cabecalho)
+
+        corpo = QWidget(self)
+        corpo.setStyleSheet("background: transparent;")
+        cl = QVBoxLayout(corpo)
+        cl.setContentsMargins(20, 18, 20, 18)
+        cl.setSpacing(0)
+
+        cartao_lista = QFrame(corpo)
+        cartao_lista.setObjectName("cartao_modelos")
+        cartao_lista.setStyleSheet("QFrame#cartao_modelos { background: #FFFFFF; border: 1px solid #DCDCDC; border-radius: 8px; }")
+        ll = QVBoxLayout(cartao_lista)
+        ll.setContentsMargins(4, 4, 4, 4)
+        ll.setSpacing(0)
+
+        self.lista = QListWidget(cartao_lista)
+        self.lista.setFrameShape(QFrame.Shape.NoFrame)
+        self.lista.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.lista.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
+        self.lista.setMouseTracking(True)
+        self.lista.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.lista.setStyleSheet("QListWidget { background: transparent; border: none; outline: 0; }")
+        self.lista.setItemDelegate(_DelegateModeloProjeto(self.lista, self._tag_modelo))
         for m in self._modelos:
-            self.lista.addItem(novo_projeto.texto(m.name, idioma))
+            item = QListWidgetItem(novo_projeto.texto(m.name, idioma))
+            item.setData(Qt.ItemDataRole.UserRole, m)
+            self.lista.addItem(item)
         regioes = [m.region for m in self._modelos]
-        self.lista.setCurrentRow(regioes.index(regiao) if regiao in regioes and regiao else max(regioes.index(None), 0) if None in regioes else 0)
-        self.botao_criar = QPushButton(self.tr("Criar"), self)
+        self.lista.setCurrentRow(
+            regioes.index(regiao) if regiao in regioes and regiao else max(regioes.index(None), 0) if None in regioes else 0
+        )
+        self.lista.setFixedHeight(min(max(len(self._modelos), 1), 4) * 36)
+        self.lista.itemDoubleClicked.connect(lambda _i: self.accept())
+        self.lista.currentRowChanged.connect(lambda _r: self._atualizar_resumo_modelo())
+        ll.addWidget(self.lista)
+        cl.addLayout(self._linha(corpo, self.tr("Modelo"), cartao_lista, topo=True))
+
+        cl.addSpacing(14)
+        div = QFrame(corpo)
+        div.setFixedHeight(1)
+        div.setStyleSheet("background: #EFEFEF; border: none;")
+        cl.addWidget(div)
+        cl.addSpacing(14)
+
+        cartao_un = QFrame(corpo)
+        cartao_un.setObjectName("cartao_unidade_escala")
+        cartao_un.setFixedHeight(36)
+        cartao_un.setStyleSheet("QFrame#cartao_unidade_escala { background: #FFFFFF; border: 1px solid #DCDCDC; border-radius: 6px; }")
+        ul = QHBoxLayout(cartao_un)
+        ul.setContentsMargins(12, 0, 12, 0)
+        ul.setSpacing(8)
+        self._lbl_unidade_texto = QLabel(cartao_un)
+        self._lbl_unidade_texto.setStyleSheet("font-size: 12px; color: #1E1E1E; background: transparent; border: none;")
+        self._lbl_unidade_mono = QLabel(cartao_un)
+        self._lbl_unidade_mono.setStyleSheet(f"font-family: '{FONTE_MONO}'; font-size: 11px; color: #666666; background: transparent; border: none;")
+        ul.addWidget(self._lbl_unidade_texto)
+        ul.addStretch(1)
+        ul.addWidget(self._lbl_unidade_mono)
+        cl.addLayout(self._linha(corpo, self.tr("Unidade e escala"), cartao_un))
+
+        cl.addSpacing(12)
+
+        cartao_arq = QFrame(corpo)
+        cartao_arq.setObjectName("cartao_arquivo_inicial")
+        cartao_arq.setStyleSheet("QFrame#cartao_arquivo_inicial { background: #FFFFFF; border: 1px solid #DCDCDC; border-radius: 6px; }")
+        al = QVBoxLayout(cartao_arq)
+        al.setContentsMargins(12, 9, 12, 9)
+        al.setSpacing(3)
+        arq_topo = QHBoxLayout()
+        arq_topo.setContentsMargins(0, 0, 0, 0)
+        arq_topo.setSpacing(7)
+        ic_arq = QLabel(cartao_arq)
+        ic_arq.setPixmap(icone_pixmap("sheet", 14, "destaque"))
+        ic_arq.setStyleSheet("background: transparent; border: none;")
+        lbl_par = QLabel(self.tr("%1.ifc + %1.obim").replace("%1", self.tr("Sem nome")), cartao_arq)
+        lbl_par.setStyleSheet(f"font-family: '{FONTE_MONO}'; font-size: 11.5px; font-weight: 600; color: #1A1A1A; background: transparent; border: none;")
+        arq_topo.addWidget(ic_arq, 0, Qt.AlignmentFlag.AlignVCenter)
+        arq_topo.addWidget(lbl_par, 0, Qt.AlignmentFlag.AlignVCenter)
+        arq_topo.addStretch(1)
+        al.addLayout(arq_topo)
+        lbl_sub = QLabel(self.tr("Abre pronto para modelar; escolha nome e pasta ao salvar (Ctrl+S)."), cartao_arq)
+        lbl_sub.setStyleSheet("font-size: 11px; color: #666666; background: transparent; border: none;")
+        al.addWidget(lbl_sub)
+        cl.addLayout(self._linha(corpo, self.tr("Arquivo inicial"), cartao_arq, topo=True))
+        raiz.addWidget(corpo)
+
+        self._rodape = QWidget(self)
+        self._rodape.setStyleSheet("background: transparent;")
+        rl = QHBoxLayout(self._rodape)
+        rl.setContentsMargins(20, 12, 20, 12)
+        rl.setSpacing(8)
+        self.botao_cancelar = QPushButton(self.tr("Cancelar"), self._rodape)
+        self.botao_cancelar.setObjectName("btn_cancelar")
+        self.botao_cancelar.setFixedHeight(32)
+        self.botao_cancelar.setAutoDefault(False)
+        self.botao_cancelar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.botao_cancelar.setStyleSheet(
+            "QPushButton { background: #FFFFFF; color: #1A1A1A; border: 1px solid #DCDCDC; border-radius: 6px; padding: 0 18px; font-size: 12px; font-weight: 500; }"
+            "QPushButton:hover { background: #F5F5F5; }"
+        )
+        self.botao_criar = QPushButton(self.tr("Criar"), self._rodape)
+        self.botao_criar.setObjectName("btn_criar")
+        self.botao_criar.setFixedHeight(32)
         self.botao_criar.setDefault(True)
-        self.botao_cancelar = QPushButton(self.tr("Cancelar"), self)
+        self.botao_criar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.botao_criar.setStyleSheet(
+            "QPushButton { background: #0D99FF; color: #FFFFFF; border: none; border-radius: 6px; padding: 0 20px; font-size: 12px; font-weight: 600; }"
+            "QPushButton:hover { background: #0B87E3; } QPushButton:pressed { background: #0975C7; }"
+        )
         self.botao_criar.clicked.connect(self.accept)
         self.botao_cancelar.clicked.connect(self.reject)
-        self.lista.itemDoubleClicked.connect(lambda _i: self.accept())
-        botoes = QHBoxLayout()
-        botoes.addStretch()
-        botoes.addWidget(self.botao_cancelar)
-        botoes.addWidget(self.botao_criar)
-        layout = QVBoxLayout(self)
-        layout.addWidget(self.lista)
-        layout.addLayout(botoes)
+        rl.addWidget(self.botao_cancelar)
+        rl.addStretch(1)
+        rl.addWidget(self.botao_criar)
+        raiz.addWidget(self._rodape)
+
+        self._atualizar_resumo_modelo()
+        self.setFixedSize(580, raiz.sizeHint().height())
+
+    def _linha(self, pai: QWidget, rotulo: str, controle: QWidget, *, topo: bool = False) -> QHBoxLayout:
+        hl = QHBoxLayout()
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(8)
+        lbl = QLabel(rotulo, pai)
+        lbl.setFixedWidth(128)
+        lbl.setStyleSheet("font-size: 12.5px; color: #555555; background: transparent; border: none;")
+        if topo:
+            lbl.setContentsMargins(0, 10, 0, 0)
+        alinh = Qt.AlignmentFlag.AlignLeft | (Qt.AlignmentFlag.AlignTop if topo else Qt.AlignmentFlag.AlignVCenter)
+        hl.addWidget(lbl, 0, alinh)
+        hl.addWidget(controle, 1)
+        return hl
+
+    def _tag_modelo(self, modelo) -> str:
+        return f"{modelo.region} · {modelo.schema}" if modelo.region else self.tr("Sem região · %1").replace("%1", modelo.schema)
+
+    def _atualizar_resumo_modelo(self) -> None:
+        if not self._modelos or self.lista.currentRow() < 0:
+            return
+        m = self.modelo_escolhido()
+        nomes = {
+            "m": self.tr("Metros"),
+            "cm": self.tr("Centímetros"),
+            "mm": self.tr("Milímetros"),
+            "dm": self.tr("Decímetros"),
+            "km": self.tr("Quilômetros"),
+        }
+        un_ifc = {"MILLIMETRE": "mm", "METRE": "m"}.get(m.length_unit, m.length_unit.lower())
+        escala = m.plan_views.get("scale", "1:50")
+        self._lbl_unidade_texto.setText(
+            self.tr("%1 (exibição) · Escala %2").replace("%1", nomes.get(m.display_unit, m.display_unit)).replace("%2", escala)
+        )
+        self._lbl_unidade_mono.setText(f"{m.display_unit} · {escala} · {un_ifc}")
+
+    def paintEvent(self, _ev) -> None:
+        from openbim_app.tema import TOKENS
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        caminho = QPainterPath()
+        caminho.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 10.0, 10.0)
+        p.save()
+        p.setClipPath(caminho)
+        p.fillRect(self.rect(), QColor(TOKENS["bg-canvas"]))
+        y_rod = self._rodape.y()
+        p.fillRect(QRectF(0, y_rod, w, h - y_rod), QColor("#F7F7F7"))
+        p.setPen(QPen(QColor("#EAEAEA"), 1))
+        p.drawLine(1, y_rod, w - 2, y_rod)
+        p.restore()
+        p.setPen(QPen(QColor(TOKENS["border-control"]), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(caminho)
+        p.end()
 
     def modelo_escolhido(self):
         return self._modelos[self.lista.currentRow()]
