@@ -1189,7 +1189,7 @@ class LigacaoPlanta(QObject):
             if r.get(g, -1) <= c[0] and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA
         }
         for g, x in getattr(self, "_hibrido", {}).items():
-            if not (x.corte or x.vista):  # nada abaixo do corte (armario aereo): segue a leve, que desenha o contorno
+            if not (x.corte or x.vista):  # sem traco: nao esconde a leve (acima do corte, _ocultas ja tira)
                 continue
             rev_h = self._hibrido_rev.get(g, -1)
             if r.get(g, -1) <= rev_h and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA:
