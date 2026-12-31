@@ -58,6 +58,8 @@ def chave_cache(foto, *, excluir, biblioteca, max_bytes_lote, versao_ifc) -> str
         "ifcopenshell": str(versao_ifc),
         "max_bytes_lote": int(max_bytes_lote),
         "geom": {"use-world-coords": True, "weld-vertices": False},
+        "mapped_dedup": 1,
+        "escolha_malha": "Body",
         "dtype_vertice": DTYPE_VERTICE.descr,
         "dtype_objeto": DTYPE_OBJETO.descr,
     }

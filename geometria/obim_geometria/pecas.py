@@ -165,3 +165,10 @@ def ids_reduzido_parcial(
         threads=threads,
     )
     return list(plano["ids_reduzido"])
+
+
+def desenhar_peca_malha(verts, tris, z_c):
+    """Delega desenho de malha no corte para `planta_cache` sem expor o modulo ao app."""
+    from obim_geometria import planta_cache
+
+    return planta_cache.desenhar_peca_malha(verts, tris, z_c)

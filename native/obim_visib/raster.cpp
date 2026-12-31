@@ -26,13 +26,6 @@ namespace {
 
 constexpr int64_t kMaxTotalCels = 100'000'000;
 
-inline int64_t cel_clamp(double v, double mn, double c, int64_t dim) noexcept {
-    const double f = std::floor((v - mn) / c);
-    if (std::isnan(f) || f <= 0.0) return 0;
-    const double hi = static_cast<double>(dim - 1);
-    return (f >= hi) ? (dim - 1) : static_cast<int64_t>(f);
-}
-
 inline void varredura_x_tri(
     double nx0, double ny0, double cc0, double f0,
     double nx1, double ny1, double cc1, double f1,

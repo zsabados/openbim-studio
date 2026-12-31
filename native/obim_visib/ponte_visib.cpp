@@ -14,6 +14,7 @@
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 
+#include "faixas.h"
 #include "pares.h"
 #include "preludio.h"
 #include "preparo.h"
@@ -366,6 +367,31 @@ nb::tuple py_recortar_semi_espaco(
     );
 }
 
+nb::tuple py_passagem_faixas_orientadas(
+    Arr2D P, Arr2I tv, Arr1I rem_t, Arr1I ek_idx,
+    Arr2D a, Arr2D b, Arr2D d, Arr1I ea, Arr1I eb,
+    Arr2D A, Arr1D gx, Arr1D gy, Arr2D nx_, Arr2D ny_, Arr2D cc_,
+    Arr1D tx0, Arr1D tx1, Arr1D ty0, Arr1D ty1, Arr1D tzmax,
+    Arr1D ex0, Arr1D ex1, Arr1D ey0, Arr1D ey1, Arr1D ezmin,
+    double g, double tol_z, double d_eps
+) {
+    const auto vp = v2(P);
+    const auto vrem = v1(rem_t);
+    const auto vek = v1(ek_idx);
+    const auto mv = empacotar_malha(a, b, d, ea, eb, tv, A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin);
+    obim::visib::FaixasOut res;
+    {
+        nb::gil_scoped_release solto;
+        res = obim::visib::passagem_faixas_orientadas(vp, vrem, vek, mv, g, tol_z, d_eps);
+    }
+    return nb::make_tuple(
+        vetor_numpy(std::move(res.rem_t)),
+        vetor_numpy(std::move(res.hid.he)),
+        vetor_numpy(std::move(res.hid.hlo)),
+        vetor_numpy(std::move(res.hid.hhi))
+    );
+}
+
 }  // namespace
 
 NB_MODULE(_obimvisib, m) {
@@ -444,4 +470,16 @@ NB_MODULE(_obimvisib, m) {
     m.def("recortar_semi_espaco", &py_recortar_semi_espaco,
           nb::arg("V").noconvert(), nb::arg("T").noconvert(), nb::arg("s").noconvert(),
           nb::arg("plane_w") = nb::none(), nb::arg("eps") = 1e-12);
+    m.def("passagem_faixas_orientadas", &py_passagem_faixas_orientadas,
+          nb::arg("P").noconvert(), nb::arg("tv").noconvert(),
+          nb::arg("rem_t").noconvert(), nb::arg("ek_idx").noconvert(),
+          nb::arg("a").noconvert(), nb::arg("b").noconvert(), nb::arg("d").noconvert(),
+          nb::arg("ea").noconvert(), nb::arg("eb").noconvert(),
+          nb::arg("A").noconvert(), nb::arg("gx").noconvert(), nb::arg("gy").noconvert(),
+          nb::arg("nx_").noconvert(), nb::arg("ny_").noconvert(), nb::arg("cc_").noconvert(),
+          nb::arg("tx0").noconvert(), nb::arg("tx1").noconvert(),
+          nb::arg("ty0").noconvert(), nb::arg("ty1").noconvert(), nb::arg("tzmax").noconvert(),
+          nb::arg("ex0").noconvert(), nb::arg("ex1").noconvert(),
+          nb::arg("ey0").noconvert(), nb::arg("ey1").noconvert(), nb::arg("ezmin").noconvert(),
+          nb::arg("g"), nb::arg("tol_z"), nb::arg("d_eps"));
 }

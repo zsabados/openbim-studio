@@ -125,6 +125,7 @@ def _menu_linux_isolado(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _cache_3d_isolado(tmp_path, monkeypatch):
-    """Isola OBIM_CACHE_DIR por teste e desliga o cache 3D por padrão para não afetar oráculos pré-O2-2."""
+    """Isola OBIM_CACHE_DIR por teste e desliga o cache 3D e hibrido de moveis por padrão para não afetar oráculos antigos."""
     monkeypatch.setenv("OBIM_CACHE_DIR", str(tmp_path / "cache-openbim"))
     monkeypatch.setenv("OBIM_CACHE_3D", "0")
+    monkeypatch.setenv("OBIM_HIBRIDO_MOVEIS", "0")
