@@ -12,11 +12,13 @@ void limitar(Camera& c) { c.distancia = std::clamp(c.distancia, 0.1, 10000.0); c
 
 Camera ControleCamera::ler() { std::lock_guard<std::mutex> l(m_); return c_; }
 
-void ControleCamera::modificar(const std::function<void(Camera&)>& f) { std::lock_guard<std::mutex> l(m_); fila_.clear(); f(c_); }
+ControleCamera::Estado ControleCamera::estado() { std::lock_guard<std::mutex> l(m_); return {ver_, !fila_.empty(), taxa_ != 0}; }
 
-void ControleCamera::enfileirar(Entrada e) { std::lock_guard<std::mutex> l(m_); fila_.push_back(e); }
+void ControleCamera::modificar(const std::function<void(Camera&)>& f) { std::lock_guard<std::mutex> l(m_); fila_.clear(); f(c_); ++ver_; }
 
-void ControleCamera::animar(double graus_por_s) { std::lock_guard<std::mutex> l(m_); taxa_ = graus_por_s; ult_ = std::chrono::steady_clock::now(); }
+void ControleCamera::enfileirar(Entrada e) { std::lock_guard<std::mutex> l(m_); fila_.push_back(e); ++ver_; }
+
+void ControleCamera::animar(double graus_por_s) { std::lock_guard<std::mutex> l(m_); taxa_ = graus_por_s; ult_ = std::chrono::steady_clock::now(); ++ver_; }
 
 Camera ControleCamera::aplicar(int alt_px, double aspecto, const double* bmin, const double* bmax) {
   std::lock_guard<std::mutex> l(m_);

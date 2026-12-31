@@ -35,7 +35,9 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -102,6 +104,7 @@ struct EstadoTampa {
   ResultadoTampaMotor resultado;
   uint64_t cache_cortev = ~0ull;
   std::vector<std::pair<std::shared_ptr<Dados>, std::shared_ptr<DadosTampaLote>>> cache;
+  std::function<void()> acordar;
 };
 
 class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desenho guarda um shared_ptr do Motor: o abandono não deixa ponteiro solto
@@ -116,11 +119,20 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   std::mutex mc_; Quadro quadro_;
   std::atomic<double> dpr_{1.0}, escala_teste_{0.0};  // dpr_: devicePixelRatio da janela (atualizado na thread da janela); escala_teste_ > 0 o substitui (gancho de teste)
   // N9c: seleção e estilo do destaque (o Python manda; o C++ não tem cópia das constantes). `ms_` é mutex folha. Estilo não definido (esp_ 0): sem destaque.
-  std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0; std::array<float, 24> planos_{}; int nplanos_ = 0; uint64_t cortev_ = 0; Rel::time_point t_corte_mudou_{}; bool tampa_ativa_ = false; uint64_t tampav_ = 0; std::vector<float> linhas_; uint64_t linhasv_ = 0;  // selv_/ocultosv_/transpv_/cortev_/tampav_/linhasv_: sobem a cada troca (chave do cache do desenho)
+  std::mutex ms_; std::set<std::string> sel_, ocultos_; std::map<std::string, float> transparentes_; float cd_[3] = {0, 0, 0}, cc_[3] = {0, 0, 0}; int esp_ = 0; uint64_t selv_ = 0, ocultosv_ = 0, transpv_ = 0, estilov_ = 0; std::array<float, 24> planos_{}; int nplanos_ = 0; uint64_t cortev_ = 0; Rel::time_point t_corte_mudou_{}; bool tampa_ativa_ = false; uint64_t tampav_ = 0; std::vector<float> linhas_; uint64_t linhasv_ = 0;  // selv_/ocultosv_/transpv_/estilov_/cortev_/tampav_/linhasv_: sobem a cada troca (chave do cache do desenho)
   std::atomic<int64_t> quadros_dest{0}, quadros_corte{0};  // quadros apresentados que rodaram o desenho do destaque e com variante de corte ativa
-  std::atomic<uint64_t> tampa_versao_placa_{0};
+  std::atomic<uint64_t> tampa_versao_placa_{0}, expose_v_{1};
+  std::atomic<bool> sob_demanda_{true};
   DadosCena cena_;  // fila de lotes, cópia compacta, sequência e caixa; o Python entra direto, com mutex próprio
-  explicit Motor(bool gl) : gl_(gl) {}
+  explicit Motor(bool gl) : gl_(gl) {
+    const char* env = std::getenv("OBIM_RENDER_CONTINUO");
+    sob_demanda_ = !(env && std::strcmp(env, "1") == 0);
+  }
+  void acordar() {
+    { std::lock_guard<std::mutex> l(m_acorda_); ++pedido_; }
+    cv_acorda_.notify_one();
+  }
+  void definir_sob_demanda(bool ativa) { sob_demanda_ = ativa; acordar(); }
   std::shared_ptr<EstadoTampa> et_ = std::make_shared<EstadoTampa>();
   ~Motor() {  // pode rodar NA thread de desenho (último dono = o shared_ptr dela): aí não há join de si mesma
     parar_tampa();
@@ -153,6 +165,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   void parar() {  // espera a thread; idempotente; qualquer thread. Bombeia mensagens até `terminou_`; só então faz o join.
     parar_tampa();
     parar_ = true;
+    acordar();
     if (abandonada_) return;  // thread já abandonada (e ainda presa): nada a esperar, nem a contar de novo
     const auto fim = Rel::now() + LIMITE_PARAR;
     while (!terminou_) {
@@ -169,6 +182,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     exposta = false;
     if (!rodando_) return;
     solto_ = false; soltar = true;
+    acordar();
     if (!esperar_ate(l, std::chrono::seconds(3), [&] { return solto_ || !rodando_; })) {
       perdida_ = true; ++solturas_atrasadas;  // a thread nunca mais toca nesta swapchain (corrida mínima com o fim da soltura: aceita)
     }
@@ -209,6 +223,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     std::unique_lock<std::mutex> l(m_);
     if (!rodando_) throw std::runtime_error("viewport parada: não há quadro para capturar");
     cap_pronta_ = false; cap_pedida_ = true;
+    acordar();
     if (!esperar_ate(l, std::chrono::seconds(8), [&] { return cap_pronta_ || !rodando_; }) || !cap_pronta_) {
       cap_pedida_ = false; throw std::runtime_error("captura sem quadro (janela escondida ou thread parada)");
     }
@@ -280,6 +295,9 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     struct TampaSel { uint32_t pi, ni; float alfa; };
     bool tampa_ok = false; uint64_t tampa_seq = 0, tampa_cache_seq = ~0ull, tampa_oc_v = ~0ull, tampa_tr_v = ~0ull, tampa_sel_v = ~0ull; bool tampa_com_esp = false;
     std::vector<const Dados*> tampa_oc_pos; std::vector<Faixa> tampa_opacas; std::vector<TampaTransp> tampa_transp; std::vector<TampaSel> tampa_sel; bool tampa_sel_tem_opaca = false, tampa_sel_tem_transp = false;
+    uint64_t expose_v = ~0ull, cam_v = ~0ull, corte_v = ~0ull, tampa_v = ~0ull, estilo_v = ~0ull;
+    int64_t cena_ger = -1, cena_ver = -1;
+    bool envio_pendente = false, tampa_envio_pendente = false, frame_retry = false, rb_pendente = false;
   };
   bool criar(Gpu& g) {
     QRhi::Flags fl;  // renderizador por software só com a variável do Qt (o CI a liga no WARP)
@@ -416,9 +434,10 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
   // lote novo e os trocados entram JUNTOS, no quadro em que o último completa, e só então a sequência da placa avança (nunca duas paredes nem nenhuma).
   void enviar(Gpu& g, QRhiResourceUpdateBatch* rub, size_t& gasto, Rel::time_point t0) {  // orçamento por quadro; sempre da cópia compacta; só lotes COMPLETOS entram no desenho
     const Instantaneo s = cena_.instantaneo();  // uma chamada só, sem segurar Motor::m_ (ordem Motor::m_ → DadosCena::m_ → mc_ intocada)
+    g.cena_ger = s.ger; g.cena_ver = s.ver;
     if (s.ger != g.ger || s.lotes.size() < g.pos.size()) {  // limpar() (ou perda de contexto): a placa volta a zero e tudo é reenviado
       g.pos.clear(); g.prontos.clear(); g.pend = {}; g.ger = s.ger; tri_placa = 0; seq_placa_ = 0;
-      g.tampa = {}; g.pend_tampa = {}; g.tampa_ok = false; ++g.tampa_seq; g.tampa_opacas.clear(); g.tampa_transp.clear(); g.tampa_sel.clear(); g.tampa_sel_tem_opaca = false; g.tampa_sel_tem_transp = false; tampa_versao_placa_ = 0;
+      g.tampa = {}; g.pend_tampa = {}; g.tampa_ok = false; g.tampa_envio_pendente = false; ++g.tampa_seq; g.tampa_opacas.clear(); g.tampa_transp.clear(); g.tampa_sel.clear(); g.tampa_sel_tem_opaca = false; g.tampa_sel_tem_transp = false; tampa_versao_placa_ = 0;
     }
     const size_t n = s.lotes.size();
     auto vigente = [&](size_t q, const auto& d) { return q < n && s.lotes[q] == d; };  // falso = troca repetida: a versão preparada ficou velha
@@ -464,8 +483,10 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     else if (!trocado) {
       for (auto it = g.prontos.find(g.pos.size()); it != g.prontos.end(); it = g.prontos.find(g.pos.size())) { entrar(std::move(it->second), it->first); g.prontos.erase(it); }
     }
+    g.envio_pendente = prox != fila.end() || g.pend.d != nullptr || !g.prontos.empty();
   }
   void enviar_tampa(Gpu& g, QRhiResourceUpdateBatch* rub, size_t& gasto, Rel::time_point t0, const ChaveTampa& chave_atual) {
+    g.tampa_envio_pendente = false;
     ResultadoTampaMotor res;
     {
       std::lock_guard<std::mutex> l(et_->mt);
@@ -506,6 +527,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       g.pend_tampa.ib.reset(g.rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::IndexBuffer, quint32(g.pend_tampa.i.size() * 4)));
       if (!g.pend_tampa.vb->create() || !g.pend_tampa.ib->create()) {
         g.pend_tampa = {};
+        g.tampa_envio_pendente = true;
         { std::lock_guard<std::mutex> l(m_); info_ = "AVISO: create() de buffer da tampa falhou; repetindo no quadro seguinte"; }
         return;
       }
@@ -526,38 +548,139 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       g.tampa.chave = std::move(p.chave); g.tampa.objs = std::move(p.objs);
       g.tampa_ok = true; ++g.tampa_seq; p = {};
       tampa_versao_placa_ = (g.tampa.chave == chave_atual) ? g.tampa.chave.cortev : 0;
+    } else {
+      g.tampa_envio_pendente = true;
     }
   }
   enum class Fim { Parar, Perdido };
   Fim quadros(Gpu& g) {
     tampa_versao_placa_ = 0;
     auto prox = Rel::now();
+    bool dormiu = true;
     std::unique_ptr<QRhiReadbackResult> rb;  // captura em andamento (o resultado chega depois do fim do quadro)
     while (!parar_) {
-      prox += std::chrono::milliseconds(16);
-      const auto now = Rel::now();
-      if (prox < now) prox = now;  // sem rajada para recuperar quadros atrasados
-      std::this_thread::sleep_until(prox);
+      const bool sob_demanda = sob_demanda_.load();
+      if (!sob_demanda) {
+        prox += std::chrono::milliseconds(16);
+        const auto now = Rel::now();
+        if (prox < now) prox = now;  // sem rajada para recuperar quadros atrasados
+        std::unique_lock<std::mutex> l(m_acorda_);
+        cv_acorda_.wait_until(l, prox, [&] { return parar_.load(); });
+        if (parar_) break;
+      }
       if (perdida_) {  // soltura estourou 3 s: a swapchain nunca mais é tocada (nem createOrResize); com a superfície de volta, `laco` a abandona e recria a QRhi (achado 6)
         rb.reset(); soltar = false;
         if (exposta) return Fim::Perdido;
+        if (sob_demanda) {
+          std::unique_lock<std::mutex> l(m_acorda_);
+          cv_acorda_.wait(l, [&] { return parar_.load() || exposta.load() || perder.load(); });
+          dormiu = true;
+        }
         continue;
       }
       if (soltar) {  // a superfície vai ser destruída: libera a swapchain NESTA thread e confirma
-        g.pronta = false; g.sc->destroy(); rb.reset(); ++superficies_soltas;
+        g.pronta = false; g.sc->destroy(); rb.reset(); g.rb_pendente = false; ++superficies_soltas;
         if (gl_) g.rhi->makeThreadLocalNativeContextCurrent();  // GL: o contexto não fica atual numa janela prestes a ser destruída
-        std::lock_guard<std::mutex> l(m_); solto_ = true; soltar = false; cv_.notify_all();
+        { std::lock_guard<std::mutex> l(m_); solto_ = true; soltar = false; cv_.notify_all(); }
+        dormiu = true;
         continue;
       }
       if (perder) { perder = false; return Fim::Perdido; }
-      if (!exposta) { prox = Rel::now(); continue; }
+      if (!exposta) {
+        prox = Rel::now();
+        if (sob_demanda) {
+          std::unique_lock<std::mutex> l(m_acorda_);
+          cv_acorda_.wait(l, [&] { return parar_.load() || exposta.load() || soltar.load() || perder.load(); });
+          dormiu = true;
+        }
+        continue;
+      }
       // O que vale é o tamanho REAL do backbuffer; refaz a swapchain quando ele diverge do tamanho atual da superfície (padrão do QRhi).
-      if (g.sc->surfacePixelSize().isEmpty()) { prox = Rel::now(); continue; }
-      if (!g.pronta || g.sc->currentPixelSize() != g.sc->surfacePixelSize()) { g.pronta = g.sc->createOrResize(); if (!g.pronta) continue; }
+      uint64_t pedido_antes = 0;
+      if (sob_demanda) { std::lock_guard<std::mutex> l(m_acorda_); pedido_antes = pedido_; }
+      if (g.sc->surfacePixelSize().isEmpty()) {
+        prox = Rel::now();
+        if (sob_demanda) {
+          std::unique_lock<std::mutex> l(m_acorda_);
+          if (pedido_ == pedido_antes && !parar_ && exposta && !soltar && !perder) {
+            cv_acorda_.wait_for(l, std::chrono::milliseconds(250), [&] {
+              return parar_.load() || !exposta.load() || soltar.load() || perder.load() || pedido_ != pedido_antes;
+            });
+          }
+          dormiu = true;
+        }
+        continue;
+      }
+      const uint64_t ev = expose_v_.load();
+      if (sob_demanda) {
+        bool cap_pedida = false;
+        { std::lock_guard<std::mutex> l(m_); cap_pedida = cap_pedida_; }
+        const auto cv = cena_.versao();
+        const auto ec = cam_.estado();
+        uint64_t sv, ov, tv, cv_corte, tpv, lv, ev_est;
+        bool ta = false; Rel::time_point tc_mudou{};
+        {
+          std::lock_guard<std::mutex> l(ms_);
+          sv = selv_; ov = ocultosv_; tv = transpv_; cv_corte = cortev_; tpv = tampav_;
+          ta = tampa_ativa_; tc_mudou = t_corte_mudou_; lv = linhasv_; ev_est = estilov_;
+        }
+        bool precisa_desenhar =
+            !g.pronta || g.sc->currentPixelSize() != g.sc->surfacePixelSize() || g.frame_retry || g.rb_pendente || cap_pedida ||
+            ev != g.expose_v ||
+            cv.first != g.cena_ger || cv.second != g.cena_ver || g.envio_pendente ||
+            ec.ver != g.cam_v || ec.pendente || ec.animando ||
+            sv != g.sel_v || ov != g.oc_v || tv != g.tr_v || cv_corte != g.corte_v || tpv != g.tampa_v || lv != g.lv_ || ev_est != g.estilo_v ||
+            g.tampa_envio_pendente;
+        auto espera_max = std::chrono::milliseconds(250);
+        if (ta) {
+          const bool tampa_pos_igual =
+              g.pos.size() == g.tampa_chave_pedida.pos.size() &&
+              std::equal(g.pos.begin(), g.pos.end(), g.tampa_chave_pedida.pos.begin(),
+                         [](const Slot& a, const std::shared_ptr<Dados>& b) { return a.d.get() == b.get(); });
+          if (!g.tampa_ativa || tpv != g.tampav_pedida || cv_corte != g.tampa_chave_pedida.cortev || !tampa_pos_igual) {
+            const auto decorrido = Rel::now() - tc_mudou;
+            if (decorrido >= std::chrono::milliseconds(200)) precisa_desenhar = true;
+            else {
+              const auto faltam = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::milliseconds(200) - decorrido) + std::chrono::milliseconds(1);
+              if (faltam < espera_max) espera_max = faltam;
+            }
+          }
+          if (!precisa_desenhar) {
+            std::lock_guard<std::mutex> lt(et_->mt);
+            if (et_->resultado.valido && et_->resultado.cortev == cv_corte && (!g.tampa_ok || g.tampa.chave != et_->resultado.chave))
+              precisa_desenhar = true;
+          }
+        }
+        if (!precisa_desenhar) {
+          std::unique_lock<std::mutex> l(m_acorda_);
+          if (pedido_ == pedido_antes && !parar_ && exposta && !soltar && !perder) {
+            cv_acorda_.wait_for(l, espera_max, [&] {
+              return parar_.load() || !exposta.load() || soltar.load() || perder.load() || pedido_ != pedido_antes;
+            });
+          }
+          dormiu = true;
+          continue;
+        }
+        if (dormiu) {
+          prox = Rel::now();
+          dormiu = false;
+        } else {
+          prox += std::chrono::milliseconds(16);
+          const auto now = Rel::now();
+          if (prox < now) prox = now;
+          std::unique_lock<std::mutex> l(m_acorda_);
+          cv_acorda_.wait_until(l, prox, [&] { return parar_.load() || !exposta.load() || soltar.load() || perder.load(); });
+          if (parar_) break;
+          if (!exposta || soltar || perder) { dormiu = true; continue; }
+        }
+      }
+      if (!g.pronta || g.sc->currentPixelSize() != g.sc->surfacePixelSize()) { g.pronta = g.sc->createOrResize(); if (!g.pronta) { g.frame_retry = true; continue; } }
       auto r = g.rhi->beginFrame(g.sc.get());
-      if (r == QRhi::FrameOpSwapChainOutOfDate) { g.pronta = g.sc->createOrResize(); continue; }
+      if (r == QRhi::FrameOpSwapChainOutOfDate) { g.pronta = g.sc->createOrResize(); g.frame_retry = true; continue; }
       if (r == QRhi::FrameOpDeviceLost) return Fim::Perdido;
-      if (r != QRhi::FrameOpSuccess) continue;
+      if (r != QRhi::FrameOpSuccess) { g.frame_retry = true; continue; }
+      g.frame_retry = false;
+      g.expose_v = ev;
       QRhiResourceUpdateBatch* rub = g.rhi->nextResourceUpdateBatch();
       size_t gasto = 0; const auto t0 = Rel::now();
       enviar(g, rub, gasto, t0);
@@ -567,6 +690,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       {  // a varredura dos objetos só roda quando a seleção, os ocultos ou o que está na placa mudou
         std::lock_guard<std::mutex> l(ms_); esp = esp_; std::copy(cd_, cd_ + 3, cd); std::copy(cc_, cc_ + 3, cc); planos = planos_; nplanos = nplanos_;
         cortev = cortev_; tampav = tampav_; tampa_ativa = tampa_ativa_; t_corte_mudou = t_corte_mudou_;
+        g.corte_v = cortev_; g.tampa_v = tampav_; g.estilo_v = estilov_;
         std::vector<const Dados*> pos;
         pos.reserve(g.pos.size()); pos_tampa.reserve(g.pos.size());
         for (auto& sl : g.pos) { pos.push_back(sl.d.get()); pos_tampa.push_back(sl.d); }
@@ -714,6 +838,8 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         }
       }
       const QSize alvo = g.sc->currentPixelSize();  // tamanho real do backbuffer
+      const auto ec = cam_.estado();
+      g.cam_v = ec.ver;
       const Camera c = cam_.aplicar(alvo.height(), double(alvo.width()) / (std::max)(alvo.height(), 1), com_caixa ? bmin : nullptr, com_caixa ? bmax : nullptr);
       if (!pedida) rb.reset();  // `capturar` desistiu: descarta a leitura pendente
       const double az = c.azimute * 3.14159265358979323846 / 180, el = c.elevacao * 3.14159265358979323846 / 180;
@@ -899,6 +1025,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
         }
         rb.reset();
       }
+      g.rb_pendente = (rb != nullptr);
     }
     return Fim::Parar;
   }
@@ -948,6 +1075,7 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
     }
     const uint64_t s = ++et_->seq_enviada;
     std::lock_guard<std::mutex> l(et_->mt);
+    if (!et_->acordar) et_->acordar = [w = weak_from_this()] { if (auto p = w.lock()) p->acordar(); };
     et_->pedido = {chave, std::move(planos), s};
     et_->tem_pedido = true;
     et_->cancelar = false;
@@ -1008,25 +1136,31 @@ class Motor : public std::enable_shared_from_this<Motor> {  // a thread de desen
       }
       if (!abortado) {
         const double ms = std::chrono::duration<double, std::milli>(Rel::now() - t0).count();
-        std::lock_guard<std::mutex> l(et->mt);
-        if (!et->sair && !cancelado()) {
-          et->cache.clear();
-          for (size_t i = 0; i < ped.chave.pos.size(); ++i) et->cache.emplace_back(ped.chave.pos[i], res_lotes[i]);
-          et->cache_cortev = ped.chave.cortev;
-          et->resultado.chave = std::move(ped.chave);
-          et->resultado.lotes = std::move(res_lotes);
-          et->resultado.triangulos = total_tri;
-          et->resultado.cascas_descartadas = total_cascas;
-          et->resultado.tempo_ms = ms;
-          et->resultado.cortev = et->resultado.chave.cortev;
-          et->resultado.valido = true;
+        std::function<void()> acordar_fn;
+        {
+          std::lock_guard<std::mutex> l(et->mt);
+          if (!et->sair && !cancelado()) {
+            et->cache.clear();
+            for (size_t i = 0; i < ped.chave.pos.size(); ++i) et->cache.emplace_back(ped.chave.pos[i], res_lotes[i]);
+            et->cache_cortev = ped.chave.cortev;
+            et->resultado.chave = std::move(ped.chave);
+            et->resultado.lotes = std::move(res_lotes);
+            et->resultado.triangulos = total_tri;
+            et->resultado.cascas_descartadas = total_cascas;
+            et->resultado.tempo_ms = ms;
+            et->resultado.cortev = et->resultado.chave.cortev;
+            et->resultado.valido = true;
+            acordar_fn = et->acordar;
+          }
         }
+        if (acordar_fn) acordar_fn();
       }
     }
   }
   bool gl_;
   std::atomic<bool> software_{false};
-  std::mutex m_, mq_, th_m_, th_t_m_; std::condition_variable cv_; std::thread th_, th_tampa_;
+  std::mutex m_, mq_, th_m_, th_t_m_, m_acorda_; std::condition_variable cv_, cv_acorda_; std::thread th_, th_tampa_;
+  uint64_t pedido_ = 1;
   QWindow* win_ = nullptr; QOffscreenSurface* fb_ = nullptr; QSurfaceFormat fmt_;
   bool rodando_ = false, solto_ = false, cap_pedida_ = false, cap_pronta_ = false;
   int64_t seq_placa_ = 0;  // só a thread de desenho toca
@@ -1047,18 +1181,27 @@ class Janela : public QWindow {
     }
     resize(320, 240);
     m_->dpr_ = devicePixelRatio();
-    QObject::connect(this, &QWindow::screenChanged, this, [this](QScreen*) { m_->dpr_ = devicePixelRatio(); });
+    QObject::connect(this, &QWindow::screenChanged, this, [this](QScreen*) { m_->dpr_ = devicePixelRatio(); m_->acordar(); });
     m_->ligar(this, fb_);  // fb_ é filha desta janela: some junto, depois da thread
     // A saída do programa para a thread antes de a QGuiApplication sumir (caso "sair" do teste).
     QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, [m = m_] { m->parar(); });
   }
   ~Janela() override { m_->desligar(); }  // para e ESPERA a thread de desenho antes de a janela deixar de existir
  protected:
-  void exposeEvent(QExposeEvent*) override { m_->exposta = isExposed(); m_->dpr_ = devicePixelRatio(); }
-  void resizeEvent(QResizeEvent* e) override { m_->dpr_ = devicePixelRatio(); QWindow::resizeEvent(e); }
+  void exposeEvent(QExposeEvent* e) override {
+    m_->exposta = isExposed(); m_->dpr_ = devicePixelRatio();
+    if (e) ++m_->expose_v_;
+    m_->acordar();
+  }
+  void resizeEvent(QResizeEvent* e) override { m_->dpr_ = devicePixelRatio(); m_->acordar(); QWindow::resizeEvent(e); }
   bool event(QEvent* e) override {
-    if (e->type() == QEvent::PlatformSurface && static_cast<QPlatformSurfaceEvent*>(e)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed)
-      m_->soltar_superficie();
+    if (e->type() == QEvent::PlatformSurface) {
+      const auto st = static_cast<QPlatformSurfaceEvent*>(e)->surfaceEventType();
+      if (st == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) m_->soltar_superficie();
+      else if (st == QPlatformSurfaceEvent::SurfaceCreated) m_->acordar();
+    } else if (e->type() == QEvent::Show || e->type() == QEvent::UpdateRequest) {
+      m_->acordar();
+    }
     return QWindow::event(e);
   }
  private:
@@ -1079,7 +1222,7 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
   void iniciar() { m_->iniciar(); }
   void parar() { m_->parar(); }
   bool viva() { return m_->viva(); }
-  int64_t adicionar_lote(const LoteBruto& lote) { return m_->cena_.adicionar_lote(lote); }  // valida/copia sem o mutex do Motor
+  int64_t adicionar_lote(const LoteBruto& lote) { const auto seq = m_->cena_.adicionar_lote(lote); m_->acordar(); return seq; }  // valida/copia sem o mutex do Motor
   void limpar() {
     m_->cena_.limpar();
     {
@@ -1091,8 +1234,11 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
     }
     m_->tampa_versao_placa_ = 0;
     ++m_->et_->seq_enviada;
-    std::lock_guard<std::mutex> l(m_->et_->mt);
-    m_->et_->tem_pedido = false; m_->et_->cache.clear(); m_->et_->cache_cortev = ~0ull; m_->et_->resultado = {};
+    {
+      std::lock_guard<std::mutex> l(m_->et_->mt);
+      m_->et_->tem_pedido = false; m_->et_->cache.clear(); m_->et_->cache_cortev = ~0ull; m_->et_->resultado = {};
+    }
+    m_->acordar();
   }  // seleção, ocultos, transparentes, corte e linhas não vazam entre cenas; mantém tampa_ativa_
   void definir_linhas(const float* segs, const float* cores, size_t n) {  // TROCA o conjunto; valida tudo antes (erro = invalid_argument, nada muda)
     if (n > 4096) throw std::invalid_argument("definir_linhas: máximo de 4096 segmentos");
@@ -1109,8 +1255,8 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
         for (int k : {3, 4, 5}) if (!std::isfinite(dst[k]) || dst[k] < 0.0f || dst[k] > 1.0f) throw std::invalid_argument("definir_linhas: cor fora de [0, 1]");
       }
     }
-    std::lock_guard<std::mutex> l(m_->ms_);
-    m_->linhas_ = std::move(novo); ++m_->linhasv_;
+    { std::lock_guard<std::mutex> l(m_->ms_); m_->linhas_ = std::move(novo); ++m_->linhasv_; }
+    m_->acordar();
   }
   void definir_corte(const std::vector<std::array<double, 4>>& planos) {  // TROCA o conjunto; valida tudo antes (erro = invalid_argument, nada muda)
     if (planos.size() > 6) throw std::invalid_argument("definir_corte: máximo de 6 planos");
@@ -1126,8 +1272,8 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
         novo[i * 4 + k] = f;
       }
     }
-    std::lock_guard<std::mutex> l(m_->ms_);
-    m_->planos_ = novo; m_->nplanos_ = int(planos.size()); ++m_->cortev_; m_->t_corte_mudou_ = Rel::now();
+    { std::lock_guard<std::mutex> l(m_->ms_); m_->planos_ = novo; m_->nplanos_ = int(planos.size()); ++m_->cortev_; m_->t_corte_mudou_ = Rel::now(); }
+    m_->acordar();
   }
   void definir_tampa_corte(bool ativa) {
     bool mudou = false;
@@ -1138,8 +1284,11 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
     if (mudou) {
       m_->tampa_versao_placa_ = 0;
       ++m_->et_->seq_enviada;
-      std::lock_guard<std::mutex> l(m_->et_->mt);
-      m_->et_->tem_pedido = false; m_->et_->resultado.valido = false;
+      {
+        std::lock_guard<std::mutex> l(m_->et_->mt);
+        m_->et_->tem_pedido = false; m_->et_->resultado.valido = false;
+      }
+      m_->acordar();
     }
   }
   bool tampa_corte() { std::lock_guard<std::mutex> l(m_->ms_); return m_->tampa_ativa_; }
@@ -1167,19 +1316,22 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
       if (!falta.empty()) throw std::invalid_argument("definir_transparencias: GUID fora da cena: " + *falta.begin());
     }
-    std::lock_guard<std::mutex> l(m_->ms_); m_->transparentes_ = std::move(alvo); ++m_->transpv_;
+    { std::lock_guard<std::mutex> l(m_->ms_); m_->transparentes_ = std::move(alvo); ++m_->transpv_; }
+    m_->acordar();
   }
   void definir_ocultos(const std::vector<std::string>& guids) {  // TROCA o conjunto; tudo é validado antes (GUID fora da cena = invalid_argument, nada muda)
     std::set<std::string> alvo(guids.begin(), guids.end()), falta = alvo;
     for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
     if (!falta.empty()) throw std::invalid_argument("definir_ocultos: GUID fora da cena: " + *falta.begin());
-    std::lock_guard<std::mutex> l(m_->ms_); m_->ocultos_ = std::move(alvo); ++m_->ocultosv_;
+    { std::lock_guard<std::mutex> l(m_->ms_); m_->ocultos_ = std::move(alvo); ++m_->ocultosv_; }
+    m_->acordar();
   }
   void definir_selecao(const std::vector<std::string>& guids) {  // TROCA o conjunto; tudo é validado antes (GUID fora da cena = invalid_argument, nada muda)
     std::set<std::string> alvo(guids.begin(), guids.end()), falta = alvo;
     for (auto& d : m_->cena_.lotes()) { for (auto& o : d->objs) if (falta.erase(o.guid) && falta.empty()) break; if (falta.empty()) break; }
     if (!falta.empty()) throw std::invalid_argument("definir_selecao: GUID fora da cena: " + *falta.begin());
-    std::lock_guard<std::mutex> l(m_->ms_); m_->sel_ = std::move(alvo); ++m_->selv_;
+    { std::lock_guard<std::mutex> l(m_->ms_); m_->sel_ = std::move(alvo); ++m_->selv_; }
+    m_->acordar();
   }
   void definir_estilo(const std::vector<double>& cd, const std::vector<double>& cc, int esp) {  // cores RGB em [0, 1], espessura 1..8 px físicos
     for (const auto* c : {&cd, &cc}) {
@@ -1187,8 +1339,11 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       for (double x : *c) if (!(x >= 0 && x <= 1)) throw std::invalid_argument("cor: componentes em [0, 1]");
     }
     if (esp < 1 || esp > 8) throw std::invalid_argument("espessura: de 1 a 8 pixels");
-    std::lock_guard<std::mutex> l(m_->ms_); m_->esp_ = esp;
-    for (int k = 0; k < 3; ++k) { m_->cd_[k] = float(cd[k]); m_->cc_[k] = float(cc[k]); }
+    {
+      std::lock_guard<std::mutex> l(m_->ms_); m_->esp_ = esp; ++m_->estilov_;
+      for (int k = 0; k < 3; ++k) { m_->cd_[k] = float(cd[k]); m_->cc_[k] = float(cc[k]); }
+    }
+    m_->acordar();
   }
   std::shared_ptr<Dados> lote(int64_t seq) { return m_->cena_.lote(seq); }
   std::vector<std::tuple<double, int64_t>> relogio() { return m_->relogio(); }
@@ -1201,18 +1356,22 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
       if (azimute) c.azimute = *azimute;
       if (elevacao) c.elevacao = std::clamp(*elevacao, -89.0, 89.0);
     });
+    m_->acordar();
   }
   // Da thread da janela; só enfileiram (a thread de desenho aplica, na ordem). dx, dy em pixels do mouse.
-  void orbitar(double dx, double dy) { m_->cam_.enfileirar({Entrada::Orbitar, dx, dy}); }
-  void mover(double dx, double dy) { m_->cam_.enfileirar({Entrada::Mover, dx, dy}); }
+  void orbitar(double dx, double dy) { m_->cam_.enfileirar({Entrada::Orbitar, dx, dy}); m_->acordar(); }
+  void mover(double dx, double dy) { m_->cam_.enfileirar({Entrada::Mover, dx, dy}); m_->acordar(); }
   void aproximar(double fator) {
     if (!(fator > 0) || std::isinf(fator)) throw std::invalid_argument("fator deve ser maior que zero");
     m_->cam_.enfileirar({Entrada::Aproximar, fator, 0});
+    m_->acordar();
   }
-  void enquadrar() { m_->cam_.enfileirar({Entrada::Enquadrar, 0, 0}); }
-  void animar_orbita(double graus_por_s) { m_->cam_.animar(graus_por_s); }  // por relógio, não por quadro
-  void parar_animacao() { m_->cam_.animar(0); }
-  int64_t atualizar(const LoteBruto* lote_novo, std::set<std::string> guids_remover) { return m_->cena_.atualizar(lote_novo, std::move(guids_remover)); }
+  void enquadrar() { m_->cam_.enfileirar({Entrada::Enquadrar, 0, 0}); m_->acordar(); }
+  void animar_orbita(double graus_por_s) { m_->cam_.animar(graus_por_s); m_->acordar(); }  // por relógio, não por quadro
+  void parar_animacao() { m_->cam_.animar(0); m_->acordar(); }
+  int64_t atualizar(const LoteBruto* lote_novo, std::set<std::string> guids_remover) {
+    const auto seq = m_->cena_.atualizar(lote_novo, std::move(guids_remover)); m_->acordar(); return seq;
+  }
   Estatisticas estatisticas() { return m_->estatisticas(); }
   // (x, y) em pixels LÓGICOS (os do mouse do Qt); o pixel físico do backbuffer é lógico * devicePixelRatio. Câmera, tamanho e `perto` vêm juntos do último
   // quadro apresentado; trabalha sobre cópia imutável dos dados (nenhum mutex do Motor é pedido).
@@ -1259,7 +1418,8 @@ class Viewport {  // o Qt é dono do contêiner (depois de posto num layout); es
     if (ms < 0) throw std::invalid_argument("ms deve ser zero ou maior");
     m_->trava_ms_ = ms;
   }
-  void perder_contexto() { m_->perder = true; }  // gancho de teste: simula FrameOpDeviceLost
+  void definir_sob_demanda(bool ativa) { m_->definir_sob_demanda(ativa); }
+  void perder_contexto() { m_->perder = true; m_->acordar(); }  // gancho de teste: simula FrameOpDeviceLost
   std::string info() { return m_->info(); }
   bool desenho_por_software() { return m_->software(); }  // true quando não há placa de vídeo compatível
   std::string aviso() { return m_->aviso(); }  // texto para mostrar ao usuário; vazio com placa de vídeo
