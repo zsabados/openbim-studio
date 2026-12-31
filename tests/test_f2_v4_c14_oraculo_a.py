@@ -7,7 +7,7 @@ Contrato fixado aqui:
       troca esse atributo na camada viva junto com nivel/z_c/faixa. Em _montar: peca de nivel em niveis_referencia que NAO
       cruza o plano entra como arestas de vista (segmentos vazios), outro_nivel=True, nivel = o dela; se cruza, corte como
       hoje; acima de max_triangulos, retangulo provisorio com outro_nivel. Peca de outro nivel fora de niveis_referencia
-      que nao cruza: fora (None), como hoje.
+      que nao cruza: so entra, tambem como vista, se estiver entre o fundo da faixa e o corte (F2-AJ-MOV, PO 30/12); senao fora (None).
   ligacao.faixa_referencia(arquivo, nivel_gid, desl_z) -> (gid_baixo, faixa) | None: o nivel de cota imediatamente
       abaixo e faixa = faixa_do_nivel(arquivo, gid_baixo, desl_z). O nivel mais baixo: None.
   LigacaoPlanta: pede malha de quem esta na faixa do nivel OU na faixa de referencia (carga inicial e todo lote).
@@ -141,9 +141,10 @@ def test_05_cobertura_mostra_o_terreo_e_pede_so_a_faixa_dele(t14, erros):
     s = parede(t, (0.0, 20.0), (4.0, 20.0), nivel="Subsolo")  # z -3..-0,2: fora da faixa do Terreo
     p = _cobertura(t)
     lig = abrir(t, "Planta Cobertura")
-    baixo = {p["N1"], p["L1"], p["H1"], s}
+    baixo = {p["N1"], p["L1"], s}
     assert not lig.nivel_baixo_ligado() and set(lig.camada.niveis_referencia) == set(), "padrao Nenhum"
-    assert baixo & set(t.cena.pedidos) <= {p["H1"]} and not baixo & set(lig.camada.guids()), "Nenhum: nem desenhado nem pedido (H1 esta na faixa da Cobertura)"
+    assert not baixo & set(t.cena.pedidos) and not baixo & set(lig.camada.guids()), "Nenhum: nem desenhado nem pedido"
+    _ref(lig, p["H1"], t.niveis["Térreo"])  # do Terreo, mas dentro da faixa da Cobertura: aparece sem subjacencia (F2-AJ-MOV)
     lig.definir_nivel_baixo(True)
     assert lig.aguardar(15.0)
     ter = t.niveis["Térreo"]
@@ -205,11 +206,13 @@ def test_07_desligar_tira_da_camada_e_do_indice_religar_devolve_sem_pedir_de_nov
     assert lig.aguardar(15.0) and not lig.nivel_baixo_ligado()
     assert (h.revisao, len(h._lh)) == (rev, n0), "desligar nao e passo"
     assert set(lig.camada.niveis_referencia) == set()
-    for g in refs:
+    _ref(lig, p["H1"], ter)  # dentro da faixa da Cobertura: fica sem a subjacencia (F2-AJ-MOV)
+    abaixo = [p["N1"], p["L1"]]
+    for g in abaixo:
         assert lig.camada.peca(g) is None and g not in lig.camada.guids(), "desligada: sai da camada"
     vivos = set(lig.camada.consultar_caixa(*TUDO))
-    assert not vivos & set(refs), "desligada: sai do indice"
-    assert {p["C1"], p["X1"], p["T"]} <= vivos and lig.camada.peca(p["T"]).outro_nivel, "o resto como antes do C14"
+    assert not vivos & set(abaixo), "desligada: sai do indice"
+    assert {p["C1"], p["X1"], p["T"], p["H1"]} <= vivos and lig.camada.peca(p["T"]).outro_nivel, "o resto como antes do C14"
     z = parede(t, (0.0, 30.0), (4.0, 30.0))  # Terreo novo com a referencia desligada (chega por lote)
     assert t.w.aguardar_3d(15.0) and lig.aguardar(15.0) and lig.camada.peca(z) is None
     antes, rev = Counter(t.cena.pedidos), h.revisao

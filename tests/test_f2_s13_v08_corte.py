@@ -9,12 +9,19 @@ from PySide6.QtGui import QFocusEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from openbim_app import vistas_ifc
+from openbim_app import desenho2d, vistas_ifc
 from s05_conteudo_aux import _limpa  # noqa: F401  (fixture autouse)
 from test_f2_v2d_b7 import (  # noqa: F401  (fixtures)
     PLANTA, _aguardar, _pastas_isoladas, base, botao_direito, erros, janela7, linhas, pixel, planta, quadro)
 
 E, SEM, SHIFT = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ShiftModifier
+
+
+
+@pytest.fixture(autouse=True)
+def responde_apagar(monkeypatch):  # apagar vista sempre pergunta: responde sim
+    from openbim_app.main_window import MainWindow
+    monkeypatch.setattr(MainWindow, "_confirmar_apagar_vista", lambda *a: True)
 
 
 def clicar(t, p):
@@ -162,16 +169,25 @@ def test_setinha_inverte_e_o_duplo_clique_nela_nao_volta(planta):
         assert a == pytest.approx(b)
 
 
-@pytest.mark.parametrize("sim", [False, True])
-def test_inverter_com_desenho_2d_pede_confirmacao(planta, monkeypatch, sim):
+def test_inverter_com_desenho_2d_nao_pergunta(planta, monkeypatch):
+    """PO, 29/12: o desenho 2D fica preso ao prédio (`test_f2_aj_c2d_oraculo.py`), então inverter não avisa nem pede confirmação."""
     t = planta
+    desenho2d.criar_linha(t.w.projeto.sessao, t.w.projeto.historico, t.gid, [(0.0, 0.0), (1.0, 1.0)], "media")
+    perguntas = []
+    for classe in (QtWidgets.QDialog, QtWidgets.QMessageBox):
+        for nome in ("exec", "open"):
+            monkeypatch.setattr(classe, nome, lambda *a, **k: perguntas.append(a))
+    for nome in ("question", "warning", "information", "critical"):
+        monkeypatch.setattr(QtWidgets.QMessageBox, nome, lambda *a, **k: perguntas.append(a))
     marcar(t)
-    from openbim_app import vistas_painel
-    monkeypatch.setattr(vistas_painel, "usos", lambda *a: (0, 2))
-    monkeypatch.setattr(t.w, "_confirmar_inverter_corte", lambda n: sim)
-    r, w = rev(t), quadro(t).w
+    r, w, linha = rev(t), quadro(t).w, pontas(t)
     clicar(t, alca(t, "inverter"))
-    assert (rev(t) != r) is sim and (quadro(t).w != pytest.approx(w)) is sim
+    assert perguntas == []
+    assert rev(t) != r and quadro(t).w == pytest.approx([-x for x in w])
+    for a, b in zip(pontas(t), reversed(linha)):
+        assert a == pytest.approx(b)
+    t.w.desfazer_global()
+    assert quadro(t).w == pytest.approx(w), "um passo só"
 
 
 def test_del_apaga_o_corte_marcado(planta):

@@ -28,6 +28,19 @@ def _dentro(x, y, anel):
     return bool((cruza & (x < xi)).sum() % 2)
 
 
+def _toca_retangulo(segs, x0, y0, x1, y1):
+    """Algum segmento (k,4) tem parte dentro do retangulo (Liang-Barsky em bloco)."""
+    a, d = segs[:, :2], segs[:, 2:] - segs[:, :2]
+    lo, hi = np.array([x0, y0]) - _TOL, np.array([x1, y1]) + _TOL
+    parado = d == 0
+    div = np.where(parado, 1.0, d)
+    t0, t1 = (lo - a) / div, (hi - a) / div
+    fora = (a < lo) | (a > hi)  # so vale no eixo em que o segmento nao anda
+    entra = np.where(parado, np.where(fora, np.inf, -np.inf), np.minimum(t0, t1)).max(1)
+    sai = np.where(parado, np.inf, np.maximum(t0, t1)).min(1)
+    return bool((np.maximum(entra, 0.0) <= np.minimum(sai, 1.0)).any())
+
+
 def candidatos(camada, x, y, metros_por_px, escondidos=(), referencias=False):
     esc = set(escondidos)
     r = RAIO_PX * metros_por_px
@@ -106,8 +119,11 @@ class Desenhos:
         (x0, x1), (y0, y1), c = sorted((p0[0], p1[0])), sorted((p0[1], p1[1])), self.caixas
         if p1[0] >= p0[0]:  # para a direita: so o que cabe inteiro
             ok = (c[:, 0] >= x0 - _TOL) & (c[:, 1] >= y0 - _TOL) & (c[:, 2] <= x1 + _TOL) & (c[:, 3] <= y1 + _TOL)
-        else:
+        else:  # o envolvente so filtra; quem decide e o traco (ou a caixa inteira dentro da area, como o clique)
             ok = (c[:, 0] <= x1) & (c[:, 2] >= x0) & (c[:, 1] <= y1) & (c[:, 3] >= y0)
+            for i in np.flatnonzero(ok).tolist():
+                ok[i] = (_toca_retangulo(self.por[self.guids[i]], x0, y0, x1, y1)
+                         or i in self._areas and _dentro(x0, y0, self._areas[i]))
         return tuple(self.guids[i] for i in np.flatnonzero(ok).tolist())
 
 
@@ -150,9 +166,15 @@ def caixa(camada, p0, p1, escondidos=(), atual=(), ctrl=False):
     for g in camada.consultar_caixa(xmin, ymin, xmax, ymax):
         if g in esc or camada.eh_referencia(g) and not len(camada.peca(g).segmentos):
             continue
-        c = camada.peca(g).caixa
+        c = camada.caixa_de(g)
         if janela and not (c[0] >= xmin - _TOL and c[1] >= ymin - _TOL and c[2] <= xmax + _TOL and c[3] <= ymax + _TOL):
             continue
+        if not janela and not (c[0] >= xmin and c[1] >= ymin and c[2] <= xmax and c[3] <= ymax):  # toda dentro: ja encosta
+            segs, ar, aneis = camada.tracos(g)
+            # caixa inteira dentro da peca: vale como o clique (corte: aneis do corte; vista: aneis_vista)
+            if not (_toca_retangulo(segs, xmin, ymin, xmax, ymax) or _toca_retangulo(ar, xmin, ymin, xmax, ymax)
+                    or any(_dentro(xmin, ymin, a) for a in aneis)):
+                continue
         novos.append(g)
     novos.sort()
     if not ctrl:

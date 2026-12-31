@@ -13,7 +13,8 @@ API fixada (modulo `app/openbim_app/planta2d/leve.py`, sem Qt; detalhe em docs/s
   Peca: nivel, segmentos (k,4) float64, aneis (tupla de (n,2), sem vertice a <= 1e-6 m da reta dos vizinhos), arestas (k,4) de vista
       (sem comprimento < 1e-9, sem repetidas), caixa (xmin, ymin, xmax, ymax) do contorno 2D (segmentos + arestas), outro_nivel, provisoria, eixo.
   Regra: cruza = zmin < z_c + FOLGA_PLANO < zmax. Do nivel: cruza -> corte (arestas vazias); nao cruza -> so arestas de vista (a faixa nao
-  filtra peca do nivel). Outro nivel: cruza -> corte com outro_nivel=True; nao cruza -> fora (peca None, fora do indice).
+  filtra peca do nivel). Outro nivel (F2-AJ-MOV, PO 29/12), sempre outro_nivel=True: cruza -> corte; nao cruza, mas passa do fundo da
+  faixa e fica abaixo do corte -> so arestas de vista; fora da faixa -> fora (peca None, fora do indice).
   Acima de max_triangulos ou verts None: 4 lados do retangulo da caixa xy em `arestas`, segmentos e aneis vazios, provisoria=True."""
 import numpy as np
 import pytest
@@ -184,6 +185,17 @@ def test_outro_nivel_cruza_ou_fica_fora():
     _anel_eh(p.aneis[0], _rect(0, 0, 0.3, 0.3))
     assert c.peca("baixo") is None and "baixo" not in set(c.guids())
     assert set(c.consultar_caixa(-10, -10, 10, 10)) == {"pilar"}
+
+
+def test_outro_nivel_dentro_da_faixa_em_vista():
+    L, c = _leve(), _cam()  # corte 1,2; faixa (0, 3)
+    c.adicionar({"movel": L.Malha(*_caixa(0, 0, 0, 1, 2, 0.7), OUTRO), "cruza_piso": L.Malha(*_caixa(3, 0, -0.5, 4, 1, 0.5), OUTRO),
+                 "acima": L.Malha(*_caixa(6, 0, 1.5, 7, 1, 2.2), OUTRO), "abaixo": L.Malha(*_caixa(9, 0, -1, 10, 1, -0.3), OUTRO)})
+    assert set(c.guids()) == set(c.consultar_caixa(-20, -20, 20, 20)) == {"movel", "cruza_piso"}
+    for g, r in (("movel", (0, 0, 1, 2)), ("cruza_piso", (3, 0, 4, 1))):
+        p = c.peca(g)
+        assert p.outro_nivel and p.nivel == OUTRO and not p.provisoria and len(p.segmentos) == 0 and not p.aneis
+        assert _segs_set(p.arestas) == _lados(*r) and np.allclose(p.caixa, r, atol=1e-6)
 
 
 def test_transladar_e_trocar_provisoria_so_nos_guids_pedidos():

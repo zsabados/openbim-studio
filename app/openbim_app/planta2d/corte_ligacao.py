@@ -11,10 +11,12 @@ import math
 import queue
 import threading
 
+import ifcopenshell.util.unit
 import numpy as np
 from PySide6.QtCore import QEvent, QTimer
 
-from openbim_app import desenho2d, juncoes, propriedades_edicao, rodapes, unidades, vistas_ifc
+from openbim_app import desenho2d, juncoes, niveis, propriedades_edicao, rodapes, unidades, vistas_ifc
+from openbim_app.painel_nivel import PainelNivel
 from openbim_app.planta2d import corte2d, leve, materiais
 from openbim_app.planta2d.edicao_ferramentas import alvos_previa
 from openbim_app.planta2d.ligacao import _CLASSES_ESQUADRIA, ESPERA_LER, LigacaoPlanta
@@ -57,6 +59,7 @@ class LigacaoCorte(LigacaoPlanta):
         self.widget.corte = True
         self.widget.fantasma_fn, self.widget.cartao_fn, self._ajuste = self.fantasma, self.cartao, None
         self._q, self._desl, self._lendo = None, None, False
+        self._niveis_z = ()  # (texto, z do mundo em m) de cada nível
         self._enquadrada = False  # a origem do (u, v) e o canto do bloco: sem enquadrar, o desenho abre fora da tela
         self._pecas = {}  # guid -> (verts, tris, caixa): so quem toca o bloco
         self._ocultos = self._v.escondidos()
@@ -146,6 +149,7 @@ class LigacaoCorte(LigacaoPlanta):
 
     def _mudar_escala(self, escala) -> None:
         self._escala = self.camada.escala_denominador = escala
+        self.widget.update()  # sem peças não há fase 2 que repinte
         self._rev += 1  # conta em andamento na escala velha fica velha; a fase 2 refaz (o memo so troca a hachura)
         if None not in self._pecas.values() and (self._pecas or self._rev_pedida is not None):  # peca na coleta ou na fase 1: o fim dela arma o _t2
             self._fase_2()  # ja, sem esperar o _t2; escondida, o Show rearma
@@ -153,6 +157,13 @@ class LigacaoCorte(LigacaoPlanta):
     # --- o que o corte nao tem ---
     def pedir_completo(self) -> None:
         pass
+
+    def gerando(self) -> bool:
+        return bool(self._fundo or self._postados or self._lendo or self._t_quadro.isActive() or self._t2.isActive()
+                    or self._v.carga_em_curso())
+
+    def so_agendado(self) -> bool:
+        return not (self._fundo or self._postados or self._lendo or self._v.carga_em_curso())
 
     def cotas_temporarias(self, guid: str) -> list:
         return []
@@ -179,8 +190,30 @@ class LigacaoCorte(LigacaoPlanta):
     def _desl_desenhos(self) -> tuple:
         return (0.0, 0.0)
 
-    def _ler_cortes(self, a) -> tuple:
-        return ()  # a aba está em (u, v): linha em (x, y) cairia no lugar errado
+    def _ler_cortes(self, a) -> tuple:  # a aba está em (u, v): linha de corte em (x, y) cairia no lugar errado
+        try:  # aproveita a leitura para os níveis, que o corte desenha
+            k = float(ifcopenshell.util.unit.calculate_unit_scale(a))
+            s = unidades.escolhas(self._j._prefs_unidades(), a)["comprimento"][0]
+            z0 = niveis._z0(a)
+            self._niveis_z = tuple(
+                (f"{n.nome or ''}  {PainelNivel._cota(n.cota * k / unidades.metros_por(s), s)}", (z0 + n.cota) * k)
+                for n in niveis.ler_niveis(a))
+        except Exception:  # noqa: BLE001  níveis que o programa não mede: corte sem as linhas
+            log.warning("corte %s: sem níveis", self.gid, exc_info=True)
+            self._niveis_z = ()
+        return ()
+
+    def _entregar_desenhos(self) -> None:
+        super()._entregar_desenhos()
+        self._publicar_niveis()
+
+    def _publicar_niveis(self) -> None:
+        q = self._q
+        if q is None or not q.vertical:  # inclinado ou girado: o nível não é uma reta horizontal
+            self.widget.definir_niveis((), (0.0, 0.0))
+            return
+        base = self._desl[2] + q.origem[2]
+        self.widget.definir_niveis([(t, z - base) for t, z in self._niveis_z], q.janela[:2])
 
     # --- quadro e carga ---
     def _pedir_quadro(self) -> None:
@@ -217,6 +250,7 @@ class LigacaoCorte(LigacaoPlanta):
         self._q, self._desl, self._pecas, self._rev_peca, self._rev_pedida = q, desl, {}, {}, None
         self._rev += 1
         self._definir_simplificada(True)
+        self._publicar_niveis()
         if q is None:
             self.camada.remover(list(self.camada.guids()))
             self.planta_atualizada.emit()
@@ -345,7 +379,7 @@ class LigacaoCorte(LigacaoPlanta):
     def _fase_2(self) -> None:
         if not self._aberta or self._q is None or not self.widget.isVisible():
             return  # o Show rearma
-        self._rev_pedida = self._rev
+        self._rev_pedida, self.falha = self._rev, None
         self._calculo(2, {g: p for g, p in self._pecas.items() if p is not None and g not in self._ocultos})
 
     def _calculo(self, fase, pecas, *, calcular_corte=True) -> None:
@@ -397,7 +431,12 @@ class LigacaoCorte(LigacaoPlanta):
         def fn():
             if fase == 2:  # junto com a fase 1 so atrasaria a peca mexida
                 f1.wait(5.0)
-                return calcula(pecas)
+                try:
+                    return calcula(pecas)
+                except Exception:
+                    if rev == self._rev:
+                        self.falha = "erro"
+                    raise
             try:
                 if velho():
                     return None
@@ -466,6 +505,7 @@ class LigacaoCorte(LigacaoPlanta):
             if not self._enquadrada and self.camada.guids():
                 self._enquadrada = True
                 self.widget.enquadrar()
+            self.falha = None
             self._definir_simplificada(False)
         elif self._simpl and not self._t2.isActive() and self.widget.isVisible():
             self._t2.start()

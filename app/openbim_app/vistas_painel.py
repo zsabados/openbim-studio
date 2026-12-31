@@ -120,14 +120,13 @@ class _Arvore(QTreeWidget):
         super().keyPressEvent(ev)
 
     def ajustar(self) -> None:
-        """Cresce até as linhas à mostra e encolhe até 3 (janela baixa ou divisor arrastado); o resto rola."""
+        """Pede a altura das linhas à mostra e encolhe até 3; o resto rola e o divisor pode dar mais."""
         linhas, item = 0, self.topLevelItem(0)
         while item is not None:
             linhas, item = linhas + (not item.isHidden()), self.itemBelow(item)
         alto = max(self.sizeHintForRow(0), 22)
         self._altura = linhas * alto + 4
         self.setMinimumHeight(min(linhas, 3) * alto + 4)
-        self.setMaximumHeight(self._altura)
         self.updateGeometry()
 
     def sizeHint(self) -> QSize:
@@ -148,6 +147,7 @@ class PainelVistas(QWidget):
         self._dados = None
         self._termo = ""
         self.revelar = None  # gid recém-criado: a lista rola até ele uma vez
+        self._altura_usuario = None  # escolhida arrastando a divisória
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
@@ -155,6 +155,8 @@ class PainelVistas(QWidget):
         self.arvore.abrir.connect(self._abrir)
         self.arvore.renomeado.connect(self._renomear)
         self.arvore.comando.connect(self._comando)
+        for sinal in (self.arvore.itemExpanded, self.arvore.itemCollapsed):
+            sinal.connect(lambda _i: QTimer.singleShot(0, self, self._repartir))
         self.arvore.editor_fechado.connect(lambda: QTimer.singleShot(0, self, self._aplicar_pendente))
         self.arvore.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.arvore.customContextMenuRequested.connect(self._abrir_menu)
@@ -164,7 +166,7 @@ class PainelVistas(QWidget):
             layout.addWidget(rotulo)
             if meio is not None:
                 layout.addWidget(meio)
-        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self.hide()
 
     def limpar(self) -> None:
@@ -261,13 +263,21 @@ class PainelVistas(QWidget):
         self.arvore.ajustar()
         QTimer.singleShot(0, self, self._repartir)  # depois do leiaute, com a altura real
 
+    def divisoria_movida(self, _pos: int, indice: int) -> None:
+        if indice == 1:  # a de baixo da lista; só o arrasto do usuário chega aqui
+            self._altura_usuario = self.parentWidget().sizes()[0]
+
     def _repartir(self) -> None:
-        """O divisor não segue o sizeHint sozinho: dá à lista o que ela pede, até metade do painel."""
+        """O divisor não segue o sizeHint sozinho: dá à lista o que o usuário escolheu ou o que ela pede, até metade."""
         divisor = self.parentWidget()
         if not isinstance(divisor, QSplitter) or not self.isVisible():
             return
         partes = divisor.sizes()
-        alvo = min(self.sizeHint().height(), max(self.minimumSizeHint().height(), divisor.height() // 2))
+        minimo = self.minimumSizeHint().height()
+        alvo = min(self.sizeHint().height(), max(minimo, divisor.height() // 2))
+        if self._altura_usuario is not None:
+            piso = divisor.widget(1).minimumSizeHint().height() if partes[1] else 0  # não esconde o MODELO sozinho
+            alvo = max(minimo, min(self._altura_usuario, partes[0] + partes[1] - piso))
         partes[0], partes[1] = alvo, max(0, partes[1] + partes[0] - alvo)
         divisor.setSizes(partes)
         gid, self.revelar = self.revelar, None

@@ -272,8 +272,29 @@ def _pavimento(ifc: ifcopenshell.file, vista: dict) -> object:
     return pav
 
 
-def _isolar_pavimento(f: ifcopenshell.file, pav) -> None:
-    """Tira da copia em memoria (do filho) os outros pavimentos: o serializador repete a projecao em cada um (custo ~ n de pavimentos)."""
+def _isolar_pavimento(f: ifcopenshell.file, pav, ids=()) -> None:
+    """Tira da copia em memoria (do filho) os outros pavimentos: o serializador repete a projecao em cada um (custo ~ n de pavimentos).
+    As pecas pedidas (`ids`) registradas em outro pavimento passam para `pav`, senao o motor nao as desenha."""
+    por_rel = {}  # relacao de outro pavimento -> pecas pedidas; cada uma e regravada uma vez so
+    for i in ids:
+        e = f.by_id(i)
+        for rel in getattr(e, "ContainedInStructure", None) or ():
+            s = rel.RelatingStructure
+            while s is not None and not s.is_a("IfcBuildingStorey"):
+                s = next((r.RelatingObject for r in getattr(s, "Decomposes", None) or ()), None)
+            if s is not None and s != pav:
+                por_rel.setdefault(rel, set()).add(e)
+    movidas = []
+    for rel, pecas in por_rel.items():
+        resto = [x for x in rel.RelatedElements if x not in pecas]
+        movidas += [x for x in rel.RelatedElements if x in pecas]
+        if resto:
+            rel.RelatedElements = resto
+        else:
+            f.remove(rel)
+    if movidas:
+        f.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
+                        RelatingStructure=pav, RelatedElements=movidas, **_kw_ifc(f))
     for s in list(f.by_type("IfcBuildingStorey")):
         if s.id() != pav.id():
             f.remove(s)
@@ -1410,7 +1431,7 @@ def _processar_base(pedido: dict, fase=None, f=None, abrir_s: float | None = Non
         scale = float(vista["escala"])
         altura_corte_m = float(vista["altura_corte_m"])
         pav = _pavimento(f, vista)
-        _isolar_pavimento(f, pav)
+        _isolar_pavimento(f, pav, [i for i, _ in elementos])
         elevacao = float(getattr(pav, "Elevation", 0.0) or 0.0)
         section_height = altura_corte_m - elevacao * scale
 

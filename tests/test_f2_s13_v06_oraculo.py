@@ -34,6 +34,12 @@ BLOCO_MM, GENERICA_MM = 2.5, 4.0  # espaçamento no papel, retas a 45 graus: blo
 TERREO, COBERTURA = "Planta Térreo", "Planta Cobertura"
 
 
+@pytest.fixture(autouse=True)
+def responde_apagar(monkeypatch):  # apagar vista sempre pergunta: responde sim
+    from openbim_app.main_window import MainWindow
+    monkeypatch.setattr(MainWindow, "_confirmar_apagar_vista", lambda *a: True)
+
+
 @pytest.fixture
 def atraso_curto(monkeypatch):  # antes de com_cena: o intervalo é lido ao abrir a aba
     from openbim_app.planta2d import ligacao

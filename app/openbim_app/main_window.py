@@ -461,10 +461,15 @@ class MainWindow(QMainWindow):
 
     def eventFilter(self, obj, ev):
         # Filtro no QApplication: as teclas da superficie do viewport nao passam pela janela.
+        if (ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton
+                and self._clique_no_vazio(obj, ev)):
+            self._desmarcar_vista()  # antes do widget: se o clique marcar um corte, o painel vai para ele
         if ev.type() != QEvent.KeyPress or ev.isAutoRepeat():
             return False
         if not (obj in self.viewport_3d._superficies or (isinstance(obj, QWidget) and obj.window() is self)):
             return False
+        if ev.key() == Qt.Key.Key_Escape and not isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox)):
+            self._desmarcar_vista()  # sem consumir: a ferramenta armada também recebe o Esc
         mods = ev.modifiers()
         ctrl = Qt.KeyboardModifier.ControlModifier
         shift = Qt.KeyboardModifier.ShiftModifier
@@ -2147,6 +2152,26 @@ class MainWindow(QMainWindow):
             self._ctrl_propriedades.vista_clicada(dado[1])
             self._atualizar_menu_editar()
 
+    def _desmarcar_vista(self) -> None:
+        """Clique no vazio ou Esc: nada marcado na lista e o painel volta para a vista da aba."""
+        arvore, ctrl = self.painel_modelo.painel_vistas.arvore, self._ctrl_propriedades
+        if arvore.currentItem() is None:
+            return
+        arvore.setCurrentItem(None)  # só limpar a seleção deixaria Del agir na vista
+        arvore.clearSelection()
+        if ctrl._clicada is not None:
+            self.painel_propriedades.painel_vista.gravar_pendente()
+            ctrl.aba_mudou(ctrl._aba)
+        self._atualizar_menu_editar()
+
+    def _clique_no_vazio(self, obj, ev) -> bool:
+        """Área sem linha da lista de vistas, árvore do modelo, 3D ou planta/corte da aba."""
+        arvore, lig = self.painel_modelo.painel_vistas.arvore, self.ligacao_ativa()
+        if obj is arvore.viewport():
+            return arvore.itemAt(ev.position().toPoint()) is None
+        return (obj is self.painel_modelo.arvore_view.viewport() or obj in self.viewport_3d._superficies
+                or lig is not None and obj is lig.widget)
+
     def _editar_vista(self, passo) -> None:
         """Um passo do navegador (renomear, duplicar, apagar) e o Resumo dele pela janela."""
         if not self._edicao_ligada():
@@ -2177,13 +2202,14 @@ class MainWindow(QMainWindow):
             with pr.sessao.ler(espera=0.2) as arq:
                 nome = vistas_ifc.ler_vista(arq, gid)["nome"] or gid
                 pranchas, desenhos = vistas_painel.usos(arq, pr.lateral, gid)
-            if not (pranchas or desenhos) or self._confirmar_apagar_vista(nome, pranchas, desenhos):
+            if self._confirmar_apagar_vista(nome, pranchas, desenhos):
                 vistas_edicao.apagar_completo(pr.sessao, pr.historico, gid)
         self._editar_vista(passo)
 
     def _confirmar_apagar_vista(self, nome, pranchas, desenhos) -> bool:
         texto = self.tr("Apagar a vista \"%s\"?\nEla está em %d prancha(s) e tem %d desenho(s) 2D. Ctrl+Z traz de volta.")
-        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Apagar vista"), texto % (nome, pranchas, desenhos), parent=self)
+        texto = texto % (nome, pranchas, desenhos) if pranchas or desenhos else self.tr("Apagar %s?\nCtrl+Z traz de volta.") % nome
+        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Apagar vista"), texto, parent=self)
         sim = box.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
         box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
         box.exec()
@@ -2320,21 +2346,7 @@ class MainWindow(QMainWindow):
         self._editar_corte(gid, "Esticar corte", mudar)
 
     def _inverter_corte(self, gid) -> None:
-        try:
-            with self.projeto.sessao.ler(espera=0.5) as a:
-                desenhos = vistas_painel.usos(a, self.projeto.lateral, gid)[1]
-        except ModeloOcupado:
-            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
-        if not desenhos or self._confirmar_inverter_corte(desenhos):
-            self._editar_corte(gid, "Inverter corte", vistas_ifc.inverter_corte)
-
-    def _confirmar_inverter_corte(self, desenhos) -> bool:
-        texto = self.tr("Este corte tem %d desenho(s) 2D, que não espelham e vão sair do lugar. Inverter mesmo assim?")
-        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Inverter lado"), texto % desenhos, parent=self)
-        sim = box.addButton(self.tr("Inverter"), QMessageBox.ButtonRole.AcceptRole)
-        box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
-        box.exec()
-        return box.clickedButton() is sim
+        self._editar_corte(gid, "Inverter corte", vistas_ifc.inverter_corte)
 
     def _renomear_corte(self, gid) -> None:
         if not self._edicao_ligada():

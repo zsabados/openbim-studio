@@ -474,12 +474,94 @@ def _no_pai(lugar, vetor):  # vetor do mundo nos eixos de quem segura a posiçã
     return tuple(sum(float(r[j, i]) * vetor[j] for j in range(3)) for i in range(3))
 
 
+def _com_outro_dono(ifc, item, meus):  # alguém fora de `meus` chega em `item`
+    pilha, visto = [item], set()
+    while pilha:
+        for x in ifc.get_inverse(pilha.pop()):
+            if x.is_a("IfcRoot"):
+                if x.is_a("IfcProduct") and x not in meus:
+                    return True
+            elif x.id() not in visto and not any(
+                    x.is_a(c) for c in ("IfcStyledItem", "IfcPresentationLayerAssignment", "IfcShapeAspect")):
+                visto.add(x.id())
+                pilha.append(x)
+    return False
+
+
+def _desenho_proprio(ifc, d, classe):
+    """Copia o caminho até a polilinha (IFC de fora: geometria que serve a desenho de outra vista); estilos divididos."""
+    from openbim_app import desenho2d
+    area, linha = desenho2d._itens(d, classe)
+    definicao = d.Representation
+    forma = definicao.Representations[0]
+    nova = item = UE.copy(ifc, linha)
+    pares = [(linha, nova)]
+    if area is not None:
+        item = UE.copy(ifc, area)
+        item.OuterBoundary = nova
+        pares.append((area, item))
+    for velho, novo in pares:
+        for s in [i for i in ifc.get_inverse(velho) if i.is_a("IfcStyledItem")]:
+            ifc.create_entity(s.is_a(), Item=novo, Styles=s.Styles)
+    copia = ifc.create_entity(
+        forma.is_a(), ContextOfItems=forma.ContextOfItems, RepresentationIdentifier=forma.RepresentationIdentifier,
+        RepresentationType=forma.RepresentationType, Items=[item, *forma.Items[1:]])
+    d.Representation = ifc.create_entity("IfcProductDefinitionShape",
+                                         Representations=[copia, *definicao.Representations[1:]])
+    if ifc.get_total_inverses(definicao):
+        return
+    antiga = area.id() if area is not None else None
+    UE.remove_deep2(ifc, definicao)
+    if antiga is None:
+        return
+    try:
+        area = ifc.by_id(antiga)
+    except RuntimeError:  # sem estilo, já saiu com a definição
+        return
+    if all(x.is_a("IfcStyledItem") for x in ifc.get_inverse(area)):  # só o estilo a segura; a linha, dividida, fica
+        desenho2d._despir(ifc, area)
+        UE.remove_deep2(ifc, area)
+
+
+def _corrigir_desenhos(ifc, a, conta):
+    """`conta(x)` nos pontos (unidade do arquivo) dos desenhos 2D do corte `a`: eles ficam presos ao prédio."""
+    from openbim_app import desenho2d  # tardio: desenho2d importa este módulo
+    k = 1 / float(UU.calculate_unit_scale(ifc))
+    desenhos = desenho2d.desenhos_da_vista(a)
+    meus, feitas, novos = set(desenhos), set(), {}
+
+    def ponto(no):  # ponto novo, um por antigo: o dividido anda uma vez e o de outro corte fica
+        if no.id() not in novos:
+            x, *resto = no.Coordinates
+            novos[no.id()] = ifc.create_entity("IfcCartesianPoint", Coordinates=(conta(float(x)), *resto))
+        return novos[no.id()]
+
+    for d in desenhos:
+        try:
+            x = desenho2d._ler(d, k)
+        except ValueError:  # ilegível não impede a ação
+            continue
+        if x is None:
+            continue
+        if _com_outro_dono(ifc, desenho2d._itens(d, x.classe)[1], meus):
+            _desenho_proprio(ifc, d, x.classe)
+        linha = desenho2d._itens(d, x.classe)[1]
+        if linha.id() not in feitas:
+            feitas.add(linha.id())
+            desenho2d._repontar(ifc, d, x.classe, lambda nos: [ponto(n) for n in nos])
+
+
 def mover_corte(ifc, gid, vetor):
-    """Desloca linha, volume e desenhos 2D por (dx, dy) em metros, nos eixos do mundo."""
+    """Desloca linha e volume por (dx, dy) em metros, nos eixos do mundo. O desenho 2D só acompanha para frente
+    ou para trás: de lado, fica no lugar no prédio."""
     dx, dy = _finitos(vetor, 2)
     a, _ = _corte_vertical(ifc, gid)
+    u = ler_quadro(ifc, gid).u
     k = 1 / float(UU.calculate_unit_scale(ifc))
     lugar = _lugar_proprio(ifc, a)
+    lado = (dx * u[0] + dy * u[1]) * k
+    if lado:
+        _corrigir_desenhos(ifc, a, lambda x: x - lado)
     antiga = lugar.RelativePlacement
     delta = _no_pai(lugar, (dx * k, dy * k, 0.0))
     _trocar_posicao(ifc, lugar, "RelativePlacement", [c + d for c, d in zip(antiga.Location.Coordinates, delta)],
@@ -501,11 +583,13 @@ def esticar_corte(ifc, gid, umin, umax):
 
 
 def inverter_corte(ifc, gid):
-    """Vira o olhar: mesma linha e mesma janela, com a origem na outra ponta em relação à janela."""
+    """Vira o olhar: mesma linha e mesma janela, com a origem na outra ponta em relação à janela. O desenho 2D
+    espelha na vista e não sai do lugar no prédio."""
     a, bloco = _corte_vertical(ifc, gid)
     lugar = _lugar_proprio(ifc, a)
     m = UP.get_axis2placement(lugar.RelativePlacement)  # no pai: eixos já unitários
     passo = 2 * bloco.Position.Location.Coordinates[0] + bloco.XLength  # umin + umax
+    _corrigir_desenhos(ifc, a, lambda x: passo - x)
     eixo_w, eixo_u = (ifc.create_entity("IfcDirection", DirectionRatios=tuple(-float(x) for x in m[:3, i]))
                       for i in (2, 0))
     _trocar_posicao(ifc, lugar, "RelativePlacement", [m[i, 3] + m[i, 0] * passo for i in range(3)], eixo_w, eixo_u)

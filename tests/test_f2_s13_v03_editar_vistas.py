@@ -106,12 +106,12 @@ def test_ctrl_d_duplica_e_ctrl_z_desfaz(janela7):
 
 def test_del_na_lista_apaga_a_vista_e_nunca_a_peca(janela7, monkeypatch):
     t = janela7
-    pedidos = confirmacoes(t, monkeypatch, False)
+    pedidos = confirmacoes(t, monkeypatch, True)
     disparos = apagar_espiao(t)
     duplo_clique(t, TERREO)
     clicar(t, TERREO)
     tecla(t, Qt.Key.Key_Delete)
-    assert pedidos == [] and disparos == []  # vista simples: sem pergunta
+    assert pedidos == [(TERREO, 0, 0)] and disparos == []  # vista simples também pergunta
     assert plantas(t) == ["Planta Cobertura", "Térreo"] and len(abas(t)) == 1  # aba fechou
     t.w.action_apagar.setEnabled(True)
     tecla(t, Qt.Key.Key_Delete)  # nada escolhido na lista: ainda não cai na peça
@@ -215,8 +215,9 @@ def test_dialogo_diz_quantos_e_o_padrao_e_cancelar(janela7, monkeypatch):
     assert "2" in visto["texto"] and "1" in visto["texto"] and visto["padrao"] == "Cancelar"
 
 
-def test_menu_do_botao_direito(janela7):
+def test_menu_do_botao_direito(janela7, monkeypatch):
     t = janela7
+    confirmacoes(t, monkeypatch, True)
     aplicar(t, cortes_e_forro)
     painel = t.w.painel_modelo.painel_vistas
     painel.menu(item(t, "Corte A")).actions()[1].trigger()

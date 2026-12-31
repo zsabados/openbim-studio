@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import ifcopenshell
+import ifcopenshell.util.element
 import ifcopenshell.util.placement
 import ifcopenshell.util.unit
 import numpy as np
@@ -192,7 +193,15 @@ def _resolver_pavimento(
     return None
 
 
-def _candidatos_planta(pav: Any) -> set[Any]:
+def _pavimento_de(e: Any) -> Any | None:
+    c = ifcopenshell.util.element.get_container(e)
+    while c is not None and not c.is_a("IfcBuildingStorey"):
+        c = ifcopenshell.util.element.get_aggregate(c)
+    return c
+
+
+def _candidatos_planta(pav: Any, extras: Iterable[str] = ()) -> set[Any]:
+    """Pecas do pavimento, mais as `extras` (guids visiveis na faixa, de qualquer pavimento)."""
     candidatos: set[Any] = set()
 
     espacos: list[Any] = []
@@ -213,10 +222,27 @@ def _candidatos_planta(pav: Any) -> set[Any]:
                 if e.is_a("IfcElement") and not e.is_a("IfcSpace"):
                     candidatos.add(e)
 
-    fila = list(candidatos)
+    de_fora: set[Any] = set()
+    for g in extras:
+        try:
+            e = pav.file.by_guid(g)
+        except RuntimeError:
+            continue
+        if e.is_a("IfcElement") and not e.is_a("IfcOpeningElement") and _pavimento_de(e) is not None:
+            de_fora.add(e)
+
+    _expandir_candidatos(candidatos, list(candidatos), partes=True)
+    novos = de_fora - candidatos  # filho de extra so entra se ele mesmo for extra (visivel)
+    candidatos |= novos
+    _expandir_candidatos(candidatos, list(novos), partes=False)
+    return candidatos
+
+
+def _expandir_candidatos(candidatos: set[Any], fila: list[Any], *, partes: bool) -> None:
+    """Junta a `candidatos` os vaos (e quem os preenche) de cada peca da fila e, com `partes`, as agregadas."""
     while fila:
         elem = fila.pop()
-        for rel in getattr(elem, "IsDecomposedBy", ()) or ():
+        for rel in (getattr(elem, "IsDecomposedBy", ()) or ()) if partes else ():
             for filho in getattr(rel, "RelatedObjects", ()) or ():
                 if filho.is_a("IfcElement") and not filho.is_a("IfcSpace") and filho not in candidatos:
                     candidatos.add(filho)
@@ -238,8 +264,6 @@ def _candidatos_planta(pav: Any) -> set[Any]:
                         candidatos.add(fill)
                         fila.append(fill)
 
-    return candidatos
-
 
 def selecionar(
     ifc: ifcopenshell.file,
@@ -254,6 +278,7 @@ def selecionar(
     caminho_ifc: str | Path | None = None,
     assinatura_ifc: tuple[int, int] | list[int] | None = None,
     profundidade_corte: float | None = None,
+    guids_extra: Iterable[str] = (),
     filho=None,
     pasta_cache_geometria: str | Path | None = None,
     caixas_conhecidas: Mapping[str, Sequence[float]] | None = None,
@@ -283,7 +308,7 @@ def selecionar(
     if tipo == "PLANTA":
         if pav_ent is None:
             raise SelecaoInvalida("Vista PLANTA requer um IfcBuildingStorey válido")
-        candidatos = _candidatos_planta(pav_ent)
+        candidatos = _candidatos_planta(pav_ent, guids_extra)
         sem_geometria = 0
         ocultos: dict[str, int] = {}
         ids: list[int] = []

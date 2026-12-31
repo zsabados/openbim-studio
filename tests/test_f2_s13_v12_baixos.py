@@ -68,8 +68,9 @@ def test_gravar_pendente_leva_o_nome_do_campo_aberto_na_lista(janela7):
     assert not t.w._gravar_campo_pendente() and campo.isVisible() and campo.text() == "Planta Cobertura"
 
 
-def test_editar_apagar_com_a_vista_clicada_apaga_a_vista_e_nao_a_peca(janela7):
+def test_editar_apagar_com_a_vista_clicada_apaga_a_vista_e_nao_a_peca(janela7, monkeypatch):
     t = janela7
+    monkeypatch.setattr(t.w, "_confirmar_apagar_vista", lambda *a: True)  # apagar vista sempre pergunta
     g = parede(t, (0.0, 0.0), (4.0, 0.0))
     salvar(t)
     t.v._definir_sel((g,))  # offscreen a peça não tem malha: entra direto
