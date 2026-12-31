@@ -657,7 +657,7 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
         and pedido.get("faixas", 1) == 1
     )
     elegiveis, pols_linhas, pols_tampas, motor_ids = [], [], [], []
-    formas, elegiveis_els = {}, []
+    formas, elegiveis_els, so_tapam = {}, [], []
     motor_geo_s, motor_s = 0.0, 0.0
 
     buf = ifcopenshell.geom.serializers.buffer()
@@ -744,6 +744,7 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
                                         n_pecas_cache -= 1
                                     elif el.id() in tel["ids_fallback"]:
                                         n_pecas_fallback -= 1
+                                    so_tapam.append((v_el, t_el))  # o OCCT desenha a peca; aqui ela so esconde o que esta atras
                                     continue
                             elegiveis.append((el, dados[0], dados[1]))
                 finally:
@@ -767,12 +768,13 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
                 raise ValueError("vista sem profundidade de corte")
             if motor_aberturas:
                 pols_linhas = visibilidade.linhas_visiveis_vista(
-                    [(v, t) for _el, v, t in elegiveis],
+                    [(v, t) for _el, v, t in elegiveis] + so_tapam,
                     quadro,
                     profundidade=prof_motor,
                     janela=janela,
                     celula_min=0.05,
-                )
+                    so=range(len(elegiveis)),
+                )[: len(elegiveis)]
                 pols_tampas = []
                 for _el, v, t in elegiveis:
                     w = (v - quadro.origem) @ quadro.w
@@ -797,7 +799,7 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
 
     if motor_ids:
         elegiveis_els = [el for el, _v, _t in elegiveis]
-    del elegiveis, formas
+    del elegiveis, formas, so_tapam
 
     incl.append(ann)
 

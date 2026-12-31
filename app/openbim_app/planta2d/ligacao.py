@@ -290,6 +290,7 @@ class LigacaoPlanta(QObject):
         self._hibrido_pendentes: dict[str, str] = {}
         self._hibrido_rev, self._hibrido_fallback, self._hibrido_recusados, self._excluir_em_voo = {}, set(), set(), set()
         self._hibrido_em_voo, self._hibrido_gen = 0, 0
+        self._hibrido_tocados = set()  # mexidos em passo so de movel: o grupo deles no completo e velho
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -347,6 +348,7 @@ class LigacaoPlanta(QObject):
         self._hibrido_fallback.clear()
         self._hibrido_recusados.clear()
         self._hibrido_base = None
+        self._hibrido_tocados.clear()
         self._hibrido_em_voo = 0
         self._hibrido_gen += 1
 
@@ -360,6 +362,7 @@ class LigacaoPlanta(QObject):
             self._hach.pop(g, None)
             if recusar:
                 self._hibrido_recusados.add(g)
+                self._hibrido_tocados.discard(g)
             else:
                 self._hibrido_recusados.discard(g)
 
@@ -676,6 +679,7 @@ class LigacaoPlanta(QObject):
             self._hibrido_base = hib[3]
             self._hibrido_rev = dict.fromkeys(self._hibrido, rev)
             self._hibrido_pendentes = dict(hib[4]) if len(hib) > 4 else {}
+            self._hibrido_tocados.clear()
         else:
             self._limpar_hibrido()
         self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
@@ -931,6 +935,9 @@ class LigacaoPlanta(QObject):
             self._hibrido_pendentes.pop(g, None)
             self._hibrido_guids.add(g)
             self._hibrido_cls[g] = cls
+        self._hibrido_tocados -= revalidar_set  # voltam ao completo: nao podem ser tirados dele
+        self._hibrido_tocados |= set(tocadas) - desp_set - revalidar_set
+        self._avancar_completo()
         prontos_3d = {g: cls for g, cls in atualizar_ok.items() if g in caixas}
         if prontos_3d:
             self._atualizar_hibrido(prontos_3d)
@@ -960,6 +967,16 @@ class LigacaoPlanta(QObject):
             self._trocar()
             self.planta_atualizada.emit()
         self._submeter(lambda: True, recolher)
+
+    def _avancar_completo(self) -> None:
+        """Passo so de movel nao pede o completo: tira dele os moveis mexidos e, sem peca devendo, ele vale na revisao de
+        agora (o 3D pode reenviar paredes que nao mudaram, e elas ficariam na leve sem aviso)."""
+        if self._completo is None or not self._hibrido_tocados:
+            return
+        rev, grupos = self._completo
+        if self._base is not None and not self._devendo and self._chave is None and not self._timer.isActive():
+            rev = self._pr.historico.revisao
+        self._completo = (rev, {g: x for g, x in grupos.items() if g not in self._hibrido_tocados})
 
     def pedir_completo(self) -> None:
         if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
@@ -1116,6 +1133,7 @@ class LigacaoPlanta(QObject):
                 return
             if not self._hibrido_fallback and self._hibrido_em_voo == 0:
                 self._guardar_cache_completo(rev, grupos, hach, incompleta, motor, self._pegadas)
+        self._avancar_completo()
         self._hach_pedida = None
         self._definir_simplificada(c is None or c[2])
         self._trocar()
@@ -1128,6 +1146,8 @@ class LigacaoPlanta(QObject):
             if r.get(g, -1) <= c[0] and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA
         }
         for g, x in getattr(self, "_hibrido", {}).items():
+            if not (x.corte or x.vista):  # nada abaixo do corte (armario aereo): segue a leve, que desenha o contorno
+                continue
             rev_h = self._hibrido_rev.get(g, -1)
             if r.get(g, -1) <= rev_h and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA:
                 mostrar[g] = x
