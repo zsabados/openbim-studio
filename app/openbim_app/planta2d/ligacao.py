@@ -877,7 +877,7 @@ class LigacaoPlanta(QObject):
             self._hibrido_guids.add(g)
             self._hibrido_cls[g] = cls
         self._hibrido_tocados -= revalidar_set  # voltam ao completo: nao podem ser tirados dele
-        self._hibrido_tocados |= set(tocadas) - desp_set - revalidar_set
+        self._hibrido_tocados |= set(tocadas) - desp_set - revalidar_set - self._hibrido_recusados
         self._avancar_completo()
         prontos_3d = {g: cls for g, cls in atualizar_ok.items() if g in caixas}
         if prontos_3d:
