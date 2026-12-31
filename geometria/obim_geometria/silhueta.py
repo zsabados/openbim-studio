@@ -84,8 +84,8 @@ def formas_do_mundo(f, elementos, threads: int | None = None) -> dict:
                 try:
                     sh = it.get()
                     geo = getattr(sh, "geometry", None)
-                    if geo is not None and geo.verts and geo.faces:
-                        formas[sh.id] = sh
+                    if geo is not None and geo.verts and geo.faces and (sh.id not in formas or sh.context == "Body"):
+                        formas[sh.id] = sh  # vem uma forma por representacao: vale a do corpo
                 except Exception:
                     pass
                 if not it.next():
