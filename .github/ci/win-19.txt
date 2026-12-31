@@ -17,6 +17,7 @@ tests/test_f2_desemp_mureta_oraculo.py
 tests/test_f2_desemp_o2_3_hibrido_moveis_oraculo.py
 tests/test_f2_desemp_o2_4_faixas_corte_oraculo.py
 tests/test_f2_desemp_o2_5_mapped_dedup_oraculo.py
+tests/test_f2_desemp_g2_revisao_oraculo.py
 tests/test_f2_desemp_o2_6_corte_prancha_oraculo.py
 tests/test_f2_desemp_o3_1_snaps_oraculo.py
 tests/test_f2_desemp_o3_2_visib_bounds_corte_oraculo.py
