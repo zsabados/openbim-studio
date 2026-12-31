@@ -174,15 +174,15 @@ def malhas_de_pecas(arq, produtos, biblioteca):
     com malha. Um iterador, 1 thread, sem os ganchos de teste nem saída do processo."""
     import ifcopenshell.geom
     porid = {p.id(): p for p in produtos}
-    achados = {}
+    achados, pesos = {}, {}
     it = ifcopenshell.geom.iterator(config_geometria(), arq, 1, include=list(produtos), geometry_library=biblioteca)
     try:
         if it.initialize():
             while True:
                 s = it.get()
                 r = produto_para_numpy(s.geometry, paleta_da_peca(s.geometry))
-                if r is not None and s.id in porid:
-                    achados[s.id] = r
+                if r is not None and s.id in porid and _peso(s) >= pesos.get(s.id, (False, 0)):
+                    achados[s.id], pesos[s.id] = r, _peso(s)
                 if not it.next():
                     break
     finally:
@@ -328,6 +328,20 @@ class _ErroEntregar(Exception):
     pass
 
 
+_SO_LINHAS = ("Curve", "Curve2D", "Curve3D", "GeometricCurveSet", "BoundingBox", "Point", "PointCloud")
+
+
+def _varias_malhas(prod) -> bool:
+    """A peça tem mais de uma representação que pode virar malha: o iterador a devolve mais de uma vez."""
+    reps = getattr(getattr(prod, "Representation", None), "Representations", None) or ()
+    return sum(r.RepresentationType not in _SO_LINHAS for r in reps) > 1
+
+
+def _peso(s):
+    """Entre várias malhas da mesma peça vale a do corpo ("Body"); empate: a última representação do arquivo."""
+    return s.context == "Body", int(str(s.geometry.id).split("-")[0])
+
+
 def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entregar=None, crescer=None):
     """Converte os produtos de um bloco com UM iterador. Devolve (lista ordenada por id, lista de sem malha).
     Com `entregar`, cada peça sai logo depois do aviso `feitos` (no modo normal em ordem de id) e a lista devolvida fica vazia."""
@@ -335,7 +349,9 @@ def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entrega
     isolado = bool(params["isolado"]) if "isolado" in params else bool(entregar)
     ordem = sorted(porid) if entregar and not isolado else None
     prox = 0
-    achados, vistos, com_malha, sem = {}, set(), set(), []
+    # a ordem de chegada muda com as threads: estas só saem no fim do iterador, com a malha de maior `_peso`
+    varias = {i for i, p in porid.items() if _varias_malhas(p)} if ordem is not None else set()
+    pesos, achados, vistos, com_malha, sem = {}, {}, set(), set(), []
 
     def falhou(ids, motivo):
         sem.extend((i, porid[i].GlobalId, porid[i].is_a(), motivo) for i in ids)
@@ -351,7 +367,7 @@ def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entrega
         nonlocal prox
         if ordem is None:
             return
-        while prox < len(ordem) and ordem[prox] in achados:
+        while prox < len(ordem) and ordem[prox] in achados and (tudo or ordem[prox] not in varias):
             pid = ordem[prox]
             item = achados.pop(pid)
             prox += 1
@@ -373,7 +389,7 @@ def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entrega
                 return [], sem
             while True:
                 s = it.get()
-                if s.id in vistos:
+                if s.id in vistos and (s.id not in varias or _peso(s) < pesos.get(s.id, (False, 0))):
                     if not it.next():
                         break
                     continue
@@ -382,12 +398,14 @@ def _bloco(ifcopenshell, cfg, arq, bloco, params, enviar, lentas, matar, entrega
                     vistos.add(s.id)
                     if r is not None:
                         if ordem is not None:
+                            if s.id in varias:
+                                pesos[s.id] = _peso(s)
                             achados[s.id] = (s.id, porid[s.id].GlobalId, *r)
                         elif not entregar:
                             achados[s.id] = r
                             com_malha.add(s.id)
                     elif ordem is not None:
-                        achados[s.id] = None
+                        achados.setdefault(s.id, None)
                 guid = porid[s.id].GlobalId if s.id in porid else None
                 if guid is not None and guid == matar:
                     os._exit(3)
