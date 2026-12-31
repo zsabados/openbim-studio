@@ -387,7 +387,9 @@ def test_manter_arquivo_recusa_arquivo_com_conteudo_trocado(tmp_path, monkeypatc
 
 
 def test_soma_so_com_manter_arquivo(tmp_path, monkeypatch):
-    """Sem manter_arquivo a carga não lê o arquivo inteiro só para a soma (não dá para cancelar essa leitura)."""
+    """Sem manter_arquivo a carga não lê o arquivo inteiro só para a soma (não dá para cancelar essa leitura).
+    Ambiente deste teste: cache 3D desligado. Ligado, a soma é a chave: ver test_9 e test_10 de test_f2_desemp_ligado_oraculo.py."""
+    monkeypatch.setenv("OBIM_CACHE_3D", "0")
     from viewport_qrhi import carregador as cr
     pedidos = []
     original = cr.foto_arquivo.tirar

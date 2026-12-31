@@ -4,6 +4,7 @@ Coordenadas em metros do mundo; o raio de captura vem em px e converte por `metr
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
@@ -79,6 +80,65 @@ def _perpendiculares(seg, cursor, inicio, raio_m) -> list[tuple]:
     return [(float(x), float(y)) for x, y in pes]
 
 
+class _Grade2D:
+    """Indice espacial 3x3 de tolerancia `_TOL_COINCIDE` para deduplicar pontos em O(1) amortizado."""
+
+    def __init__(self, cell: float = _TOL_COINCIDE):
+        self._cell = float(cell)
+        self._celulas: dict[tuple[int, int], list[tuple[float, float]]] = {}
+
+    def _celula(self, x: float, y: float) -> tuple[int, int] | None:
+        c = self._cell
+        if not (math.isfinite(c) and c > 0.0):
+            return None
+        qx, qy = x / c, y / c
+        if not (math.isfinite(qx) and math.isfinite(qy)):
+            return None
+        return (math.floor(qx), math.floor(qy))
+
+    def inserir(self, x: float, y: float) -> None:
+        if math.isfinite(x) and math.isfinite(y) and (cel := self._celula(x, y)) is not None:
+            self._celulas.setdefault(cel, []).append((x, y))
+
+    def aceitar(self, x: float, y: float) -> bool:
+        """Registra (x, y) e retorna True se nenhum ponto ja aceito esta a distancia < cell."""
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return False
+        cel = self._celula(x, y)
+        if cel is None:
+            return True
+        gx, gy = cel
+        celulas = self._celulas
+        c = self._cell
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for qx, qy in celulas.get((gx + dx, gy + dy), ()):
+                    if math.hypot(x - qx, y - qy) < c:
+                        return False
+        celulas.setdefault(cel, []).append((x, y))
+        return True
+
+
+def _projetar_paralelos(seg, cursor, ini, v, raio_m):
+    """Projeta `cursor` nas retas por `ini` paralelas a `seg`; devolve `(pes, dist, seg_ok)` dentro de `raio_m`."""
+    a, b = seg[:, :2], seg[:, 2:]
+    ab = b - a
+    l2 = np.sum(ab * ab, axis=1)
+    ok = l2 > 1e-12
+    if not np.any(ok):
+        return None
+    seg_ok, ab_ok = seg[ok], ab[ok]
+    u = ab_ok / np.sqrt(l2[ok])[:, None]
+    d = u * np.where(u @ v >= 0.0, 1.0, -1.0)[:, None]
+    t_proj = np.sum(v * d, axis=1)
+    pes = ini + t_proj[:, None] * d
+    dist = np.linalg.norm(cursor - pes, axis=1)
+    sel = (t_proj > 1e-9) & (dist <= raio_m)
+    if not np.any(sel):
+        return None
+    return pes[sel], dist[sel], seg_ok[sel]
+
+
 def _paralelos(seg, cursor, inicio, raio_m) -> list[tuple[tuple[float, float], tuple[float, float, float, float]]]:
     """Pontos na reta que passa por `inicio` paralela a algum segmento de `seg` (dentro de `raio_m`)."""
     ini = np.asarray(inicio, float)
@@ -89,31 +149,57 @@ def _paralelos(seg, cursor, inicio, raio_m) -> list[tuple[tuple[float, float], t
     ax, ay, bx, by = seg.T
     abx, aby = bx - ax, by - ay
     seg = seg[np.abs(v[0] * aby - v[1] * abx) <= (raio_m + 1e-6) * np.sqrt(abx * abx + aby * aby)]
-    a, b = seg[:, :2], seg[:, 2:]
-    ab = b - a
-    l2 = np.sum(ab * ab, axis=1)
-    ok = l2 > 1e-12
-    if not np.any(ok):
+    if not len(seg):
         return []
-    seg_ok, ab_ok = seg[ok], ab[ok]
-    u = ab_ok / np.sqrt(l2[ok])[:, None]
-    d = u * np.where(u @ v >= 0.0, 1.0, -1.0)[:, None]
-    t_proj = np.sum(v * d, axis=1)
-    pes = ini + t_proj[:, None] * d
-    dist = np.linalg.norm(cursor - pes, axis=1)
-    sel = (t_proj > 1e-9) & (dist <= raio_m)
-    if not np.any(sel):
+    proj = _projetar_paralelos(seg, cursor, ini, v, raio_m)
+    if proj is None:
         return []
-    idxs = np.argsort(dist[sel], kind="stable")
-    pes, seg_ok = pes[sel][idxs], seg_ok[sel][idxs]
-    chave = np.round(pes / _TOL_COINCIDE)  # grade ortogonal: milhares de retas dao o mesmo pe; tira antes do laco
-    primeiros = np.sort(np.unique(chave[:, 0] + 1j * chave[:, 1], return_index=True)[1])
+    pes, dist, seg_ok = proj
+    idxs = np.argsort(dist, kind="stable")
+    pes, seg_ok = np.ascontiguousarray(pes[idxs]), seg_ok[idxs]
+    # grade ortogonal: milhares de retas dão o mesmo pé; o repetido exato sai aqui, a grade o recusaria um a um
+    primeiros = np.sort(np.unique(pes.view(np.complex128)[:, 0], return_index=True)[1])
+    grade = _Grade2D()
     out = []
-    for p, s in zip(pes[primeiros], seg_ok[primeiros]):
-        pt = (float(p[0]), float(p[1]))
-        if all(np.hypot(pt[0] - q[0], pt[1] - q[1]) >= _TOL_COINCIDE for q, _ in out):
-            out.append((pt, tuple(float(x) for x in s)))
+    for p, s in zip(pes[primeiros].tolist(), seg_ok[primeiros].tolist()):
+        x, y = p[0], p[1]
+        if grade.aceitar(x, y):
+            out.append(((x, y), (s[0], s[1], s[2], s[3])))
     return out
+
+
+def _ref_paralelo(seg, cursor, inicio, raio_m, pt_snap) -> tuple[float, float, float, float] | None:
+    """Primeiro segmento de `seg` que gera o snap paralelo `pt_snap`, sem ordenar nem deduplicar todos os paralelos."""
+    ini = np.asarray(inicio, float)
+    v = cursor - ini
+    if float(np.hypot(v[0], v[1])) <= 1e-9 or not len(seg):
+        return None
+    spt = np.asarray(pt_snap, float)
+    ds = spt - ini
+    norm_ds = float(np.hypot(ds[0], ds[1]))
+    ax, ay, bx, by = seg.T
+    abx, aby = bx - ax, by - ay
+    comp = np.sqrt(abx * abx + aby * aby)
+    mask = np.abs(v[0] * aby - v[1] * abx) <= (raio_m + 1e-6) * comp
+    if norm_ds > 1e-9:
+        dir_s = ds / norm_ds
+        mask &= norm_ds * np.abs(dir_s[0] * aby - dir_s[1] * abx) <= (_TOL_COINCIDE + 1e-9 + 1e-12 * norm_ds) * comp
+    seg = seg[mask]
+    if not len(seg):
+        return None
+    proj = _projetar_paralelos(seg, cursor, ini, v, raio_m)
+    if proj is None:
+        return None
+    pes, dist, seg_ok = proj
+    d_spt = np.hypot(pes[:, 0] - spt[0], pes[:, 1] - spt[1])
+    m = d_spt < _TOL_COINCIDE
+    if not np.any(m):
+        return None
+    exato = m & (d_spt <= 1e-12)
+    if np.any(exato):
+        m = exato
+    s = seg_ok[m][int(np.argmin(dist[m]))]
+    return (float(s[0]), float(s[1]), float(s[2]), float(s[3]))
 
 
 def _segmentos_perto(seg, cursor, raio_m) -> np.ndarray:
@@ -157,35 +243,43 @@ def candidatos(pecas, cursor, metros_por_px, inicio=None, ocultos=(), ativos=Non
                 tipo = _TIPO_CAPTURA.get(c.tipo)
                 if tipo and (ativos_set is None or tipo in ativos_set):
                     out.append(Snap(tipo, (c.ponto[0], c.ponto[1]), c.dist_px))
-        if inicio is not None and (ativos_set is None or "perpendicular" in ativos_set):
-            for p in _perpendiculares(seg, cur, inicio, raio_m):
-                dist_m = float(np.hypot(*(cur - p)))
-                if letra != "P" and dist_m > raio_m:  # sem P digitado, pe longe do cursor nao puxa (PO, 22/12/2026)
-                    continue
-                if all(np.hypot(p[0] - s.ponto[0], p[1] - s.ponto[1]) >= _TOL_COINCIDE for s in out):
-                    out.append(Snap("perpendicular", p, dist_m / mpp))
-    if ativos_set is None or "centro" in ativos_set:
-        x, y = float(cur[0]), float(cur[1])
-        for cx, cy in _centros(pecas, ocultos):
-            if abs(cx - x) > raio_m or abs(cy - y) > raio_m:
+    cur_x, cur_y = float(cur[0]), float(cur[1])
+    grade = _Grade2D()
+    for s in out:
+        grade.inserir(s.ponto[0], s.ponto[1])
+    if len(seg) and inicio is not None and (ativos_set is None or "perpendicular" in ativos_set):
+        for p in _perpendiculares(seg, cur, inicio, raio_m):
+            dist_m = math.hypot(cur_x - p[0], cur_y - p[1])
+            if letra != "P" and dist_m > raio_m:  # sem P digitado, pe longe do cursor nao puxa (PO, 22/12/2026)
                 continue
-            dist_m = float(np.hypot(cur[0] - cx, cur[1] - cy))
-            if dist_m <= raio_m and all(np.hypot(cx - s.ponto[0], cy - s.ponto[1]) >= _TOL_COINCIDE for s in out):
+            if grade.aceitar(p[0], p[1]):
+                out.append(Snap("perpendicular", p, dist_m / mpp))
+    if ativos_set is None or "centro" in ativos_set:
+        for cx, cy in _centros(pecas, ocultos):
+            if abs(cx - cur_x) > raio_m or abs(cy - cur_y) > raio_m:
+                continue
+            dist_m = math.hypot(cur_x - cx, cur_y - cy)
+            if dist_m <= raio_m and grade.aceitar(cx, cy):
                 out.append(Snap("centro", (cx, cy), dist_m / mpp))
     if inicio is not None and (ativos_set is None or "paralelo" in ativos_set):
         for p, _ref in _paralelos(seg_todos, cur, inicio, raio_m):
-            if all(np.hypot(p[0] - s.ponto[0], p[1] - s.ponto[1]) >= _TOL_COINCIDE for s in out):
-                out.append(Snap("paralelo", p, float(np.hypot(*(cur - p))) / mpp))
+            if grade.aceitar(p[0], p[1]):
+                out.append(Snap("paralelo", p, math.hypot(cur_x - p[0], cur_y - p[1]) / mpp))
     out.sort(key=lambda s: (_ORDEM[s.tipo], s.dist_px))
     return out
 
 
-def _alinhamentos(seg, pt, raio_m, *, finais=True, meios=True) -> tuple:
-    """Fontes (final/meio) da guia vertical e da horizontal por `pt`, a qualquer distancia no outro eixo; None sem fonte."""
+def _vertices_alinhamento(seg, finais: bool, meios: bool) -> np.ndarray:
     partes = ([seg[:, :2], seg[:, 2:]] if finais else []) + ([(seg[:, :2] + seg[:, 2:]) / 2] if meios else [])
-    if not partes or not len(seg):
+    return np.vstack(partes)
+
+
+def _alinhamentos(seg, pt, raio_m, *, finais=True, meios=True, v=None) -> tuple:
+    """Fontes (final/meio) da guia vertical e da horizontal por `pt`, a qualquer distancia no outro eixo; None sem fonte."""
+    if (not finais and not meios) or not len(seg):
         return None, None
-    v = np.vstack(partes)
+    if v is None:
+        v = _vertices_alinhamento(seg, bool(finais), bool(meios))
     d = np.abs(v - pt)
     out = []
     for eixo in (0, 1):
@@ -198,9 +292,7 @@ def _alinhamentos(seg, pt, raio_m, *, finais=True, meios=True) -> tuple:
     return tuple(out)
 
 
-def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), snap=None) -> list[tuple[str, tuple[float, float, float, float]]]:
-    """Guias visuais de alinhamento: eixos H/V de vertices proximos e reta paralela do snap paralelo."""
-    seg = _segmentos(pecas, ocultos)
+def _montar_guias(seg, cursor, metros_por_px, inicio, snap, alinhar_fn) -> list[tuple[str, tuple[float, float, float, float]]]:
     if not len(seg):
         return []
     cur = np.asarray(cursor, float)
@@ -209,16 +301,19 @@ def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), 
     guias = []
     if inicio is not None and snap is not None and snap.tipo == "paralelo":
         guias.append(("paralelo", (float(inicio[0]), float(inicio[1]), float(snap.ponto[0]), float(snap.ponto[1]))))
-        for p_par, ref in _paralelos(seg, cur, inicio, raio_m):
-            if np.hypot(p_par[0] - snap.ponto[0], p_par[1] - snap.ponto[1]) < _TOL_COINCIDE:
-                guias.append(("paralelo", ref))
-                break
-    fonte_v, fonte_h = _alinhamentos(seg, pt, raio_m)
+        if (ref := _ref_paralelo(seg, cur, inicio, raio_m, snap.ponto)) is not None:
+            guias.append(("paralelo", ref))
+    fonte_v, fonte_h = alinhar_fn(seg, pt, raio_m)
     if fonte_v is not None:
         guias.append(("alinhamento", (*fonte_v, fonte_v[0], float(pt[1]))))
     if fonte_h is not None:
         guias.append(("alinhamento", (*fonte_h, float(pt[0]), fonte_h[1])))
     return guias
+
+
+def guias_alinhamento(pecas, cursor, metros_por_px, *, inicio=None, ocultos=(), snap=None) -> list[tuple[str, tuple[float, float, float, float]]]:
+    """Guias visuais de alinhamento: eixos H/V de vertices proximos e reta paralela do snap paralelo."""
+    return _montar_guias(_segmentos(pecas, ocultos), cursor, metros_por_px, inicio, snap, _alinhamentos)
 
 
 class SnapsPlanta:
@@ -227,6 +322,47 @@ class SnapsPlanta:
         self.ocultos = set(ocultos)
         self.ativos = None if ativos is None else set(ativos)
         self.letra: str | None = None
+        self._cache_seg: tuple | None = None
+        self._cache_v: dict[tuple[bool, bool], np.ndarray] = {}
+        self._cache_alinh: dict[tuple[bool, bool], tuple] = {}
+
+    def _chave_camada(self):
+        cam = getattr(self.pecas, "_camada", None)
+        versao = getattr(cam, "versao", None)
+        if versao is None:
+            return None
+        w = getattr(self.pecas, "_widget", None)
+        des = None if w is None else getattr(w, "_desenhos", None)
+        return (id(cam), versao, id(des), frozenset(self.ocultos))
+
+    def _seg(self) -> np.ndarray:
+        chave = self._chave_camada()
+        if chave is not None and self._cache_seg is not None and self._cache_seg[0] == chave:
+            return self._cache_seg[1]
+        seg = _segmentos(self.pecas, self.ocultos)
+        self._cache_v.clear()
+        self._cache_alinh.clear()
+        self._cache_seg = None if chave is None else (chave, seg)
+        return seg
+
+    def _alinhar(self, seg, pt, raio_m, *, finais=True, meios=True) -> tuple:
+        f, m = bool(finais), bool(meios)
+        if (not f and not m) or not len(seg):
+            return None, None
+        px, py, rm = float(pt[0]), float(pt[1]), float(raio_m)
+        combo = (f, m)
+        cacheavel = self._cache_seg is not None
+        if cacheavel and (hit := self._cache_alinh.get(combo)) is not None and hit[:3] == (px, py, rm):
+            return hit[3]
+        v = self._cache_v.get(combo) if cacheavel else None
+        if v is None:
+            v = _vertices_alinhamento(seg, f, m)
+            if cacheavel:
+                self._cache_v[combo] = v
+        res = _alinhamentos(seg, pt, rm, finais=f, meios=m, v=v)
+        if cacheavel:
+            self._cache_alinh[combo] = (px, py, rm, res)
+        return res
 
     def definir_letra(self, letra) -> bool:
         letra = str(letra).upper()
@@ -238,6 +374,10 @@ class SnapsPlanta:
     def limpar_letra(self) -> None:
         self.letra = None
 
+    def guias_alinhamento(self, cursor, metros_por_px, *, inicio=None, snap=None) -> list[tuple[str, tuple[float, float, float, float]]]:
+        """Como `snaps2d.guias_alinhamento`, reusando o cache de vertices e alinhamentos desta instancia."""
+        return _montar_guias(self._seg(), cursor, metros_por_px, inicio, snap, self._alinhar)
+
     def rastrear(self, snap, cursor, metros_por_px, inicio=None):
         """Rastreamento a distancia: sem snap de objeto, alinha H/V a finais/meios (as duas guias = intersecao)."""
         ativos = self.ativos or ()
@@ -245,8 +385,7 @@ class SnapsPlanta:
             return snap
         cur = np.asarray(cursor, float)
         raio_m = RAIO_CAPTURA_PX * float(metros_por_px)
-        v, h = _alinhamentos(_segmentos(self.pecas, self.ocultos), cur, raio_m,
-                             finais="final" in ativos, meios="meio" in ativos)
+        v, h = self._alinhar(self._seg(), cur, raio_m, finais="final" in ativos, meios="meio" in ativos)
         if snap is None:
             if v is None and h is None:
                 return None

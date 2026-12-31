@@ -247,7 +247,10 @@ class BarraEstadoStudio(QObject):
         """Acende a captura momentanea do tipo (nao altera o estado habilitado pelo usuario). `None` apaga."""
         if tipo is not None and tipo not in self._snaps:
             tipo = None
-        self._snap_ativo = (tipo, bool(forcado)) if tipo else None
+        novo = (tipo, bool(forcado)) if tipo else None
+        if novo == self._snap_ativo:
+            return
+        self._snap_ativo = novo
         for t, _cod in _SNAPS:
             self._atualizar_snap_btn(t)
 

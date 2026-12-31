@@ -88,9 +88,8 @@ class FerramentaPiso2D(QObject):
         if not self._ativa or self._modo() == "comodo" or self._pausado or self._mundo is None:
             return ()
         ini = self._pontos[-1] if self._pontos else None
-        return snaps2d.guias_alinhamento(
-            self.snaps.pecas, self._mundo, self._lig.widget.metros_por_px(),
-            inicio=ini, ocultos=self.snaps.ocultos, snap=self._snap,
+        return self.snaps.guias_alinhamento(
+            self._mundo, self._lig.widget.metros_por_px(), inicio=ini, snap=self._snap,
         )
 
     def indicador(self):

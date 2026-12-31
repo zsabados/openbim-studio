@@ -1,4 +1,6 @@
 tests/test_f2_desemp_arestas.py
+tests/test_f2_desemp_b1_faltantes_planta_oraculo.py
+tests/test_f2_desemp_b2_camadas_corte_oraculo.py
 tests/test_f2_desemp_c4a_indice.py
 tests/test_f2_desemp_c4a_oraculo.py
 tests/test_f2_desemp_cache_na_tela.py
@@ -8,6 +10,7 @@ tests/test_f2_desemp_f1_oraculo.py
 tests/test_f2_desemp_f2_planta_parcial_oraculo.py
 tests/test_f2_desemp_hachura_teto.py
 tests/test_f2_desemp_ifc_oraculo.py
+tests/test_f2_desemp_ligado_oraculo.py
 tests/test_f2_desemp_mem1_oraculo.py
 tests/test_f2_desemp_mover_cache.py
 tests/test_f2_desemp_mover_faixas.py
@@ -17,6 +20,10 @@ tests/test_f2_desemp_mureta_oraculo.py
 tests/test_f2_desemp_o2_3_hibrido_moveis_oraculo.py
 tests/test_f2_desemp_o2_4_faixas_corte_oraculo.py
 tests/test_f2_desemp_o2_5_mapped_dedup_oraculo.py
+tests/test_f2_desemp_o2_6_corte_prancha_oraculo.py
+tests/test_f2_desemp_o3_1_snaps_oraculo.py
+tests/test_f2_desemp_o3_2_visib_bounds_corte_oraculo.py
+tests/test_f2_desemp_o3_4_corte_caixas_oraculo.py
 tests/test_f2_desemp_parada.py
 tests/test_f2_desemp_pintura.py
 tests/test_f2_desemp_planta_oraculo.py

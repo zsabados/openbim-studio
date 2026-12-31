@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import math
 import numbers
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -34,19 +35,28 @@ def _validar_filho(filho: Any) -> None:
         raise TypeError(f"filho inválido: {filho!r} (esperado objeto com executar chamável ou None)")
 
 
-def _validar_caixa(val: Any) -> list[float] | None:
+def _validar_caixa(valor: Any) -> list[float] | None:
     """Valida caixa envolvente [xmin, ymin, zmin, xmax, ymax, zmax] com 6 floats finitos."""
-    if not isinstance(val, (list, tuple)) or len(val) != 6:
+    if isinstance(valor, (str, bytes, bytearray)) or not isinstance(valor, (Sequence, np.ndarray)):
         return None
-    try:
-        floats = [float(x) for x in val]
-    except (ValueError, TypeError):
+    if isinstance(valor, np.ndarray) and valor.ndim != 1:
         return None
-    if not all(math.isfinite(x) for x in floats):
+    if len(valor) != 6:
         return None
+    floats: list[float] = []
+    for x in valor:
+        if isinstance(x, (bool, np.bool_)) or not isinstance(x, numbers.Real):
+            return None
+        f = float(x)
+        if not math.isfinite(f):
+            return None
+        floats.append(f)
     if floats[0] > floats[3] or floats[1] > floats[4] or floats[2] > floats[5]:
         return None
     return floats
+
+
+TOL_CAIXA_CONHECIDA = 1e-3
 
 
 def _tem_unidade_ambigua(ifc: ifcopenshell.file, scale: float) -> bool:
@@ -246,7 +256,12 @@ def selecionar(
     profundidade_corte: float | None = None,
     filho=None,
     pasta_cache_geometria: str | Path | None = None,
+    caixas_conhecidas: Mapping[str, Sequence[float]] | None = None,
 ) -> Selecao:
+    if caixas_conhecidas is not None and not isinstance(caixas_conhecidas, Mapping):
+        raise TypeError(
+            f"caixas_conhecidas inválido: {caixas_conhecidas!r} (esperado Mapping ou None)"
+        )
     _validar_filho(filho)
     _validar_profundidade_corte(profundidade_corte)
     if pasta_cache_geometria is not None and not isinstance(pasta_cache_geometria, (str, Path)):
@@ -373,6 +388,7 @@ def selecionar(
     y_min_seguro, y_max_seguro = ymin - 5.0, ymax + 5.0
 
     recalcular_borda: set[int] = set()
+    caixas_externas: dict[int, list[float]] = {}
     faltantes: list[Any] = []
     for e in visiveis_com_rep:
         eid = e.id()
@@ -384,6 +400,19 @@ def selecionar(
             continue
         if e.is_a("IfcOpeningElement"):
             continue
+        if (
+            caixas_conhecidas is not None
+            and isinstance((gid_e := getattr(e, "GlobalId", None)), str)
+            and gid_e in caixas_conhecidas
+        ):
+            cx = _validar_caixa(caixas_conhecidas[gid_e])
+            if cx is not None:
+                if _perto_borda_faixa(cx, faixa, tol=TOL_CAIXA_CONHECIDA):
+                    recalcular_borda.add(eid)
+                    faltantes.append(e)
+                else:
+                    caixas_externas[eid] = cx
+                continue
         if e.ObjectPlacement is not None and not any(e.is_a(c) for c in CLASSES_VERTICAIS_CONTINUAS):
             try:
                 M = ifcopenshell.util.placement.get_local_placement(e.ObjectPlacement)
@@ -497,8 +526,11 @@ def selecionar(
                     if msg not in lista:
                         lista.append(msg)
 
+    def caixa_de(id_step: int) -> list[float] | None:
+        return guardadas[id_step] if id_step in guardadas else caixas_externas.get(id_step)
+
     def cruza(id_step: int) -> bool:
-        c = guardadas.get(id_step)
+        c = caixa_de(id_step)
         return c is not None and (
             c[0] <= xmax and c[3] >= xmin
             and c[1] <= ymax and c[4] >= ymin
@@ -526,7 +558,7 @@ def selecionar(
 
     caixas_dict: dict[int, tuple[float, float, float, float, float, float]] = {}
     for i in ids:
-        val = guardadas.get(i)
+        val = caixa_de(i)
         floats = _validar_caixa(val[:6] if isinstance(val, (list, tuple)) and len(val) >= 6 else val)
         if floats is not None:
             caixas_dict[int(i)] = tuple(floats)
