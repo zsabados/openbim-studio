@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from . import cache_malhas, foto_arquivo
+from .foto_arquivo import cancelar_com
 from ..formato_malha import DTYPE_OBJETO, DTYPE_VERTICE, LoteMalha
 
 log = logging.getLogger("openbim.viewport")
@@ -169,11 +170,12 @@ class CarregadorMalhas:
     def __init__(self, caminho, threads=None, tamanho_bloco=_AUTO, fila_max=4,
                  excluir=("IfcFeatureElementSubtraction", "IfcSpace", "IfcAnnotation", "IfcGrid"),
                  biblioteca="hybrid-cgal-simple-opencascade", max_bytes_lote=MAX_BYTES_LOTE, manter_arquivo=False,
-                 limite_peca_s=20.0, limite_abrir_s=600.0, max_pecas_condenadas=20, max_espera_s=120.0):
+                 limite_peca_s=20.0, limite_abrir_s=600.0, max_pecas_condenadas=20, max_espera_s=120.0, usar_cache=True):
         self.caminho = str(caminho)
         self.biblioteca = str(biblioteca)
         self.max_bytes_lote = int(max_bytes_lote)
         self.manter_arquivo = bool(manter_arquivo)
+        self.usar_cache = bool(usar_cache)  # False: cópia temporária, que não vai ao cache 3D
         self.limite_peca_s = None if limite_peca_s is None else float(limite_peca_s)  # None desliga
         self.limite_abrir_s = None if limite_abrir_s is None else float(limite_abrir_s)
         # orçamento da carga (peças mostradas como caixa por lentidão ou queda; segundos gastos em esperas)
@@ -385,6 +387,8 @@ class CarregadorMalhas:
                         cancelado=lambda: self._cancelar.is_set() or self._descartados > 0,
                     )
                     return
+        except _Cancelado:
+            est["estado"] = "cancelado"
         except Exception as exc:
             log.warning("Falha ao finalizar cache 3D em disco: %s", exc)
         escritor.abortar()
@@ -399,7 +403,8 @@ class CarregadorMalhas:
                "blocos": [], "reg_reinicio": [], "picos": [], "escritor": None}
         cache_hit = False
         try:
-            usar_cache = cache_malhas.cache_ativo()
+            cancelar_com(self._checar)
+            usar_cache = self.usar_cache and cache_malhas.cache_ativo()
             est["foto"] = foto_arquivo.tirar(self.caminho, com_soma=usar_cache or self.manter_arquivo)
             pasta_cache = chave = None
             if usar_cache and est["foto"] and est["foto"].get("soma"):
@@ -437,6 +442,8 @@ class CarregadorMalhas:
                     if trocou:
                         raise RuntimeError(trocou)
                     self._arquivo = ifcopenshell.open(self.caminho)
+                except _Cancelado:
+                    est["estado"] = "cancelado"
                 except Exception as e:
                     est["msgs"].append(f"não foi possível manter o arquivo aberto: {e}")
             self._finalizar_cache(est, trocou if verificou_foto else None, verificou_foto)

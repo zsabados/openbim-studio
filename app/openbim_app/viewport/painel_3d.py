@@ -506,13 +506,16 @@ class PainelViewport3D(QWidget):
     def motor_ativo(self) -> str:
         return "obimcore" if self._cena is not None else "qrhi"
 
+    copia_sem_cache: str | None = None  # cópia temporária da sessão: a janela marca antes de abrir
+
     def abrir_ifc(self, caminho, resumo: str = "") -> None:
         if not self._aberto:
             return
         self._navegou_na_carga = False
         self._camera_salva_aplicada = False
         self._resumo = resumo
-        self._adaptador.abrir(caminho)
+        opcoes = {"usar_cache": False} if str(caminho) == self.copia_sem_cache else {}
+        self._adaptador.abrir(caminho, **opcoes)
 
     def cancelar_carga(self) -> bool:
         """Cancela a carga em curso e limpa caixas, ocultos e transparencias."""

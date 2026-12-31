@@ -230,7 +230,6 @@ class EscritorCacheMalhas:
         self._arq.write(meta_bytes)
         self._arq.write(trailer)
         self._arq.flush()
-        os.fsync(self._arq.fileno())
         self._arq.close()
         self._arq = None
         if cancelado is not None and cancelado():

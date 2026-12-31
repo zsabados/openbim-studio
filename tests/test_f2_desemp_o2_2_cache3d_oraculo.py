@@ -452,18 +452,28 @@ def test_caso4_nao_salva_em_cancelamento_erro_simp_transitorio_ou_ifc_alterado(t
     monkeypatch.setenv("OBIM_CACHE_DIR", str(cache_dir.parent))
     monkeypatch.delenv("OBIM_CACHE_3D", raising=False)
 
-    # 4f. Cancelamento pós-fsync / pré-os.replace -> não promove nem deixa .tmp
+    # 4f. Cancelamento com o arquivo já escrito / pré-os.replace -> não promove nem deixa .tmp
     arq_pos = _modelo_paredes(tmp_path / "pos_fsync.ifc", n=2)
     car_pos = CarregadorMalhas(str(arq_pos))
-    real_fsync = cm.os.fsync
+    real_finalizar = cm.EscritorCacheMalhas.finalizar
     real_replace = cm.os.replace
     replaces = []
 
-    def fsync_cancela(fd):
-        real_fsync(fd)
-        car_pos.cancelar()
+    def finalizar_cancela(self, **k):
+        arq = self._arq
 
-    monkeypatch.setattr(cm.os, "fsync", fsync_cancela)
+        class Arq:
+            def __getattr__(self, nome):
+                return getattr(arq, nome)
+
+            def close(self):
+                arq.close()
+                car_pos.cancelar()
+
+        self._arq = Arq()
+        return real_finalizar(self, **k)
+
+    monkeypatch.setattr(cm.EscritorCacheMalhas, "finalizar", finalizar_cancela)
     monkeypatch.setattr(cm.os, "replace", lambda src, dst: replaces.append((src, dst)) or real_replace(src, dst))
     car_pos.iniciar()
     resumo_pos = None
