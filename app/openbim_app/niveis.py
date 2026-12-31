@@ -343,6 +343,7 @@ def _inserir(f, op):
             nome = v["nome"][:-len(viz.Name)] + op.nome
         gid = V.criar_vista(f, nome, "PLANTA", v["escala"], (*v["origem"][:2], v["origem"][2] + dz), v["tamanho"])
         f.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(), RelatedElements=[f.by_guid(gid)], RelatingStructure=n, **kw)
+        V.copiar_faixa(f, modelo.GlobalId, gid)
     return n.GlobalId
 
 

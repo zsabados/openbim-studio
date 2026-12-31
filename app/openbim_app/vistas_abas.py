@@ -162,16 +162,25 @@ class AbasVistas(QWidget):
         pagina = QWidget()
         pagina._gid_vista = gid
         indice = self.pilha.addWidget(pagina)
-        nome = vista.get("nome")
-        if not isinstance(nome, str) or not nome.strip():
-            nome = gid
         tipo = vista.get("tipo")
-        self.barra.addTab(icone("cut" if tipo == "CORTE" else "plan", 16, "repouso"),
-                          nome if tipo in ("FORRO", "CORTE") else self.tr("Planta: %s") % nome)
+        self.barra.addTab(icone("cut" if tipo == "CORTE" else "plan", 16, "repouso"), self._titulo(vista))
         self._ativar(indice)
         self._botao_fechar(indice)
         self._atualizar_excesso()
         return indice
+
+    def _titulo(self, vista: dict) -> str:
+        nome = vista.get("nome")
+        if not isinstance(nome, str) or not nome.strip():
+            nome = vista["gid"]
+        return nome if vista.get("tipo") in ("FORRO", "CORTE") else self.tr("Planta: %s") % nome
+
+    def atualizar_titulos(self, vistas) -> None:
+        """Renomear, desfazer e refazer: o título das abas abertas segue o nome no IFC."""
+        for vista in vistas:
+            if (i := self.indice_da_vista(vista["gid"])) is not None:
+                self.barra.setTabText(i, self._titulo(vista))
+        self._atualizar_excesso()
 
     def trocar_pagina(self, indice: int, pagina) -> None:
         """Troca a página vazia de uma aba de planta pela vista (mesmo índice e mesmo _gid_vista)."""

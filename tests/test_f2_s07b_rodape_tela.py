@@ -33,7 +33,8 @@ def test_trocar_de_aba_desarma_o_rodape(lig):
     fake = SimpleNamespace(
         barra_parede=travar, barra_piso=travar, barra_forro=travar,
         ligacao_ativa=lambda: lig, _sincronizar_nivel_baixo=nada, _atualizar_barra_selecao=nada, coluna_ferramentas=coluna,
-        barra_estado=SimpleNamespace(definir_snap_ativo=nada), abas=SimpleNamespace(aba_3d_ativa=lambda: True),
+        vistas_3d=SimpleNamespace(gid=None), painel_modelo=SimpleNamespace(painel_vistas=SimpleNamespace(marcar=nada)),
+        _ctrl_propriedades=SimpleNamespace(aba_mudou=nada), barra_estado=SimpleNamespace(definir_snap_ativo=nada), abas=SimpleNamespace(aba_3d_ativa=lambda: True),
         viewport_3d=SimpleNamespace(parede_ativa=lambda: False), _parar_ferramentas_planta=nada, _barra_rodape_visivel=barra.append)
     MainWindow._ao_mudar_aba_vistas(fake)
     assert barra == [False] and coluna.ferramenta() == "selecionar"

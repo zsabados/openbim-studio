@@ -17,6 +17,9 @@ import ifcopenshell.guid
 import ifcopenshell.util.element as UE
 import ifcopenshell.util.placement as UP
 import ifcopenshell.util.unit as UU
+import numpy as np
+
+from openbim_app.camera_3d import EstadoCamera
 
 
 class VistaInexistente(KeyError):
@@ -39,7 +42,8 @@ class PranchaAmbigua(ValueError):
     """Duas ou mais pranchas com o mesmo número; o módulo não escolhe."""
 
 
-_TIPO = {"PLANTA": "PLAN_VIEW", "CORTE": "SECTION_VIEW", "FORRO": "REFLECTED_PLAN_VIEW"}
+_TIPO = {"PLANTA": "PLAN_VIEW", "CORTE": "SECTION_VIEW", "FORRO": "REFLECTED_PLAN_VIEW", "3D": "MODEL_VIEW"}
+_CAMPOS_CAMERA = ("CameraDistance", "CameraAzimuth", "CameraElevation", "CameraFov")
 _VIEW = {v: k for k, v in _TIPO.items()}
 
 
@@ -185,7 +189,10 @@ def _vista_dict(ifc, a):
     if bloco is not None:
         tamanho = (bloco.XLength, bloco.YLength, bloco.ZLength)
     escala = ps.get("HumanScale") or ((ps.get("Scale") or "").replace("/", ":") or None)
-    return {"gid": a.GlobalId, "nome": a.Name, "tipo": _VIEW.get(ps.get("TargetView")), "escala": escala,
+    tipo = _VIEW.get(ps.get("TargetView"))
+    if tipo == "3D" and _camera(a) is None:  # MODEL_VIEW de fora, sem a câmera: não é vista 3D nossa (ADR-003 §18)
+        tipo = None
+    return {"gid": a.GlobalId, "nome": a.Name, "tipo": tipo, "escala": escala,
             "location": ref.Location if ref is not None else None, "origem": origem, "tamanho": tamanho}
 
 
@@ -209,6 +216,15 @@ def renomear_vista(ifc, gid, nome):  # anotação, grupo DRAWING e documento; Lo
         if r.is_a("IfcRelAssociatesDocument") and r.RelatingDocument.is_a("IfcDocumentReference"):
             if (doc := _doc_da_ref(ifc, r.RelatingDocument)) is not None:
                 doc.Name = nome
+
+
+def _volume(ifc, medidas):
+    bloco = ifc.create_entity("IfcBlock", Position=ifc.create_entity(
+        "IfcAxis2Placement3D", Location=ifc.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))),
+        XLength=medidas[0], YLength=medidas[1], ZLength=medidas[2])
+    forma = ifc.create_entity("IfcShapeRepresentation", ContextOfItems=_contexto(ifc), RepresentationIdentifier="Body",
+                              RepresentationType="SolidModel", Items=[ifc.create_entity("IfcCsgSolid", TreeRootExpression=bloco)])
+    return ifc.create_entity("IfcProductDefinitionShape", Representations=[forma])
 
 
 def criar_vista(ifc, nome, tipo, escala="1:100", origem=(0, 0, 0), tamanho=(10.0, 10.0, 3.0)):
@@ -237,12 +253,7 @@ def criar_vista(ifc, nome, tipo, escala="1:100", origem=(0, 0, 0), tamanho=(10.0
     eixo = ifc.create_entity("IfcAxis2Placement3D", Location=ifc.create_entity(
         "IfcCartesianPoint", Coordinates=coords))
     a.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", RelativePlacement=eixo)
-    bloco = ifc.create_entity("IfcBlock", Position=ifc.create_entity(
-        "IfcAxis2Placement3D", Location=ifc.create_entity("IfcCartesianPoint", Coordinates=(0.0, 0.0, 0.0))),
-        XLength=medidas[0], YLength=medidas[1], ZLength=medidas[2])
-    forma = ifc.create_entity("IfcShapeRepresentation", ContextOfItems=_contexto(ifc), RepresentationIdentifier="Body",
-                              RepresentationType="SolidModel", Items=[ifc.create_entity("IfcCsgSolid", TreeRootExpression=bloco)])
-    a.Representation = ifc.create_entity("IfcProductDefinitionShape", Representations=[forma])
+    a.Representation = _volume(ifc, medidas)
     props = [ifc.create_entity("IfcPropertySingleValue", Name=k, NominalValue=ifc.create_entity("IfcLabel", v))
              for k, v in (("TargetView", _TIPO[tipo]), ("Scale", escala.replace(":", "/")), ("HumanScale", escala))]
     ps = ifc.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), Name="EPset_Drawing",
@@ -394,6 +405,112 @@ def mudar_profundidade(ifc, gid, profundidade):
     UE.remove_deep2(ifc, antiga)
 
 
+def _corte_vertical(ifc, gid):  # o que se edita pela linha: girado ou inclinado só se vê
+    a, bloco = _corte(ifc, gid)
+    if not ler_quadro(ifc, gid).vertical:
+        raise ValueError(f"corte girado ou inclinado: só dá para ver ({gid})")
+    return a, bloco
+
+
+def _trocar_posicao(ifc, dono, attr, coords, eixo_w, eixo_u):
+    """Posição nova em `dono.attr` (a antiga pode ser compartilhada em IFC importado); só sai o que ficou sem uso."""
+    antiga = getattr(dono, attr)
+    ponto = ifc.create_entity("IfcCartesianPoint", Coordinates=tuple(float(x) for x in coords))
+    setattr(dono, attr, ifc.create_entity("IfcAxis2Placement3D", Location=ponto, Axis=eixo_w, RefDirection=eixo_u))
+    UE.remove_deep2(ifc, antiga)
+
+
+def _largar_lugar(ifc, lugar):
+    """Posição que a vista deixou. Com produto, fica; só com posições penduradas, elas vão ao avô e ela sai."""
+    filhos = ifc.get_inverse(lugar)
+    if all(x.is_a("IfcLocalPlacement") for x in filhos):  # sem produto (IFC2X3 exige um)
+        m = UP.get_axis2placement(lugar.RelativePlacement)
+        for filho in filhos:
+            c = m @ UP.get_axis2placement(filho.RelativePlacement)
+            eixo_w, eixo_u = (ifc.create_entity("IfcDirection", DirectionRatios=tuple(float(x) for x in c[:3, i]))
+                              for i in (2, 0))
+            _trocar_posicao(ifc, filho, "RelativePlacement", c[:3, 3], eixo_w, eixo_u)
+            filho.PlacementRelTo = lugar.PlacementRelTo
+        UE.remove_deep2(ifc, lugar)
+
+
+def _lugar_proprio(ifc, a):
+    """A `ObjectPlacement` só desta vista: se outra peça a usa (ou outra vista pende dela), o corte ganha a sua
+    e leva só os desenhos dele."""
+    from openbim_app import desenho2d  # tardio: desenho2d importa este módulo
+    lugar = a.ObjectPlacement
+    desenhos = desenho2d.desenhos_da_vista(a)
+
+    def pendura(x):
+        p = getattr(x, "ObjectPlacement", None)
+        while p is not None and p != lugar:
+            p = getattr(p, "PlacementRelTo", None)
+        return p is not None
+
+    if not (any(getattr(x, "ObjectPlacement", None) == lugar and x != a and x not in desenhos
+                for x in ifc.get_inverse(lugar))
+            or any(x != a and x.ObjectType == "DRAWING" and pendura(x) for x in ifc.by_type("IfcAnnotation"))):
+        return lugar
+    novo = a.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", PlacementRelTo=lugar.PlacementRelTo,
+                                                 RelativePlacement=lugar.RelativePlacement)
+
+    def sob(p):  # a corrente de `p` até `lugar`, copiada sobre `novo`
+        return novo if p == lugar else ifc.create_entity(
+            "IfcLocalPlacement", PlacementRelTo=sob(p.PlacementRelTo), RelativePlacement=p.RelativePlacement)
+
+    for d in desenhos:
+        if pendura(d):
+            p = d.ObjectPlacement
+            d.ObjectPlacement = sob(p)
+            UE.remove_deep2(ifc, p)
+    _largar_lugar(ifc, lugar)
+    return novo
+
+
+def _no_pai(lugar, vetor):  # vetor do mundo nos eixos de quem segura a posição
+    if lugar.PlacementRelTo is None:
+        return vetor
+    r = UP.get_local_placement(lugar.PlacementRelTo)[:3, :3]
+    return tuple(sum(float(r[j, i]) * vetor[j] for j in range(3)) for i in range(3))
+
+
+def mover_corte(ifc, gid, vetor):
+    """Desloca linha, volume e desenhos 2D por (dx, dy) em metros, nos eixos do mundo."""
+    dx, dy = _finitos(vetor, 2)
+    a, _ = _corte_vertical(ifc, gid)
+    k = 1 / float(UU.calculate_unit_scale(ifc))
+    lugar = _lugar_proprio(ifc, a)
+    antiga = lugar.RelativePlacement
+    delta = _no_pai(lugar, (dx * k, dy * k, 0.0))
+    _trocar_posicao(ifc, lugar, "RelativePlacement", [c + d for c, d in zip(antiga.Location.Coordinates, delta)],
+                    antiga.Axis, antiga.RefDirection)
+
+
+def esticar_corte(ifc, gid, umin, umax):
+    """Pontas novas da linha, em metros a partir da origem da vista (que não muda: o desenho 2D fica parado)."""
+    umin, umax = _finitos((umin, umax), 2)
+    if umax - umin < 0.10 - 1e-9:
+        raise ValueError(f"corte curto demais: {umin!r} a {umax!r}")
+    a, bloco = _corte_vertical(ifc, gid)
+    k = 1 / float(UU.calculate_unit_scale(ifc))
+    bloco = _bloco_proprio(ifc, a, bloco)
+    antiga = bloco.Position
+    _trocar_posicao(ifc, bloco, "Position", (umin * k, *antiga.Location.Coordinates[1:]), antiga.Axis,
+                    antiga.RefDirection)
+    bloco.XLength = (umax - umin) * k
+
+
+def inverter_corte(ifc, gid):
+    """Vira o olhar: mesma linha e mesma janela, com a origem na outra ponta em relação à janela."""
+    a, bloco = _corte_vertical(ifc, gid)
+    lugar = _lugar_proprio(ifc, a)
+    m = UP.get_axis2placement(lugar.RelativePlacement)  # no pai: eixos já unitários
+    passo = 2 * bloco.Position.Location.Coordinates[0] + bloco.XLength  # umin + umax
+    eixo_w, eixo_u = (ifc.create_entity("IfcDirection", DirectionRatios=tuple(-float(x) for x in m[:3, i]))
+                      for i in (2, 0))
+    _trocar_posicao(ifc, lugar, "RelativePlacement", [m[i, 3] + m[i, 0] * passo for i in range(3)], eixo_w, eixo_u)
+
+
 def ler_quadro(ifc, gid, deslocamento=(0.0, 0.0, 0.0)):
     a, bloco = _corte(ifc, gid)
     m = UP.get_local_placement(a.ObjectPlacement)
@@ -403,6 +520,90 @@ def ler_quadro(ifc, gid, deslocamento=(0.0, 0.0, 0.0)):
     return QuadroCorte(tuple(float(m[i, 3]) * k - d for i, d in enumerate(deslocamento)), u, v, w,
                        (x * k, (x + bloco.XLength) * k, y * k, (y + bloco.YLength) * k),
                        bloco.ZLength * k, math.dist(v, (0.0, 0.0, 1.0)) < 1e-6 and not _girado(bloco.Position))
+
+
+def _orbita(valores):
+    """(distância, azimute, elevação, fov) finitos e nos limites de `estado_projeto.restaurar_camera`."""
+    d, az, el, fov = _finitos(valores, 4)
+    if not (d > 0 and abs(el) < 90 and 0 < fov < 180):
+        raise ValueError(f"câmera inválida: {valores!r}")
+    return d, az, el, fov
+
+
+def _camera(a):  # os quatro números gravados na vista, ou None
+    ps = UE.get_psets(a).get("OBIM_View") or {}
+    valores = [ps.get(n) for n in _CAMPOS_CAMERA]
+    if not all(type(x) in (int, float) for x in valores):
+        return None
+    try:
+        return _orbita(valores)
+    except ValueError:
+        return None
+
+
+def _enquadramento(ifc, camera, deslocamento):
+    """(alvo no mundo, lado do cubo) na unidade do arquivo, e os quatro números; recusa antes de qualquer escrita."""
+    alvo, desl = _finitos(camera.alvo, 3), _finitos(deslocamento, 3)
+    valores = _orbita((camera.distancia, camera.azimute, camera.elevacao, camera.fov))
+    k = 1 / float(UU.calculate_unit_scale(ifc))
+    mundo = tuple((a + d) * k for a, d in zip(alvo, desl))
+    lado = 2 * valores[0] * math.tan(math.radians(valores[3]) / 2) * k
+    mundo, (lado,) = _finitos(mundo, 3), _finitos((lado,), 1)
+    if lado <= 0:
+        raise ValueError(f"câmera inválida: {camera!r}")
+    return mundo, lado, valores
+
+
+def _gravar_camera(ifc, a, valores):
+    _gravar_props(ifc, a, "OBIM_View", {n: ("IfcReal", v) for n, v in zip(_CAMPOS_CAMERA, valores)})
+
+
+def criar_vista_3d(ifc, nome, camera, deslocamento=(0.0, 0.0, 0.0)):
+    """Vista 3D salva: só ângulo e distância; a posição é o alvo no mundo (ADR-003 §18)."""
+    mundo, lado, valores = _enquadramento(ifc, camera, deslocamento)
+    gid = criar_vista(ifc, nome, "3D", origem=mundo, tamanho=(lado,) * 3)
+    a = ifc.by_guid(gid)
+    _bloco(a).Position.Location.Coordinates = (-lado / 2,) * 3  # ponto recém-criado
+    _gravar_camera(ifc, a, valores)
+    return gid
+
+
+def _vista_3d(ifc, gid):
+    a = _anotacao(ifc, gid)
+    if _vista_dict(ifc, a)["tipo"] != "3D" or a.ObjectPlacement is None:
+        raise ValueError(f"não é uma vista 3D salva: {gid}")
+    return a
+
+
+def ler_camera(ifc, gid, deslocamento=(0.0, 0.0, 0.0)):
+    a = _vista_3d(ifc, gid)
+    desl = _finitos(deslocamento, 3)
+    k = float(UU.calculate_unit_scale(ifc))
+    mundo = UP.get_local_placement(a.ObjectPlacement)[:3, 3]
+    return EstadoCamera(tuple(float(x) * k - d for x, d in zip(mundo, desl)), *_camera(a))
+
+
+def atualizar_camera(ifc, gid, camera, deslocamento=(0.0, 0.0, 0.0)):
+    a = _vista_3d(ifc, gid)
+    mundo, lado, valores = _enquadramento(ifc, camera, deslocamento)
+    lugar = a.ObjectPlacement
+    pai, antiga = lugar.PlacementRelTo, lugar.RelativePlacement
+    local = np.array([*mundo, 1.0])
+    if pai is not None:
+        local = np.linalg.inv(UP.get_local_placement(pai)) @ local
+    ponto = ifc.create_entity("IfcCartesianPoint", Coordinates=tuple(float(x) for x in local[:3]))
+    a.ObjectPlacement = ifc.create_entity("IfcLocalPlacement", PlacementRelTo=pai, RelativePlacement=ifc.create_entity(
+        "IfcAxis2Placement3D", Location=ponto, Axis=antiga.Axis, RefDirection=antiga.RefDirection))
+    _largar_lugar(ifc, lugar)  # nova posição só desta vista: quem pende da antiga não sai do lugar
+    bloco = _bloco(a)
+    if bloco is not None:
+        bloco = _bloco_proprio(ifc, a, bloco)
+        _trocar_posicao(ifc, bloco, "Position", (-lado / 2,) * 3, None, None)
+        bloco.XLength = bloco.YLength = bloco.ZLength = lado
+    elif a.Representation is None:
+        a.Representation = _volume(ifc, (lado,) * 3)
+        _bloco(a).Position.Location.Coordinates = (-lado / 2,) * 3
+    _gravar_camera(ifc, a, valores)
 
 
 def pavimentos_sem_planta(ifc, tipo="PLANTA"):
@@ -421,6 +622,78 @@ def criar_planta_do_pavimento(ifc, pavimento, nome, escala="1:50", tipo="PLANTA"
     ifc.create_entity("IfcRelContainedInSpatialStructure", GlobalId=ifcopenshell.guid.new(),
                       RelatedElements=[ifc.by_guid(gid)], RelatingStructure=pavimento, **_kw(ifc))
     return gid
+
+
+def _gravar_props(ifc, a, nome, valores):
+    """Grava {propriedade: (classe, valor) | None} no pset `nome` só desta vista; o que serve a outra é copiado antes."""
+    rel = next((r for r in a.IsDefinedBy if r.is_a("IfcRelDefinesByProperties")
+                and r.RelatingPropertyDefinition.is_a("IfcPropertySet") and r.RelatingPropertyDefinition.Name == nome), None)
+    novas = {k: ifc.create_entity("IfcPropertySingleValue", Name=k, NominalValue=ifc.create_entity(*v))
+             for k, v in valores.items() if v is not None}
+    ps = rel.RelatingPropertyDefinition if rel is not None else None
+    velhas = list(ps.HasProperties) if ps is not None else []
+    props = [novas.pop(x.Name, x) for x in velhas if x.Name not in valores or valores[x.Name] is not None] + list(novas.values())
+    if ps is not None and len(rel.RelatedObjects) == 1 and not _partilhado(ifc, ps):
+        ps.HasProperties = props
+    else:
+        if ps is None and not props:
+            return
+        if ps is None:
+            ps = ifc.create_entity("IfcPropertySet", GlobalId=ifcopenshell.guid.new(), Name=nome, HasProperties=props, **_kw(ifc))
+        else:
+            ps = UE.copy(ifc, ps)
+            ps.HasProperties = props
+        if rel is not None and len(rel.RelatedObjects) == 1:
+            rel.RelatingPropertyDefinition = ps
+        else:
+            if rel is not None:
+                _tirar(ifc, rel, a)
+            ifc.create_entity("IfcRelDefinesByProperties", GlobalId=ifcopenshell.guid.new(),
+                              RelatedObjects=[a], RelatingPropertyDefinition=ps, **_kw(ifc))
+    for x in velhas:
+        UE.remove_deep2(ifc, x)  # só sai a que ficou sem dono
+
+
+def mudar_escala(ifc, gid, escala):
+    a = _anotacao(ifc, gid)
+    m = re.fullmatch(r"1[:/]([0-9]+(\.[0-9]+)?)", escala) if isinstance(escala, str) else None
+    if m is None or not 0 < float(m.group(1)) < math.inf:
+        raise ValueError(f"escala inválida: {escala!r}")
+    n = m.group(1)
+    _gravar_props(ifc, a, "EPset_Drawing", {"Scale": ("IfcLabel", f"1/{n}"), "HumanScale": ("IfcLabel", f"1:{n}")})
+
+
+def _planta(ifc, gid):
+    a = _anotacao(ifc, gid)
+    if _vista_dict(ifc, a)["tipo"] != "PLANTA":
+        raise ValueError(f"só planta tem faixa: {gid}")
+    return a
+
+
+def ler_faixa(ifc, gid):
+    """(corte, fundo) em metros a partir do nível (ADR-003 §18); fundo None = sem limite."""
+    ps = UE.get_psets(_planta(ifc, gid)).get("OBIM_View") or {}
+    fundo = ps.get("BottomHeight")
+    return (_finitos((ps.get("CutHeight", 1.2),), 1)[0], None if fundo is None else _finitos((fundo,), 1)[0])
+
+
+def mudar_faixa(ifc, gid, corte, fundo):
+    a = _planta(ifc, gid)
+    (c,) = _finitos((corte,), 1)
+    f = None if fundo is None else _finitos((fundo,), 1)[0]
+    if c <= 0 or (f is not None and f >= c):
+        raise ValueError(f"faixa inválida: corte {corte!r}, fundo {fundo!r}")
+    _gravar_props(ifc, a, "OBIM_View", {"CutHeight": ("IfcReal", c), "BottomHeight": None if f is None else ("IfcReal", f)})
+
+
+def copiar_faixa(ifc, de, para):
+    """Leva a faixa gravada de uma planta a outra; sem valor (ou ilegível, de fora) não grava os padrões."""
+    try:
+        faixa = ler_faixa(ifc, de)
+        if faixa != (1.2, None):
+            mudar_faixa(ifc, para, *faixa)
+    except ValueError:
+        pass
 
 
 def _mapa_locais(ifc):

@@ -160,10 +160,10 @@ def test_cliques_na_linha_nao_mudam_a_selecao(planta, monkeypatch):
     t.v.definir_selecao((t.A,))
     p = pixel(t, 0.55)
     QTest.mouseClick(wg, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p)
-    assert t.v.guids_selecionados() == (t.A,) and wg.selecionados() == (t.A,)
+    assert t.v.guids_selecionados() == () and wg.selecionados() == ()
     botao_direito(t, p, monkeypatch, escolher=None)
     duplo(t, p)
-    assert t.v.guids_selecionados() == (t.A,)
+    assert t.v.guids_selecionados() == ()
     assert t.w.ligacao_ativa().gid == t.gid and t.w.ligacao_ativa()._tipo == "CORTE"
 
 
@@ -285,13 +285,14 @@ def test_linha_sobre_parede_selecionada_nao_mexe_nela(planta, monkeypatch):
     rev = t.w.projeto.historico.revisao
     for mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.ControlModifier):
         QTest.mouseClick(wg, Qt.MouseButton.LeftButton, mods, p)
+    t.v.definir_selecao((t.A,))  # PO 28/12: com peça marcada o 1º aperto só marca o corte (já marcado, arrastaria)
     QTest.mousePress(wg, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p)
     QTest.mouseMove(wg, p + QPoint(0, 20))
     QTest.mouseRelease(wg, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, p + QPoint(0, 20))
-    assert t.v.guids_selecionados() == (t.A,) and wg.selecionados() == (t.A,)
+    assert t.v.guids_selecionados() == () and wg.selecionados() == ()
     assert t.w.projeto.historico.revisao == rev
     duplo(t, p)
-    assert t.v.guids_selecionados() == (t.A,) and t.w.ligacao_ativa().gid == g
+    assert t.v.guids_selecionados() == () and t.w.ligacao_ativa().gid == g
 
 
 def test_digitar_o_valor_arredondado_grava(planta, monkeypatch):

@@ -1,9 +1,12 @@
+tests/test_f2_desemp_a1_sob_demanda_oraculo.py
 tests/test_f2_desemp_b1_faltantes_planta_oraculo.py
 tests/test_f2_desemp_b2_camadas_corte_oraculo.py
 tests/test_f2_desemp_completo_depois.py
 tests/test_f2_desemp_corte_oraculo.py
 tests/test_f2_desemp_f1_oraculo.py
 tests/test_f2_desemp_f2_planta_parcial_oraculo.py
+tests/test_f2_desemp_f4_arraste_oraculo.py
+tests/test_f2_desemp_f5_memoria_oraculo.py
 tests/test_f2_desemp_ifc_oraculo.py
 tests/test_f2_desemp_ligado_oraculo.py
 tests/test_f2_desemp_mem1_oraculo.py
@@ -13,6 +16,8 @@ tests/test_f2_desemp_mover_oraculo.py
 tests/test_f2_desemp_mover_oraculo_b.py
 tests/test_f2_desemp_mover_prova.py
 tests/test_f2_desemp_mureta_oraculo.py
+tests/test_f2_desemp_o2_1_oraculo.py
+tests/test_f2_desemp_o2_2_cache3d_oraculo.py
 tests/test_f2_desemp_o2_3_hibrido_moveis_oraculo.py
 tests/test_f2_desemp_o2_4_faixas_corte_oraculo.py
 tests/test_f2_desemp_o2_5_mapped_dedup_oraculo.py
@@ -43,3 +48,5 @@ tests/test_f2_v2d_janela_corte.py
 tests/test_f2_v2d_janela_corte_borda.py
 tests/test_f2_v2d_janela_corte_lado.py
 tests/test_f2_planta_teto_parcial_oraculo.py
+tests/test_f2_desemp_f5_varias_malhas.py
+tests/test_f2_desemp_o2_2_disco_lento.py

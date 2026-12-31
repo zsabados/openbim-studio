@@ -17,7 +17,7 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from openbim_app import unidades
-from openbim_app.planta2d import corte_linha, desenho2d_estilo, ferramentas, hachura, leve, lote, selecao2d, snaps2d
+from openbim_app.planta2d import corte_edicao, corte_linha, desenho2d_estilo, ferramentas, hachura, leve, lote, selecao2d, snaps2d
 
 MPP_INICIAL = 0.01
 MPP_MIN = 1e-4
@@ -153,6 +153,11 @@ class VistaPlanta(QWidget):
     corte_pedido = Signal(str)  # duplo clique na linha do corte (B7)
     menu_corte_pedido = Signal(str, object, float, float)  # gid, pos global, clique local
 
+    corte_marcado_mudou = Signal(str)  # "" = nenhum (F2-S13-V08)
+    corte_movido = Signal(str, float, float)  # gid, deslocamento em metros
+    corte_esticado = Signal(str, str, float)  # gid, ponta "p1"|"p2", metros ao longo da linha
+    corte_invertido = Signal(str)
+
     def __init__(self, camada, parent=None):
         super().__init__(parent)
         self.camada = camada
@@ -172,6 +177,7 @@ class VistaPlanta(QWidget):
         self._hach_comp: dict = {}  # guid -> (grupo, material, escala, linhas ou None): cache do C7d
         self._desenhos: tuple = ()  # desenho2d_estilo.Desenho, na ordem de criacao (F2-S11)
         self._cortes, self._corte_pre = (), None  # corte_linha.LinhaCorte (B7) e o gid sob o cursor
+        self.edicao_corte = corte_edicao.EdicaoCorte(self, LIMITE_ARRASTO_PX)
         self._desenhos_prontos = None  # (escala, desenhos, preparados, pendente)
         self._fundo_pixmap = None  # (base_montado, des_prontos, (w, h, dpr, centro, mpp, esc, corte), QPixmap)
         self._sel_des: tuple = ()
@@ -204,6 +210,8 @@ class VistaPlanta(QWidget):
     def definir_desenhos_selecionados(self, guids):
         if (novos := tuple(guids)) != self._sel_des:
             self._sel_des = novos
+            if novos:
+                self.edicao_corte.marcar(None)
             self.update()
             self.desenhos_mudaram.emit()
 
@@ -260,6 +268,8 @@ class VistaPlanta(QWidget):
             self._fechar_editor_cota()
             self._cotas_cache = None
         self._sel = novos
+        if novos:
+            self.edicao_corte.marcar(None)
         self.update()
 
     def definir_preselecao(self, guid):
@@ -380,6 +390,8 @@ class VistaPlanta(QWidget):
             self._cortes = tuple(cortes)
             if self._corte_pre not in {c.gid for c in self._cortes}:
                 self._soltar_corte()
+            if self.edicao_corte.corte() is None:
+                self.edicao_corte.marcar(None)
             self.update()
 
     def _soltar_corte(self):
@@ -387,6 +399,14 @@ class VistaPlanta(QWidget):
             self._corte_pre = None
             self.unsetCursor()
             self.update()
+
+    def corte_marcado(self):
+        return self.edicao_corte.gid
+
+    def hideEvent(self, ev):  # trocou de aba: a marca não fica escondida
+        if not ev.spontaneous():
+            self.edicao_corte.marcar(None)
+        super().hideEvent(ev)
 
     def _corte_em(self, pos):
         return corte_linha.acertar(self._cortes, self.mundo_para_tela, pos.x(), pos.y())
@@ -521,9 +541,10 @@ class VistaPlanta(QWidget):
         if unido is not None:
             cortada, linhas = unido
             segs, arestas = (linhas, arestas if self.corte else ()) if cortada else ((), linhas)
-        saida += self._bloco("corte", g, segs, COR_CORTE, LARGURA_CORTE, p.provisoria, op)
+        saida += self._bloco("corte", g, segs, COR_CORTE, LARGURA_CORTE,
+                            p.provisoria or bool(getattr(p, "tracejada", False)), op)
         saida += self._bloco("vista", g, arestas, COR_VISTA, LARGURA_VISTA,
-                             p.provisoria or bool(getattr(p, "eh_viga", False)), op)
+                             p.provisoria or bool(getattr(p, "eh_viga", False) or getattr(p, "tracejada", False)), op)
         return saida
 
     def _desenho_base(self):
@@ -612,7 +633,10 @@ class VistaPlanta(QWidget):
             pt.drawPixmap(0, 0, pm)
         else:
             pt.fillRect(self.rect(), Qt.white)
-        corte_linha.pintar(pt, self._cortes, self.mundo_para_tela, self._corte_pre, COR_CORTE, COR_REALCE)
+        cortes, marcado = self.edicao_corte.na_tela(), self.edicao_corte.gid
+        corte_linha.pintar(pt, [c for c in cortes if c.gid != marcado], self.mundo_para_tela, self._corte_pre, COR_CORTE, COR_REALCE)
+        corte_linha.pintar(pt, [c for c in cortes if c.gid == marcado], self.mundo_para_tela, marcado,
+                           COR_CORTE, COR_REALCE)
         lote.pintar(pt, lote.montar(self._blocos_realce()), self.width(), self.height(), self._centro, self._mpp)
         if self._caixa:
             x0, y0, x1, y1 = self._caixa
@@ -627,6 +651,7 @@ class VistaPlanta(QWidget):
         pt.setBrush(QColor("#FFFFFF"))
         for r in self.rects_alcas():
             pt.drawRoundedRect(r, 2.0, 2.0)
+        self.edicao_corte.pintar(pt, COR_REALCE)
         pt.end()
 
     def _preparar_desenhos(self):
@@ -938,6 +963,12 @@ class VistaPlanta(QWidget):
             self._mv = self._press = None  # Esc cancela o arrasto: nada grava e o fantasma some
             self.update()
             return True
+        if ev.type() in (QEvent.ShortcutOverride, QEvent.KeyPress) and ev.key() == Qt.Key_Escape \
+                and self.edicao_corte.gid is not None and self._ferramenta_mouse() is None:
+            if ev.type() == QEvent.KeyPress and not self.edicao_corte.cancelar():
+                self.edicao_corte.marcar(None)
+            ev.accept()
+            return True
         if ev.type() == QEvent.KeyPress and not ev.isAutoRepeat():
             f = self._ferramenta()
             if f is not None and hasattr(f, "tecla") and f.tecla(ev.key(), ev.text(), ev.modifiers()):
@@ -971,8 +1002,8 @@ class VistaPlanta(QWidget):
             self._fechar_editor_cota()
             self.setFocus()
             self._hover(pos.x(), pos.y())
-            if self._corte_em(pos) is not None:
-                return  # aperto na linha do corte: não seleciona, não arrasta a peça de baixo (B7)
+            if self.edicao_corte.apertar(pos):
+                return  # aperto no corte: não seleciona, não arrasta a peça de baixo (B7)
             cand, ctrl = self._ciclo.atual, bool(ev.modifiers() & Qt.KeyboardModifier.ControlModifier)
             # desenho marcado sob o cursor move mesmo com piso ou parede por cima dele (PO, 24/12)
             des = not ctrl and any(c.guid in self._sel_des for c in self._ciclo.candidatos)
@@ -987,6 +1018,8 @@ class VistaPlanta(QWidget):
     def mouseDoubleClickEvent(self, ev):
         f = self._ferramenta_mouse() if ev.button() == Qt.LeftButton else None
         if f is None:
+            if self.edicao_corte.alca_em(ev.position()):
+                return  # o primeiro aperto já valeu
             if ev.button() == Qt.LeftButton and (c := self._corte_em(ev.position())) is not None:
                 return self.corte_pedido.emit(c.gid)  # sem super(): ele repetiria o aperto
             return super().mouseDoubleClickEvent(ev)
@@ -1007,6 +1040,8 @@ class VistaPlanta(QWidget):
             return
         x, y = self._hover(pos.x(), pos.y())
         self.cursor_movido.emit(x, y)
+        if self.edicao_corte.mover(pos, bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier)):
+            return
         if not self._press:
             return
         p0, abre_caixa = self._press[0], self._press[3]
@@ -1025,6 +1060,7 @@ class VistaPlanta(QWidget):
     def focusOutEvent(self, ev):
         # release perdido (alt-tab, popup): sem isto o arrasto do meio fica preso
         self._pan = self._press = self._caixa = self._mv = None
+        self.edicao_corte.cancelar()
         if hasattr(f := self._ferramenta_mouse(), "mouse_soltar"):  # alça armada: sem foco, não grava no próximo clique
             f.parar()
         self.update()
@@ -1043,6 +1079,8 @@ class VistaPlanta(QWidget):
             if hasattr(f, "mouse_soltar"):
                 p = ev.position()
                 f.mouse_soltar(*self.tela_para_mundo(p.x(), p.y()), bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+        elif ev.button() == Qt.LeftButton and self.edicao_corte.soltar():
+            return
         elif ev.button() == Qt.LeftButton and self._press:
             mv, self._mv = self._mv, None
             (p0, ctrl, cand, abre_caixa), self._press, self._caixa = self._press, None, None
