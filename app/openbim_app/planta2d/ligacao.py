@@ -794,6 +794,7 @@ class LigacaoPlanta(QObject):
         novos = {g for g in tocadas if g not in self._hibrido_guids} | juntas
         if novos:
             self._devendo.update(dict.fromkeys(novos, rev))
+            self._hibrido_tocados -= novos  # o motor vai refazer: o grupo que ele devolver e novo
 
     @Slot(str, object)
     def _ao_pronto(self, chave, dados) -> None:
