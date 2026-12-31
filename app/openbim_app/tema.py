@@ -38,6 +38,8 @@ def montar_qss(t: dict[str, str] = TOKENS) -> str:
         f"QComboBox {{ combobox-popup: 0; }}\n"
         f"QComboBox QAbstractItemView {{ background: {t['bg-canvas']}; color: {t['text-primary']};"
         f" selection-background-color: {t['accent-pressed']}; selection-color: {t['text-on-accent']}; }}\n"
+        f"QMainWindow::separator {{ background: {t['border-frame']}; width: 1px; height: 1px; border: none; }}\n"
+        f"QMainWindow::separator:hover {{ background: {t['border-hover']}; }}\n"
     )
 
 
@@ -292,7 +294,7 @@ def faixa_secao(titulo: str, pai, direito=None) -> QFrame:
     faixa.setObjectName("nav_sec_hd")
     faixa.setFixedHeight(24)
     hl = QHBoxLayout(faixa)
-    hl.setContentsMargins(10, 0, 6, 0)
+    hl.setContentsMargins(12, 0, 12, 0)
     hl.setSpacing(6)
     hl.addWidget(QLabel(titulo, faixa))
     hl.addStretch(1)
@@ -311,7 +313,7 @@ def qss_painel(t: dict[str, str] = TOKENS) -> str:
         f"QTreeView::item, QTreeWidget::item {{ min-height: 24px; border-radius: 5px; }}\n"
         f"QTreeView::item:hover, QTreeWidget::item:hover {{ background: {t['bg-field']}; }}\n"
         f"QTreeView::item:selected, QTreeWidget::item:selected {{ background: {t['accent-tint']}; color: #1A1A1A; }}\n"
-        f"QSplitter::handle {{ height: 1px; background: {t['border-divider']}; }}\n"
+        "QSplitter::handle { height: 1px; background: transparent; }\n"
         f"QFrame#nav_sec_hd {{ background: #F7F7F7; border: none;"
         f" border-top: 1px solid {t['border-divider']}; border-bottom: 1px solid {t['border-divider']}; }}\n"
         f"QFrame#nav_sec_hd QLabel {{ color: {t['text-secondary']}; font-size: 11px; font-weight: 600;"
@@ -404,16 +406,9 @@ def check_linha_v4(pai: QWidget, texto: str) -> tuple[QLabel, CheckV4]:
 
 
 def desenhar_divisorias_grade(widget: QWidget, grade: QGridLayout) -> None:
-    """Desenha divisoria #EFEFEF abaixo de cada linha visivel da grade."""
+    """Preenche o fundo neutro do painel sem linhas horizontais entre campos."""
     p = QPainter(widget)
     p.fillRect(widget.rect(), QColor(TOKENS["bg-canvas"]))
-    p.setPen(QPen(QColor(TOKENS["border-divider"]), 1))
-    for r in range(grade.rowCount()):
-        vis = [it.widget() for c in range(grade.columnCount())
-               if (it := grade.itemAtPosition(r, c)) is not None and it.widget() is not None and it.widget().isVisibleTo(widget)]
-        if vis:
-            y = max(w.geometry().bottom() for w in vis)
-            p.drawLine(0, y, widget.width(), y)
     p.end()
 
 
@@ -441,9 +436,10 @@ def estilo_classe_v4(widget: QWidget, grade: QGridLayout, seta: str, edits=(), d
     )
     grade.setContentsMargins(12, 0, 12, 0)
     grade.setHorizontalSpacing(6)
-    grade.setVerticalSpacing(0)
-    grade.setColumnStretch(0, 1)
-    grade.setColumnMinimumWidth(1, dir_larg)
+    grade.setVerticalSpacing(2)
+    grade.setColumnStretch(0, 0)
+    grade.setColumnMinimumWidth(0, 88)
+    grade.setColumnStretch(1, 1)
     f_mono = QFont(FONTE_MONO)
     f_mono.setPixelSize(12)
     f_mono.setWeight(QFont.Weight.Medium)

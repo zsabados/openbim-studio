@@ -29,7 +29,8 @@ class PainelNivel(QWidget):
         self.campos = {"nome": self.edt_nome, "cota": self.edt_cota}
         for nome, texto, uni in (("nome", self.tr("Nome"), None), ("cota", self.tr("Cota"), self.lbl_unidade)):
             ed = self.campos[nome]
-            ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            al_h = Qt.AlignmentFlag.AlignLeft if nome == "nome" else Qt.AlignmentFlag.AlignRight
+            ed.setAlignment(al_h | Qt.AlignmentFlag.AlignVCenter)
             ed.installEventFilter(self)
             ed.editingFinished.connect(lambda n=nome: self._gravar(n))
             v.addWidget(linha_ajuste(self, texto, ed, uni)[0])
@@ -64,6 +65,8 @@ class PainelNivel(QWidget):
             ed = self.campos[campo]
             self._base[campo] = texto
             ed.setText(pendentes.get(campo, texto))
+            if campo == "nome":
+                ed.setCursorPosition(0)
             ed.setEnabled(editavel)
         self.lbl_unidade.setText(simbolo)
         self.show()

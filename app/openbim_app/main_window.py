@@ -324,6 +324,10 @@ class MainWindow(QMainWindow):
         self.painel_propriedades.setWindowIcon(icone("adj", 15, "repouso"))
         self.painel_modelo.setWindowIcon(icone("tree", 15, "repouso"))
         self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+        self.setStyleSheet(
+            "QMainWindow::separator { background: #E6E6E6; width: 1px; height: 1px; border: none; }\n"
+            "QMainWindow::separator:hover { background: #B8C4D0; }\n"
+        )
         self._abas_dock_v4 = configurar_abas_dock_v4(self, {
             self.painel_modelo: "tree",
             self.painel_propriedades: "adj",

@@ -130,7 +130,7 @@ class ColunaFerramentas(QToolBar):
         grupo = QActionGroup(self)
         grupo.setExclusive(True)
         self._acoes = {}
-        self._titulos, self._divisorias = [], []
+        self._titulos, self._divisorias, self._grupos_acoes = [], [], []
         grupos = {"selecionar": self.tr("Seleção"), "medir": self.tr("Modificar"), "parede": self.tr("Modelar"),
                   "linha": self.tr("Desenho 2D")}
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
@@ -156,6 +156,7 @@ class ColunaFerramentas(QToolBar):
                 titulo = QLabel(grupos[nome])
                 titulo.setObjectName("TituloGrupo")
                 self._titulos.append(self.addWidget(titulo))
+                self._grupos_acoes.append([])
             a = QAction(icone(codigo), self.tr(rotulo), self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
@@ -163,6 +164,7 @@ class ColunaFerramentas(QToolBar):
             a.setActionGroup(grupo)
             self.addAction(a)
             self._acoes[nome] = a
+            self._grupos_acoes[-1].append(a)
         self._acoes["selecionar"].setChecked(True)
         grupo.triggered.connect(self._ao_clicar_acao)
         self._modo = MODOS_MEDIR[0][0]
@@ -241,7 +243,7 @@ class ColunaFerramentas(QToolBar):
         for a in self._titulos:
             a.setVisible(self._largura == 148)  # titulo de grupo so no formato largo
         for a in self._divisorias:
-            a.setVisible(self._largura != 76)  # 76: 2 por linha, sem divisoria (tools de grupos diferentes dividem a linha)
+            a.setVisible(True)
         for a in self._acoes.values():
             b = self.widgetForAction(a)
             b.setFixedWidth(33 if self._largura == 76 else self._largura - 8)
@@ -250,16 +252,24 @@ class ColunaFerramentas(QToolBar):
         self._arrumar()
 
     def _arrumar(self):
-        """A barra vertical empilha tudo; no formato 76 sobe o 2o botao para a linha do 1o (2 colunas)."""
+        """A barra vertical empilha tudo; no formato 76 organiza 2 colunas por grupo com divisórias."""
         self._alca.setGeometry(self.width() - LARGURA_ALCA, 0, LARGURA_ALCA, self.height())
         self._alca.raise_()
-        if self._largura == 76:
-            btns = [self.widgetForAction(x) for x in self._acoes.values()]
-            if btns:
-                y0 = btns[0].y()
+        if self._largura == 76 and self._grupos_acoes:
+            y = 6
+            for idx_g, grupo_acoes in enumerate(self._grupos_acoes):
+                if idx_g > 0:
+                    sep = self.widgetForAction(self._divisorias[idx_g - 1])
+                    if sep is not None:
+                        sep.setGeometry(4, y, self.width() - 8, 7)
+                    y += 7
+                btns = [self.widgetForAction(a) for a in grupo_acoes]
                 for idx, btn in enumerate(btns):
                     col, lin = idx % 2, idx // 2
-                    btn.move(4 + col * (btn.width() + 2), y0 + lin * (btn.height() + 2))
+                    btn.move(4 + col * (btn.width() + 2), y + lin * (btn.height() + 2))
+                if btns:
+                    linhas = (len(btns) + 1) // 2
+                    y += linhas * btns[0].height() + max(0, linhas - 1) * 2 + 2
 
     def sizeHint(self):  # a janela dimensiona a coluna pela dica; sem isso o 76 abre com 41 px
         return QSize(self._largura, super().sizeHint().height())

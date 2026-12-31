@@ -197,3 +197,30 @@ def test_menu_inicial_oculta_superficies_e_flutuantes_3d_no_obimcore(tmp_path, m
     for j in janelas:
         if shiboken6.isValid(j) and j.parent() is not None:
             j.parent().destroy()
+
+
+def test_menu_inicial_scroll_v4_e_folga_sem_cortar_tirar(tmp_path, monkeypatch):
+    obra = tmp_path / "obra"
+    obra.mkdir()
+    existentes = [NP.criar_par(NP.ler_modelo(NP.PASTA_MODELOS / "brasil.json"), obra / f"Proj{i}.ifc", "pt_BR") for i in range(4)]
+    ausentes = [obra / "Falta1.ifc", obra / "Falta2.ifc"]
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        salvar_preferencias(Preferencias(modo_mouse="A", recentes=[str(c) for c in existentes[:4]]))
+        w.tela_inicial.atualizar()
+        w.resize(1120, 680)
+        w.show()
+        QApplication.processEvents()
+        sc = w.tela_inicial._scroll
+        assert sc.verticalScrollBar().maximum() == 0
+        assert "width: 6px" in sc.styleSheet() and "#D4D4D4" in sc.styleSheet() and "height: 0px" in sc.styleSheet()
+
+        salvar_preferencias(Preferencias(modo_mouse="A", recentes=[str(existentes[0]), str(ausentes[0]), str(ausentes[1]), *(str(c) for c in existentes[1:])]))
+        w.tela_inicial.atualizar()
+        QApplication.processEvents()
+        QApplication.processEvents()
+        assert sc.verticalScrollBar().maximum() > 0
+        assert w.tela_inicial._lista_lay.contentsMargins().right() >= 10
+        sb_x = sc.verticalScrollBar().mapTo(sc, sc.verticalScrollBar().rect().topLeft()).x()
+        for btn in w.tela_inicial.findChildren(QPushButton, "btn_tirar_recente"):
+            b_dir = btn.mapTo(sc, btn.rect().topRight()).x()
+            assert b_dir < sb_x

@@ -107,8 +107,6 @@ class _DelegateProps(QStyledItemDelegate):
         busca = index.data(Qt.ItemDataRole.BackgroundRole) is not None
         sel, hov = bool(option.state & QStyle.StateFlag.State_Selected), bool(option.state & QStyle.StateFlag.State_MouseOver)
         p.fillRect(r, QColor("#E8F5FF") if (busca or sel) else QColor("#FAFAFA" if hov else "#FFFFFF"))
-        p.setPen(QPen(QColor("#EFEFEF"), 1))
-        p.drawLine(r.bottomLeft(), r.bottomRight())
         txt, col = str(index.data() or ""), index.column()
         if col == 0:
             _txt(p, r.adjusted(12, 0, -6, 0), L, txt, "#0B7FD4" if busca else "#595959")
@@ -277,6 +275,7 @@ class PainelPropriedades(QDockWidget):
         self.lbl_vazio.setWordWrap(True)
 
         self.arvore_view = QTreeView(self._pilha)
+        self.arvore_view.setMinimumHeight(72)
         self._modelo = QStandardItemModel(self.arvore_view)
         self._modelo.setColumnCount(3)
         self.arvore_view.setModel(self._modelo)

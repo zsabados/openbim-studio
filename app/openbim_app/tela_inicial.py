@@ -162,7 +162,14 @@ class TelaInicialV4(QWidget):
 
         self._scroll = QScrollArea(c); self._scroll.setFrameShape(QFrame.Shape.NoFrame); self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self._scroll.setStyleSheet(
+            "QScrollArea { background: transparent; border: none; }\n"
+            "QScrollBar:vertical { width: 6px; background: transparent; margin: 2px 0; border: none; }\n"
+            "QScrollBar::handle:vertical { background: #D4D4D4; border-radius: 3px; min-height: 28px; }\n"
+            "QScrollBar::handle:vertical:hover { background: #A8A8A8; }\n"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; border: none; background: transparent; }\n"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; border: none; }\n"
+        )
         self._lista_box = QWidget(); self._lista_box.setStyleSheet("background: transparent;")
         self._lista_lay = QVBoxLayout(self._lista_box); self._lista_lay.setContentsMargins(0, 0, 0, 0); self._lista_lay.setSpacing(8)
         self._scroll.setWidget(self._lista_box); lay.addWidget(self._scroll)
@@ -252,9 +259,12 @@ class TelaInicialV4(QWidget):
                 w.hide(); w.setParent(None); w.deleteLater()
         recentes = list(carregar_preferencias().recentes)[:MAX_RECENTES]
         if not recentes:
+            self._lista_lay.setContentsMargins(0, 0, 0, 0)
             vazio = _lbl(self.tr("Nenhum projeto recente ainda"), f"font-size: 12px; color: {TOKENS['text-muted']};", self._lista_box)
             vazio.setObjectName("lbl_sem_recentes"); vazio.setAlignment(Qt.AlignmentFlag.AlignCenter); vazio.setFixedHeight(104)
             self._lista_lay.addWidget(vazio); self._scroll.setFixedHeight(104); return
+        tem_scroll = len(recentes) > 4
+        self._lista_lay.setContentsMargins(0, 0, 10 if tem_scroll else 0, 0)
         for caminho in recentes:
             self._lista_lay.addWidget(self._item_existente(caminho) if os.path.exists(caminho) else self._item_ausente(caminho))
         n = min(len(recentes), 4)

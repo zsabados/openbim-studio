@@ -101,7 +101,8 @@ class PainelEsquadria(QWidget):
         ):
             g.addWidget(w, r, c, 1, n)
             if c == 0 and isinstance(w, QLabel) and n == 1:
-                w.setMinimumHeight(30)
+                w.setFixedWidth(_COL_ROTULO)
+                w.setMinimumHeight(28)
 
         self.cmb_tipo.activated.connect(self._escolher_tipo)
         self.cmb_tipo.currentIndexChanged.connect(
