@@ -478,6 +478,9 @@ class VistaPlanta(QWidget):
                 saida += self._bloco("hachura", g, np.hstack([a[:-1], a[1:]]), COR_HACHURA, LARGURA_HACHURA, camada="completo")
         elif (hc := self._hach_de_completo(g)) is not None:
             saida += self._bloco("hachura", g, hc, COR_HACHURA, LARGURA_HACHURA, camada="completo")
+        elif (not self.corte and not grupo.corte and grupo.classe in ("IfcSlab", "IfcSlabStandardCase")
+              and (hl := self.camada.hachura_vista(g)) is not None and len(hl)):
+            saida += self._bloco("hachura", g, hl, COR_VISTA, LARGURA_HACHURA, False, 0.35, camada="completo")
         corte, vista = grupo.corte if grupo.tracos is None else grupo.tracos, grupo.vista
         if solta is not None:
             cortada, segs = solta
@@ -540,7 +543,9 @@ class VistaPlanta(QWidget):
 
         for g, grupo in self._completo.items():
             if g not in esc:
-                origem = ("completo", grupo, self._hach_comp.get(g), soltas.get(g))
+                hv = (self.camada._p.get(g) if (not self.corte and not grupo.corte and not grupo.hachura
+                      and grupo.classe in ("IfcSlab", "IfcSlabStandardCase")) else None)
+                origem = ("completo", grupo, self._hach_comp.get(g), soltas.get(g), hv)
                 reusar(g, origem, lambda: self._cmds_completo(g, grupo, soltas.get(g)))
         for g in self.camada.guids():
             if g not in esc and g not in self._completo:  # a camada leve segue dona de clique e realce

@@ -70,9 +70,8 @@ class _BaseFerramentaEstrutura(QObject):
         if not self._ativa or self._mundo is None:
             return ()
         ini = getattr(self, "_inicio", None)
-        return snaps2d.guias_alinhamento(
-            self.snaps.pecas, self._mundo, self._lig.widget.metros_por_px(),
-            inicio=ini, ocultos=self.snaps.ocultos, snap=self._snap,
+        return self.snaps.guias_alinhamento(
+            self._mundo, self._lig.widget.metros_por_px(), inicio=ini, snap=self._snap,
         )
 
     def _resolver(self, x, y, shift, inicio=None):

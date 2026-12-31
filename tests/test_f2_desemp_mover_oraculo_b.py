@@ -76,6 +76,12 @@ def assentar(t):
     assert lig.aguardar(15.0) and not lig.simplificada()
 
 
+@pytest.fixture(autouse=True)
+def _hibrido_desligado(monkeypatch):
+    """Ambiente deste oraculo: moveis no motor completo. O programa com o hibrido ligado: test_f2_desemp_ligado_oraculo.py."""
+    monkeypatch.setenv("OBIM_HIBRIDO_MOVEIS", "0")
+
+
 # --- casa ---
 @pytest.fixture
 def casa(janela7, monkeypatch, erros):
@@ -145,7 +151,8 @@ def casa(janela7, monkeypatch, erros):
     assert t.w.aguardar_3d(15.0)
     t.lig = abrir(t)
     assentar(t)
-    assert set(na_tela(t)) == {t.A, t.B, t.C, t.D, t.X, t.E1, t.E2, t.N, t.Z, t.K}, "M barrado: sem linha no completo"
+    esperado = {t.A, t.B, t.C, t.D, t.X, t.E1, t.E2, t.N, t.Z, t.K} | ({t.M} if ligacao._hibrido_moveis_ativo() else set())
+    assert set(na_tela(t)) == esperado, "M barrado: sem linha no completo (so o hibrido o desenha)"
     t.calculadas.clear()
     yield t
     assert erros == []

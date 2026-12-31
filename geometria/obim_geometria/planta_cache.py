@@ -7,6 +7,7 @@ import math
 import time
 
 import numpy as np
+import shapely
 
 from obim_geometria import (
     aneis,
@@ -130,10 +131,20 @@ def desenhar_peca_malha(
             pols = visibilidade.linhas_visiveis(v_ab, t_ab)
             if grupos and pols:
                 pols = recorte.recortar_fora_dos_aneis(pols, [rings for rings, _ in grupos], encolher=5e-4)
+                pols = _fora_do_contorno(pols, corte)
             vista_pols.extend(np.asarray(p, dtype=np.float64) for p in pols if len(p) >= 2)
         return corte, tuple(vista_pols)
     except (ValueError, RuntimeError):
         return None
+
+
+def _fora_do_contorno(pols, corte) -> list:
+    """Tira os trechos de vista deitados sobre o anel do corte, que cobririam o contorno preto."""
+    if not pols or not corte:
+        return list(pols)
+    linhas = shapely.multilinestrings([shapely.linestrings(p) for p in pols if len(p) >= 2])
+    faixa = shapely.buffer(shapely.multilinestrings([shapely.linestrings(a) for a in corte]), 5e-4)
+    return [shapely.get_coordinates(g) for g in shapely.get_parts(shapely.difference(linhas, faixa))]
 
 
 def _anel_para_d(

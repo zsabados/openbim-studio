@@ -336,9 +336,8 @@ class _BaseFerramentaEdicao2D(QObject):
     def guias(self):
         if not self._ativa or self._mundo is None:
             return ()
-        return snaps2d.guias_alinhamento(
-            self.snaps.pecas, self._mundo, self._lig.widget.metros_por_px(),
-            inicio=self._inicio_guia(), ocultos=self.snaps.ocultos, snap=self._snap,
+        return self.snaps.guias_alinhamento(
+            self._mundo, self._lig.widget.metros_por_px(), inicio=self._inicio_guia(), snap=self._snap,
         )
 
     def _inicio_guia(self):

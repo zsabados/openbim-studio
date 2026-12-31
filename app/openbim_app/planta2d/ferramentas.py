@@ -127,10 +127,10 @@ class FerramentaPontos2D(QObject):
         if not self._ativa or self._mundo is None:
             return ()
         ini = self.desenho._inicio
-        return snaps2d.guias_alinhamento(
-            self.snaps.pecas, self._mundo, self._lig.widget.metros_por_px(),
+        return self.snaps.guias_alinhamento(
+            self._mundo, self._lig.widget.metros_por_px(),
             inicio=None if ini is None else (float(ini[0]), float(ini[1])),
-            ocultos=self.snaps.ocultos, snap=self._snap,
+            snap=self._snap,
         )
 
     def rotulos(self):

@@ -470,6 +470,8 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
         return silhueta.formas_do_mundo(f, cands, threads=num_threads), {
             "n_cache": 0,
             "n_fallback": 0,
+            "ids_cache": set(),
+            "ids_fallback": set(),
             "queda": None,
             "cache_s": 0.0,
         }
@@ -477,6 +479,7 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
     t0 = time.perf_counter()
     formas: dict = {}
     so_essas = []
+    ids_cache: set[int] = set()
     queda = None
     n_cache = 0
     try:
@@ -511,10 +514,12 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
                     so_essas.append(el)
                     continue
                 formas[el.id()] = malha_direta.FormaDireta(el.id(), validada[0], validada[1])
+                ids_cache.add(el.id())
                 n_cache += 1
     except Exception:
         formas = {}
         so_essas = list(cands)
+        ids_cache = set()
         queda = "cache_invalido"
         n_cache = 0
     cache_s = time.perf_counter() - t0
@@ -525,9 +530,21 @@ def _formas_corte(f, cands, pedido: dict, num_threads: int) -> tuple[dict, dict]
     return formas, {
         "n_cache": n_cache,
         "n_fallback": len(so_essas),
+        "ids_cache": ids_cache,
+        "ids_fallback": {el.id() for el in so_essas},
         "queda": queda,
         "cache_s": float(cache_s),
     }
+
+
+def _tem_face_coplanar_w0(verts: np.ndarray, tris: np.ndarray, quadro, eps: float = 1e-6) -> bool:
+    """Retorna True se algum triângulo da malha é coplanar ao plano w = 0 do quadro."""
+    if not len(verts) or not len(tris):
+        return False
+    w = (verts - quadro.origem) @ quadro.w
+    if float(w.min()) > eps or float(w.max()) < -eps:
+        return False
+    return bool(np.any(np.all(np.abs(w[tris]) <= eps, axis=1)))
 
 
 def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
@@ -632,7 +649,15 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
     num_threads = nucleos.limitar_threads(pedido.get("threads"))
 
     motor_visivel = bool(pedido.get("motor_visivel"))
+    motor_aberturas = bool(
+        motor_visivel
+        and pedido.get("motor_aberturas")
+        and pedido.get("faixa") is None
+        and type(pedido.get("faixas", 1)) is int
+        and pedido.get("faixas", 1) == 1
+    )
     elegiveis, pols_linhas, pols_tampas, motor_ids = [], [], [], []
+    formas, elegiveis_els, so_tapam = {}, [], []
     motor_geo_s, motor_s = 0.0, 0.0
 
     buf = ifcopenshell.geom.serializers.buffer()
@@ -672,17 +697,35 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
             or min(vs) > janela[3] + 0.1
         )
 
-    janela, incl_podada, geo_ok = None, None, False
+    janela, incl_podada, geo_ok, quadro = None, None, False, None
     n_pecas_cache, n_pecas_fallback, queda_corte, cache_s = 0, 0, None, 0.0
     if motor_visivel and incl:
         try:
             janela = _janela_bloco()
             incl_podada = [el for el in incl if _na_janela(el, janela)]
-            cands = [
-                el for el in incl_podada
-                if not el.is_a("IfcDoor") and not el.is_a("IfcWindow")
-                and not getattr(el, "HasOpenings", None) and getattr(el, "Representation", None) is not None
-            ]
+            quadro = SimpleNamespace(
+                origem=np.asarray(m[:3, 3], dtype=np.float64) * esc,
+                u=np.asarray(m[:3, 0], dtype=np.float64),
+                v=np.asarray(m[:3, 1], dtype=np.float64),
+                w=np.asarray(m[:3, 2], dtype=np.float64),
+            )
+            def _vaza(el):  # no corte sem motor_aberturas, porta, janela e peça furada ficam no OCCT
+                return el.is_a("IfcDoor") or el.is_a("IfcWindow") or bool(getattr(el, "HasOpenings", None))
+
+            def _encosta(el):  # porta, janela ou parede com caixa que alcança o plano; a malha decide se há face nele
+                if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or el.is_a("IfcWall")):
+                    return False
+                c = caixa_valida(caixas_coords.get(el.id(), caixas_coords.get(str(el.id()))))
+                if c is None:
+                    return False
+                cantos = np.array([[x, y, z] for x in c[0::3] for y in c[1::3] for z in c[2::3]])
+                w = (cantos - quadro.origem) @ quadro.w
+                return float(w.min()) <= 1e-4 and float(w.max()) >= -1e-4
+
+            cands = [el for el in incl_podada if getattr(el, "Representation", None) is not None]
+            if not motor_aberturas:  # peça furada só é lida se puder tapar e houver o que desenhar
+                tem_elegivel = not all(_vaza(el) for el in cands)
+                cands = [el for el in cands if tem_elegivel and (not _vaza(el) or _encosta(el))]
             if cands:
                 t_mg0 = time.perf_counter()
                 try:
@@ -694,6 +737,25 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
                     for el in cands:
                         dados = _malha_caixa(formas.get(el.id()))
                         if dados is not None:
+                            v_el, t_el = dados[0], dados[1]
+                            na_face = False  # face no plano de corte: o OCCT desenha a peça
+                            if motor_aberturas or _vaza(el):
+                                if el.is_a("IfcDoor") or el.is_a("IfcWindow"):
+                                    na_face = _tem_face_coplanar_w0(v_el, t_el, quadro)
+                                elif el.is_a("IfcWall") and len(v_el):
+                                    w_el = (v_el - quadro.origem) @ quadro.w
+                                    na_face = (
+                                        not ((w_el > 1e-12).any() and (w_el < -1e-12).any())
+                                        and _tem_face_coplanar_w0(v_el, t_el, quadro)
+                                    )
+                            if na_face or (not motor_aberturas and _vaza(el)):
+                                if el.id() in tel["ids_cache"]:
+                                    n_pecas_cache -= 1
+                                elif el.id() in tel["ids_fallback"]:
+                                    n_pecas_fallback -= 1
+                                if na_face:
+                                    so_tapam.append((v_el, t_el))  # aqui ela só esconde o que está atrás
+                                continue
                             elegiveis.append((el, dados[0], dados[1]))
                 finally:
                     motor_geo_s = time.perf_counter() - t_mg0
@@ -714,16 +776,29 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
                 prof_motor = float(bloco.ZLength) * esc
             else:
                 raise ValueError("vista sem profundidade de corte")
-            quadro = SimpleNamespace(
-                origem=np.asarray(m[:3, 3], dtype=np.float64) * esc,
-                u=np.asarray(m[:3, 0], dtype=np.float64),
-                v=np.asarray(m[:3, 1], dtype=np.float64),
-                w=np.asarray(m[:3, 2], dtype=np.float64),
-            )
-            pols_linhas = visibilidade.linhas_visiveis_vista(
-                [(v, t) for _el, v, t in elegiveis], quadro, profundidade=prof_motor, janela=janela
-            )
-            pols_tampas = [visibilidade.secao_plana(v, t, quadro, janela=janela) for _el, v, t in elegiveis]
+            if motor_aberturas:
+                pols_linhas = visibilidade.linhas_visiveis_vista(
+                    [(v, t) for _el, v, t in elegiveis] + so_tapam,
+                    quadro,
+                    profundidade=prof_motor,
+                    janela=janela,
+                    celula_min=0.05,
+                    so=range(len(elegiveis)),
+                )[: len(elegiveis)]
+                pols_tampas = []
+                for _el, v, t in elegiveis:
+                    w = (v - quadro.origem) @ quadro.w
+                    if not ((w > 1e-12).any() and (w < -1e-12).any()):
+                        pols_tampas.append([])
+                    else:
+                        pols_tampas.append(visibilidade.secao_plana(v, t, quadro, janela=janela))
+            else:
+                extra = {"so": range(len(elegiveis))} if so_tapam else {}
+                pols_linhas = visibilidade.linhas_visiveis_vista(
+                    [(v, t) for _el, v, t in elegiveis] + so_tapam,
+                    quadro, profundidade=prof_motor, janela=janela, **extra,
+                )[: len(elegiveis)]
+                pols_tampas = [visibilidade.secao_plana(v, t, quadro, janela=janela) for _el, v, t in elegiveis]
             motor_ids = [el.id() for el, _v, _t in elegiveis]
             motor_set = set(motor_ids)
             incl = [el for el in incl_podada if el.id() not in motor_set]
@@ -733,6 +808,10 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
         motor_s = time.perf_counter() - t_m0
     elif motor_visivel and geo_ok:
         incl = incl_podada
+
+    if motor_ids:
+        elegiveis_els = [el for el, _v, _t in elegiveis]
+    del elegiveis, formas, so_tapam
 
     incl.append(ann)
 
@@ -790,7 +869,7 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
             svg = (svg[:idx] + bloco + svg[idx:]) if idx != -1 else (svg + bloco)
 
     if motor_ids:
-        svg = _injetar_motor_corte(svg, [el for el, _v, _t in elegiveis], pols_linhas, pols_tampas)
+        svg = _injetar_motor_corte(svg, elegiveis_els, pols_linhas, pols_tampas)
 
     enviados = [sh.id for sh in shapes if sh.id in selecionados]
     enviados.extend(caixas_ids)
