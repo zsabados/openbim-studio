@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-AJ-AVISO: faixa sobre a planta/corte enquanto o desenho completo ainda esta sendo gerado."""
+import gc
+import weakref
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from test_f2_v2d_c7_oraculo import abrir, ligar_cena, mover, parede
@@ -138,6 +141,8 @@ SVG = '<svg xmlns="http://www.w3.org/2000/svg"/>'
 def test_planta_gerando_ate_o_completo_chegar(planta, erros):
     t = planta
     assert t.lig.gerando()
+    t.lig.aviso._relogio.stop()  # o teste manda no tempo
+    t.lig.aviso._inicio = None
     t.lig.aviso.atualizar(0.0)
     t.lig.aviso.atualizar(1.0)
     assert t.lig.aviso.parentWidget() is t.lig.widget and t.lig.aviso.isVisible()
@@ -208,3 +213,21 @@ def test_andamento_de_pedido_trocado_nao_vale(av):
     av.lig._chave = "k2"
     av.a.atualizar(1.1)
     assert av.a.barra.maximum() == 0 and "2 de 5" not in av.a.texto()
+
+
+@pytest.mark.parametrize("atraso, mostrada", [(1e9, False), (0.0, True)])
+def test_fechar_a_aba_libera_a_ligacao(janela8, monkeypatch, atraso, mostrada):
+    from openbim_app.planta2d import aviso_geracao
+    monkeypatch.setattr(aviso_geracao, "ATRASO_S", atraso)
+    t = janela8
+    ligar_cena(t, monkeypatch)
+    lig = abrir(t)
+    QTest.qWait(300)  # o relogio real da faixa bate
+    assert (lig.aviso.parentWidget() is not None) is mostrada
+    morta = weakref.ref(lig)
+    del lig
+    t.w.fechar_aba(t.w.abas.indice_ativo())
+    QTest.qWait(300)
+    QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+    gc.collect()
+    assert morta() is None

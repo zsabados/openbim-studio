@@ -48,6 +48,7 @@ class AvisoGeracao(QFrame):
         lig = self._lig
         if not lig.aberta():
             self._relogio.stop()
+            self.deleteLater()  # sem dono se nunca apareceu: seguraria a ligacao inteira
             return
         if lig.gerando():
             self._ocioso = None
