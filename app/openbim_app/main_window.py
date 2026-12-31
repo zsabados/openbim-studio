@@ -2262,7 +2262,7 @@ class MainWindow(QMainWindow):
     def gerente_planta(self):
         if self._gerente_planta is None:
             from openbim_app.desenho.gerente import GerenteDesenho  # tardio (ADR-004)
-            self._gerente_planta = GerenteDesenho(parent=self)
+            self._gerente_planta = GerenteDesenho(teto_memoria_mb=3800.0, parent=self)
         return self._gerente_planta
 
     def _atualizar_aviso_planta(self, *_) -> None:
@@ -2710,6 +2710,7 @@ class MainWindow(QMainWindow):
         self._recarga = r
         self._vp_pronto = self._primeiro_lote_3d = False
         antiga, self._da_copia = self._da_copia, copia
+        v.copia_sem_cache = copia
         v.abrir_ifc(copia, resumo=self._resumo)  # cancela e espera a carga velha: só então a cópia velha pode sair
         self._apagar(antiga)
         v.definir_camera_salva_aplicada(True)
@@ -3923,6 +3924,7 @@ class MainWindow(QMainWindow):
 
             def da_copia(copia):
                 self._da_copia = copia
+                self.viewport_3d.copia_sem_cache = copia
                 self.viewport_3d.abrir_ifc(copia, resumo=self._resumo)
                 self.viewport_3d._adaptador._ultimo = None
 

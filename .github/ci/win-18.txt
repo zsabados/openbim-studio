@@ -1,2 +1,7 @@
 tests/test_f2_desemp_a1_sob_demanda_oraculo.py
 tests/test_f2_desemp_f4_arraste_oraculo.py
+tests/test_f2_desemp_f5_memoria_oraculo.py
+tests/test_f2_desemp_f5_varias_malhas.py
+tests/test_f2_desemp_o2_1_oraculo.py
+tests/test_f2_desemp_o2_2_cache3d_oraculo.py
+tests/test_f2_desemp_o2_2_disco_lento.py

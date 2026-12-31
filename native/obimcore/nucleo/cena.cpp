@@ -131,6 +131,20 @@ std::vector<std::shared_ptr<Dados>> DadosCena::preparar(const LoteBruto& L) {
   return r;
 }
 
+void DadosCena::indexar(const std::shared_ptr<Dados>& d) {
+  for (size_t k = 0; k < d->objs.size(); ++k) indice_[d->objs[k].guid].emplace_back(d, k);
+}
+
+void DadosCena::desindexar(const Dados* d) {
+  for (const auto& o : d->objs) {
+    auto it = indice_.find(o.guid);
+    if (it == indice_.end()) continue;
+    auto& vec = it->second;
+    vec.erase(std::remove_if(vec.begin(), vec.end(), [d](const RefObjeto& r) { return r.first.get() == d; }), vec.end());
+    if (vec.empty()) indice_.erase(it);
+  }
+}
+
 void DadosCena::recalcular_caixa() {
   for (int a = 0; a < 3; ++a) { cmin_[a] = 1e30; cmax_[a] = -1e30; }
   for (auto& d : lotes_) for (int a = 0; a < 3; ++a) { cmin_[a] = (std::min)(cmin_[a], d->cmin[a]); cmax_[a] = (std::max)(cmax_[a], d->cmax[a]); }
@@ -141,7 +155,7 @@ int64_t DadosCena::adicionar_lote(const LoteBruto& lote) {
   std::lock_guard<std::mutex> l(m_);  // só o essencial sob o mutex: todos os sub-lotes entram juntos, com sequências seguidas e um único ++ver_
   if (auto* r = referencia(lotes_); r && lote.v.n && !std::equal(ds[0]->desl, ds[0]->desl + 3, r->desl)) throw std::invalid_argument("deslocamento diferente do primeiro lote da cena");
   for (auto& d : ds) {
-    d->seq = ++seq_; lotes_.push_back(d);
+    d->seq = ++seq_; lotes_.push_back(d); indexar(d);
     for (int a = 0; a < 3; ++a) { cmin_[a] = (std::min)(cmin_[a], d->cmin[a]); cmax_[a] = (std::max)(cmax_[a], d->cmax[a]); }
   }
   ++ver_;
@@ -163,6 +177,10 @@ int64_t DadosCena::atualizar(const LoteBruto* lote_novo, std::set<std::string> r
       if (auto* r = referencia(ls); r && lote_novo && lote_novo->v.n && !std::equal(novos[0]->desl, novos[0]->desl + 3, r->desl)) { desl_ruim = true; break; }
       if (novos.empty()) novos.push_back(std::make_shared<Dados>());  // marcador vazio: leva a sequência até a placa (prefixo contínuo)
       for (auto& n : novos) { n->seq = seq = ++seq_; ls.push_back(n); }  // sub-lotes com sequências seguidas; devolve a do último
+      for (size_t k = 0; k < lotes_.size(); ++k) {
+        if (ls[k].get() != lotes_[k].get()) { desindexar(lotes_[k].get()); indexar(ls[k]); }
+      }
+      for (auto& n : novos) indexar(n);
       lotes_ = std::move(ls); ++ver_;
       if (mudou) recalcular_caixa();  // T30b2: a troca NÃO sobe ger_ (o motor reenvia por posição, comparando ponteiros); só limpar() sobe
       else for (auto& n : novos) for (int a = 0; a < 3; ++a) { cmin_[a] = (std::min)(cmin_[a], n->cmin[a]); cmax_[a] = (std::max)(cmax_[a], n->cmax[a]); }
@@ -174,8 +192,26 @@ int64_t DadosCena::atualizar(const LoteBruto* lote_novo, std::set<std::string> r
 }
 
 void DadosCena::limpar() {
-  std::lock_guard<std::mutex> l(m_); lotes_.clear(); ++ger_; ++ver_;
+  std::lock_guard<std::mutex> l(m_); lotes_.clear(); indice_.clear(); ++ger_; ++ver_;
   for (int a = 0; a < 3; ++a) { cmin_[a] = 1e30; cmax_[a] = -1e30; }
+}
+
+std::vector<RefObjeto> DadosCena::buscar(const std::string& guid) {
+  std::lock_guard<std::mutex> l(m_);
+  auto it = indice_.find(guid);
+  if (it == indice_.end()) return {};
+  return it->second;
+}
+
+bool DadosCena::contem(const std::string& guid) {
+  std::lock_guard<std::mutex> l(m_);
+  return indice_.find(guid) != indice_.end();
+}
+
+std::optional<std::string> DadosCena::primeiro_ausente(const std::set<std::string>& guids) {
+  std::lock_guard<std::mutex> l(m_);
+  for (const auto& g : guids) if (indice_.find(g) == indice_.end()) return g;
+  return std::nullopt;
 }
 
 bool DadosCena::caixa(double mn[3], double mx[3]) {

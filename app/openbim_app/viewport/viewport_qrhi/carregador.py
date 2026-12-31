@@ -8,18 +8,22 @@ Durante a carga o pai não abre o arquivo (`manter_arquivo=True` abre depois que
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import multiprocessing
 import os
 import queue
+import re
 import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 import numpy as np
 
-from . import foto_arquivo
+from . import cache_malhas, foto_arquivo
+from .foto_arquivo import cancelar_com
 from ..formato_malha import DTYPE_OBJETO, DTYPE_VERTICE, LoteMalha
 
 log = logging.getLogger("openbim.viewport")
@@ -31,6 +35,7 @@ TETO_FATOR = 6  # teto absoluto por peça = TETO_FATOR * limite(), sem mensagem 
 G_CRESCIMENTO_MB = 1000  # crescimento da memória do filho dentro de um bloco que pede o reinício (mesma unidade de pico_memoria_mb)
 MOTIVO_SEM_GEOMETRIA = "o conversor não achou geometria nesta peça"
 MOTIVO_CORTE = "esta carga já tinha peças lentas demais; a peça foi mostrada como caixa sem tentar de novo"
+_MOTIVOS_CACHE_OK = frozenset({MOTIVO_SEM_GEOMETRIA, "o conversor não devolveu geometria para esta peça"})
 
 
 @dataclass(frozen=True)
@@ -54,6 +59,7 @@ class ResumoCarga:
     blocos: list = field(default_factory=list)  # só modo normal: por bloco {bloco, filho, base_mb, max_mb, fim_mb, atraso_armar_s, armado, falhas_leitura, max_silencio_s, primeira_mb, tarde, pos_emitir_mb}
     registro_reinicio: list = field(default_factory=list)  # por reinício feito {bloco, fonte "vigia"|"gancho", base_mb, decisao_mb, atraso_armar_s, decisao_tarde, max_silencio_s}
     pico_filhos_mb: list = field(default_factory=list)  # pico de memória de cada filho, na ordem em que nasceram (o morto entra com o pico lido antes do kill; None = sem leitura)
+    cache_hit: bool = False
 
 
 class _Cancelado(Exception):
@@ -142,25 +148,43 @@ class VigiaProgresso:
         return self.limite_s is not None and self._agora() - self._ultimo >= self.limite_s
 
 
+_AUTO = object()
+
+
+def _limites_adaptativos(caminho: str) -> tuple[int, int]:
+    """(tamanho_bloco, teto_threads) conforme tamanho do IFC; erro de leitura cai no padrao."""
+    try:
+        mb = os.path.getsize(caminho) / (1024 * 1024)
+    except OSError:
+        mb = 0.0
+    if mb >= 150.0:
+        return 32, 2
+    if mb >= 50.0:
+        return 64, 4
+    return 250, 8
+
+
 class CarregadorMalhas:
     # a híbrida tenta a biblioteca rápida e cai na "opencascade" nos recortes de abertura.
     # Curiosidade: has_geometry_library() responde falso para esse nome, mas o iterador o aceita.
-    def __init__(self, caminho, threads=None, tamanho_bloco=250, fila_max=4,
+    def __init__(self, caminho, threads=None, tamanho_bloco=_AUTO, fila_max=4,
                  excluir=("IfcFeatureElementSubtraction", "IfcSpace", "IfcAnnotation", "IfcGrid"),
                  biblioteca="hybrid-cgal-simple-opencascade", max_bytes_lote=MAX_BYTES_LOTE, manter_arquivo=False,
-                 limite_peca_s=20.0, limite_abrir_s=600.0, max_pecas_condenadas=20, max_espera_s=120.0):
+                 limite_peca_s=20.0, limite_abrir_s=600.0, max_pecas_condenadas=20, max_espera_s=120.0, usar_cache=True):
         self.caminho = str(caminho)
         self.biblioteca = str(biblioteca)
         self.max_bytes_lote = int(max_bytes_lote)
         self.manter_arquivo = bool(manter_arquivo)
+        self.usar_cache = bool(usar_cache)  # False: cópia temporária, que não vai ao cache 3D
         self.limite_peca_s = None if limite_peca_s is None else float(limite_peca_s)  # None desliga
         self.limite_abrir_s = None if limite_abrir_s is None else float(limite_abrir_s)
         # orçamento da carga (peças mostradas como caixa por lentidão ou queda; segundos gastos em esperas)
         self.max_pecas_condenadas = int(max_pecas_condenadas)
         self.max_espera_s = float(max_espera_s)
-        # no máximo 8 fios por padrão (cada fio a mais custa ~70 MB no filho e quase não ganha tempo)
-        self.threads = int(threads) if threads else max(1, min(8, (os.cpu_count() or 2) - 1))
-        self.tamanho_bloco = int(tamanho_bloco)
+        bloco_auto, teto_threads = _limites_adaptativos(self.caminho)
+        # teto adaptativo de fios por padrão (cada fio a mais custa ~70 MB no filho e quase não ganha tempo)
+        self.threads = int(threads) if threads else max(1, min(teto_threads, (os.cpu_count() or 2) - 1))
+        self.tamanho_bloco = bloco_auto if (tamanho_bloco is _AUTO or tamanho_bloco is None) else int(tamanho_bloco)
         self.excluir = tuple(excluir)
         self._fila = queue.Queue(maxsize=max(1, int(fila_max)))
         self._cancelar = threading.Event()
@@ -186,6 +210,13 @@ class CarregadorMalhas:
         self._base_mb = None  # memória do filho no início do bloco em curso (None = vigia desarmado)
         self._prox_vigia = 0.0
         self._isolado = False  # o filho atual está em modo isolado (o reinício planejado só vale no modo normal)
+
+    _sig = inspect.signature(__init__)
+    __init__.__signature__ = _sig.replace(parameters=[
+        p.replace(default=250) if p.name == "tamanho_bloco" else p
+        for p in _sig.parameters.values()
+    ])
+    del _sig
 
     # ---- interface pública ----
     @property
@@ -271,6 +302,97 @@ class CarregadorMalhas:
             except queue.Full:
                 pass
 
+    def _resetar_para_miss(self, est):
+        self._produtos = {}
+        self._fase = None
+        self._lotes_produzidos = 0
+        est["produtos_total"] = 0
+        est["sem"] = []
+        est["resolvidos"] = set()
+        est["desl"] = None
+        est["lotes"] = 0
+        est["ids"] = set()
+        est["tri"] = 0
+        est["vert"] = 0
+
+    def _tentar_ler_cache(self, est, pasta_cache, chave) -> bool:
+        t_geo = time.perf_counter()
+        emitidos = 0
+
+        def ao_meta(meta, desl):
+            self._produtos = {
+                int(i): (g, c, n, None) for i, g, c, n in meta["produtos"]
+            }
+            est["produtos_total"] = meta["produtos_total"]
+            est["sem"] = [tuple(s) for s in meta["sem_malha"]]
+            est["resolvidos"].update(d[0] for d in est["sem"])
+            est["desl"] = desl
+            self._fase = "convertendo"
+
+        def ao_lote(lote):
+            nonlocal emitidos
+            self._contar_lote(est, lote)
+            self._colocar(lote)
+            emitidos += 1
+
+        try:
+            ok = cache_malhas.ler_cache_streaming(
+                pasta_cache,
+                chave,
+                ao_metadados=ao_meta,
+                ao_lote=ao_lote,
+                cancelar=self._checar,
+            )
+        except _Cancelado:
+            raise
+        except Exception as exc:
+            log.warning("Cache 3D inválido ou ilegível (%s): caindo para conversão", exc)
+            if emitidos == 0:
+                self._resetar_para_miss(est)
+                return False
+            raise
+        if not ok:
+            self._resetar_para_miss(est)
+            return False
+        est["t"]["geometria_s"] = time.perf_counter() - t_geo
+        return True
+
+    def _finalizar_cache(self, est, trocou, verificou_foto):
+        escritor = est.get("escritor")
+        if escritor is None:
+            return
+        try:
+            pode = (
+                est["estado"] == "concluido"
+                and not self._cancelar.is_set()
+                and self._descartados == 0
+                and est["erro"] is None
+                and not est["simp"]
+                and len(est["resolvidos"]) == est["produtos_total"]
+                and len(self._produtos) == est["produtos_total"]
+                and all(m in _MOTIVOS_CACHE_OK for _i, _g, _c, m in est["sem"])
+                and escritor.lotes_gravados == est["lotes"]
+            )
+            if pode:
+                mudou = trocou if verificou_foto else foto_arquivo.mudou(self.caminho, est["foto"], com_soma=True)
+                if mudou is None and not self._cancelar.is_set() and self._descartados == 0:
+                    escritor.finalizar(
+                        deslocamento=est["desl"],
+                        produtos_total=est["produtos_total"],
+                        produtos=self._produtos,
+                        sem_malha=est["sem"],
+                        triangulos=est["tri"],
+                        vertices=est["vert"],
+                        produtos_com_malha=len(est["ids"]),
+                        cancelado=lambda: self._cancelar.is_set() or self._descartados > 0,
+                    )
+                    return
+        except _Cancelado:
+            est["estado"] = "cancelado"
+        except Exception as exc:
+            log.warning("Falha ao finalizar cache 3D em disco: %s", exc)
+        escritor.abortar()
+
     def _trabalhar(self):
         """Thread leitora e vigia: cria o filho (processo_malhas), lê as mensagens e alimenta a fila."""
         t0 = time.perf_counter()
@@ -278,10 +400,31 @@ class CarregadorMalhas:
                "lotes": 0, "sem": [], "t": {"abrir_s": 0.0, "listar_s": 0.0, "geometria_s": 0.0}, "msgs": [],
                "pico_filho": 0.0, "foto": None, "resolvidos": set(), "simp": [], "desl": None, "acusadas": 0, "espera": 0.0,
                "filhos": 0, "reinicios": [], "conv_global": 0, "alvos": _alvos_reinicio_teste(),
-               "blocos": [], "reg_reinicio": [], "picos": []}
+               "blocos": [], "reg_reinicio": [], "picos": [], "escritor": None}
+        cache_hit = False
         try:
-            est["foto"] = foto_arquivo.tirar(self.caminho, com_soma=self.manter_arquivo)  # antes de qualquer filho; a soma (lê o arquivo todo) só vale com manter_arquivo
-            self._ler(est)
+            cancelar_com(self._checar)
+            usar_cache = self.usar_cache and cache_malhas.cache_ativo()
+            est["foto"] = foto_arquivo.tirar(self.caminho, com_soma=usar_cache or self.manter_arquivo)
+            pasta_cache = chave = None
+            if usar_cache and est["foto"] and est["foto"].get("soma"):
+                pasta_cache = cache_malhas.pasta_malhas3d()
+                chave = cache_malhas.chave_cache(
+                    est["foto"],
+                    excluir=self.excluir,
+                    biblioteca=self.biblioteca,
+                    max_bytes_lote=self.max_bytes_lote,
+                    versao_ifc=_versao_ifcopenshell(),
+                )
+                cache_hit = self._tentar_ler_cache(est, pasta_cache, chave)
+            if not cache_hit:
+                if pasta_cache is not None and chave is not None:
+                    try:
+                        est["escritor"] = cache_malhas.EscritorCacheMalhas(pasta_cache, chave)
+                    except Exception as exc:
+                        log.warning("Não foi possível iniciar o cache 3D em disco: %s", exc)
+                        est["escritor"] = None
+                self._ler(est)
             est["estado"] = "concluido"
         except _Cancelado:
             est["estado"] = "cancelado"
@@ -289,20 +432,30 @@ class CarregadorMalhas:
             est["estado"], est["erro"] = "erro", f"{type(e).__name__}: {str(e) or 'erro desconhecido'}"
         try:
             est["t"]["total_s"] = time.perf_counter() - t0
+            trocou = None
+            verificou_foto = False
             if est["estado"] == "concluido" and self.manter_arquivo:  # só depois que o filho terminou (picos não se somam)
                 try:
                     import ifcopenshell
                     trocou = foto_arquivo.mudou(self.caminho, est["foto"], com_soma=True)
+                    verificou_foto = True
                     if trocou:
                         raise RuntimeError(trocou)
                     self._arquivo = ifcopenshell.open(self.caminho)
+                except _Cancelado:
+                    est["estado"] = "cancelado"
                 except Exception as e:
                     est["msgs"].append(f"não foi possível manter o arquivo aberto: {e}")
+            self._finalizar_cache(est, trocou if verificou_foto else None, verificou_foto)
             self._resumo = ResumoCarga(
                 est["estado"], est["erro"], est["produtos_total"], len(est["ids"]), est["tri"], est["vert"],
                 est["lotes"], est["sem"], est["t"], self.threads, self.tamanho_bloco, est["msgs"] + self._linhas_resumo(est["simp"]),
-                est["pico_filho"], est["simp"], est["filhos"], est["reinicios"], est["blocos"], est["reg_reinicio"], est["picos"])
+                est["pico_filho"], est["simp"], est["filhos"], est["reinicios"], est["blocos"], est["reg_reinicio"], est["picos"],
+                cache_hit=cache_hit)
         finally:  # o resumo existe ou não, quem espera nunca fica preso
+            if est["escritor"] is not None:
+                est["escritor"].abortar()
+                est["escritor"] = None
             self._pronto.set()
 
     def _linhas_resumo(self, simp):
@@ -704,6 +857,13 @@ class CarregadorMalhas:
             self._contar_lote(est, dados)
             dados = replace(dados, indice_lote=est["lotes"] - 1, produtos_feitos=len(est["resolvidos"]),
                             produtos_total=est["produtos_total"])
+            if est.get("escritor") is not None:
+                try:
+                    est["escritor"].gravar_lote(dados)
+                except Exception as exc:
+                    log.warning("Falha ao gravar cache 3D em disco: %s", exc)
+                    est["escritor"].abortar()
+                    est["escritor"] = None
             self._colocar(dados)
         elif tipo == "feitos":
             self._feitos.add(dados)
@@ -731,6 +891,23 @@ class CarregadorMalhas:
         """Só registro. A memória depois de `emitir` do bloco anterior chega no `bloco` seguinte (ou no `fim`)."""
         if self._reg is not None and dados.get("pos_emitir_mb") is not None:
             self._reg["pos_emitir_mb"] = float(dados["pos_emitir_mb"])
+
+
+def _versao_ifcopenshell() -> str:
+    mod = sys.modules.get("ifcopenshell")
+    if mod is not None:
+        return str(getattr(mod, "__version__", ""))
+    try:
+        import importlib.util
+        spec = importlib.util.find_spec("ifcopenshell")
+        if spec and spec.origin:
+            txt = Path(spec.origin).read_text(encoding="utf-8", errors="ignore")
+            m = re.search(r'^__version__\s*=\s*(?:version\s*=\s*)?["\']([^"\']+)["\']', txt, re.M)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return ""
 
 
 def _alvos_reinicio_teste():

@@ -2,6 +2,7 @@
 """Motor de desenho de planta (modo pavimento do motor SVG, sem criar entidade no arquivo)."""
 import contextlib
 import functools
+import gc
 import inspect
 import json
 import math
@@ -9,6 +10,7 @@ import multiprocessing
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import traceback
@@ -1876,6 +1878,32 @@ LIMIAR_MEGAGRUPO_PECAS = 200
 
 
 _AJUDANTES = 2  # acima disso nao ajuda: o piso e a peca mais lenta
+
+
+def _liberar_memoria() -> None:
+    """Libera ciclos e devolve arenas livres ao SO ao encerrar planta/corte (Linux)."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim.argtypes = [ctypes.c_size_t]
+            libc.malloc_trim(0)
+        except Exception:
+            pass
+
+
+def _n_ajudantes(arquivo) -> int:
+    """Usa 1 ajudante com RSS alto no pai (>= 1500 MB) ou IFC >= 100 MB."""
+    if sys.platform.startswith("linux") and construtor.rss_mb() >= 1500.0:
+        return 1
+    if arquivo:
+        try:
+            if os.path.getsize(arquivo) >= 100 * 1024 * 1024:
+                return 1
+        except OSError:
+            pass
+    return _AJUDANTES
 _FOLGA_MUDA = 0.01  # cobre curva facetada
 # shortcut: lote + refazer cabem nos 180 s do pai (auxiliar.LIMITE_PADRAO_S); rever se maquina lenta estourar
 _LIMITE_LOTE_S, _LIMITE_REFAZER_S = 90.0, 60.0
@@ -2145,9 +2173,10 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list,
             if ajudante is not None:
                 ajudante.fechar()
 
+    n_aj = _n_ajudantes(pedido.get("arquivo"))
     enfileirar(certas)
-    with ThreadPoolExecutor(max_workers=_AJUDANTES) as ex:
-        trab_futuros = [ex.submit(trabalhador) for _ in range(_AJUDANTES)]
+    with ThreadPoolExecutor(max_workers=n_aj) as ex:
+        trab_futuros = [ex.submit(trabalhador) for _ in range(n_aj)]
         try:
             if pedido.get("motor_visivel") and restantes:
                 from obim_geometria import componentes
@@ -2167,7 +2196,7 @@ def _planta_por_peca(pedido: dict, base: dict, f, formas: dict, restantes: list,
                     break
             raise
         finally:
-            for _ in range(_AJUDANTES):
+            for _ in range(n_aj):
                 fila.put(None)
             for fut in trab_futuros:
                 fut.result()
@@ -3113,53 +3142,58 @@ def _processar_parcial_com_cache(f, abrir_s: float, pedido: dict, so_ids: set[in
 
 def processar(pedido: dict, fase=None) -> dict:
     """Com `so_ids` (parcial): prova quais mexidas não têm linha e desenha só o resto; sem prova, o inteiro (sem `parcial`)."""
-    if "so_ids" not in pedido:
-        return _processar(pedido, fase)
-    erro = _conferir_assinatura(pedido)
-    if erro is not None:
-        return erro
-    so_ids = set(pedido["so_ids"])
-    pegadas_cache = pedido.get("pegadas_cache")
-    if pegadas_cache is not None and (not pedido.get("sem_projecao") or pedido.get("moveis_como_caixa")):
-        pegadas_cache = None
-    reduzido_ids = pedido.get("reduzido_ids") if pegadas_cache is not None else None
-    # sem so_ids nos subpedidos; a prova não roda em arquivo lazy (cache)
-    pedido_limpo = {
-        k: v for k, v in pedido.items()
-        if k not in ("so_ids", "pasta_cache_geometria", "pegadas_cache", "reduzido_ids")
-    }
-    vista = pedido_limpo.get("vista")
-    pav_guid = vista.get("pavimento") if isinstance(vista, dict) else None
-    f, abrir_s = None, 0.0
-    if pegadas_cache is not None or pedido_limpo.get("motor_visivel"):
-        try:
-            t_a0 = time.perf_counter()
-            f = _abrir_ifc(pedido_limpo.get("arquivo"), pav_guid)
-            abrir_s = time.perf_counter() - t_a0
-            with _sem_rastro(f):
-                erro = _conferir_elementos({**pedido_limpo, **({"reduzido_ids": reduzido_ids} if reduzido_ids is not None else {})}, f)
-                if erro is not None:
-                    return erro
-                if pegadas_cache is not None:
-                    return _processar_parcial_com_cache(f, abrir_s, pedido_limpo, so_ids, pegadas_cache, fase)
-                from obim_geometria import componentes
-                mudas = componentes.pecas_sem_linha(f, [i for i, _ in pedido_limpo["elementos"]], vista["altura_corte_m"])
-        except Exception as e:
-            return {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
-    else:
-        mudas = set()
-    if mudas is None:
-        return _processar(pedido_limpo, fase, f=f, abrir_s=abrir_s, ja_conferido=True)
-    pedido_limpo.pop("motor_visivel", None)
-    pedido_limpo["elementos"] = [e for e in pedido_limpo["elementos"] if e[0] in so_ids and e[0] not in mudas]
-    parcial = [i for i, _ in pedido_limpo["elementos"]]
-    if not parcial:
-        return {"ok": True, "svg": _normalizar_svg_vazio(""), "n_paths": 0, "enviados": [], "parcial": [],
-                "tempos": {"abrir_s": float(abrir_s), "geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0}}
-    resp = _processar(pedido_limpo, fase, f=f, abrir_s=abrir_s, ja_conferido=(f is not None))
-    if resp.get("ok"):
-        resp["parcial"] = parcial
-    return resp
+    em_lote = getattr(_LOTE_TLS, "cache", None) is not None
+    try:
+        if "so_ids" not in pedido:
+            return _processar(pedido, fase)
+        erro = _conferir_assinatura(pedido)
+        if erro is not None:
+            return erro
+        so_ids = set(pedido["so_ids"])
+        pegadas_cache = pedido.get("pegadas_cache")
+        if pegadas_cache is not None and (not pedido.get("sem_projecao") or pedido.get("moveis_como_caixa")):
+            pegadas_cache = None
+        reduzido_ids = pedido.get("reduzido_ids") if pegadas_cache is not None else None
+        # sem so_ids nos subpedidos; a prova não roda em arquivo lazy (cache)
+        pedido_limpo = {
+            k: v for k, v in pedido.items()
+            if k not in ("so_ids", "pasta_cache_geometria", "pegadas_cache", "reduzido_ids")
+        }
+        vista = pedido_limpo.get("vista")
+        pav_guid = vista.get("pavimento") if isinstance(vista, dict) else None
+        f, abrir_s = None, 0.0
+        if pegadas_cache is not None or pedido_limpo.get("motor_visivel"):
+            try:
+                t_a0 = time.perf_counter()
+                f = _abrir_ifc(pedido_limpo.get("arquivo"), pav_guid)
+                abrir_s = time.perf_counter() - t_a0
+                with _sem_rastro(f):
+                    erro = _conferir_elementos({**pedido_limpo, **({"reduzido_ids": reduzido_ids} if reduzido_ids is not None else {})}, f)
+                    if erro is not None:
+                        return erro
+                    if pegadas_cache is not None:
+                        return _processar_parcial_com_cache(f, abrir_s, pedido_limpo, so_ids, pegadas_cache, fase)
+                    from obim_geometria import componentes
+                    mudas = componentes.pecas_sem_linha(f, [i for i, _ in pedido_limpo["elementos"]], vista["altura_corte_m"])
+            except Exception as e:
+                return {"ok": False, "erro": {"tipo": type(e).__name__, "mensagem": str(e), "rastro": traceback.format_exc()}}
+        else:
+            mudas = set()
+        if mudas is None:
+            return _processar(pedido_limpo, fase, f=f, abrir_s=abrir_s, ja_conferido=True)
+        pedido_limpo.pop("motor_visivel", None)
+        pedido_limpo["elementos"] = [e for e in pedido_limpo["elementos"] if e[0] in so_ids and e[0] not in mudas]
+        parcial = [i for i, _ in pedido_limpo["elementos"]]
+        if not parcial:
+            return {"ok": True, "svg": _normalizar_svg_vazio(""), "n_paths": 0, "enviados": [], "parcial": [],
+                    "tempos": {"abrir_s": float(abrir_s), "geo_s": 0.0, "write_s": 0.0, "finalize_s": 0.0}}
+        resp = _processar(pedido_limpo, fase, f=f, abrir_s=abrir_s, ja_conferido=(f is not None))
+        if resp.get("ok"):
+            resp["parcial"] = parcial
+        return resp
+    finally:
+        if not em_lote:
+            _liberar_memoria()
 
 
 def processar_lote(pedido: dict, fase=None) -> dict:
@@ -3193,3 +3227,4 @@ def processar_lote(pedido: dict, fase=None) -> dict:
         _LOTE_TLS.cache = anterior_tls
         if eh_main:
             _ARQ_LOTE = anterior
+        _liberar_memoria()

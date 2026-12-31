@@ -88,6 +88,14 @@ def pasta_geometria() -> Path:
     return pasta_padrao().parent / "geometria"
 
 
+def pasta_malhas3d() -> Path:
+    """Pasta de cache das malhas 3D em disco. Não cria nada."""
+    ambiente = os.environ.get("OBIM_CACHE_DIR")
+    if ambiente:
+        return Path(ambiente) / "malhas3d"
+    return pasta_padrao().parent / "malhas3d"
+
+
 def _serializar(valor, vistos, ctrl: _ControleChave | None = None):
     """Converte um valor IFC (ou primitivo) em algo determinístico para o hash."""
     if ctrl is not None:
