@@ -6,6 +6,7 @@ tests/test_f2_desemp_c4a_oraculo.py
 tests/test_f2_desemp_cache_na_tela.py
 tests/test_f2_desemp_completo_depois.py
 tests/test_f2_desemp_corte_corpo_e_tapa.py
+tests/test_f2_desemp_corte_duas_body.py
 tests/test_f2_desemp_corte_oraculo.py
 tests/test_f2_desemp_f1_oraculo.py
 tests/test_f2_desemp_f2_planta_parcial_oraculo.py
