@@ -90,6 +90,41 @@ def test_parede_com_3d_atrasado_e_movel_apagado(casa_hibrida):  # noqa: F811
     assert t.N in lig.widget._completo and not lig.simplificada()
 
 
+def test_desfazer_apagar_parede_e_movel_ja_mexido(casa_hibrida):  # noqa: F811
+    t = casa_hibrida
+    w, m = _caixas(t, ("IfcWall", 40, 5, 0, 3, .2, 2.8), ("IfcFurniture", 40, 0, 0, .5, .5, .7))
+    _andar_movel(t, m, 1.0, 0.0)
+    _quieto(t)
+    _apagar(t, [w, m])
+    _quieto(t)
+    assert not {w, m} & set(t.lig.widget._completo)
+    t.w.desfazer_global()
+    _quieto(t)
+    assert {w, m} <= set(t.lig.widget._completo) and not t.lig.simplificada()
+
+
+def test_movel_volta_de_nivel_junto_com_parede(casa_hibrida):  # noqa: F811
+    t = casa_hibrida
+    m, = _caixas(t, ("IfcFurniture", 40, 0, 0, .5, .5, .7))
+    w, = _caixas(t, ("IfcWall", 40, 5, 0, 3, .2, 2.8))
+
+    def levar(nivel, *gs):
+        def fn(f):
+            n = f.by_guid(t.niveis[nivel])
+            for e in map(f.by_guid, gs):
+                r = e.ContainedInStructure[0]
+                r.RelatedElements = [x for x in r.RelatedElements if x != e]
+                S7.conter(f, n, e)
+                e.ObjectPlacement.PlacementRelTo = n.ObjectPlacement
+        t.bruto(fn)
+        _quieto(t)
+    levar("Cobertura", m)
+    levar("Cobertura", w)
+    assert not {w, m} & set(t.lig.widget._completo)
+    levar("Térreo", w, m)
+    assert {w, m} <= set(t.lig.widget._completo) and not t.lig.simplificada()
+
+
 def test_parte_de_conjunto_furado_nao_entra_no_dedup():
     f, (pav, _) = S7.estrutura("IFC4")
     k = PA._k(f)
