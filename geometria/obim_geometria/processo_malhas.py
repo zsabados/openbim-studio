@@ -460,6 +460,17 @@ def _mat_assinatura(m):
     return ("E", m.id())
 
 
+def _tem_abertura(p) -> bool:
+    """Abertura na peça ou no conjunto de que ela faz parte: o conversor fura as partes também."""
+    vistos = set()
+    while p is not None and p.id() not in vistos:
+        vistos.add(p.id())
+        if getattr(p, "HasOpenings", ()):
+            return True
+        p = next((r.RelatingObject for r in getattr(p, "Decomposes", ()) or ()), None)
+    return False
+
+
 def _agrupar_mapeados(ifcopenshell, arq, produtos, escala):
     """Separa `produtos` em (dedup_groups, fallback) para instâncias elegíveis de IfcMappedItem."""
     import ifcopenshell.util.element as util_e
@@ -468,7 +479,7 @@ def _agrupar_mapeados(ifcopenshell, arq, produtos, escala):
     grupos, fallback = {}, []
     for p in produtos:
         try:
-            if getattr(p, "HasOpenings", ()) or _varias_malhas(p):  # várias malhas: só `_bloco` escolhe a certa
+            if _tem_abertura(p) or _varias_malhas(p):  # várias malhas: só `_bloco` escolhe a certa
                 fallback.append(p)
                 continue
             body = [r for r in p.Representation.Representations if r.RepresentationIdentifier == "Body"]
