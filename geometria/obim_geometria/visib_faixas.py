@@ -5,12 +5,14 @@ from __future__ import annotations
 import math
 import numpy as np
 
+from obim_geometria import visib_nativo
 from obim_geometria.visib_base import _fatias, _rle_idx
-from obim_geometria.visib_mapa import _filtrar_e_recortar
+from obim_geometria.visib_mapa import _anexar_H, _filtrar_e_recortar
 
 
-def _passagem_faixas_orientadas(P, tv, rem_t, ek_idx, a, b, d, g, tol_z, d_eps, ctx, H_l):
-    """Trata triangulos longos e estreitos alinhados a direcoes dominantes por faixas 1D."""
+def _passagem_faixas_orientadas_py(P, tv, rem_t, ek_idx, a, b, d, g, tol_z, d_eps, ctx, H_l):
+    """Trata triangulos longos e estreitos alinhados a direcoes dominantes por faixas 1D (versao Python)."""
+    visib_nativo.registrar_chamada_py("passagem_faixas_orientadas")
     A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, ea, eb, ex0, ex1, ey0, ey1, ezmin = ctx
     nt_all = len(A)
     eps = abs(d_eps)
@@ -105,3 +107,26 @@ def _passagem_faixas_orientadas(P, tv, rem_t, ek_idx, a, b, d, g, tol_z, d_eps, 
                         tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin, nt_all, tol_z, d_eps, H_l,
                     )
     return rem_t
+
+
+def _passagem_faixas_orientadas(P, tv, rem_t, ek_idx, a, b, d, g, tol_z, d_eps, ctx, H_l):
+    """Trata triangulos longos e estreitos alinhados a direcoes dominantes por faixas 1D."""
+    if visib_nativo.visib_nativo_ligado():
+        fn = visib_nativo.exigir("passagem_faixas_orientadas")
+        A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, ea, eb, ex0, ex1, ey0, ey1, ezmin = ctx
+        rem_out, he, hlo, hhi = fn(
+            np.asarray(P, dtype=np.float64),
+            np.asarray(tv, dtype=np.int64),
+            np.asarray(rem_t, dtype=np.int64),
+            np.asarray(ek_idx, dtype=np.int64),
+            np.asarray(a, dtype=np.float64),
+            np.asarray(b, dtype=np.float64),
+            np.asarray(d, dtype=np.float64),
+            np.asarray(ea, dtype=np.int64),
+            np.asarray(eb, dtype=np.int64),
+            *(np.asarray(v, dtype=np.float64) for v in (A, gx, gy, nx_, ny_, cc_, tx0, tx1, ty0, ty1, tzmax, ex0, ex1, ey0, ey1, ezmin)),
+            float(g), float(tol_z), float(d_eps),
+        )
+        _anexar_H(H_l, (he, hlo, hhi))
+        return rem_out
+    return _passagem_faixas_orientadas_py(P, tv, rem_t, ek_idx, a, b, d, g, tol_z, d_eps, ctx, H_l)

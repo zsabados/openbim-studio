@@ -294,6 +294,7 @@ def gerar_planta(
     leitura=None,
     pegadas_cache: dict | None = None,
     motor_pecas_anterior: Iterable[int] | None = None,
+    excluir_guids: Iterable[str] | None = None,
     _pilha: contextlib.ExitStack | None = None,
 ) -> Planta:
     # Com `leitura` (sessao.ler embrulhado): a janela abre aqui, cobre selecao, chave do cache e IFC reduzido,
@@ -335,6 +336,14 @@ def gerar_planta(
 
     scale = float(ifcopenshell.util.unit.calculate_unit_scale(ifc))
     sel = selecao.selecionar(ifc, gid_vista, categorias_ocultas=cats, sessao=sessao_selecao, filho=filho)
+    excluir_set: set[str] = set()
+    if excluir_guids is not None:
+        excluir_set = set(excluir_guids)
+        if excluir_set:
+            sel = dataclasses.replace(
+                sel,
+                ids=tuple(i for i in sel.ids if getattr(ifc.by_id(i), "GlobalId", None) not in excluir_set),
+            )
     pav = ifc.by_id(sel.pavimento)
     if getattr(pav, "Elevation", None) is None:
         raise SelecaoInvalida(f"Pavimento {pav.Name or pav.GlobalId} sem cota (Elevation); não é possível gerar a planta")
@@ -344,6 +353,8 @@ def gerar_planta(
     so = None
     if so_guids is not None:
         so = _expandir(ifc, so_guids, gid_vista)
+        if excluir_set and so is not None:
+            so = so - excluir_set
     refeitas = None if so is None else tuple(sorted(so))
 
     if not sel.ids:

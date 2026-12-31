@@ -60,6 +60,36 @@ def _fora(v, quadro, eixos) -> bool:
                 or (q.max(axis=0) < (u0 - _FOLGA, v0 - _FOLGA, -quadro.profundidade - _FOLGA)).any())
 
 
+def _fundir_borda_colinear(borda, pontos):
+    """Funde arestas de borda consecutivas colineares e no mesmo sentido (int Python exato)."""
+    n = len(pontos)
+    u_arr, v_arr = np.divmod(borda, n)
+    g_out = np.bincount(u_arr, minlength=n)
+    g_in = np.bincount(v_arr, minlength=n)
+    ant = np.full(n, -1, np.int64)
+    prox = np.full(n, -1, np.int64)
+    ant[v_arr] = u_arr
+    prox[u_arr] = v_arr
+    px = (pontos >> 32).tolist()
+    py = (pontos & 0xffffffff).tolist()
+    ant_l, prox_l = ant.tolist(), prox.tolist()
+    remov = [False] * n
+    for v in np.flatnonzero((g_in == 1) & (g_out == 1)).tolist():
+        u, w = ant_l[v], prox_l[v]
+        dx1, dy1 = px[v] - px[u], py[v] - py[u]
+        dx2, dy2 = px[w] - px[v], py[w] - py[v]
+        if dx1 * dy2 == dy1 * dx2 and dx1 * dx2 + dy1 * dy2 > 0:
+            remov[v] = True
+    segs = []
+    for u, v in zip(u_arr.tolist(), v_arr.tolist()):
+        if not remov[u]:
+            cur = v
+            while remov[cur]:
+                cur = prox_l[cur]
+            segs.append((u, cur))
+    return segs, px, py
+
+
 def _uniao(tri):
     """Uniao dos triangulos em (u, v) so pelas arestas de borda: o miolo nao vai para o shapely."""
     import shapely
@@ -82,12 +112,81 @@ def _uniao(tri):
     j = np.roll(i, -1, axis=1)
     ida, volta = (i * n + j).ravel(), (j * n + i).ravel()
     borda = np.unique(ida[~np.isin(ida, volta)])  # com vizinho dos dois lados nao e borda; dobra continua
-    k = pontos[np.stack(np.divmod(borda, n), axis=1)]
-    linhas = shapely.linestrings((np.stack([k >> 32, k & 0xffffffff], axis=-1) + base) / 1e6)
+    if not len(borda):
+        return shapely.MultiPolygon()
+    segs, px, py = _fundir_borda_colinear(borda, pontos)
+    if not segs:
+        return shapely.MultiPolygon()
+    if len(segs) == 4:
+        bx0, by0 = int(p[..., 0].min()), int(p[..., 1].min())
+        bx1, by1 = int(p[..., 0].max()), int(p[..., 1].max())
+        if bx0 < bx1 and by0 < by1:
+            lados = {(min(px[u], px[v]), min(py[u], py[v]), max(px[u], px[v]), max(py[u], py[v]))
+                     for u, v in segs}
+            if lados == {(bx0, by0, bx1, by0), (bx1, by0, bx1, by1),
+                         (bx0, by1, bx1, by1), (bx0, by0, bx0, by1)}:
+                b0x, b0y = int(base[0]), int(base[1])
+                return shapely.box((bx0 + b0x) / 1e6, (by0 + b0y) / 1e6,
+                                   (bx1 + b0x) / 1e6, (by1 + b0y) / 1e6)
+    coords = np.array([((px[u], py[u]), (px[v], py[v])) for u, v in segs], np.float64)
+    linhas = shapely.linestrings((coords + base) / 1e6)
     faces = shapely.get_parts(shapely.polygonize(shapely.get_parts(shapely.union_all(linhas, grid_size=1e-6))))
-    arvore = shapely.STRtree(shapely.polygons((p + base) / 1e6))
-    dentro = np.unique(arvore.query(shapely.point_on_surface(faces), predicate="intersects")[0])
+    if not len(faces):
+        return shapely.MultiPolygon()
+    if len(faces) * len(p) > 2_000_000:
+        arvore = shapely.STRtree(shapely.polygons((p + base) / 1e6))
+        dentro = np.unique(arvore.query(shapely.point_on_surface(faces), predicate="intersects")[0])
+    else:
+        pts = shapely.get_coordinates(shapely.point_on_surface(faces))
+        q_rel = pts * 1e6 - base
+        eps_m = 16.0 * float(np.finfo(np.float64).eps)
+        b0_abs = max(abs(float(base[0])), abs(float(base[1])))
+        tx0, ty0 = p[..., 0].min(1), p[..., 1].min(1)
+        tx1, ty1 = p[..., 0].max(1), p[..., 1].max(1)
+        pf = p.astype(np.float64)
+        v0x, v0y = pf[:, 0, 0], pf[:, 0, 1]
+        v1x, v1y, v2x, v2y = pf[:, 1, 0], pf[:, 1, 1], pf[:, 2, 0], pf[:, 2, 1]
+        e0x, e0y = v1x - v0x, v1y - v0y
+        e1x, e1y = v2x - v1x, v2y - v1y
+        e2x, e2y = v0x - v2x, v0y - v2y
+        dentro_l = []
+        for k in range(len(faces)):
+            qx, qy = q_rel[k, 0], q_rel[k, 1]
+            err_q = eps_m * max(1.0, abs(float(pts[k, 0]) * 1e6), abs(float(pts[k, 1]) * 1e6), b0_abs)
+            marg = 1.0 + err_q
+            cand = np.flatnonzero((tx0 <= qx + marg) & (tx1 >= qx - marg) & (ty0 <= qy + marg) & (ty1 >= qy - marg))
+            if not len(cand):
+                continue
+            dq0x, dq0y = qx - v0x[cand], qy - v0y[cand]
+            dq1x, dq1y = qx - v1x[cand], qy - v1y[cand]
+            dq2x, dq2y = qx - v2x[cand], qy - v2y[cand]
+            ae0x, ae0y = np.abs(e0x[cand]), np.abs(e0y[cand])
+            ae1x, ae1y = np.abs(e1x[cand]), np.abs(e1y[cand])
+            ae2x, ae2y = np.abs(e2x[cand]), np.abs(e2y[cand])
+            c0 = e0x[cand] * dq0y - e0y[cand] * dq0x
+            c1 = e1x[cand] * dq1y - e1y[cand] * dq1x
+            c2 = e2x[cand] * dq2y - e2y[cand] * dq2x
+            tol0 = 1e-3 + (ae0x + ae0y) * err_q + eps_m * (ae0x * np.abs(dq0y) + ae0y * np.abs(dq0x))
+            tol1 = 1e-3 + (ae1x + ae1y) * err_q + eps_m * (ae1x * np.abs(dq1y) + ae1y * np.abs(dq1x))
+            tol2 = 1e-3 + (ae2x + ae2y) * err_q + eps_m * (ae2x * np.abs(dq2y) + ae2y * np.abs(dq2x))
+            if ((c0 > tol0) & (c1 > tol1) & (c2 > tol2)).any():
+                dentro_l.append(k)
+            elif ((c0 < -tol0) | (c1 < -tol1) | (c2 < -tol2)).all():
+                continue
+            else:
+                amb = cand[(c0 >= -tol0) & (c1 >= -tol1) & (c2 >= -tol2)]
+                if len(amb) and shapely.intersects(shapely.polygons((p[amb] + base) / 1e6), shapely.points(pts[k])).any():
+                    dentro_l.append(k)
+        dentro = np.asarray(dentro_l, np.int64)
+    if len(dentro) == 1:
+        return faces[dentro[0]]
     return shapely.coverage_union_all(faces[dentro]) if len(dentro) else shapely.MultiPolygon()
+
+
+def _aneis_de_uniao(u):
+    """Aneis externos de uma geometria shapely produzida por `_uniao`."""
+    import shapely
+    return tuple(_anel(r.exterior) for x in shapely.get_parts(u) for r in _sem_furos(x))
 
 
 def _silhueta(tri, caixa_so):
@@ -95,12 +194,11 @@ def _silhueta(tri, caixa_so):
     import shapely
     if caixa_so:
         pols = [shapely.box(*tri[..., :2].min((0, 1)), *tri[..., :2].max((0, 1)))]
-    else:
-        pols = shapely.get_parts(_uniao(tri))
-    return tuple(_anel(r.exterior) for x in pols for r in _sem_furos(x))
+        return tuple(_anel(r.exterior) for x in pols for r in _sem_furos(x))
+    return _aneis_de_uniao(_uniao(tri))
 
 
-def _sobra(tri, outras, z_topo, tapado, moldura):
+def _sobra(tri, outras, z_topo, tapado, moldura, *, _silhueta=None):
     """Contorno (linhas) do que se ve de uma porta ou janela: a silhueta menos as faces na frente dela.
     A esquadria recuada no vao tem as arestas coincidentes com a borda da parede, que o motor da por tapadas."""
     # shortcut: "na frente" e alem do ponto mais saliente (macaneta, folha aberta); o que fica entre ele e o
@@ -108,8 +206,7 @@ def _sobra(tri, outras, z_topo, tapado, moldura):
     import shapely
     from obim_geometria.visibilidade import _recortar_semi_espaco
 
-    mn, mx = tri[..., :2].min((0, 1)), tri[..., :2].max((0, 1))
-    silhueta = _uniao(tri)
+    silhueta = _uniao(tri) if _silhueta is None else _silhueta
     resto = shapely.difference(silhueta, tapado)
     for q, t in sorted(outras, key=lambda o: len(o[1])):  # da mais leve a mais pesada, ate nao restar nada
         if resto.is_empty:
@@ -118,8 +215,12 @@ def _sobra(tri, outras, z_topo, tapado, moldura):
         f = q[t]
         t = t[(f[..., :2].max(1) >= (x0, y0)).all(1) & (f[..., :2].min(1) <= (x1, y1)).all(1)
               & (f[..., 2].max(1) > z_topo + 1e-4)]
+        if not len(t):
+            continue
         p, t = _recortar_semi_espaco(q, t, q[:, 2])
         p, t = _recortar_semi_espaco(p, t, z_topo + 1e-4 - p[:, 2])
+        if not len(t):
+            continue
         resto = shapely.difference(resto, _uniao(p[t]))
     partes = shapely.get_parts(resto)
     partes = partes[~shapely.is_empty(shapely.buffer(partes, -1e-3))]  # lasca de borda coincidente nao conta
@@ -271,19 +372,39 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
             pecas[g]["ent"] = None
             _log.warning("peca %s: vista falhou, fica fora", g, exc_info=True)
 
+    def _sobra_com_sil(tri, outras, z_topo, atras, moldura):
+        u = _uniao(tri)
+        sil = _aneis_de_uniao(u)
+        try:
+            return sil, _sobra(tri, outras, z_topo, atras, moldura, _silhueta=u), None
+        except Exception as exc:
+            return sil, None, exc
+
+    sobras_com_sil = {g for g in sobras if g in jobs and not jobs[g][1]}
+    for g in sobras_com_sil:
+        del jobs[g]
     with ThreadPoolExecutor(4) as ex:  # as maiores primeiro
         silhuetas = {g: ex.submit(_silhueta, *jobs[g]) for g in sorted(jobs, key=lambda g: -len(jobs[g][0]))}
-        sobras = {g: ex.submit(_sobra, *a) for g, a in sobras.items()}
+        sobras = {g: ex.submit(_sobra_com_sil if g in sobras_com_sil else _sobra, *a) for g, a in sobras.items()}
     for g, m, aneis, aberta, segs, ar, z_topo in prontas:
         try:
             if g in silhuetas:
                 pecas[g]["sil"] = silhuetas[g].result()
             if g in sobras:
-                try:
-                    ar = np.vstack([ar, sobras[g].result()])
-                except Exception:  # fica com as linhas do motor
-                    pecas[g]["ent"] = None
-                    _log.warning("peca %s: contorno da esquadria falhou", g, exc_info=True)
+                if g in sobras_com_sil:
+                    sil, ar_sobra, exc = sobras[g].result()
+                    pecas[g]["sil"] = sil
+                    if exc is not None:
+                        pecas[g]["ent"] = None
+                        _log.warning("peca %s: contorno da esquadria falhou", g, exc_info=exc)
+                    else:
+                        ar = np.vstack([ar, ar_sobra])
+                else:
+                    try:
+                        ar = np.vstack([ar, sobras[g].result()])
+                    except Exception:  # fica com as linhas do motor
+                        pecas[g]["ent"] = None
+                        _log.warning("peca %s: contorno da esquadria falhou", g, exc_info=True)
                 if not len(ar):
                     continue
             pecas[g]["d"] = {"nivel": m.nivel, "outro": False, "eixo": None, "prov": False, "eh_viga": False,

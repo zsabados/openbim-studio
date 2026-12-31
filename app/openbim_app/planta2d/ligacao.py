@@ -4,12 +4,15 @@ Calcula no fundo (1 thread por ligacao, fila FIFO) e aplica na CamadaLeve so na 
 Contrato: docs/state/reports/F2-V2D/C7-api-oraculo.md. Nao importa a janela (a janela importa este modulo, tardio)."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
+import os
 import queue
 import threading
 from collections import OrderedDict, namedtuple
 
+import ifcopenshell.util.element as UE
 import numpy as np
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QApplication
@@ -26,6 +29,31 @@ ATRASO_COMPLETO_MS = 800  # espera depois do ultimo passo antes de pedir o desen
 LIMITE_CACHE_COMPLETO = 4
 _EPS = 1e-6
 _CLASSES_ESQUADRIA = ("IfcDoor", "IfcDoorStandardCase", "IfcWindow", "IfcWindowStandardCase")
+CLASSES_HIBRIDO_MOVEIS = frozenset({
+    "IfcFurnishingElement",
+    "IfcFurniture",
+    "IfcSystemFurnitureElement",
+    "IfcSanitaryTerminal",
+})
+
+
+def _hibrido_moveis_ativo() -> bool:
+    return os.environ.get("OBIM_HIBRIDO_MOVEIS") != "0"
+
+
+def eh_hibrido_movel(ent) -> bool:
+    if ent is None or getattr(ent, "HasOpenings", None):
+        return False
+    for rel in getattr(ent, "IsDecomposedBy", None) or ():
+        if any(getattr(o, "is_a", None) and o.is_a("IfcElement") for o in (getattr(rel, "RelatedObjects", None) or ())):
+            return False
+    cls = ent.is_a()
+    if cls in CLASSES_HIBRIDO_MOVEIS:
+        return True
+    if cls == "IfcFlowTerminal":
+        tp = UE.get_type(ent)
+        return tp is not None and tp.is_a() == "IfcSanitaryTerminalType"
+    return False
 # gl: geracao da limpeza; gp: do parcial (None com cena); refs: niveis em subjacencia; guarda: (malhas a guardar, guids a tirar)
 Calculo = namedtuple("Calculo", "gl gp params preparado remover refs guarda materiais unioes camadas eixos mesmas",
                      defaults=((), ({}, ()), None, None, None, None, False))  # mesmas: so a subjacencia mudou, as pecas nao
@@ -214,6 +242,10 @@ class LigacaoPlanta(QObject):
         self._corte = None  # (pavimento, altura do corte) relidos a cada passo
         self._devendo, self._base = {}, None  # guid -> revisao do passo ainda sem desenho; base do completo (None = pedir inteiro)
         self._pegadas, self._motor_pecas = None, None  # cache de pegadas por guid e ids do motor rapido
+        self._hibrido, self._hibrido_cls, self._hibrido_guids, self._hibrido_base = {}, {}, set(), None
+        self._hibrido_rev, self._hibrido_fallback, self._hibrido_recusados, self._excluir_em_voo = {}, set(), set(), set()
+        self._hibrido_em_voo, self._hibrido_gen = 0, 0
+        self._hibrido_tocados = set()  # mexidos em passo so de movel: o grupo deles no completo e velho
         self._ger.pronto.connect(self._ao_pronto)
         self._ger.falhou.connect(self._ao_falhou)
         self._timer = QTimer(self)
@@ -238,6 +270,44 @@ class LigacaoPlanta(QObject):
         self._submeter(lambda: self._trabalho(lambda a: ({}, ()), self._gl, None, desl))
         self._completo_apos_leve()
 
+    def _hibrido_ativo(self) -> bool:
+        return (
+            getattr(self._v, "_cena", None) is not None
+            and self._params is not None
+            and self._tipo not in ("FORRO", "CORTE")
+            and _hibrido_moveis_ativo()
+        )
+
+    def _snapshot_caixas(self) -> set[str]:
+        lock = getattr(self._v, "_caixas_lock", None)
+        with (lock if lock is not None else contextlib.nullcontext()):
+            return set(self._v._caixas)
+
+    def _limpar_hibrido(self) -> None:
+        self._hibrido.clear()
+        self._hibrido_cls.clear()
+        self._hibrido_guids.clear()
+        self._hibrido_rev.clear()
+        self._hibrido_fallback.clear()
+        self._hibrido_recusados.clear()
+        self._hibrido_base = None
+        self._hibrido_tocados.clear()
+        self._hibrido_em_voo = 0
+        self._hibrido_gen += 1
+
+    def _remover_guids_hibrido(self, guids, *, recusar: bool = False) -> None:
+        for g in guids:
+            self._hibrido.pop(g, None)
+            self._hibrido_cls.pop(g, None)
+            self._hibrido_guids.discard(g)
+            self._hibrido_rev.pop(g, None)
+            self._hach.pop(g, None)
+            if recusar:
+                self._hibrido_recusados.add(g)
+                self._hibrido_tocados.discard(g)
+            else:
+                self._hibrido_recusados.discard(g)
+
     # --- desenho 2D (S11-C5) ---
     def _pedir_desenhos(self, resumo=None) -> None:
         """Le no fundo. Com `resumo`, pede o completo depois, a menos que o passo so tenha mexido em desenho 2D."""
@@ -245,6 +315,12 @@ class LigacaoPlanta(QObject):
         if resumo is not None:
             self._des_passos.append(resumo)
         passos, self._des_passos = self._des_passos, []
+        hibrido_ativo = self._hibrido_ativo() and (self._completo is not None or self._chave is not None)
+        hib_guids = set(self._hibrido_guids)
+        hib_recusados = set(self._hibrido_recusados)
+        hib_base = self._hibrido_base
+        pav_gid = self._params[0] if self._params is not None else None
+        caixas_snap = self._snapshot_caixas() if hibrido_ativo else set()
 
         def de_peca(r):
             guids = {*r.criados, *r.alterados, *r.apagados}
@@ -258,6 +334,7 @@ class LigacaoPlanta(QObject):
         def fn():
             from openbim_app.sessao_modelo import ModeloOcupado
             inteiro = False
+            hib_acao = None
             try:
                 with self._pr.sessao.ler(espera=ESPERA_LER) as a:
                     self._des_guids.update(desenho2d_camada.guids(a))  # acumula: o apagado nao esta no arquivo
@@ -274,28 +351,78 @@ class LigacaoPlanta(QObject):
                         except Exception:  # noqa: BLE001  sem saber o corte: o proximo pedido e inteiro
                             log.warning("planta %s: altura do corte nao relida", self.gid, exc_info=True)
                             self._corte = (None, None)
+                    completo = any(map(de_peca, passos))
+                    if (
+                        completo and not inteiro and hibrido_ativo and passos and pav_gid is not None
+                        and (hib_base is None or (self._corte is not None and self._corte == hib_base[:2]))
+                        and not any(any(r[3:6]) for r in passos)
+                    ):
+                        tocadas = set().union(*(({*r.criados, *r.alterados, *r.apagados} - set(r.so_vista)) for r in passos))
+                        criados = set().union(*(r.criados for r in passos))
+                        apagados = set().union(*(r.apagados for r in passos))
+                        alvos_hib = tocadas - ({pav_gid} if len(tocadas) > 1 and pav_gid not in criados and pav_gid not in apagados else set())
+                        if alvos_hib:
+                            apagar_hib, despromover_hib, atualizar_hib, so_hib = [], [], {}, True
+                            for g in alvos_hib:
+                                try:
+                                    ent = a.by_guid(g)
+                                except (RuntimeError, TypeError):
+                                    ent = None
+                                if ent is None:
+                                    if g in hib_guids:
+                                        apagar_hib.append(g)
+                                    else:
+                                        so_hib = False
+                                elif g in hib_guids:
+                                    if not eh_hibrido_movel(ent):
+                                        despromover_hib.append(g)
+                                        so_hib = False
+                                    elif _nivel(ent, set()) == pav_gid:
+                                        atualizar_hib[g] = ent.is_a()
+                                    else:
+                                        apagar_hib.append(g)
+                                elif (
+                                    g not in hib_recusados
+                                    and eh_hibrido_movel(ent)
+                                    and (g in caixas_snap or (g in criados and getattr(ent, "Representation", None)))
+                                ):
+                                    if _nivel(ent, set()) == pav_gid:
+                                        atualizar_hib[g] = ent.is_a()
+                                    else:
+                                        apagar_hib.append(g)
+                                else:
+                                    so_hib = False
+                            if despromover_hib:
+                                hib_acao = ((), (), {}, tuple(despromover_hib))
+                            elif so_hib:
+                                completo = False
+                                hib_acao = (tuple(sorted(tocadas)), tuple(apagar_hib), atualizar_hib, ())
             except ModeloOcupado:
-                return gl, passos, False, None, False
+                return gl, passos, False, None, False, None
             except Exception:  # vista estragada: fica o que esta na tela; o passo segue como passo de peca
                 log.warning("planta %s: leitura do desenho 2D falhou", self.gid, exc_info=True)
-                return gl, passos, bool(passos), (), bool(passos)
-            return gl, passos, any(map(de_peca, passos)), (lidos,), inteiro
+                return gl, passos, bool(passos), (), bool(passos), None
+            return gl, passos, completo, (lidos,), inteiro, hib_acao
         if self._aberta:
             self._submeter(fn, self._desenhos_lidos, sempre=True)  # nao depende da cena: a limpeza nao descarta
 
     def _desenhos_lidos(self, r) -> None:
-        gl, passos, completo, lidos, inteiro = r
+        gl, passos, completo, lidos, inteiro, hib_acao = r
         if inteiro:  # invalida tambem o que esta em voo
             self._base = self._base_em_voo = None
+            self._limpar_hibrido()
         if completo and gl == self._gl:  # limpeza nao pede desenho sozinha
             self._timer.start()  # 1 pedido do completo, ATRASO_COMPLETO_MS depois do ultimo passo
         if lidos is None:
             if gl == self._gl:
                 self._des_passos[:0] = passos  # classifica quando conseguir ler
             self._timer_des.start()
-        elif lidos:
-            self._des_lidos, self._cortes_lidos = lidos[0]
-            self._entregar_desenhos()
+        else:
+            if lidos:
+                self._des_lidos, self._cortes_lidos = lidos[0]
+                self._entregar_desenhos()
+            if hib_acao is not None and gl == self._gl and self._aberta:
+                self._tratar_acao_hibrida(*hib_acao)
 
     def _ler_desenhos(self, a) -> tuple:
         return desenho2d_camada.ler(a, self.gid)
@@ -353,14 +480,36 @@ class LigacaoPlanta(QObject):
         chave = self._chave_cache_completo(rev)
         if cache is None or chave is None or incompleta:
             return
+        hib = (dict(self._hibrido), dict(self._hibrido_cls), set(self._hibrido_guids), self._hibrido_base)
         cache[chave] = (
             dict(grupos), dict(hach), bool(incompleta),
             list(motor) if motor is not None else None,
             dict(pegadas) if pegadas is not None else None,
+            hib,
         )
         cache.move_to_end(chave)
         while len(cache) > LIMITE_CACHE_COMPLETO:
             cache.popitem(last=False)
+
+    def _atualizar_cache_completo_lru(self) -> None:
+        if (
+            self._completo is not None
+            and self._base is not None
+            and self._base == self._base_de_agora()
+            and not self._simpl
+            and not self._devendo
+            and self._chave is None
+            and not self._hibrido_fallback
+            and self._hibrido_em_voo == 0
+        ):
+            self._guardar_cache_completo(
+                self._pr.historico.revisao,
+                self._completo[1],
+                self._hach,
+                self._simpl,
+                self._motor_pecas,
+                self._pegadas,
+            )
 
     def _restaurar_cache_completo(self, rev, base) -> bool:
         cache = self._cache_completo()
@@ -371,9 +520,19 @@ class LigacaoPlanta(QObject):
         entrada = cache[chave]
         grupos, hach, incompleta, motor = entrada[:4]
         pegadas = entrada[4] if len(entrada) > 4 else None
+        hib = entrada[5] if len(entrada) > 5 else None
         self._completo, self._hach = (rev, dict(grupos)), dict(hach)
         self._pegadas = dict(pegadas) if pegadas is not None else None
         self._motor_pecas = list(motor) if motor is not None else None
+        if hib is not None:
+            self._hibrido = dict(hib[0])
+            self._hibrido_cls = dict(hib[1])
+            self._hibrido_guids = set(hib[2])
+            self._hibrido_base = hib[3]
+            self._hibrido_rev = dict.fromkeys(self._hibrido, rev)
+            self._hibrido_tocados.clear()
+        else:
+            self._limpar_hibrido()
         self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
         pode_parcial = motor is not None and (motor == [] or self._pegadas is not None)
         self._base = base if pode_parcial and not incompleta else None
@@ -383,27 +542,230 @@ class LigacaoPlanta(QObject):
         self.planta_atualizada.emit()
         return True
 
+    def _coletar_hibrido_candidatos(self) -> dict[str, str]:
+        from openbim_app.desenho.selecao import CATEGORIAS_PADRAO_PLANTA_OCULTAS, _candidatos_planta
+        from openbim_app.sessao_modelo import ModeloOcupado
+        caixas = self._snapshot_caixas()
+        if not caixas or self._params is None:
+            return {}
+        cats = tuple(getattr(self, "_categorias_ocultas", ()) or ()) + CATEGORIAS_PADRAO_PLANTA_OCULTAS
+        try:
+            with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                pav = a.by_guid(self._params[0])
+                return {
+                    e.GlobalId: e.is_a()
+                    for e in _candidatos_planta(pav)
+                    if (
+                        getattr(e, "Representation", None)
+                        and e.GlobalId in caixas
+                        and eh_hibrido_movel(e)
+                        and not any(e.is_a(c) for c in cats)
+                    )
+                }
+        except (ModeloOcupado, RuntimeError):
+            return {}
+
+    def _processar_hibrido(self, malhas_raw: dict, cls_map: dict, z_c: float, mats: dict, esc: float):
+        from obim_geometria.pecas import desenhar_peca_malha
+        from openbim_app.planta2d import completo
+        grupos, fallbacks = {}, []
+        for g, malha in malhas_raw.items():
+            if malha is None:
+                fallbacks.append(g)
+                continue
+            verts, tris = malha
+            if verts is None or tris is None or len(tris) > leve.MAX_TRIANGULOS_PLANTA:
+                fallbacks.append(g)
+                continue
+            try:
+                res = desenhar_peca_malha(verts, tris, z_c)
+            except Exception:  # noqa: BLE001
+                log.warning("planta %s: desenhar_peca_malha falhou em %s", self.gid, g, exc_info=True)
+                res = None
+            if res is None:
+                fallbacks.append(g)
+                continue
+            corte, vista = res
+            todos = corte + vista
+            caixa = None
+            if todos:
+                pts = np.vstack(todos)
+                caixa = (float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max()))
+            grupos[g] = completo.Grupo(g, cls_map.get(g) or "IfcFurnishingElement", corte, vista, (), caixa, None)
+        hach = calcular_hachuras(grupos, mats, esc) if grupos else {}
+        return grupos, hach, fallbacks
+
+    def _atualizar_hibrido(self, alvos_cls: dict[str, str], apagar=(), *, limpar: bool = False) -> None:
+        gl = self._gl
+        base_esp = self._base_de_agora()
+        if base_esp is None or self._params is None or self._v._cena is None:
+            return
+        z_c = base_esp[1]
+        rev = self._pr.historico.revisao
+        cena = self._v._cena
+        mats_base = dict(self.materiais)
+        esc = self.camada.escala_denominador
+        alvos = dict(alvos_cls)
+        apagar_t = tuple(apagar)
+        gen = self._hibrido_gen
+        self._hibrido_em_voo += 1
+
+        def fn():
+            from openbim_app.sessao_modelo import ModeloOcupado
+            try:
+                if not self._aberta or gl != self._gl:
+                    return gl, gen, None
+                mats = dict(mats_base)
+                faltam_mat = [g for g in alvos if g not in mats]
+                if faltam_mat:
+                    try:
+                        with self._pr.sessao.ler(espera=ESPERA_LER) as a:
+                            mats.update(materiais.materiais_das_pecas(a, faltam_mat))
+                    except (ModeloOcupado, RuntimeError):
+                        pass
+                    except Exception:
+                        log.warning("planta %s: materiais hibridos nao lidos", self.gid, exc_info=True)
+                malhas_raw = {}
+                for g in alvos:
+                    if not self._aberta or gl != self._gl:
+                        return gl, gen, None
+                    try:
+                        malhas_raw[g] = cena.geometria(g, leve.MAX_TRIANGULOS_PLANTA)
+                    except (ValueError, RuntimeError):
+                        malhas_raw[g] = None
+                grupos, hach, fallbacks = self._processar_hibrido(malhas_raw, alvos, z_c, mats, esc)
+                return gl, gen, (base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats)
+            except Exception:  # noqa: BLE001
+                log.warning("planta %s: calculo hibrido no fundo falhou", self.gid, exc_info=True)
+                return gl, gen, None
+
+        self._submeter(fn, self._aplicar_hibrido)
+
+    def _aplicar_hibrido(self, r, *, contado: bool = True) -> None:
+        if r is None or not self._aberta:
+            return
+        gl, gen, payload = r
+        if contado and gl == self._gl and gen == self._hibrido_gen:
+            self._hibrido_em_voo = max(0, self._hibrido_em_voo - 1)
+        if payload is None or gl != self._gl or gen != self._hibrido_gen:
+            return
+        base_esp, rev, grupos, hach, apagar_t, fallbacks, alvos, limpar, mats = payload
+        if self._base_de_agora() != base_esp:
+            return
+        if limpar:
+            self._hibrido.clear()
+            self._hibrido_rev.clear()
+        self._remover_guids_hibrido(apagar_t)
+        for g, grupo in grupos.items():
+            if g not in self._hibrido_guids:
+                continue
+            self._hibrido[g] = grupo
+            self._hibrido_cls[g] = alvos.get(g, grupo.classe)
+            self._hibrido_rev[g] = rev
+            self._hibrido_recusados.discard(g)
+            if g in hach:
+                self._hach[g] = hach[g]
+            else:
+                self._hach.pop(g, None)
+            if g in mats and g not in self.materiais:
+                self.materiais[g] = mats[g]
+        for g in fallbacks:
+            if not limpar and g not in self._hibrido_guids:
+                continue
+            self._remover_guids_hibrido((g,), recusar=True)
+            if g in self._excluir_em_voo or self._chave is None:
+                self._hibrido_fallback.add(g)
+        self._hibrido_base = base_esp
+        self._trocar()
+        self.planta_atualizada.emit()
+        if self._hibrido_fallback and self._chave is None and self._completo is not None and self._base == base_esp:
+            fb = set(self._hibrido_fallback)
+            self._hibrido_fallback.clear()
+            self._devendo.update(dict.fromkeys(fb, self._pr.historico.revisao))
+            self.pedir_completo()
+        else:
+            self._atualizar_cache_completo_lru()
+
+    def _tratar_acao_hibrida(
+        self,
+        tocadas: tuple[str, ...],
+        apagar_hib: tuple[str, ...],
+        atualizar_hib: dict[str, str],
+        despromover_hib: tuple[str, ...] = (),
+    ) -> None:
+        desp_set = set(despromover_hib)
+        if despromover_hib:
+            self._remover_guids_hibrido(despromover_hib, recusar=True)
+            rev = self._pr.historico.revisao
+            self._devendo.update(dict.fromkeys(despromover_hib, rev))
+        for g in tocadas:
+            if g not in desp_set:
+                self._devendo.pop(g, None)
+        self._remover_guids_hibrido(apagar_hib)
+        for g, cls in atualizar_hib.items():
+            self._hibrido_guids.add(g)
+            self._hibrido_cls[g] = cls
+        self._hibrido_tocados |= set(tocadas) - desp_set
+        self._avancar_completo()
+        caixas = self._snapshot_caixas()
+        prontos_3d = {g: cls for g, cls in atualizar_hib.items() if g in caixas}
+        if prontos_3d:
+            self._atualizar_hibrido(prontos_3d)
+        elif apagar_hib or despromover_hib:
+            self._trocar()
+            self.planta_atualizada.emit()
+            if not despromover_hib:
+                self._atualizar_cache_completo_lru()
+
+    def _avancar_completo(self) -> None:
+        """Passo so de movel nao pede o completo: tira dele os moveis mexidos e, sem peca devendo, ele vale na revisao de
+        agora (o 3D pode reenviar paredes que nao mudaram, e elas ficariam na leve sem aviso)."""
+        if self._completo is None or not self._hibrido_tocados:
+            return
+        rev, grupos = self._completo
+        if self._base is not None and not self._devendo and self._chave is None and not self._timer.isActive():
+            rev = self._pr.historico.revisao
+        self._completo = (rev, {g: x for g, x in grupos.items() if g not in self._hibrido_tocados})
+
     def pedir_completo(self) -> None:
         if not self._aberta or self._tipo == "FORRO":  # o gerador do completo recusa FORRO
             return
         pr = self._pr
         agora = self._base_de_agora()
+        if self._hibrido_base is not None and self._hibrido_base != agora:
+            self._limpar_hibrido()
         parcial = self._completo is not None and self._base is not None and self._base == agora
         if not parcial and self._restaurar_cache_completo(pr.historico.revisao, agora):
             return
+        cand = {}
+        hibrido_ativo = self._hibrido_ativo()
+        if not parcial:
+            self._limpar_hibrido()
+            if hibrido_ativo:
+                cand = self._coletar_hibrido_candidatos()
+                self._hibrido_cls = dict(cand)
+                self._hibrido_guids = set(cand)
+                self._hibrido_base = agora
         so = {"so_guids": sorted(self._devendo)} if parcial else {}
         if parcial and self._pegadas is not None:
             so["pegadas_cache"] = self._pegadas
             if self._motor_pecas is not None:
                 so["motor_pecas_anterior"] = list(self._motor_pecas)
+        if hibrido_ativo and self._hibrido_guids:
+            so["excluir_guids"] = sorted(self._hibrido_guids)
         try:
             self._chave = self._ger.pedir("planta", pr.sessao._arquivo, self.gid, caminho_ifc=None,
                                           revisao=pr.historico.revisao, leitura=pr.sessao.ler,
                                           sem_projecao=True, por_peca=True, **so)
             self._parcial_em_voo, self._base_em_voo = parcial, agora
+            self._excluir_em_voo = set(so.get("excluir_guids") or ())
         except Exception:  # tambem e slot do QTimer: nao pode levantar
             log.warning("planta %s: pedido do completo falhou", self.gid, exc_info=True)
+            self._excluir_em_voo = set()
             self._definir_simplificada(True)
+            return
+        if not parcial and cand:
+            self._atualizar_hibrido(cand, limpar=True)
 
     def _base_de_agora(self):
         """Pavimento, altura do corte e deslocamento: se mudam, o completo anterior nao serve de base. Os dois primeiros
@@ -419,6 +781,8 @@ class LigacaoPlanta(QObject):
         antes = {} if self._completo is None else self._completo[1]
         juntas = set()
         for g in tocadas:
+            if g in self._hibrido_guids:
+                continue
             velhas = [x.caixa for x in (antes.get(g), self.camada.peca(g)) if x is not None and x.caixa is not None]
             for x0, y0, x1, y1 in velhas:
                 caixa = (x0 - 0.002, y0 - 0.002, x1 + 0.002, y1 + 0.002)
@@ -426,8 +790,11 @@ class LigacaoPlanta(QObject):
                 perto |= {h for h, x in antes.items() if (c := x.caixa) is not None
                           and c[0] <= caixa[2] and c[2] >= caixa[0] and c[1] <= caixa[3] and c[3] >= caixa[1]}
                 # sem linha no completo (barrada pelo motor) ou unida: a mudanca da vizinha mexe nela
-                juntas |= {h for h in perto if h not in antes or antes[h].tracos is not None}
-        self._devendo.update(dict.fromkeys(tocadas | juntas, rev))
+                juntas |= {h for h in perto if h not in self._hibrido_guids and (h not in antes or antes[h].tracos is not None)}
+        novos = {g for g in tocadas if g not in self._hibrido_guids} | juntas
+        if novos:
+            self._devendo.update(dict.fromkeys(novos, rev))
+            self._hibrido_tocados -= novos  # o motor vai refazer: o grupo que ele devolver e novo
 
     @Slot(str, object)
     def _ao_pronto(self, chave, dados) -> None:
@@ -457,6 +824,7 @@ class LigacaoPlanta(QObject):
     def _ao_falhou(self, chave, _msg) -> None:
         if self._aberta and chave == self._chave:
             self._chave = None
+            self._excluir_em_voo = set()
             self._completo_lido((self._gl, None, self._parcial_em_voo))
 
     def _completo_lido(self, r) -> None:
@@ -467,12 +835,15 @@ class LigacaoPlanta(QObject):
         # parcial que falhou, veio incompleto ou perdeu a base: fica o leve com aviso e sai um inteiro na hora
         if (c is None and parcial) or (refeitas is not None and (c[2] or self._base is None)):
             self._base = None
+            self._excluir_em_voo = set()
             self._definir_simplificada(True)
             self._timer.stop()
             self.pedir_completo()
             return
         if c is None:
             self._completo, self._hach, self._base, self._pegadas, self._motor_pecas = None, {}, None, None, None
+            self._excluir_em_voo = set()
+            self._hibrido_fallback.clear()
         else:
             rev, grupos, incompleta, hach, refeitas, motor, motor_rem, peg, peg_at, peg_rem = c
             if refeitas is not None:
@@ -488,12 +859,28 @@ class LigacaoPlanta(QObject):
                     self._pegadas = novas_peg
             else:
                 self._pegadas = dict(peg) if peg is not None else None
+                hach_hib = {g: v for g, v in self._hach.items() if g in self._hibrido}
+                hach = {**hach_hib, **hach}
             self._completo, self._hach = (rev, grupos), hach
             self._motor_pecas = list(motor) if motor is not None else None
             self._devendo = {g: v for g, v in self._devendo.items() if v > rev}
             pode_parcial = motor is not None and (motor == [] or self._pegadas is not None)
             self._base = self._base_em_voo if pode_parcial and not incompleta else None
-            self._guardar_cache_completo(rev, grupos, hach, incompleta, motor, self._pegadas)
+            self._excluir_em_voo = set()
+            if self._base is None:
+                self._hibrido_fallback.clear()
+            if self._hibrido_fallback and not incompleta and self._base is not None:
+                fb = set(self._hibrido_fallback)
+                self._hibrido_fallback.clear()
+                self._devendo.update(dict.fromkeys(fb, self._pr.historico.revisao))
+                self._hach_pedida = None
+                self._definir_simplificada(False)
+                self._trocar()
+                self.pedir_completo()
+                return
+            if not self._hibrido_fallback and self._hibrido_em_voo == 0:
+                self._guardar_cache_completo(rev, grupos, hach, incompleta, motor, self._pegadas)
+        self._avancar_completo()
         self._hach_pedida = None
         self._definir_simplificada(c is None or c[2])
         self._trocar()
@@ -505,6 +892,12 @@ class LigacaoPlanta(QObject):
             g: x for g, x in c[1].items()
             if r.get(g, -1) <= c[0] and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA
         }
+        for g, x in getattr(self, "_hibrido", {}).items():
+            if not (x.corte or x.vista):  # nada abaixo do corte (armario aereo): segue a leve, que desenha o contorno
+                continue
+            rev_h = self._hibrido_rev.get(g, -1)
+            if r.get(g, -1) <= rev_h and not (cam is not None and cam.eh_referencia(g)) and x.classe not in _CLASSES_ESQUADRIA:
+                mostrar[g] = x
         mats = getattr(self, "materiais", None)
         self.widget.definir_completo(mostrar, materiais=mats, pronto=getattr(self, "_hach", None), calcular=False)
         if mats:
@@ -615,6 +1008,7 @@ class LigacaoPlanta(QObject):
         if self._chave is not None:
             self._ger.cancelar(self._chave)
             self._chave = None
+        self._excluir_em_voo = set()
 
     def _desl_3d(self) -> tuple:
         return tuple(float(x) for x in self._v._adaptador.deslocamento)
@@ -1019,17 +1413,70 @@ class LigacaoPlanta(QObject):
         if pesadas:
             self._submeter(lambda: self._trabalho(lambda a: (pesadas, ()), gl, None, desl))
 
+    def _depois_lote(self, r) -> None:
+        if r is None or not self._aberta:
+            return
+        gl, gen, calc, hib_res = r
+        contado = gl == self._gl and gen == self._hibrido_gen
+        if gen is not None and contado:
+            self._hibrido_em_voo = max(0, self._hibrido_em_voo - 1)
+        if calc is not None:
+            self._depois_calculo(calc)
+        if hib_res is not None:
+            self._aplicar_hibrido((gl, gen, hib_res), contado=False)
+        elif gen is not None and contado and self._hibrido_em_voo == 0:
+            self._atualizar_cache_completo_lru()
+
     @Slot(object, tuple)
     def _ao_lote(self, lote, remover) -> None:
         if not self._aberta:
             return
         gl, desl = self._gl, getattr(lote, "deslocamento", None)
         desl = tuple(float(x) for x in (self._desl_3d() if desl is None else desl))
+        hib_guids = set(self._hibrido_guids)
+        hib_cls = dict(self._hibrido_cls)
+        hib_ativo = self._tipo not in ("FORRO", "CORTE") and _hibrido_moveis_ativo()
+        mats_base = dict(self.materiais)
+        esc = self.camada.escala_denominador
+        rev_lote = self._pr.historico.revisao
+        base_agora = self._base_de_agora()
+        gen = self._hibrido_gen if (hib_ativo and hib_guids) else None
+        if gen is not None:
+            self._hibrido_em_voo += 1
 
         def fn():
-            itens = malhas_do_lote(lote) if lote is not None else {}
-            return self._trabalho(lambda a: (itens, tuple(remover)), gl, None, desl)
-        self._submeter(fn)
+            try:
+                itens = malhas_do_lote(lote) if lote is not None else {}
+                calc = self._trabalho(lambda a: (itens, tuple(remover)), gl, None, desl)
+                if calc is None or gen is None:
+                    return gl, gen, calc, None
+                rem_hib = [g for g in remover if g in hib_guids and g not in itens]
+                malhas_hib = {}
+                for g in itens:
+                    if g not in hib_guids:
+                        continue
+                    prep_g = calc.preparado.get(g)
+                    if prep_g is None or prep_g.get("outro"):
+                        rem_hib.append(g)
+                    else:
+                        malhas_hib[g] = itens[g]
+                if not malhas_hib and not rem_hib:
+                    return gl, gen, calc, None
+                if base_agora is not None and np.allclose(desl, base_agora[2:]):
+                    base_esp, z_c = base_agora, base_agora[1]
+                else:
+                    base_esp, z_c = (*calc.params[:2], *calc.params[3]), calc.params[1]
+                mats = {**mats_base, **(calc.materiais or {})}
+                grupos_h, hach_h, fb_h = (
+                    self._processar_hibrido(malhas_hib, hib_cls, z_c, mats, esc)
+                    if malhas_hib else ({}, {}, [])
+                )
+                payload = (base_esp, rev_lote, grupos_h, hach_h, tuple(dict.fromkeys(rem_hib)), fb_h, hib_cls, False, mats)
+                return gl, gen, calc, payload
+            except Exception:  # noqa: BLE001
+                log.warning("planta %s: lote no fundo falhou", self.gid, exc_info=True)
+                return gl, gen, None, None
+        self._submeter(fn, self._depois_lote)
 
     @Slot()
     def _ao_limpar(self) -> None:
@@ -1039,6 +1486,7 @@ class LigacaoPlanta(QObject):
         self._completo, self._rev_leve, self._hach = None, {}, {}
         self._devendo, self._base = {}, None
         self._pegadas, self._motor_pecas = None, None
+        self._limpar_hibrido()
         self.materiais.clear()
         self._eixos.clear()
         with self._tr:

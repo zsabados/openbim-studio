@@ -25,6 +25,7 @@ _CHAMADAS_PY = {
     "varrer_cels_triangulos": 0,
     "cull_tris": 0,
     "recortar_semi_espaco": 0,
+    "passagem_faixas_orientadas": 0,
 }
 
 
