@@ -712,13 +712,15 @@ def _corte(f: ifcopenshell.file, pedido: dict, fase, abrir_s: float) -> dict:
             def _vaza(el):  # no corte sem motor_aberturas, porta, janela e peça furada ficam no OCCT
                 return el.is_a("IfcDoor") or el.is_a("IfcWindow") or bool(getattr(el, "HasOpenings", None))
 
-            def _encosta(el):  # caixa de um lado só do plano e tocando nele: pode tapar o que está atrás
-                c = caixa_valida(caixas_coords.get(el.id(), caixas_coords.get(str(el.id())))) if caixas_coords else None
+            def _encosta(el):  # porta, janela ou parede com caixa que alcança o plano; a malha decide se há face nele
+                if not (el.is_a("IfcDoor") or el.is_a("IfcWindow") or el.is_a("IfcWall")):
+                    return False
+                c = caixa_valida(caixas_coords.get(el.id(), caixas_coords.get(str(el.id()))))
                 if c is None:
                     return False
                 cantos = np.array([[x, y, z] for x in c[0::3] for y in c[1::3] for z in c[2::3]])
                 w = (cantos - quadro.origem) @ quadro.w
-                return abs(float(w.max())) <= 1e-4 or abs(float(w.min())) <= 1e-4
+                return float(w.min()) <= 1e-4 and float(w.max()) >= -1e-4
 
             cands = [el for el in incl_podada if getattr(el, "Representation", None) is not None]
             if not motor_aberturas:  # peça furada só é lida se puder tapar e houver o que desenhar
