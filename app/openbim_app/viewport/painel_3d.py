@@ -7,6 +7,7 @@ import dataclasses
 import importlib
 import math
 import sys
+import threading
 import time
 import weakref
 
@@ -119,6 +120,7 @@ class PainelViewport3D(QWidget):
         super().__init__(parent)
         self.mostrar_dialogos = True
         self._caixas = {}  # guid -> (min, max) no espaço local do lote, nunca somado ao deslocamento
+        self._caixas_lock = threading.Lock()
         self._eixos, self._eixos_vis, self._eixos_desl, self._eixos_rot = [], True, np.zeros(3), []  # eixos no mundo
         self._seta_par = None  # seta da parede selecionada: ((x,y,z),(x,y,z)) no mundo
         self._guids_sel = ()
@@ -517,7 +519,8 @@ class PainelViewport3D(QWidget):
         ok = self._adaptador.cancelar_carga()
         self._navegou_na_carga = False
         self._camera_salva_aplicada = False
-        self._caixas.clear()
+        with self._caixas_lock:
+            self._caixas.clear()
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()
         self._transparencias = {}
@@ -609,12 +612,13 @@ class PainelViewport3D(QWidget):
         if not self._caixas and (d := getattr(lote, "deslocamento", None)) is not None:  # 1º lote da carga
             self._eixos_desl = np.array(d, float)
             self._atualizar_linhas()
-        for o in lote.objetos:
-            g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
-            mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
-            if g in self._caixas:  # peca em varios lotes: une as caixas
-                mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
-            self._caixas[g] = (mn, mx)
+        with self._caixas_lock:
+            for o in lote.objetos:
+                g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
+                mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
+                if g in self._caixas:  # peca em varios lotes: une as caixas
+                    mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
+                self._caixas[g] = (mn, mx)
         if self._guids_ocultos or self._guids_apagados:
             self._aplicar_ocultos()
         if self._transparencias:
@@ -629,17 +633,19 @@ class PainelViewport3D(QWidget):
         """Troca peças na cena (F2-S04-C6b): `remover` sai, `lote` entra; caixas, seleção e ocultos seguem a cena."""
         self._cena.atualizar(lote, list(remover))
         novos = set()
-        for g in remover:
-            self._caixas.pop(g, None)
         if lote is not None:
             self._medicao_ctrl.invalidar_lote(lote)
-            for o in lote.objetos:
-                g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
-                mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
-                if g in novos:
-                    mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
-                novos.add(g)
-                self._caixas[g] = (mn, mx)
+        with self._caixas_lock:
+            for g in remover:
+                self._caixas.pop(g, None)
+            if lote is not None:
+                for o in lote.objetos:
+                    g = bytes(o["guid"]).rstrip(b"\0").decode("ascii")
+                    mn, mx = np.array(o["caixa_min"], float), np.array(o["caixa_max"], float)
+                    if g in novos:
+                        mn, mx = np.minimum(mn, self._caixas[g][0]), np.maximum(mx, self._caixas[g][1])
+                    novos.add(g)
+                    self._caixas[g] = (mn, mx)
         sel = tuple(g for g in self._guids_sel if g in self._caixas)
         if sel != self._guids_sel:
             self._definir_sel(sel)
@@ -652,7 +658,8 @@ class PainelViewport3D(QWidget):
         self._motor().limpar()
         self._parede_ctrl.parar()
         self._medicao_ctrl.limpar()
-        self._caixas.clear()
+        with self._caixas_lock:
+            self._caixas.clear()
         self._eixos_desl = np.zeros(3)
         self._guids_ocultos = ()
         self._guids_apagados = frozenset()

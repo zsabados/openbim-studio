@@ -172,7 +172,7 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
             prim, inv = _soldar(v)
             q, t = (v[prim] - quadro.origem) @ eixos.T, inv[t]  # solda: o recorte compara indices
             q[np.abs(q[:, 2]) < leve._GRADE_SOLDA, 2] = 0.0  # float32: face no plano continua no plano
-            pols = secao_plana(q, t, _Z)
+            pols = secao_plana(q, t, _Z) if ((q[:, 2] > 1e-12).any() and (q[:, 2] < -1e-12).any()) else []
             aneis, aberta, regs = [], np.zeros((0, 4)), []
             for p in shapely.get_parts(shapely.intersection(pols, janela)):
                 if p.geom_type == "Polygon" and p.area > 1e-12 and not _na_moldura(*p.bounds, quadro.janela):
@@ -203,9 +203,30 @@ def preparar_corte(malhas, quadro, materiais=None, *, escala_denominador=100.0,
     tapado = shapely.union_all([r for b in boas.values() for r in b[5]]).buffer(2e-5)
     nomes = list(boas)
     so = set(refaz)
-    vistas = linhas_visiveis_vista([(b[1], b[2]) for b in boas.values()], _Z, profundidade=quadro.profundidade,
-                                   janela=quadro.janela, celula_min=0.05,
-                                   so=[i for i, g in enumerate(nomes) if g in so]) if refaz else []
+    if not refaz:
+        vistas = []
+    elif len(so) < len(nomes):
+        c_so = np.array([pecas[g]["caixa"] for g in refaz]).reshape(-1, 6)
+        min_w_so = float(c_so[:, 2].min())
+        mantidos = []
+        for i, g in enumerate(nomes):
+            if g in so:
+                mantidos.append(i)
+            else:
+                c = pecas[g]["caixa"]
+                if c[5] > min_w_so + 1e-4 and ((c_so[:, 3:5] >= c[:2] - 1e-3).all(1) & (c_so[:, :2] <= c[3:5] + 1e-3).all(1)).any():
+                    mantidos.append(i)
+        so_sub = [k for k, i in enumerate(mantidos) if nomes[i] in so]
+        vistas_sub = linhas_visiveis_vista([boas[nomes[i]][1:3] for i in mantidos], _Z,
+                                           profundidade=quadro.profundidade, janela=quadro.janela,
+                                           celula_min=0.05, so=so_sub)
+        vistas = [None] * len(nomes)
+        for i_orig, pol in zip(mantidos, vistas_sub):
+            vistas[i_orig] = pol
+    else:
+        vistas = linhas_visiveis_vista([(b[1], b[2]) for b in boas.values()], _Z, profundidade=quadro.profundidade,
+                                       janela=quadro.janela, celula_min=0.05,
+                                       so=list(range(len(nomes))))
     partes = shapely.get_parts(tapado)
     arvore = shapely.STRtree(partes)
     prontas, jobs, sobras = [], {}, {}
