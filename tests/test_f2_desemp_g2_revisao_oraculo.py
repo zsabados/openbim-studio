@@ -48,12 +48,23 @@ def test_movel_apagado_nao_volta_ao_reabrir(casa_hibrida):  # noqa: F811
     assert m not in t.lig.widget._completo
 
 
-def test_armario_aereo_continua_desenhado(casa_hibrida):  # noqa: F811
+@pytest.mark.parametrize("atrasado", [False, True], ids=["3D antes", "3D depois"])
+def test_armario_aereo_nao_aparece(casa_hibrida, atrasado):  # noqa: F811
+    """PO (F2-VISTAS 7, vale desde a S13): acima do corte nada aparece. Nao olha `_hibrido_guids`: se o 3D chega depois do
+    passo, a peca oculta sai do hibrido; se chega antes, fica. A tela e a mesma."""
     t = casa_hibrida
+    lig, presos, segura = t.lig, [], [atrasado]
+    ao_lote = lig._ao_lote
+    t.v.pecas_mudaram.disconnect(lig._ao_lote)
+    t.v.pecas_mudaram.connect(lambda lote, rem: presos.append((lote, rem)) if segura[0] else ao_lote(lote, rem))
     g, = _caixas(t, ("IfcFurniture", 50, 0, 1.5, 1, .4, .6))
-    assert g in t.lig._hibrido_guids
-    assert t.lig.camada.peca(g) is not None and len(t.lig.camada.peca(g).arestas)
-    assert g not in t.lig.widget._completo  # a camada leve desenha o contorno
+    segura[0] = False
+    for x in presos:
+        ao_lote(*x)
+    _quieto(t)
+    assert bool(presos) == atrasado and g in t.v._caixas, "pre-condicao: o 3D tem a peca"
+    assert g not in lig.camada.guids() and g not in lig.widget._completo
+    assert g not in {c.guid for c in lig.widget.comandos_desenho()}
 
 
 def test_movel_criado_nao_deixa_paredes_na_leve(casa_hibrida):  # noqa: F811

@@ -220,12 +220,12 @@ def _tela_ligada_e_desligada(t, monkeypatch):
 
 def test_3_tela_ligada_pinta_o_mesmo_que_desligada(casa, monkeypatch):  # noqa: F811
     """Movel encostado e paredes: identicos. O contorno do movel cortado tambem; o traco a mais sobre ele e o test_4.
-    O movel todo acima do corte tambem: aparece nas duas (a regra do PO "acima do corte nada aparece" vale a partir da S13)."""
+    O movel todo acima do corte nao aparece em nenhuma das duas (PO, F2-VISTAS: acima do corte nada aparece)."""
     t = casa
     aereo = _aereo(t)
     _parado(t)
     ligada, desligada = _tela_ligada_e_desligada(t, monkeypatch)
-    assert aereo in {k[0] for k in ligada} & {k[0] for k in desligada}, "acima do corte aparece ate a S13"
+    assert aereo not in {k[0] for k in ligada} | {k[0] for k in desligada}, "acima do corte nao aparece"
     a_mais = {k for k in ligada if k[0] == t.K and k[1] == "vista"}
     _conferir_comandos({k: v for k, v in ligada.items() if k not in a_mais}, desligada)
 

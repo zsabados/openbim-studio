@@ -478,6 +478,16 @@ def preparar_esquadria(nivel_ativo, cat, cx, cy, ux, uy, larg, esp, ab_esq, dob_
     }
 
 
+def ler_faixa(ifc, gid) -> tuple:
+    """(corte, fundo) da planta, como vistas_ifc.ler_faixa; fundo ilegivel (IFC de fora) = sem limite."""
+    from openbim_app import vistas_ifc
+    try:
+        return vistas_ifc.ler_faixa(ifc, gid)
+    except ValueError:
+        from openbim_app.desenho.planta import _altura_corte
+        return _altura_corte(ifc, ifc.by_guid(gid)), None
+
+
 def z_corte(ifc, gid_vista, desl_z) -> float:
     """z_c local = Planta.altura_corte do gerar_planta menos o deslocamento z da cena."""
     import ifcopenshell.util.unit

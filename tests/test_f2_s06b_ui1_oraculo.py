@@ -122,17 +122,25 @@ def test_viga_dois_cliques_e_acompanhar_d4(app, novo):
 
 
 def test_d1_viga_tracejada_e_projecao_superior_e_d2_hachura(app):
-    # D1: viga do nivel de cima (z=[2.6, 3.0]) aparece tracejada na planta do terreo (z_c=1.2, faixa=(0, 3))
+    # D1: viga do nivel de cima some na planta (F2-S13 decisão 7) e segue tracejada no forro (z=[2.6, 3.0], z_c=1.2, faixa=(0, 3))
     m_viga_sup = _malha_caixa(0.0, 0.0, 2.6, 4.0, 0.15, 3.0, "n1", eh_viga=True)
     m_viga_prop = _malha_caixa(0.0, 2.0, -0.4, 4.0, 2.15, 0.0, "n0", eh_viga=True)
     calc = ligacao.LigacaoPlanta._calcular(SimpleNamespace(), {"vs": m_viga_sup, "vp": m_viga_prop}, (), ("n0", 1.2, (0.0, 3.0), 0.0), 0, 0)
-    assert "vs" in calc.preparado and "vp" in calc.preparado
+    assert "vs" not in calc.preparado and "vs" in calc.remover and "vp" in calc.preparado
+    forro = ligacao.LigacaoPlanta._calcular(SimpleNamespace(_tipo="FORRO"), {"vs": m_viga_sup, "vp": m_viga_prop}, (), ("n0", 1.2, (0.0, 3.0), 0.0), 0, 0)
+    assert "vs" in forro.preparado and "vp" not in forro.preparado
+    cam_f = leve.CamadaLeve("n0", 1.2, (0.0, 3.0))
+    cam_f.aplicar(forro.preparado)
+    vf = vista.VistaPlanta(cam_f)
+    vf.resize(400, 300)
+    cmds_f = [c for c in vf.comandos_desenho() if c.tipo == "vista" and c.guid == "vs"]
+    assert cmds_f and all(c.tracejado for c in cmds_f)
     cam = leve.CamadaLeve("n0", 1.2, (0.0, 3.0))
     cam.aplicar(calc.preparado)
     vp = vista.VistaPlanta(cam)
     vp.resize(400, 300)
     cmds_v = [c for c in vp.comandos_desenho() if c.tipo == "vista" and c.guid in ("vs", "vp")]
-    assert cmds_v and all(c.tracejado for c in cmds_v)
+    assert {c.guid for c in cmds_v} == {"vp"} and all(c.tracejado for c in cmds_v)
     # D2: pilar cortado usa hachura do material (pontos para concreto)
     assert hachura.categoria_de("Concreto", None) == "concreto"
     assert hachura.PADROES["concreto"].familia == "pontos"

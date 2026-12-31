@@ -181,7 +181,7 @@ def test_02_hibrido_ampliado_e_guardas_abaixo_corte(janela7, monkeypatch, erros)
     assert g_scr not in (pedidos_ger[0].get("excluir_guids") or ())
     assert g_svao not in (pedidos_ger[0].get("excluir_guids") or ())
     assert ((hib_esperados - {g_lum}) | {g_scr}) <= set(lig.widget._completo)
-    assert g_lum in lig._hibrido and g_lum not in lig.widget._completo and g_lum in lig.camada.guids()  # acima do corte: a leve desenha
+    assert g_lum in lig._hibrido and g_lum not in lig.widget._completo and g_lum not in lig.camada.guids()
     assert lig.widget._completo[g_sbx].corte == () and len(lig.widget._completo[g_sbx].vista) > 0
     assert len(lig.widget._completo[g_scr].corte) == 1
 

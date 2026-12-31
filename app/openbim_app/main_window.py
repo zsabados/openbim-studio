@@ -78,6 +78,7 @@ from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.vistas_abas import AbasVistas
+from openbim_app import vistas_edicao, vistas_painel
 from openbim_app.visibilidade import Visibilidade
 from openbim_app.visibilidade_controle import ControladorVisibilidade, mapa_partes
 
@@ -298,6 +299,15 @@ class MainWindow(QMainWindow):
         self._tb_selecao = self._criar_barra_contextual_selecao()
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
+        self._timer_vistas = QTimer(self)  # navegador: remonta fora do clique que causou a mudança
+        self._timer_vistas.setSingleShot(True)
+        self._timer_vistas.timeout.connect(self._atualizar_vistas)
+        self.painel_modelo.painel_vistas.abrir_pedido.connect(self.abrir_planta)  # como os menus
+        self.painel_modelo.painel_vistas.criar_pedido.connect(self._criar_planta_do_pavimento)
+        self.painel_modelo.painel_vistas.editavel = self._edicao_ligada
+        self.painel_modelo.painel_vistas.renomear_pedido.connect(self._renomear_vista)
+        self.painel_modelo.painel_vistas.duplicar_pedido.connect(self._duplicar_vista)
+        self.painel_modelo.painel_vistas.apagar_pedido.connect(self._apagar_vista)
         self.painel_propriedades.setMinimumWidth(240)
         self.painel_modelo.setMinimumWidth(240)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_propriedades)
@@ -363,12 +373,23 @@ class MainWindow(QMainWindow):
         v.selecao_mudou.connect(lambda _g: setattr(self, "_pavimento_ativo", None))
         v.selecao_mudou.connect(lambda _g: (self._atualizar_barra_selecao(), self._tb_selecao.agendar()))
         v.escondidos_mudaram.connect(lambda: self._tb_selecao.agendar())
+        v.selecao_mudou.connect(lambda g: self._soltar_corte_marcado() if g else None)  # peça que a planta não mostra
         self.painel_modelo.pavimento_pedido.connect(self._ao_pedir_pavimento)
         self._ctrl_propriedades.fonte_edicao = lambda: (self.projeto.sessao, self.projeto.historico) if self._edicao_ligada() else None
         pp = self.painel_propriedades.painel_parede
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.tipos_pedido.connect(self.abrir_tipos)
+        self._ctrl_propriedades.fonte_vista = lambda: None if self.projeto is None else (
+            self.projeto.sessao, self.projeto.historico, self._edicao_ligada())
+        self.painel_propriedades.painel_vista.editou.connect(lambda r: self._aplicar_resumo(r))
+        self.vistas_3d = vistas_painel.Vistas3D(self)
+        self.painel_propriedades.painel_vista.atualizar_3d.connect(self.vistas_3d.atualizar)
+        self.painel_propriedades.btn_salvar_3d.clicked.connect(lambda: self.vistas_3d.salvar())
+        self._ctrl_propriedades.na_3d = lambda: self.abas.aba_3d_ativa()
+        self.abas.barra.tabBarClicked.connect(lambda i: i == 0 and self.vistas_3d.usar(None))
+        self.painel_propriedades.painel_nivel.editou.connect(lambda: self._aplicar_resumo())
+        self.painel_modelo.painel_vistas.arvore.itemClicked.connect(self._ao_clicar_vista)
         pp.seta_mudou.connect(lambda par: self.viewport_3d.definir_seta_parede(par))
         ppi = self.painel_propriedades.painel_piso
         ppi.alterado.connect(lambda r: self._aplicar_resumo(r))
@@ -635,6 +656,8 @@ class MainWindow(QMainWindow):
     def _ferramenta_escolhida(self, nome):
         self._forro_pendente = None  # trocou de ferramenta: o furo/contorno pedido no painel morre
         livres = ("selecionar", "mover", "linha", "area")
+        if nome != "selecionar":
+            self._soltar_corte_marcado()  # Del não pode agir no corte com ferramenta armada
         if nome == "copiar" and self._desenhos_marcados()[1] and not self.viewport_3d.guids_selecionados():
             livres += ("copiar",)  # copiar desenho 2D vale no corte (spec §1); copiar peça não
         if nome not in livres and self._recusar_no_corte():
@@ -783,6 +806,9 @@ class MainWindow(QMainWindow):
     def _ao_mudar_aba_vistas(self, _indice=None) -> None:
         """Troca de aba (C9/C11): rearma a ferramenta da coluna na aba da frente (a coluna nunca fica marcada sem ferramenta)."""
         lig = self.ligacao_ativa()
+        gid = self.vistas_3d.gid if self.abas.aba_3d_ativa() else getattr(self.abas.pilha.currentWidget(), "_gid_vista", None)
+        self.painel_modelo.painel_vistas.marcar(gid)
+        self._ctrl_propriedades.aba_mudou(gid)
         if hasattr(self, "action_apagar"):
             self._atualizar_menu_editar()
         self._atualizar_barra_selecao()  # sai do canvas antigo antes de ele ser destruido
@@ -2057,6 +2083,7 @@ class MainWindow(QMainWindow):
 
     def _atualizar_menu_plantas(self, tipo=None):
         if tipo is None:
+            self._agendar_vistas()
             for t in ("PLANTA", "FORRO", "CORTE"):
                 self._atualizar_menu_plantas(t)
             return
@@ -2092,6 +2119,75 @@ class MainWindow(QMainWindow):
             menu.setEnabled(bool(vistas or sem) or tipo == "CORTE")
         except Exception as exc:
             registro.log.warning("Falha ao montar o menu de plantas: %s", exc)
+
+    def _agendar_vistas(self, ms=0) -> None:
+        self._timer_vistas.start(ms)
+
+    def _atualizar_vistas(self) -> None:
+        painel, pr = self.painel_modelo.painel_vistas, self.projeto
+        if pr is None:
+            return painel.limpar()
+        try:
+            with pr.sessao.ler(espera=0) as arq:
+                dados = vistas_painel.ler(arq, self._edicao_ligada())
+        except ModeloOcupado:  # a lista antiga fica até a sessão soltar
+            return self._agendar_vistas(150)
+        except Exception as exc:
+            registro.log.warning("Falha ao listar as vistas: %s", exc)
+            return
+        painel.definir(*dados)
+        self.abas.atualizar_titulos(dados[0])
+        self._ctrl_propriedades.refrescar_vista()
+
+    def _ao_clicar_vista(self, item, _coluna=0) -> None:
+        dado = item.data(0, Qt.ItemDataRole.UserRole)
+        if dado and dado[0] == "vista":
+            self._pavimento_ativo = None
+            self._soltar_corte_marcado()
+            self._ctrl_propriedades.vista_clicada(dado[1])
+            self._atualizar_menu_editar()
+
+    def _editar_vista(self, passo) -> None:
+        """Um passo do navegador (renomear, duplicar, apagar) e o Resumo dele pela janela."""
+        if not self._edicao_ligada():
+            return
+        h = self.projeto.historico
+        antes = h.ultimo_resumo
+        try:
+            passo(self.projeto)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        except Exception as exc:
+            registro.log.warning("Falha ao editar a vista: %s", exc)
+            self._avisar_edicao(self.tr("Não foi possível alterar esta vista."))
+        if h.ultimo_resumo is not antes:
+            self._aplicar_resumo(h.ultimo_resumo)
+
+    def _renomear_vista(self, gid, nome) -> None:
+        def passo(pr):
+            with pr.sessao.escrever(espera=0.2) as esc, pr.historico.transacao(esc, rotulo="Renomear vista") as t:
+                vistas_ifc.renomear_vista(t.ifc, gid, nome)
+        self._editar_vista(passo)
+
+    def _duplicar_vista(self, gid) -> None:
+        self._editar_vista(lambda pr: vistas_edicao.duplicar_vista(pr.sessao, pr.historico, gid))
+
+    def _apagar_vista(self, gid) -> None:
+        def passo(pr):
+            with pr.sessao.ler(espera=0.2) as arq:
+                nome = vistas_ifc.ler_vista(arq, gid)["nome"] or gid
+                pranchas, desenhos = vistas_painel.usos(arq, pr.lateral, gid)
+            if not (pranchas or desenhos) or self._confirmar_apagar_vista(nome, pranchas, desenhos):
+                vistas_edicao.apagar_completo(pr.sessao, pr.historico, gid)
+        self._editar_vista(passo)
+
+    def _confirmar_apagar_vista(self, nome, pranchas, desenhos) -> bool:
+        texto = self.tr("Apagar a vista \"%s\"?\nEla está em %d prancha(s) e tem %d desenho(s) 2D. Ctrl+Z traz de volta.")
+        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Apagar vista"), texto % (nome, pranchas, desenhos), parent=self)
+        sim = box.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
+        box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
+        box.exec()
+        return box.clickedButton() is sim
 
     def _criar_planta_do_pavimento(self, gid_pav, nome_pav, tipo="PLANTA"):
         if not self._edicao_ligada():
@@ -2176,8 +2272,85 @@ class MainWindow(QMainWindow):
             return
         from PySide6.QtWidgets import QMenu
         menu = QMenu(self)
+        marcado = self._corte_marcado()
+        if marcado == gid:
+            menu.addAction(self.tr("Abrir"), lambda: self._abrir_corte(gid))
+            menu.addAction(self.tr("Renomear"), lambda: self._renomear_corte(gid))
+            if self.ligacao_ativa().widget.edicao_corte.corte().vertical:
+                menu.addAction(self.tr("Inverter lado"), lambda: self._inverter_corte(gid))
         menu.addAction(self.tr("Alterar profundidade"), lambda: self._alterar_profundidade(gid, x, y))
+        if marcado == gid:
+            menu.addAction(self.tr("Apagar"), lambda: self._apagar_vista(gid))
         menu.exec(pos_global)
+
+    # --- corte marcado na planta (F2-S13-V08) ---
+    def _corte_marcado(self):
+        lig = self.ligacao_ativa()
+        return None if lig is None else lig.widget.corte_marcado()
+
+    def _soltar_corte_marcado(self) -> None:
+        if self._corte_marcado():
+            self.ligacao_ativa().widget.edicao_corte.marcar(None)
+
+    def _ao_marcar_corte(self, gid) -> None:
+        ctrl = self._ctrl_propriedades
+        if gid:
+            if self.viewport_3d.guids_selecionados():  # peça que a planta não mostra
+                self.viewport_3d.definir_selecao(())
+            self._pavimento_ativo = None
+            ctrl.vista_clicada(gid)
+        elif ctrl._clicada is not None:
+            ctrl.aba_mudou(ctrl._aba)
+        self._atualizar_menu_editar()
+
+    def _editar_corte(self, gid, rotulo, mudar) -> None:
+        """Um gesto, um passo de desfazer."""
+        def passo(pr):
+            with pr.sessao.escrever(espera=0.2) as esc, pr.historico.transacao(esc, rotulo=rotulo) as t:
+                mudar(t.ifc, gid)
+        self._editar_vista(passo)
+
+    def _mover_corte(self, gid, dx, dy) -> None:
+        self._editar_corte(gid, "Mover corte", lambda f, g: vistas_ifc.mover_corte(f, g, (dx, dy)))
+
+    def _esticar_corte(self, gid, ponta, s) -> None:
+        def mudar(f, g):
+            umin, umax = vistas_ifc.ler_quadro(f, g).janela[:2]
+            vistas_ifc.esticar_corte(f, g, umin + s if ponta == "p1" else umin, umax + s if ponta == "p2" else umax)
+        self._editar_corte(gid, "Esticar corte", mudar)
+
+    def _inverter_corte(self, gid) -> None:
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                desenhos = vistas_painel.usos(a, self.projeto.lateral, gid)[1]
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        if not desenhos or self._confirmar_inverter_corte(desenhos):
+            self._editar_corte(gid, "Inverter corte", vistas_ifc.inverter_corte)
+
+    def _confirmar_inverter_corte(self, desenhos) -> bool:
+        texto = self.tr("Este corte tem %d desenho(s) 2D, que não espelham e vão sair do lugar. Inverter mesmo assim?")
+        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Inverter lado"), texto % desenhos, parent=self)
+        sim = box.addButton(self.tr("Inverter"), QMessageBox.ButtonRole.AcceptRole)
+        box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
+        box.exec()
+        return box.clickedButton() is sim
+
+    def _renomear_corte(self, gid) -> None:
+        if not self._edicao_ligada():
+            return
+        try:
+            with self.projeto.sessao.ler(espera=0.5) as a:
+                nomes = {v["gid"]: (v["nome"] or "").strip() for v in vistas_ifc.listar_vistas(a)}
+        except ModeloOcupado:
+            return self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+        novo, ok = QInputDialog.getText(self, self.tr("Renomear"), self.tr("Nome do corte:"), text=nomes.get(gid, ""))
+        novo = novo.strip()
+        if not ok or not novo or novo == nomes.get(gid):
+            return
+        if any(g != gid and n.casefold() == novo.casefold() for g, n in nomes.items()):
+            return self._avisar_edicao(self.tr("Já existe uma vista com este nome."))
+        self._renomear_vista(gid, novo)
 
     def _alterar_profundidade(self, gid, x, y) -> None:
         """Mesmo campo do Novo corte (B7), com a profundidade atual; (x, y) = clique local na planta."""
@@ -2226,6 +2399,8 @@ class MainWindow(QMainWindow):
         return True
 
     def abrir_planta(self, vista):
+        if vista.get("tipo") == "3D":  # não tem aba própria: leva a câmera da aba 3D
+            return self.vistas_3d.abrir(vista["gid"])
         i = self.abas.abrir_planta(vista)
         if self.projeto is not None and self.ligacao_planta(vista["gid"]) is None:
             from openbim_app.planta2d.corte_ligacao import LigacaoCorte  # tardio: puxa obim_geometria (regra 9)
@@ -2245,6 +2420,11 @@ class MainWindow(QMainWindow):
             lig.widget.menu_contexto_pedido.connect(self._menu_contexto_planta)
             lig.widget.corte_pedido.connect(self._abrir_corte)
             lig.widget.menu_corte_pedido.connect(self._menu_linha_corte)
+            lig.widget.edicao_corte.editavel = lambda: self._edicao_ligada()
+            lig.widget.corte_marcado_mudou.connect(self._ao_marcar_corte)
+            lig.widget.corte_movido.connect(self._mover_corte)
+            lig.widget.corte_esticado.connect(self._esticar_corte)
+            lig.widget.corte_invertido.connect(self._inverter_corte)
             hab = self.barra_estado.snaps_habilitados()
             for tipo in ("final", "meio", "intersecao", "perpendicular"):
                 lig.widget.definir_snap_habilitado(tipo, tipo in hab)
@@ -2323,8 +2503,10 @@ class MainWindow(QMainWindow):
             ac.setText(self.tr(base) + (f": {rotulo}" if rotulo else ""))
             ac.setEnabled(bool(pode))
         sel = len(self.viewport_3d.guids_selecionados()) if self._edicao_ligada() else 0
-        self.action_apagar.setEnabled(sel > 0 or bool(self._edicao_ligada() and self._desenhos_marcados()[1]))
-        self.action_renomear.setEnabled(sel == 1 or (self._edicao_ligada() and self._pavimento_ativo is not None))
+        corte = bool(self._edicao_ligada() and self._corte_marcado())
+        vista = bool(self._edicao_ligada() and self.painel_modelo.painel_vistas.vista_marcada())
+        self.action_apagar.setEnabled(sel > 0 or corte or vista or bool(self._edicao_ligada() and self._desenhos_marcados()[1]))
+        self.action_renomear.setEnabled(sel == 1 or corte or (self._edicao_ligada() and self._pavimento_ativo is not None))
         self.acao_niveis.setEnabled(self._edicao_ligada())
         self.acao_eixos.setEnabled(self._edicao_ligada())
         self.acao_tipos.setEnabled(self._edicao_ligada())
@@ -2341,6 +2523,8 @@ class MainWindow(QMainWindow):
                 lig.ferramenta.encerrar_cadeia()
             if refazer:  # gravar o pendente agora apagaria o que há para refazer
                 self.painel_propriedades.painel_campos.reverter()
+                self.painel_propriedades.painel_vista.reverter()
+                self.painel_propriedades.painel_nivel.reverter()
             elif not self._gravar_campo_pendente():
                 return
             sp = self.painel_modelo.sessao_pastas
@@ -2414,6 +2598,7 @@ class MainWindow(QMainWindow):
                 self.painel_modelo.aplicar_edicao(apagados, nomes)
                 self._ctrl_propriedades.refrescar()
         self._fechar_abas_orfas()
+        self._agendar_vistas()
         if cancelar:
             self.viewport_3d.limpar_selecao()
             self.viewport_3d._medicao_ctrl.limpar()
@@ -2766,7 +2951,11 @@ class MainWindow(QMainWindow):
     def apagar_selecao(self) -> None:
         if self._foco_em_texto():
             return
+        if self._edicao_ligada() and (vista := self.painel_modelo.painel_vistas.vista_marcada()):
+            return self._apagar_vista(vista)
         lig, des = self._desenhos_marcados()
+        if (corte := self._corte_marcado()) and not des and not self.viewport_3d.guids_selecionados():
+            return self._apagar_vista(corte)
         if des:
             self._editar_desenhos(lig, "apagar", des)
         else:
@@ -2888,12 +3077,15 @@ class MainWindow(QMainWindow):
         return True
 
     def _ao_pedir_pavimento(self, guid: str) -> None:
+        self._soltar_corte_marcado()
         self._ctrl_propriedades.selecao_mudou((guid,))
         self._pavimento_ativo = guid
         self._atualizar_menu_editar()
 
     def renomear_selecao(self) -> None:
         sel = self.viewport_3d.guids_selecionados()
+        if (corte := self._corte_marcado()) and not sel and not self._foco_em_texto():
+            return self._renomear_corte(corte)
         if self._pavimento_ativo and not self._foco_em_texto():
             self.renomear_guid(self._pavimento_ativo)
         elif len(sel) == 1 and not self._foco_em_texto():
@@ -3212,11 +3404,15 @@ class MainWindow(QMainWindow):
 
     def _gravar_campo_pendente(self) -> bool:
         """O texto digitado no painel entra antes de salvar, fechar etc. (menu não tira o foco); False = desistir."""
-        campos = self.painel_propriedades.painel_campos
-        if campos.gravar_pendente(reverter=False):
-            return True
-        self._aviso_barra(campos.lbl_erro.text())
-        return False
+        if aviso := self.painel_modelo.painel_vistas.gravar_pendente():
+            self._aviso_barra(aviso)
+            return False
+        pp = self.painel_propriedades
+        for campos in (pp.painel_campos, pp.painel_vista, pp.painel_nivel):
+            if not campos.gravar_pendente(reverter=False):
+                self._aviso_barra(campos.lbl_erro.text())
+                return False
+        return True
 
     def salvar_projeto(self) -> bool:
         """Salva o estado do projeto no .obim de forma sincrona."""
@@ -3637,6 +3833,7 @@ class MainWindow(QMainWindow):
         self._desligar_parede()
         self._eixos_ult = None
         self.viewport_3d.definir_eixos([], [])
+        self.vistas_3d.esquecer()
         self._vp_pronto = False
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
@@ -3703,6 +3900,8 @@ class MainWindow(QMainWindow):
         self._estado_inicial_pendente = None
         if pr is not None:
             self._encerrar_projeto(pr)
+        self.vistas_3d.esquecer()
+        self._ctrl_propriedades.definir_sessao(None)
         self._desvincular_paineis_projeto(limpar_visibilidade=True)
         self._atualizar_titulo()
 
@@ -3732,6 +3931,7 @@ class MainWindow(QMainWindow):
 
     def _preparar_carga_3d(self, ifc_path, *, limpar_viewport=False, iniciar_viewport=True):
         self._soltar_recarga()
+        self.vistas_3d.esquecer()
         self._vp_pronto = False
         self._primeiro_lote_3d = False
         self._arvore_iniciada = False
@@ -3875,6 +4075,7 @@ class MainWindow(QMainWindow):
         self._projeto_anterior = None
         self._camera_anterior = None
         self._abertura_s10 = None
+        self._agendar_vistas()  # só agora a edição está ligada: entram os pavimentos sem planta
         if anterior is not None:
             self._encerrar_projeto(anterior)
         self.barra_estado.encerrar_progresso()
@@ -4336,6 +4537,7 @@ class MainWindow(QMainWindow):
                 self._abortar_projeto_por_erro(self.projeto, exc)
             return
         self._iniciar_arvore()
+        self.vistas_3d.aplicar_pendente()
 
     def _iniciar_arvore(self) -> None:
         """Uma vez por abertura: no primeiro lote ou, sem lote, no concluido."""
@@ -4482,6 +4684,7 @@ class MainWindow(QMainWindow):
             self._iniciar_arvore()
             self._tentar_iniciar_visibilidade()
             self._tentar_fechar_abertura()
+            self.vistas_3d.aplicar_pendente()  # modelo sem peça não tem 1º lote
 
     def _definir_pecas_sem_desenho(self, pecas) -> None:
         self._pecas_sem_desenho = pecas

@@ -536,6 +536,10 @@ class PainelViewport3D(QWidget):
         """True se a camera mudou por acao do usuario desde o ultimo abrir_ifc."""
         return bool(self._navegou_na_carga)
 
+    def marcar_navegacao(self) -> None:
+        """A câmera foi escolhida de propósito: a carga não a troca pela salva nem enquadra."""
+        self._navegou_na_carga = True
+
     def definir_camera_salva_aplicada(self, aplicada: bool = True) -> None:
         self._camera_salva_aplicada = bool(aplicada)
 

@@ -12,7 +12,8 @@ from PySide6.QtGui import QColor, QPen, QPolygonF
 
 log = logging.getLogger(__name__)
 # pontas (x, y) em metros; olhar = unitário para onde o corte enxerga
-LinhaCorte = namedtuple("LinhaCorte", "gid nome p1 p2 olhar")
+# vertical False = girado ou inclinado (de fora): a geometria não se edita
+LinhaCorte = namedtuple("LinhaCorte", "gid nome p1 p2 olhar vertical", defaults=(True,))
 TOLERANCIA_PX = 5.0
 
 
@@ -33,7 +34,7 @@ def ler(a) -> tuple:
         n = math.hypot(q.w[0], q.w[1])
         p1, p2 = (tuple(q.origem[i] + q.u[i] * t for i in (0, 1)) for t in q.janela[:2])
         if n > 1e-3 and math.dist(p1, p2) > 1e-3:
-            saida.append(LinhaCorte(o.GlobalId, o.Name or "", p1, p2, (-q.w[0] / n, -q.w[1] / n)))
+            saida.append(LinhaCorte(o.GlobalId, o.Name or "", p1, p2, (-q.w[0] / n, -q.w[1] / n), q.vertical))
     return tuple(saida)
 
 
