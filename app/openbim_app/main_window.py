@@ -489,6 +489,8 @@ class MainWindow(QMainWindow):
             self._filtro_atalhos.installEventFilter(self)
 
     def eventFilter(self, obj, ev):
+        if not shiboken6.isValid(self) or not shiboken6.isValid(obj):
+            return False
         if hasattr(self, "barra_superior") and self.barra_superior.filtrar_evento(obj, ev):
             return True
         # Filtro no QApplication: as teclas da superficie do viewport nao passam pela janela.

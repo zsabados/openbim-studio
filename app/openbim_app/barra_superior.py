@@ -221,6 +221,8 @@ class BuscaComando(QDialog):
         super().keyPressEvent(ev)
 
     def eventFilter(self, obj, ev) -> bool:
+        if not shiboken6.isValid(self) or not shiboken6.isValid(obj):
+            return False
         if ev.type() == QEvent.Type.KeyPress and ev.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.keyPressEvent(ev); return True
         return super().eventFilter(obj, ev)
@@ -366,7 +368,7 @@ class BarraSuperior(QObject):
 
     def filtrar_evento(self, obj, ev) -> bool:
         t = ev.type()
-        if not shiboken6.isValid(self.janela) or not (isinstance(obj, QWidget) and obj.window() is self.janela):
+        if not shiboken6.isValid(self) or not shiboken6.isValid(self.janela) or not shiboken6.isValid(obj) or not (isinstance(obj, QWidget) and obj.window() is self.janela):
             if t in (QEvent.Type.WindowDeactivate, QEvent.Type.Leave) and self._cursor_borda:
                 self._atualizar_cursor_borda(Qt.Edges())
             return False
@@ -393,11 +395,19 @@ class BarraSuperior(QObject):
         return False
 
     def eventFilter(self, obj, ev):
-        if not shiboken6.isValid(self.janela):
+        if not shiboken6.isValid(self) or not shiboken6.isValid(self.janela) or not shiboken6.isValid(obj):
+            return False
+        if obj is self.janela and ev.type() == QEvent.Type.Close:
+            self._atualizar_cursor_borda(Qt.Edges())
+            if shiboken6.isValid(self._mb):
+                self._mb.removeEventFilter(self)
+            self.janela.removeEventFilter(self)
             return False
         if obj is self.janela and ev.type() == QEvent.Type.WindowStateChange:
-            self.btn_maximizar.setToolTip(self.janela.tr("Restaurar") if self.janela.isMaximized() else self.janela.tr("Maximizar"))
-            self.btn_maximizar.update(); self._atualizar_cursor_borda(Qt.Edges())
+            if shiboken6.isValid(self.btn_maximizar):
+                self.btn_maximizar.setToolTip(self.janela.tr("Restaurar") if self.janela.isMaximized() else self.janela.tr("Maximizar"))
+                self.btn_maximizar.update()
+            self._atualizar_cursor_borda(Qt.Edges())
         elif obj is self._mb and ev.type() in (QEvent.Type.Resize, QEvent.Type.Show):
             self._centrar()
         return False

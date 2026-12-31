@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtGui import QFont, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QProxyStyle, QPushButton, QStyle, QToolBar, QWidget,
+    QPushButton, QToolBar, QWidget,
 )
 
 from openbim_app.icones import PASTA as _PASTA_ICONES
@@ -17,64 +17,22 @@ from openbim_app.tema import FONTE_MONO, TOKENS as T
 
 ALTURA_FAIXA = 34
 _COR_PILULA = T["accent-solid"]
+_CHECK_BRANCO = (_PASTA_ICONES.parent / "check_branco.svg").as_posix()
 
 
 @lru_cache(maxsize=32)
-def _pixmap_cor(codigo: str, tamanho: int, cor: str) -> QPixmap:
+def _imagem_cor(codigo: str, tamanho: int, cor: str) -> QImage:
     svg = (_PASTA_ICONES / f"{codigo}.svg").read_text(encoding="utf-8").replace("currentColor", cor)
-    pm = QPixmap(tamanho, tamanho)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
+    img = QImage(tamanho, tamanho, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(Qt.GlobalColor.transparent)
+    p = QPainter(img)
     QSvgRenderer(QByteArray(svg.encode())).render(p)
     p.end()
-    return pm
+    return img
 
 
-class _EstiloCheckV4(QProxyStyle):
-    """Pinta caixa 15x15 (raio 4 px, #CCCCCC / #0D99FF com check branco) preservando o texto nativo."""
-
-    def pixelMetric(self, metric, option=None, widget=None) -> int:
-        if metric in (QStyle.PixelMetric.PM_IndicatorWidth, QStyle.PixelMetric.PM_IndicatorHeight):
-            return 15
-        return super().pixelMetric(metric, option, widget)
-
-    def drawPrimitive(self, element, option, painter: QPainter, widget=None) -> None:
-        if element != QStyle.PrimitiveElement.PE_IndicatorCheckBox:
-            return super().drawPrimitive(element, option, painter, widget)
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        ligado = bool(option.state & QStyle.StateFlag.State_On)
-        ativo = bool(option.state & QStyle.StateFlag.State_Enabled)
-        hover = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        r = QRectF(
-            option.rect.x() + (option.rect.width() - 15) / 2.0 + 0.5,
-            option.rect.y() + (option.rect.height() - 15) / 2.0 + 0.5,
-            14.0,
-            14.0,
-        )
-        if ligado:
-            cor = _COR_PILULA if ativo else T["text-disabled"]
-            painter.setBrush(QColor(cor))
-            painter.setPen(QPen(QColor(cor), 1))
-        else:
-            painter.setBrush(QColor(T["bg-canvas"] if ativo else T["bg-field"]))
-            borda = "#999999" if (hover and ativo) else ("#CCCCCC" if ativo else T["border-control"])
-            painter.setPen(QPen(QColor(borda), 1))
-        painter.drawRoundedRect(r, 4.0, 4.0)
-        if ligado:
-            pm = _pixmap_cor("check", 11, "#FFFFFF")
-            painter.drawPixmap(int(round(r.x() + 1.5)), int(round(r.y() + 1.5)), pm)
-        painter.restore()
-
-
-_CHECK_STYLE: _EstiloCheckV4 | None = None
-
-
-def _estilo_check() -> _EstiloCheckV4:
-    global _CHECK_STYLE
-    if _CHECK_STYLE is None:
-        _CHECK_STYLE = _EstiloCheckV4("Fusion")
-    return _CHECK_STYLE
+def _pixmap_cor(codigo: str, tamanho: int, cor: str) -> QPixmap:
+    return QPixmap.fromImage(_imagem_cor(codigo, tamanho, cor))
 
 
 class PilulaFerramenta(QFrame):
@@ -139,6 +97,14 @@ def _qss_barra(nome_obj: str) -> str:
         "QPushButton[primario=\"true\"]:disabled { background: #F5F5F5; color: #C2C2C2; border: 1px solid #DCDCDC; }\n"
         "QCheckBox { color: #1E1E1E; font-size: 12px; spacing: 6px; background: transparent; }\n"
         "QCheckBox:disabled { color: #8C8C8C; }\n"
+        "QCheckBox::indicator { width: 13px; height: 13px; border: 1px solid #CCCCCC; border-radius: 4px;"
+        f" background: {T['bg-canvas']}; }}\n"
+        "QCheckBox::indicator:hover:enabled { border-color: #999999; }\n"
+        f"QCheckBox::indicator:disabled {{ background: {T['bg-field']}; border-color: {T['border-control']}; }}\n"
+        f"QCheckBox::indicator:checked {{ background: {_COR_PILULA}; border-color: {_COR_PILULA};"
+        f" image: url({_CHECK_BRANCO}); }}\n"
+        f"QCheckBox::indicator:checked:disabled {{ background: {T['text-disabled']};"
+        f" border-color: {T['text-disabled']}; image: url({_CHECK_BRANCO}); }}\n"
     )
 
 
@@ -199,7 +165,5 @@ def estilo_barra_opcoes(
             w.setFixedHeight(24)
         if isinstance(w, (QComboBox, QPushButton, QCheckBox)):
             w.setCursor(Qt.CursorShape.PointingHandCursor)
-        if isinstance(w, QCheckBox):
-            w.setStyle(_estilo_check())
     barra.setStyleSheet(_qss_barra(barra.objectName()))
     return pilula

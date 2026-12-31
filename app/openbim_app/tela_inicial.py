@@ -11,7 +11,7 @@ from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QFileDialog, QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
+    QFileDialog, QFrame, QHBoxLayout, QLabel,
     QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -88,10 +88,7 @@ class TelaInicialV4(QWidget):
         c = QFrame(self)
         c.setObjectName("cartao_inicio")
         c.setFixedWidth(largura)
-        c.setStyleSheet("QFrame#cartao_inicio { background: #FFFFFF; border: 1px solid #E0E0E0; border-radius: 12px; }")
-        ef = QGraphicsDropShadowEffect(c)
-        ef.setBlurRadius(24); ef.setOffset(0, 4); ef.setColor(QColor(0, 0, 0, 18))
-        c.setGraphicsEffect(ef)
+        c.setStyleSheet("QFrame#cartao_inicio { background: #FFFFFF; border: 1px solid #DCDCDC; border-radius: 12px; }")
         return c
 
     def _construir_cartao_acoes(self) -> QFrame:

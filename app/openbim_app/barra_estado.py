@@ -25,14 +25,18 @@ _TEXTOS_FASE = {
 
 
 @lru_cache(maxsize=None)
-def _icone_cor(codigo: str, cor: str, tamanho: int = 14) -> QPixmap:
+def _imagem_cor(codigo: str, cor: str, tamanho: int = 14) -> QImage:
     svg = (_PASTA_ICONES / f"{codigo}.svg").read_text(encoding="utf-8").replace("currentColor", cor)
     img = QImage(tamanho, tamanho, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
     QSvgRenderer(QByteArray(svg.encode())).render(p)
     p.end()
-    return QPixmap.fromImage(img)
+    return img
+
+
+def _icone_cor(codigo: str, cor: str, tamanho: int = 14) -> QPixmap:
+    return QPixmap.fromImage(_imagem_cor(codigo, cor, tamanho))
 
 
 def formatar_xy(x: float | None, y: float | None, z: float | None = None) -> str:

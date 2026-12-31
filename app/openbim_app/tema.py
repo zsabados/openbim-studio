@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
@@ -453,12 +454,12 @@ class _AbasDockV4(QObject):
 
     def __init__(self, janela, mapa_icones: dict) -> None:
         super().__init__(janela)
-        import shiboken6
         self._janela = janela
         self._por_ptr = {}
         self._por_titulo = {}
-        self._hover: dict[QTabBar, int] = {}
+        self._hover: dict[int, int] = {}
         self._estado_icone: dict[tuple[int, int], tuple[str, bool]] = {}
+        self._barras: list[QTabBar] = []
         self._sync = False
         for chave, cod in mapa_icones.items():
             if isinstance(chave, QDockWidget):
@@ -470,16 +471,31 @@ class _AbasDockV4(QObject):
             if barra.parent() is janela:
                 self._anexar(barra)
 
+    def _limpar_barra(self, chave_barra: int) -> None:
+        self._hover.pop(chave_barra, None)
+        for k in [k for k in self._estado_icone if k[0] == chave_barra]:
+            self._estado_icone.pop(k, None)
+
+    def _desanexar(self) -> None:
+        if shiboken6.isValid(self._janela):
+            self._janela.removeEventFilter(self)
+        for barra in self._barras:
+            if shiboken6.isValid(barra):
+                barra.removeEventFilter(self)
+        self._barras.clear()
+        self._hover.clear()
+        self._estado_icone.clear()
+
     def _resolver(self, barra: QTabBar, indice: int) -> tuple[str, str]:
         dado = barra.tabData(indice)
         if isinstance(dado, int) and dado in self._por_ptr:
             dock, cod = self._por_ptr[dado]
-            return dock.windowTitle(), cod
+            return (dock.windowTitle() if shiboken6.isValid(dock) else ""), cod
         tit = barra.tabToolTip(indice) or barra.tabText(indice)
         return tit, self._por_titulo.get(tit, "")
 
     def _anexar(self, barra: QTabBar) -> None:
-        if barra.property("_abas_v4"):
+        if not shiboken6.isValid(barra) or barra.property("_abas_v4"):
             return
         barra.setProperty("_abas_v4", True)
         barra.setDrawBase(False)
@@ -493,12 +509,14 @@ class _AbasDockV4(QObject):
             " min-height: 26px; max-height: 26px; margin: 4px 2px; padding: 0; border: none; }\n"
             "QTabBar::tab:first { margin-left: 8px; }\n"
         )
+        self._barras.append(barra)
         barra.installEventFilter(self)
-        barra.currentChanged.connect(lambda _i, b=barra: self._sincronizar(b))
+        barra.destroyed.connect(lambda _o=None, k=id(barra): shiboken6.isValid(self) and self._limpar_barra(k))
+        barra.currentChanged.connect(lambda _i, b=barra: shiboken6.isValid(self) and shiboken6.isValid(b) and self._sincronizar(b))
         self._sincronizar(barra)
 
     def _sincronizar(self, barra: QTabBar) -> None:
-        if self._sync:
+        if self._sync or not shiboken6.isValid(self) or not shiboken6.isValid(barra):
             return
         self._sync = True
         try:
@@ -520,6 +538,8 @@ class _AbasDockV4(QObject):
             self._sync = False
 
     def _pintar(self, barra: QTabBar) -> None:
+        if not shiboken6.isValid(barra):
+            return
         from openbim_app.icones import pixmap
         p = QPainter(barra)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -528,7 +548,7 @@ class _AbasDockV4(QObject):
         p.setPen(QPen(QColor(TOKENS["border-divider"]), 1))
         p.drawLine(0, h - 1, w, h - 1)
         atual = barra.currentIndex()
-        hover = self._hover.get(barra, -1)
+        hover = self._hover.get(id(barra), -1)
         for i in range(barra.count()):
             r = barra.tabRect(i)
             box = QRect(r.left() + (8 if i == 0 else 2), (h - 26) // 2, 26, 26)
@@ -544,23 +564,29 @@ class _AbasDockV4(QObject):
         p.end()
 
     def eventFilter(self, obj, ev) -> bool:
+        if not shiboken6.isValid(self) or not shiboken6.isValid(self._janela) or not shiboken6.isValid(obj):
+            return False
+        if obj is self._janela and ev.type() == QEvent.Type.Close:
+            self._desanexar()
+            return False
         if obj is self._janela and ev.type() == QEvent.Type.ChildPolished and isinstance(ev.child(), QTabBar):
             self._anexar(ev.child())
         elif obj is self._janela and ev.type() == QEvent.Type.LayoutRequest:
             for barra in self._janela.findChildren(QTabBar):
-                if barra.parent() is self._janela:
+                if shiboken6.isValid(barra) and barra.parent() is self._janela:
                     self._anexar(barra)
         elif isinstance(obj, QTabBar):
             t = ev.type()
+            bid = id(obj)
             if t in (QEvent.Type.Show, QEvent.Type.LayoutRequest):
                 self._sincronizar(obj)
             elif t in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
                 idx = obj.tabAt(ev.position().toPoint())
-                if self._hover.get(obj, -1) != idx:
-                    self._hover[obj] = idx
+                if self._hover.get(bid, -1) != idx:
+                    self._hover[bid] = idx
                     obj.update()
-            elif t == QEvent.Type.Leave and self._hover.get(obj, -1) != -1:
-                self._hover[obj] = -1
+            elif t == QEvent.Type.Leave and self._hover.get(bid, -1) != -1:
+                self._hover[bid] = -1
                 obj.update()
             elif t == QEvent.Type.Paint:
                 self._pintar(obj)
