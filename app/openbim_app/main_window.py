@@ -159,8 +159,9 @@ class MainWindow(QMainWindow):
     _grav_fim = Signal(object)  # resultado da gravação da cópia (thread de trabalho -> interface)
     niveis_mudaram = Signal()  # lista de níveis (GlobalId, nome, cota) mudou: painel, Ctrl+Z, Ctrl+Y; nunca em peça
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, mostrar_inicio: bool = False):
         super().__init__(parent)
+        self._mostrar_inicio = bool(mostrar_inicio)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle(self.tr("OpenBIM Studio"))
         ic_app = icone_aplicacao()
@@ -325,7 +326,7 @@ class MainWindow(QMainWindow):
         self.painel_modelo.setWindowIcon(icone("tree", 15, "repouso"))
         self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
         self.setStyleSheet(
-            "QMainWindow::separator { background: #E6E6E6; width: 1px; height: 1px; border: none; }\n"
+            "QMainWindow::separator { background: #E6E6E6; width: 2px; height: 2px; border: none; }\n"
             "QMainWindow::separator:hover { background: #B8C4D0; }\n"
         )
         self._abas_dock_v4 = configurar_abas_dock_v4(self, {
@@ -458,7 +459,11 @@ class MainWindow(QMainWindow):
         self.setMenuBar(BarraMenuV4(self))
         self._build_menus()
         self.barra_superior = BarraSuperior(self)
-        self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
+        self.statusBar().showMessage(
+            self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc.")
+            if self._mostrar_inicio
+            else self.tr("Pronto")
+        )
 
         # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
         self.preferencias = carregar_preferencias()
@@ -1822,7 +1827,7 @@ class MainWindow(QMainWindow):
             self.tela_inicial.raise_()
 
     def _tela_inicial_visivel(self) -> bool:
-        return self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d
+        return self._mostrar_inicio and self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d
 
     def _ao_receber_dica_3d(self, texto: str) -> None:
         if texto == "Pronto" and self._tela_inicial_visivel() and self.statusBar().currentMessage():
@@ -4021,8 +4026,9 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades.definir_sessao(None)
         self._desvincular_paineis_projeto(limpar_visibilidade=True)
         self._atualizar_titulo()
+        if pr is not None and self._mostrar_inicio and not self.last_error:
+            self.statusBar().clearMessage()
         self._sincronizar_tela_inicial()
-        self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
 
     def _abortar_projeto_por_erro(self, pr, exc):
         if self.projeto is pr:
@@ -4322,8 +4328,12 @@ class MainWindow(QMainWindow):
             self._limpar_interface_projeto()
             self.barra_estado.encerrar_progresso()
             self._definir_controles_edicao(True)
-            if not aviso and not erro:
-                self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
+            if not aviso and not erro and not self.last_error:
+                self.statusBar().showMessage(
+                    self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc.")
+                    if self._mostrar_inicio
+                    else self.tr("Pronto")
+                )
         if aviso:
             # gravando a recarga do anterior: a barra segue avisando do desenho
             if self._grav_cancel is not None:

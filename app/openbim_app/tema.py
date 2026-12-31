@@ -39,7 +39,7 @@ def montar_qss(t: dict[str, str] = TOKENS) -> str:
         f"QComboBox {{ combobox-popup: 0; }}\n"
         f"QComboBox QAbstractItemView {{ background: {t['bg-canvas']}; color: {t['text-primary']};"
         f" selection-background-color: {t['accent-pressed']}; selection-color: {t['text-on-accent']}; }}\n"
-        f"QMainWindow::separator {{ background: {t['border-frame']}; width: 1px; height: 1px; border: none; }}\n"
+        f"QMainWindow::separator {{ background: {t['border-frame']}; width: 2px; height: 2px; border: none; }}\n"
         f"QMainWindow::separator:hover {{ background: {t['border-hover']}; }}\n"
     )
 

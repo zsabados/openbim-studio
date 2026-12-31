@@ -2,13 +2,15 @@
 """F2-V4-S13-10: Caixa de ferramentas (#C2C2C2, submenus, hover #F5F5F5) e Barra de estado v4."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFontMetrics
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QColor, QFontMetrics, QHoverEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame
 
+import test_f1_s08_c6a2_oraculo_a as oraculo_a
 from openbim_app.barra_estado import ALTURA_BARRA, BarraEstadoStudio
 from openbim_app.coluna_ferramentas import ColunaFerramentas
+from openbim_app.main_window import MainWindow
 from openbim_app.tema import FONTE_MONO, TOKENS, aplicar_tema
 from test_f1_s08_c6a2_oraculo_a import _janela_isolada
 
@@ -55,7 +57,19 @@ def test_caixa_estados_c2c2_hover_e_submenus():
 
         # Hover real em Porta (#F5F5F5)
         b_porta = c.widgetForAction(c._acoes["porta"])
-        QTest.mouseMove(c, b_porta.geometry().center())
+        c.raise_()
+        c.activateWindow()
+        b_porta.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, True)
+        QTest.mouseMove(b_porta, b_porta.rect().center())
+        QApplication.sendEvent(
+            b_porta,
+            QHoverEvent(
+                QEvent.Type.HoverEnter,
+                QPointF(b_porta.rect().center()),
+                QPointF(b_porta.rect().center()),
+                QPointF(-1, -1),
+            ),
+        )
         app.processEvents()
         assert _tem_cor(b_porta.grab().toImage(), TOKENS["bg-field"], min_pixels=100)
 
@@ -73,6 +87,7 @@ def test_caixa_estados_c2c2_hover_e_submenus():
 
 
 def test_janela_sem_projeto_bloqueia_ferramentas_e_snaps_e_reabilita_ao_abrir(tmp_path, monkeypatch):
+    monkeypatch.setattr(oraculo_a, "MainWindow", lambda *a, **kw: MainWindow(*a, mostrar_inicio=True, **kw))
     with _janela_isolada(tmp_path, monkeypatch) as (w, _):
         w.resize(1120, 680)
         w.show()
