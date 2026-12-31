@@ -3,8 +3,7 @@
 Os oraculos antigos fixam os dois desligados; aqui os mesmos passos deles rodam ligados, com a mesma regua:
 - depois de cada passo (e de cada desfazer/refazer) nenhuma peca some nem sobra na planta, as que nao sao movel sao IGUAIS ao
   inteiro do zero, e cada movel e o retangulo calculado da posicao dele no IFC (conta independente do motor);
-- a tela ligada pinta o mesmo que a desligada; reabrir pelo cache 3D da as mesmas malhas da conversao.
-O `xfail(strict=True)` que resta e DEFEITO conhecido (D4 da revisao de 28/12); corrigido o produto, tirar a marca."""
+- a tela ligada pinta o mesmo que a desligada; reabrir pelo cache 3D da as mesmas malhas da conversao."""
 import hashlib
 import threading
 import time
@@ -150,8 +149,7 @@ PASSOS = {
     "apagar o movel encostado": [lambda t: M._apagar(t, [t.M]), DESFAZ, REFAZ],
     "apagar o movel cortado": [lambda t: M._apagar(t, [t.K]), DESFAZ, REFAZ],
     "apagar movel e parede juntos": [lambda t: M._apagar(t, [t.M, t.X]), DESFAZ, REFAZ],
-    "criar movel": pytest.param([_criar_movel, DESFAZ, REFAZ], marks=pytest.mark.xfail(strict=True, reason=(
-        "defeito: criar movel mexe no nivel, a leve rele tudo e o completo nao e pedido; as paredes caem no desenho simples"))),
+    "criar movel": [_criar_movel, DESFAZ, REFAZ],
     "movel vai para outro nivel": [lambda t: M._trocar_de_nivel(t, t.M, "Cobertura"), DESFAZ, REFAZ],
     "varios seguidos": [_varios],
 }
@@ -222,14 +220,12 @@ def _tela_ligada_e_desligada(t, monkeypatch):
 
 def test_3_tela_ligada_pinta_o_mesmo_que_desligada(casa, monkeypatch):  # noqa: F811
     """Movel encostado e paredes: identicos. O contorno do movel cortado tambem; o traco a mais sobre ele e o test_4.
-    Diferenca aceita: o movel todo acima do corte, que a tela desligada pinta, some (PO, F2-VISTAS: acima do corte nada
-    aparece)."""
+    O movel todo acima do corte tambem: aparece nas duas (a regra do PO "acima do corte nada aparece" vale a partir da S13)."""
     t = casa
     aereo = _aereo(t)
     _parado(t)
     ligada, desligada = _tela_ligada_e_desligada(t, monkeypatch)
-    assert aereo not in {k[0] for k in ligada}, "acima do corte nao aparece"
-    desligada = {k: v for k, v in desligada.items() if k[0] != aereo}
+    assert aereo in {k[0] for k in ligada} & {k[0] for k in desligada}, "acima do corte aparece ate a S13"
     a_mais = {k for k in ligada if k[0] == t.K and k[1] == "vista"}
     _conferir_comandos({k: v for k, v in ligada.items() if k not in a_mais}, desligada)
 
