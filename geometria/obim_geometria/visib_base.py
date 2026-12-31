@@ -294,12 +294,11 @@ def _cruzar_plano(T_c: np.ndarray, s_raw: np.ndarray, s_c: np.ndarray, nV: int):
     return lo_u, hi_u, t_cut, r1, r2
 
 
-def _recortar_semi_espaco(
+def _recortar_semi_espaco_py(
     V: np.ndarray, T: np.ndarray, s: np.ndarray, plane_w: float | None = None, eps: float = 1e-12
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Recorta malha (V, T) mantendo a regiao s <= 0."""
-    if len(T) == 0 or len(V) == 0:
-        return V, T
+    """Recorta malha (V, T) mantendo a regiao s <= 0 (versao Python)."""
+    visib_nativo.registrar_chamada_py("recortar_semi_espaco")
     s_snap = np.where(np.abs(s) <= eps, 0.0, s)
     st = s_snap[T]
     has_neg = (st < 0.0).any(axis=1)
@@ -353,6 +352,28 @@ def _recortar_semi_espaco(
     if len(T_res) == 0:
         return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64)
     return V_out, T_res
+
+
+def _recortar_semi_espaco(
+    V: np.ndarray, T: np.ndarray, s: np.ndarray, plane_w: float | None = None, eps: float = 1e-12
+) -> tuple[np.ndarray, np.ndarray]:
+    """Recorta malha (V, T) mantendo a regiao s <= 0."""
+    if len(T) == 0 or len(V) == 0:
+        return V, T
+    if s.min() > eps:
+        return np.zeros((0, 3), dtype=np.float64), np.zeros((0, 3), dtype=np.int64)
+    if s.max() <= eps and s.min() < -eps:
+        return V, T
+    if visib_nativo.visib_nativo_ligado():
+        fn = visib_nativo.exigir("recortar_semi_espaco")
+        return fn(
+            np.asarray(V, dtype=np.float64),
+            np.asarray(T, dtype=np.int64),
+            np.asarray(s, dtype=np.float64),
+            None if plane_w is None else float(plane_w),
+            float(eps),
+        )
+    return _recortar_semi_espaco_py(V, T, s, plane_w=plane_w, eps=eps)
 
 
 def _segmentos_corte_plano(P: np.ndarray, Tw: np.ndarray, eps: float = 1e-12) -> np.ndarray:
