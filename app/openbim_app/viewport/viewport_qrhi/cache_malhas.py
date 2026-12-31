@@ -60,6 +60,7 @@ def chave_cache(foto, *, excluir, biblioteca, max_bytes_lote, versao_ifc) -> str
         "geom": {"use-world-coords": True, "weld-vertices": False},
         "mapped_dedup": 1,
         "escolha_malha": "Body",
+        "abertura_conjunto": 1,
         "dtype_vertice": DTYPE_VERTICE.descr,
         "dtype_objeto": DTYPE_OBJETO.descr,
     }

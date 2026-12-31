@@ -30,6 +30,13 @@ def _n_faces(forma) -> int:
     return len(forma.geometry.faces) // 3
 
 
+def _juntar(eid, formas):
+    vs = [np.asarray(s.geometry.verts, dtype=float).reshape(-1, 3) for s in formas]
+    base = np.cumsum([0] + [len(v) for v in vs])
+    ts = [np.asarray(s.geometry.faces, dtype=int).reshape(-1, 3) + b for s, b in zip(formas, base)]
+    return malha_direta.FormaDireta(eid, np.vstack(vs), np.vstack(ts))
+
+
 def formas_do_mundo(f, elementos, threads: int | None = None) -> dict:
     """Lê malhas diretas ou triangula `elementos` em coordenadas do mundo (`{id_step: forma}`)."""
     formas = {}
@@ -78,6 +85,7 @@ def formas_do_mundo(f, elementos, threads: int | None = None) -> dict:
             return formas
         cfg = ifcopenshell.geom.settings()
         cfg.set(cfg.USE_WORLD_COORDS, True)
+        corpos = {}
         it = ifcopenshell.geom.iterator(cfg, f, n_threads, include=restantes)
         if it.initialize():
             while True:
@@ -85,7 +93,11 @@ def formas_do_mundo(f, elementos, threads: int | None = None) -> dict:
                     sh = it.get()
                     geo = getattr(sh, "geometry", None)
                     if geo is not None and geo.verts and geo.faces:
-                        formas[sh.id] = sh
+                        if sh.context == "Body":  # vem uma forma por representacao: valem as do corpo, todas juntas
+                            corpos.setdefault(sh.id, []).append(sh)
+                            formas[sh.id] = sh if len(corpos[sh.id]) == 1 else _juntar(sh.id, corpos[sh.id])
+                        else:
+                            formas.setdefault(sh.id, sh)
                 except Exception:
                     pass
                 if not it.next():
