@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import json
 
-from PySide6.QtCore import QByteArray, QEvent, QMimeData, QModelIndex, Qt, Signal
+from PySide6.QtCore import QByteArray, QEvent, QMimeData, QModelIndex, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QInputDialog, QMenu, QMessageBox, QPushButton, QTreeView, QVBoxLayout, QWidget,
+    QAbstractItemView, QInputDialog, QMessageBox, QToolButton, QTreeView, QVBoxLayout, QWidget,
 )
 
+from openbim_app.icones import icone
 from openbim_app.pastas_projeto import NomeRepetido, Pasta, PastaInexistente, PastaInvalida
 from openbim_app.pastas_sessao import SessaoPastas
+from openbim_app.tema import TOKENS, MenuV4, faixa_secao
 
 _PAPEL_ID = Qt.ItemDataRole.UserRole
 _PAPEL_TIPO = Qt.ItemDataRole.UserRole + 1
@@ -133,12 +135,22 @@ class PainelPastas(QWidget):
         self._sessao.ouvintes.append(self._atualizar)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 4, 0, 0)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
-        self.btn_nova_pasta = QPushButton(self.tr("Nova pasta"), self)
+        self.btn_nova_pasta = QToolButton(self)
+        self.btn_nova_pasta.setText("")
+        self.btn_nova_pasta.setIcon(icone("plus", 12, "repouso"))
+        self.btn_nova_pasta.setIconSize(QSize(12, 12))
+        self.btn_nova_pasta.setFixedSize(22, 22)
+        self.btn_nova_pasta.setToolTip(self.tr("Nova pasta"))
+        self.btn_nova_pasta.setAccessibleName(self.tr("Nova pasta"))
+        self.btn_nova_pasta.setStyleSheet(
+            "QToolButton { background: transparent; border: none; border-radius: 4px; }"
+            " QToolButton:hover { background: #EAEAEA; }"
+        )
         self.btn_nova_pasta.clicked.connect(self._ao_clicar_nova_pasta)
-        layout.addWidget(self.btn_nova_pasta)
+        layout.addWidget(faixa_secao(self.tr("Pastas"), self, self.btn_nova_pasta))
 
         self.arvore = _ArvorePastas(self, self)
         self.modelo = _ModeloPastas(self.arvore)
@@ -177,6 +189,7 @@ class PainelPastas(QWidget):
             self.modelo.clear()
             for pasta in self._sessao.pastas():
                 item_pasta = QStandardItem(f"{pasta.nome} ({len(pasta.ifc_guids)})")
+                item_pasta.setIcon(icone("folder", 14, "repouso"))
                 item_pasta.setData(pasta.id, _PAPEL_ID)
                 item_pasta.setData("pasta", _PAPEL_TIPO)
                 for guid in pasta.ifc_guids:
@@ -297,16 +310,17 @@ class PainelPastas(QWidget):
             pasta = next((p for p in self._sessao.pastas() if p.id == pasta_id), None)
             if pasta is None:
                 return
-            menu = QMenu(self)
+            menu = MenuV4(self)
             ac_renomear = menu.addAction(self.tr("Renomear"))
             ac_apagar = menu.addAction(self.tr("Apagar"))
+            ac_apagar.setProperty("perigo", True)
             ac_renomear.triggered.connect(lambda: self._renomear_pasta(pasta))
             ac_apagar.triggered.connect(lambda: self._apagar_pasta(pasta))
             menu.exec(self.arvore.viewport().mapToGlobal(pos))
         elif tipo == "item":
             pasta_id = idx.parent().data(_PAPEL_ID)
             guid = idx.data(_PAPEL_ID)
-            menu = QMenu(self)
+            menu = MenuV4(self)
             ac_tirar = menu.addAction(self.tr("Tirar da pasta"))
             ac_tirar.triggered.connect(lambda: self._tirar_da_pasta(pasta_id, [guid]))
             menu.exec(self.arvore.viewport().mapToGlobal(pos))

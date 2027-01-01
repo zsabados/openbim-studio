@@ -2207,13 +2207,12 @@ class MainWindow(QMainWindow):
         self._editar_vista(passo)
 
     def _confirmar_apagar_vista(self, nome, pranchas, desenhos) -> bool:
+        from openbim_app.tema import _DialogoConfirmarV4
         texto = self.tr("Apagar a vista \"%s\"?\nEla está em %d prancha(s) e tem %d desenho(s) 2D. Ctrl+Z traz de volta.")
         texto = texto % (nome, pranchas, desenhos) if pranchas or desenhos else self.tr("Apagar %s?\nCtrl+Z traz de volta.") % nome
-        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Apagar vista"), texto, parent=self)
-        sim = box.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
-        box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
+        box = _DialogoConfirmarV4(self.tr("Apagar vista"), texto, self.tr("Apagar vista"), parent=self)
         box.exec()
-        return box.clickedButton() is sim
+        return box.clickedButton() is box.sim
 
     def _criar_planta_do_pavimento(self, gid_pav, nome_pav, tipo="PLANTA"):
         if not self._edicao_ligada():

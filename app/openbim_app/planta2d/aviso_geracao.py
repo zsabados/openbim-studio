@@ -22,12 +22,12 @@ class AvisoGeracao(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setObjectName("aviso_geracao")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 6, 12, 6)
-        layout.setSpacing(10)
+        layout.setContentsMargins(14, 7, 14, 7)
+        layout.setSpacing(12)
         self.rotulo = QLabel()
         self.barra = QProgressBar()
         self.barra.setTextVisible(False)
-        self.barra.setFixedSize(120, 6)
+        self.barra.setFixedSize(136, 4)
         layout.addWidget(self.rotulo)
         layout.addWidget(self.barra)
         progresso = getattr(lig._ger, "progresso", None)
@@ -92,9 +92,18 @@ class AvisoGeracao(QFrame):
         self._mostrar(texto + " " + self.tr("({s} s)").format(s=segundos), falhou=False)
 
     def _mostrar(self, texto: str, *, falhou: bool) -> None:
-        estilo = "dashed" if falhou else "solid"  # escada de avisos: faixa monocromatica, tracejada se deu errado
-        folha = (f"QFrame#aviso_geracao {{ background: #FAFAFA; border: 1px {estilo} #757575; border-radius: 6px; }}"
-                 f" QLabel {{ color: {TOKENS['text-primary']}; font-weight: 600; border: none; }}")
+        if falhou:
+            folha = (
+                f"QFrame#aviso_geracao {{ background: {TOKENS['danger-bg']}; border: 1px solid {TOKENS['danger']}; border-radius: 8px; }}"
+                f" QLabel {{ color: {TOKENS['danger']}; font-size: 12px; font-weight: 500; background: transparent; border: none; }}"
+            )
+        else:
+            folha = (
+                f"QFrame#aviso_geracao {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['border-control']}; border-radius: 8px; }}"
+                f" QLabel {{ color: #1A1A1A; font-size: 12px; background: transparent; border: none; }}"
+                f" QProgressBar {{ background: {TOKENS['border-divider']}; border: none; border-radius: 2px; }}"
+                f" QProgressBar::chunk {{ background: {TOKENS['accent-solid']}; border-radius: 2px; }}"
+            )
         if folha != self.styleSheet():
             self.setStyleSheet(folha)
         if self.parentWidget() is None:

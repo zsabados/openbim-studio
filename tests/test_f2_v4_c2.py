@@ -15,7 +15,7 @@ def app():
 
 def test_75_codigos_carregam(app):
     cods = icones.codigos()
-    assert len(cods) == 76
+    assert len(cods) == 79
     for c in cods:
         assert not icones.pixmap(c, 24).isNull()
         assert icones.pixmap(c, 24).toImage().hasAlphaChannel()
