@@ -10,7 +10,12 @@ from PySide6.QtSvg import QSvgRenderer
 from openbim_app.tema import TOKENS
 
 PASTA = Path(__file__).parent / "recursos" / "icones"
-CORES = {"repouso": TOKENS["text-primary"], "ativo": TOKENS["text-on-accent"], "desativado": TOKENS["text-disabled"]}
+CORES = {
+    "repouso": TOKENS["text-primary"],
+    "ativo": TOKENS["text-on-accent"],
+    "desativado": TOKENS["text-disabled"],
+    "destaque": TOKENS["accent-solid"],
+}
 
 
 def codigos() -> list[str]:
