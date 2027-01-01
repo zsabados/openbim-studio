@@ -45,9 +45,11 @@ def test_erro_em_vermelho_e_esc_restaura():
 def test_selecao_da_arvore_azul_cheio_texto_branco():
     _qapp()
     m = PainelModelo()
-    qss = m.widget().styleSheet()
-    assert "QTreeView::item:selected" in qss and "#0975C7" in qss and "#FFFFFF" in qss
-    assert "#F0F4F8" in qss and "min-height: 22px" in qss
+    qss_cont = m.widget().styleSheet()
+    qss_arv = m.arvore_view.styleSheet()
+    assert "QTreeView::item:selected" in qss_arv and "#E8F5FF" in qss_arv and "#1A1A1A" in qss_arv
+    assert "show-decoration-selected: 1" in qss_arv and "min-height: 24px" in qss_arv
+    assert "#F5F5F5" in qss_cont
 
 
 def test_ajustes_inverter_so_icone_combos_estilo_e_links():
@@ -74,3 +76,28 @@ def test_seta_ao_lado_de_editar_tipo_abre_menu_com_novo_tipo():
     assert [a.text() for a in pp.menu_tipo.actions()] == ["Novo tipo…"]
     pp.act_novo_tipo.trigger()
     assert vistos == [1]
+
+
+def test_abas_dock_topo_somente_icone():
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QMainWindow, QTabBar, QTabWidget
+    from openbim_app.tema import configurar_abas_dock_v4
+    app = _qapp()
+    w = QMainWindow()
+    w.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+    p, m = PainelPropriedades(w), PainelModelo(w)
+    configurar_abas_dock_v4(w, {m: "tree", p: "adj"})
+    w.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, p)
+    w.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, m)
+    w.tabifyDockWidget(p, m)
+    w.show()
+    m.raise_()
+    app.processEvents()
+    barra = next(b for b in w.findChildren(QTabBar) if b.parent() is w)
+    img = barra.grab().toImage()
+    assert w.tabPosition(Qt.DockWidgetArea.RightDockWidgetArea) == QTabWidget.TabPosition.North
+    assert barra.height() == 34 and barra.tabRect(1).width() <= 32
+    assert [barra.tabToolTip(i) for i in range(barra.count())] == ["Propriedades", "Modelo"]
+    assert img.pixelColor(40, 6) == QColor("#0D99FF") and img.pixelColor(10, 6) == QColor("#FFFFFF")
+    assert p.windowTitle() == "Propriedades" and m.windowTitle() == "Modelo"
+    w.close()

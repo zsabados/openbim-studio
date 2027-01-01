@@ -4,11 +4,11 @@ from functools import lru_cache
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu, QMessageBox, QPushButton,
-    QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QDockWidget, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu,
+    QMessageBox, QPushButton, QTabBar, QVBoxLayout, QWidget,
 )
 
 TOKENS = {
@@ -422,3 +422,128 @@ def estilo_classe_v4(widget: QWidget, grade: QGridLayout, seta: str, edits=(), d
     for w in edits:
         w.setFont(f_mono)
         w.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+
+class _AbasDockV4(QObject):
+    """Observa QTabBars de dock do QMainWindow e exibe abas somente-icone no padrao v4."""
+
+    def __init__(self, janela, mapa_icones: dict) -> None:
+        super().__init__(janela)
+        import shiboken6
+        self._janela = janela
+        self._por_ptr = {}
+        self._por_titulo = {}
+        self._hover: dict[QTabBar, int] = {}
+        self._estado_icone: dict[tuple[int, int], tuple[str, bool]] = {}
+        self._sync = False
+        for chave, cod in mapa_icones.items():
+            if isinstance(chave, QDockWidget):
+                self._por_ptr[shiboken6.getCppPointer(chave)[0]] = (chave, cod)
+            else:
+                self._por_titulo[str(chave)] = cod
+        janela.installEventFilter(self)
+        for barra in janela.findChildren(QTabBar):
+            if barra.parent() is janela:
+                self._anexar(barra)
+
+    def _resolver(self, barra: QTabBar, indice: int) -> tuple[str, str]:
+        dado = barra.tabData(indice)
+        if isinstance(dado, int) and dado in self._por_ptr:
+            dock, cod = self._por_ptr[dado]
+            return dock.windowTitle(), cod
+        tit = barra.tabToolTip(indice) or barra.tabText(indice)
+        return tit, self._por_titulo.get(tit, "")
+
+    def _anexar(self, barra: QTabBar) -> None:
+        if barra.property("_abas_v4"):
+            return
+        barra.setProperty("_abas_v4", True)
+        barra.setDrawBase(False)
+        barra.setExpanding(False)
+        barra.setIconSize(QSize(15, 15))
+        barra.setFixedHeight(34)
+        barra.setMouseTracking(True)
+        barra.setStyleSheet(
+            "QTabBar { background: #FFFFFF; border: none; border-bottom: 1px solid #EFEFEF; }\n"
+            "QTabBar::tab { width: 26px; height: 26px; min-width: 26px; max-width: 26px;"
+            " min-height: 26px; max-height: 26px; margin: 4px 2px; padding: 0; border: none; }\n"
+            "QTabBar::tab:first { margin-left: 8px; }\n"
+        )
+        barra.installEventFilter(self)
+        barra.currentChanged.connect(lambda _i, b=barra: self._sincronizar(b))
+        self._sincronizar(barra)
+
+    def _sincronizar(self, barra: QTabBar) -> None:
+        if self._sync:
+            return
+        self._sync = True
+        try:
+            from openbim_app.icones import icone
+            if barra.height() != 34:
+                barra.setFixedHeight(34)
+            atual = barra.currentIndex()
+            for i in range(barra.count()):
+                titulo, cod = self._resolver(barra, i)
+                if titulo and barra.tabToolTip(i) != titulo:
+                    barra.setTabToolTip(i, titulo)
+                chave = (id(barra), i)
+                estado = (cod, i == atual)
+                if cod and self._estado_icone.get(chave) != estado:
+                    self._estado_icone[chave] = estado
+                    barra.setTabIcon(i, icone(cod, 15, "ativo" if i == atual else "repouso"))
+            barra.update()
+        finally:
+            self._sync = False
+
+    def _pintar(self, barra: QTabBar) -> None:
+        from openbim_app.icones import pixmap
+        p = QPainter(barra)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = barra.width(), barra.height()
+        p.fillRect(barra.rect(), QColor(TOKENS["bg-canvas"]))
+        p.setPen(QPen(QColor(TOKENS["border-divider"]), 1))
+        p.drawLine(0, h - 1, w, h - 1)
+        atual = barra.currentIndex()
+        hover = self._hover.get(barra, -1)
+        for i in range(barra.count()):
+            r = barra.tabRect(i)
+            box = QRect(r.left() + (8 if i == 0 else 2), (h - 26) // 2, 26, 26)
+            ativo = i == atual
+            if ativo or i == hover:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(TOKENS["accent-solid"] if ativo else "#F2F2F2"))
+                p.drawRoundedRect(box, 6, 6)
+            _, cod = self._resolver(barra, i)
+            if cod:
+                pm = pixmap(cod, 15, "ativo" if ativo else "repouso")
+                p.drawPixmap(box.x() + (box.width() - pm.width()) // 2, box.y() + (box.height() - pm.height()) // 2, pm)
+        p.end()
+
+    def eventFilter(self, obj, ev) -> bool:
+        if obj is self._janela and ev.type() == QEvent.Type.ChildPolished and isinstance(ev.child(), QTabBar):
+            self._anexar(ev.child())
+        elif obj is self._janela and ev.type() == QEvent.Type.LayoutRequest:
+            for barra in self._janela.findChildren(QTabBar):
+                if barra.parent() is self._janela:
+                    self._anexar(barra)
+        elif isinstance(obj, QTabBar):
+            t = ev.type()
+            if t in (QEvent.Type.Show, QEvent.Type.LayoutRequest):
+                self._sincronizar(obj)
+            elif t in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+                idx = obj.tabAt(ev.position().toPoint())
+                if self._hover.get(obj, -1) != idx:
+                    self._hover[obj] = idx
+                    obj.update()
+            elif t == QEvent.Type.Leave and self._hover.get(obj, -1) != -1:
+                self._hover[obj] = -1
+                obj.update()
+            elif t == QEvent.Type.Paint:
+                self._pintar(obj)
+                return True
+        return super().eventFilter(obj, ev)
+
+
+def configurar_abas_dock_v4(janela, mapa_icones: dict) -> _AbasDockV4:
+    """Mantem as abas de QDockWidget da janela no padrao v4 (so icone, 34 px no topo)."""
+    return _AbasDockV4(janela, mapa_icones)
