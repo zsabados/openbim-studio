@@ -5045,6 +5045,8 @@ class MainWindow(QMainWindow):
         self._modelo_ifc = None
         self.painel_modelo.limpar()
         self.viewport_3d.fechar()
+        self.barra_superior.desanexar()
+        self._abas_dock_v4.desanexar()
         super().closeEvent(event)
 
     def _show_about(self):
