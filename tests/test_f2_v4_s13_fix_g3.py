@@ -4,7 +4,9 @@ from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTabBar, QToolButton
 
+from openbim_app import tema
 from openbim_app.coluna_ferramentas import ColunaFerramentas
+from openbim_app.localidade import criar_aplicacao
 from test_f1_s08_c6a2_oraculo_a import _janela_isolada
 
 
@@ -44,6 +46,7 @@ def test_triangulo_da_estrutura_abre_o_menu_com_clique_esquerdo():
 
 
 def test_menus_cabem_na_barra_superior(tmp_path, monkeypatch):
+    tema.aplicar_tema(criar_aplicacao([]))  # como main.py: a fonte do tema muda a largura dos menus
     with _janela_isolada(tmp_path, monkeypatch) as (w, _):
         w.resize(1280, 700)
         w.show()
