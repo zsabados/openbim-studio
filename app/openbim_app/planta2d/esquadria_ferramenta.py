@@ -35,6 +35,14 @@ class FerramentaEsquadria2D(QObject):
         self._texto_invalido = False
         self._cache_chave = None
         self._cache_paredes = []
+        if hasattr(barra, "inverter_lado"):
+            barra.inverter_lado.connect(self._inverter_lado)
+
+    def _inverter_lado(self) -> None:
+        if not self._ativa:
+            return
+        self._ab_esq = not self._ab_esq
+        self._lig.widget.update()
 
     def ativa(self) -> bool:
         return self._ativa

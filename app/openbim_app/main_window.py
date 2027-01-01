@@ -299,6 +299,13 @@ class MainWindow(QMainWindow):
         self._tb_espelhar.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_espelhar)
         self._tb_espelhar.setVisible(False)
+        from openbim_app.opcoes_v4 import configurar_toolbar_opcoes
+        for _tb in (
+            self._tb_parede, self._tb_piso, self._tb_forro, self._tb_desenho2d,
+            self._tb_rodape, self._tb_pilar, self._tb_viga, self._tb_esquadria,
+            self._tb_mover, self._tb_espelhar,
+        ):
+            configurar_toolbar_opcoes(_tb)
         self._tb_selecao = self._criar_barra_contextual_selecao()
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)

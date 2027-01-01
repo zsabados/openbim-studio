@@ -3,6 +3,8 @@
 from PySide6.QtCore import QT_TRANSLATE_NOOP, Signal
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QWidget
 
+from openbim_app import opcoes_v4
+
 _C = "BarraOpcoesDesenho2D"
 TIPOS = (("fina", QT_TRANSLATE_NOOP(_C, "Fina")), ("media", QT_TRANSLATE_NOOP(_C, "Média")),
          ("grossa", QT_TRANSLATE_NOOP(_C, "Grossa")), ("tracejada", QT_TRANSLATE_NOOP(_C, "Tracejada")))
@@ -38,6 +40,7 @@ class BarraOpcoesDesenho2D(QWidget):
             lay.addWidget(combo)
             combo.activated.connect(lambda _=0, n=nome: self._escolheu(n))
             self._pares[nome] = etiqueta, combo
+        self._pilula = opcoes_v4.estilo_barra_opcoes(self, "ld", self.tr("Linha"))
         self.definir_classe("linha")
 
     def _combo(self, nome) -> QComboBox:
@@ -45,9 +48,11 @@ class BarraOpcoesDesenho2D(QWidget):
 
     def definir_classe(self, classe: str) -> None:
         self._classe = classe
+        eh_linha = classe == "linha"
+        self._pilula.definir("ld" if eh_linha else "ha", self.tr("Linha") if eh_linha else self.tr("Área"))
         for nome, par in self._pares.items():
             for w in par:
-                w.setVisible((nome == "tipo") == (classe == "linha"))
+                w.setVisible((nome == "tipo") == eh_linha)
         self._mostrar_contorno()
 
     def _mostrar_contorno(self) -> None:
