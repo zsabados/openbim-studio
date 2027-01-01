@@ -55,6 +55,7 @@ class PainelCampos(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         self._ctx, self._base, self._ocupado = None, {}, False
         self.confirmar = self._perguntar
         self.campos, self.combos, self._linhas = {}, {}, {}
@@ -122,20 +123,26 @@ class PainelCampos(QWidget):
                 t.addWidget(caixa); t.addWidget(nota)
                 self._linhas[nome] = (caixa, rot, ed, uni, nota)
                 continue
+            if nome == "nome":
+                self._div_ident = QFrame(self)
+                self._div_ident.setFixedHeight(1)
+                self._div_ident.setStyleSheet(f"background: {TOKENS['border-divider']}; border: none;")
+                raiz.addWidget(self._div_ident)
             row = QFrame(self)
             row.setObjectName("linha_prop")
-            row.setMinimumHeight(30)
+            row.setMinimumHeight(28)
+            row.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
             rv = QVBoxLayout(row)
-            rv.setContentsMargins(12, 3, 12, 3)
+            rv.setContentsMargins(12, 2, 12, 2)
             rv.setSpacing(2)
             hl = QHBoxLayout()
             hl.setContentsMargins(0, 0, 0, 0)
             hl.setSpacing(6)
+            rot.setFixedWidth(88)
             rot.setMinimumHeight(22)
             al_v = Qt.AlignmentFlag.AlignTop if nome == "altura" else Qt.AlignmentFlag.AlignVCenter
-            hl.addWidget(rot, 1, al_v)
+            hl.addWidget(rot, 0, al_v)
             dir_box = QWidget(row)
-            dir_box.setFixedWidth(138)
             if nome == "altura":
                 self.cmb_modo, self.cmb_ate = self._combo(), self._combo()
                 self.cmb_modo.addItems([self.tr("Altura fixa"), self.tr("Até nível")])
@@ -160,21 +167,22 @@ class PainelCampos(QWidget):
                     pal = ed.palette()
                     pal.setColor(QPalette.ColorRole.PlaceholderText, QColor("#8C8C8C"))
                     ed.setPalette(pal)
-            hl.addWidget(dir_box, 0, Qt.AlignmentFlag.AlignRight | al_v)
+            hl.addWidget(dir_box, 1)
             rv.addLayout(hl)
             rv.addWidget(nota)
             raiz.addWidget(row)
             self._linhas[nome] = (row, rot, ed, uni, nota)
             if nome != "nivel":
-                ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                al_h = Qt.AlignmentFlag.AlignRight if nome == "altura" else Qt.AlignmentFlag.AlignLeft
+                ed.setAlignment(al_h | Qt.AlignmentFlag.AlignVCenter)
                 ed.installEventFilter(self)
                 ed.editingFinished.connect(lambda n=nome: self._gravar(n))
                 self.campos[nome] = ed
         self._row_juntar = QFrame(self)
         self._row_juntar.setObjectName("linha_prop")
-        self._row_juntar.setMinimumHeight(30)
+        self._row_juntar.setMinimumHeight(28)
         hj = QHBoxLayout(self._row_juntar)
-        hj.setContentsMargins(12, 4, 12, 4)
+        hj.setContentsMargins(12, 3, 12, 3)
         hj.setSpacing(6)
         lbl_j = QLabel(self.tr("Juntar paredes"), self._row_juntar)
         lbl_j.setObjectName("rot_prop")
@@ -259,6 +267,8 @@ class PainelCampos(QWidget):
         for nome, ed in self.campos.items():
             if ed.text() != self._base.get(nome, ""):
                 ed.setText(self._base[nome])
+                if nome != "altura":
+                    ed.setCursorPosition(0)
 
     def eventFilter(self, obj, ev):
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_Escape:
@@ -266,6 +276,8 @@ class PainelCampos(QWidget):
             if obj.text() != self._base.get(nome, "") or not self.lbl_erro.isHidden():
                 if ev.type() == QEvent.Type.KeyPress:
                     obj.setText(self._base.get(nome, ""))
+                    if nome != "altura":
+                        obj.setCursorPosition(0)
                     self.lbl_erro.hide()
                     self._marcar_erro(obj, False)
                 ev.accept()  # o Esc é do campo, não do atalho da janela
@@ -302,6 +314,8 @@ class PainelCampos(QWidget):
             if c is not None and c.valor is not PE.VARIOS and c.valor is not None:
                 texto = unidades.numero(c.valor / mpu, simbolo, casas) if nome == "altura" else c.valor
             ed.setText(texto)
+            if nome != "altura":
+                ed.setCursorPosition(0)
             self._base[nome] = ed.text()
             if c is None:
                 continue
@@ -327,6 +341,9 @@ class PainelCampos(QWidget):
         for b in self.botoes_tipo:
             b.setEnabled(tem_tipo)
         nomes = set(lido) & set(self._linhas)
+        self._div_ident.setVisible(
+            bool(nomes & {"nivel", "altura"}) and (bool(nomes & {"nome", "descricao", "observacoes"}) or juntar is not None)
+        )
         self.topo.setVisible("tipo" in nomes)
         self.topo_mudou.emit("tipo" in nomes)
         self.setVisible(bool(nomes - {"tipo"}))
@@ -374,6 +391,8 @@ class PainelCampos(QWidget):
             ed.hide()
             uni.hide()
             nota.hide()
+        _row.updateGeometry()
+        self.updateGeometry()
 
     def _topo(self, **kw) -> None:
         if self._ocupado or self._ctx is None:

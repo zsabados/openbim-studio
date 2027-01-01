@@ -4,6 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
+import shiboken6
 from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPainterPath, QPalette, QPen
 from PySide6.QtWidgets import (
@@ -38,6 +39,8 @@ def montar_qss(t: dict[str, str] = TOKENS) -> str:
         f"QComboBox {{ combobox-popup: 0; }}\n"
         f"QComboBox QAbstractItemView {{ background: {t['bg-canvas']}; color: {t['text-primary']};"
         f" selection-background-color: {t['accent-pressed']}; selection-color: {t['text-on-accent']}; }}\n"
+        f"QMainWindow::separator {{ background: {t['border-frame']}; width: 2px; height: 2px; border: none; }}\n"
+        f"QMainWindow::separator:hover {{ background: {t['border-hover']}; }}\n"
     )
 
 
@@ -292,7 +295,7 @@ def faixa_secao(titulo: str, pai, direito=None) -> QFrame:
     faixa.setObjectName("nav_sec_hd")
     faixa.setFixedHeight(24)
     hl = QHBoxLayout(faixa)
-    hl.setContentsMargins(10, 0, 6, 0)
+    hl.setContentsMargins(12, 0, 12, 0)
     hl.setSpacing(6)
     hl.addWidget(QLabel(titulo, faixa))
     hl.addStretch(1)
@@ -311,7 +314,7 @@ def qss_painel(t: dict[str, str] = TOKENS) -> str:
         f"QTreeView::item, QTreeWidget::item {{ min-height: 24px; border-radius: 5px; }}\n"
         f"QTreeView::item:hover, QTreeWidget::item:hover {{ background: {t['bg-field']}; }}\n"
         f"QTreeView::item:selected, QTreeWidget::item:selected {{ background: {t['accent-tint']}; color: #1A1A1A; }}\n"
-        f"QSplitter::handle {{ height: 1px; background: {t['border-divider']}; }}\n"
+        "QSplitter::handle { height: 1px; background: transparent; }\n"
         f"QFrame#nav_sec_hd {{ background: #F7F7F7; border: none;"
         f" border-top: 1px solid {t['border-divider']}; border-bottom: 1px solid {t['border-divider']}; }}\n"
         f"QFrame#nav_sec_hd QLabel {{ color: {t['text-secondary']}; font-size: 11px; font-weight: 600;"
@@ -404,16 +407,9 @@ def check_linha_v4(pai: QWidget, texto: str) -> tuple[QLabel, CheckV4]:
 
 
 def desenhar_divisorias_grade(widget: QWidget, grade: QGridLayout) -> None:
-    """Desenha divisoria #EFEFEF abaixo de cada linha visivel da grade."""
+    """Preenche o fundo neutro do painel sem linhas horizontais entre campos."""
     p = QPainter(widget)
     p.fillRect(widget.rect(), QColor(TOKENS["bg-canvas"]))
-    p.setPen(QPen(QColor(TOKENS["border-divider"]), 1))
-    for r in range(grade.rowCount()):
-        vis = [it.widget() for c in range(grade.columnCount())
-               if (it := grade.itemAtPosition(r, c)) is not None and it.widget() is not None and it.widget().isVisibleTo(widget)]
-        if vis:
-            y = max(w.geometry().bottom() for w in vis)
-            p.drawLine(0, y, widget.width(), y)
     p.end()
 
 
@@ -441,9 +437,10 @@ def estilo_classe_v4(widget: QWidget, grade: QGridLayout, seta: str, edits=(), d
     )
     grade.setContentsMargins(12, 0, 12, 0)
     grade.setHorizontalSpacing(6)
-    grade.setVerticalSpacing(0)
-    grade.setColumnStretch(0, 1)
-    grade.setColumnMinimumWidth(1, dir_larg)
+    grade.setVerticalSpacing(2)
+    grade.setColumnStretch(0, 0)
+    grade.setColumnMinimumWidth(0, 88)
+    grade.setColumnStretch(1, 1)
     f_mono = QFont(FONTE_MONO)
     f_mono.setPixelSize(12)
     f_mono.setWeight(QFont.Weight.Medium)
@@ -457,12 +454,12 @@ class _AbasDockV4(QObject):
 
     def __init__(self, janela, mapa_icones: dict) -> None:
         super().__init__(janela)
-        import shiboken6
         self._janela = janela
         self._por_ptr = {}
         self._por_titulo = {}
-        self._hover: dict[QTabBar, int] = {}
+        self._hover: dict[int, int] = {}
         self._estado_icone: dict[tuple[int, int], tuple[str, bool]] = {}
+        self._barras: list[QTabBar] = []
         self._sync = False
         for chave, cod in mapa_icones.items():
             if isinstance(chave, QDockWidget):
@@ -474,16 +471,31 @@ class _AbasDockV4(QObject):
             if barra.parent() is janela:
                 self._anexar(barra)
 
+    def _limpar_barra(self, chave_barra: int) -> None:
+        self._hover.pop(chave_barra, None)
+        for k in [k for k in self._estado_icone if k[0] == chave_barra]:
+            self._estado_icone.pop(k, None)
+
+    def _desanexar(self) -> None:
+        if shiboken6.isValid(self._janela):
+            self._janela.removeEventFilter(self)
+        for barra in self._barras:
+            if shiboken6.isValid(barra):
+                barra.removeEventFilter(self)
+        self._barras.clear()
+        self._hover.clear()
+        self._estado_icone.clear()
+
     def _resolver(self, barra: QTabBar, indice: int) -> tuple[str, str]:
         dado = barra.tabData(indice)
         if isinstance(dado, int) and dado in self._por_ptr:
             dock, cod = self._por_ptr[dado]
-            return dock.windowTitle(), cod
+            return (dock.windowTitle() if shiboken6.isValid(dock) else ""), cod
         tit = barra.tabToolTip(indice) or barra.tabText(indice)
         return tit, self._por_titulo.get(tit, "")
 
     def _anexar(self, barra: QTabBar) -> None:
-        if barra.property("_abas_v4"):
+        if not shiboken6.isValid(barra) or barra.property("_abas_v4"):
             return
         barra.setProperty("_abas_v4", True)
         barra.setDrawBase(False)
@@ -497,12 +509,14 @@ class _AbasDockV4(QObject):
             " min-height: 26px; max-height: 26px; margin: 4px 2px; padding: 0; border: none; }\n"
             "QTabBar::tab:first { margin-left: 8px; }\n"
         )
+        self._barras.append(barra)
         barra.installEventFilter(self)
-        barra.currentChanged.connect(lambda _i, b=barra: self._sincronizar(b))
+        barra.destroyed.connect(lambda _o=None, k=id(barra): shiboken6.isValid(self) and self._limpar_barra(k))
+        barra.currentChanged.connect(lambda _i, b=barra: shiboken6.isValid(self) and shiboken6.isValid(b) and self._sincronizar(b))
         self._sincronizar(barra)
 
     def _sincronizar(self, barra: QTabBar) -> None:
-        if self._sync:
+        if self._sync or not shiboken6.isValid(self) or not shiboken6.isValid(barra):
             return
         self._sync = True
         try:
@@ -524,6 +538,8 @@ class _AbasDockV4(QObject):
             self._sync = False
 
     def _pintar(self, barra: QTabBar) -> None:
+        if not shiboken6.isValid(barra):
+            return
         from openbim_app.icones import pixmap
         p = QPainter(barra)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -532,7 +548,7 @@ class _AbasDockV4(QObject):
         p.setPen(QPen(QColor(TOKENS["border-divider"]), 1))
         p.drawLine(0, h - 1, w, h - 1)
         atual = barra.currentIndex()
-        hover = self._hover.get(barra, -1)
+        hover = self._hover.get(id(barra), -1)
         for i in range(barra.count()):
             r = barra.tabRect(i)
             box = QRect(r.left() + (8 if i == 0 else 2), (h - 26) // 2, 26, 26)
@@ -548,23 +564,29 @@ class _AbasDockV4(QObject):
         p.end()
 
     def eventFilter(self, obj, ev) -> bool:
+        if not shiboken6.isValid(self) or not shiboken6.isValid(self._janela) or not shiboken6.isValid(obj):
+            return False
+        if obj is self._janela and ev.type() == QEvent.Type.Close:
+            self._desanexar()
+            return False
         if obj is self._janela and ev.type() == QEvent.Type.ChildPolished and isinstance(ev.child(), QTabBar):
             self._anexar(ev.child())
         elif obj is self._janela and ev.type() == QEvent.Type.LayoutRequest:
             for barra in self._janela.findChildren(QTabBar):
-                if barra.parent() is self._janela:
+                if shiboken6.isValid(barra) and barra.parent() is self._janela:
                     self._anexar(barra)
         elif isinstance(obj, QTabBar):
             t = ev.type()
+            bid = id(obj)
             if t in (QEvent.Type.Show, QEvent.Type.LayoutRequest):
                 self._sincronizar(obj)
             elif t in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
                 idx = obj.tabAt(ev.position().toPoint())
-                if self._hover.get(obj, -1) != idx:
-                    self._hover[obj] = idx
+                if self._hover.get(bid, -1) != idx:
+                    self._hover[bid] = idx
                     obj.update()
-            elif t == QEvent.Type.Leave and self._hover.get(obj, -1) != -1:
-                self._hover[obj] = -1
+            elif t == QEvent.Type.Leave and self._hover.get(bid, -1) != -1:
+                self._hover[bid] = -1
                 obj.update()
             elif t == QEvent.Type.Paint:
                 self._pintar(obj)

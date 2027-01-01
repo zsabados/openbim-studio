@@ -26,7 +26,11 @@ def test_divisorias_entre_grupos_com_cor_do_token(app):
     c = _col(app, 148)
     assert len(c._divisorias) == 3 and all(a.isVisible() for a in c._divisorias)
     assert TOKENS["border-divider"] == "#EFEFEF" and "#EFEFEF" in c.styleSheet() and "::separator" in c.styleSheet()
-    assert not any(a.isVisible() for a in _col(app, 76)._divisorias)  # 76: grade de 2 colunas, sem divisoria
+    c76 = _col(app, 76)
+    assert len(c76._divisorias) == 3 and all(a.isVisible() for a in c76._divisorias)
+    assert c76.widgetForAction(c76._acoes["selecionar"]).y() < c76.widgetForAction(c76._acoes["medir"]).y()
+    assert c76.widgetForAction(c76._acoes["medir"]).y() == c76.widgetForAction(c76._acoes["mover"]).y()
+    assert c76.widgetForAction(c76._acoes["estrutura"]).y() < c76.widgetForAction(c76._acoes["linha"]).y()
 
 
 def test_titulo_de_grupo_so_no_148(app):

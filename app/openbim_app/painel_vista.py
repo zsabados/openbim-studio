@@ -26,11 +26,11 @@ QSS_BTN_SEC = (
 )
 QSS_AJUSTE_LINHAS = (
     f"PainelVista, PainelNivel, QFrame#linha_prop {{ background: {TOKENS['bg-canvas']}; }}\n"
-    f"QFrame#linha_prop {{ border: none; border-bottom: 1px solid {TOKENS['border-divider']}; }}\n"
+    "QFrame#linha_prop { border: none; }\n"
     f"QLabel#rot_prop {{ color: {TOKENS['text-secondary']}; font-size: 12px; background: transparent; border: none; }}\n"
     f"QLabel#uni_prop {{ color: #8C8C8C; font-family: '{FONTE_MONO}'; font-size: 11px; background: transparent; border: none; }}\n"
     "QLabel#val_ro { color: #1A1A1A; font-size: 12px; padding-right: 4px; background: transparent; border: none; }\n"
-    "QLineEdit { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0 4px;"
+    "QLineEdit { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0 5px;"
     " min-height: 22px; max-height: 22px; color: #1A1A1A; font-size: 12px; }\n"
     f"QLineEdit:hover {{ background: {TOKENS['bg-field']}; border: 1px solid {TOKENS['border-control']}; }}\n"
     f"QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
@@ -46,20 +46,20 @@ def _fonte_mono(px: int = 12) -> QFont:
 
 
 def linha_ajuste(pai, texto: str, campo: QWidget, unidade: QLabel | None = None, dir_larg: int = 130) -> tuple[QFrame, QLabel]:
-    """Cria linha v4 de 2 colunas com divisória horizontal e coluna direita alinhada."""
+    """Cria linha v4 de 2 colunas com rótulo fixo de 88 px e coluna direita alinhada."""
     row = QFrame(pai)
     row.setObjectName("linha_prop")
-    row.setMinimumHeight(30)
+    row.setMinimumHeight(28)
     hl = QHBoxLayout(row)
-    hl.setContentsMargins(12, 3, 12, 3)
+    hl.setContentsMargins(12, 2, 12, 2)
     hl.setSpacing(6)
     rotulo = QLabel(texto, row)
     rotulo.setObjectName("rot_prop")
+    rotulo.setFixedWidth(88)
     rotulo.setBuddy(campo)
     campo.setAccessibleName(texto)
-    hl.addWidget(rotulo, 1)
+    hl.addWidget(rotulo, 0)
     dir_box = QWidget(row)
-    dir_box.setFixedWidth(dir_larg)
     dl = QHBoxLayout(dir_box)
     dl.setContentsMargins(0, 0, 0, 0)
     dl.setSpacing(3)
@@ -69,7 +69,7 @@ def linha_ajuste(pai, texto: str, campo: QWidget, unidade: QLabel | None = None,
         unidade.setFixedWidth(14)
         unidade.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         dl.addWidget(unidade)
-    hl.addWidget(dir_box, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    hl.addWidget(dir_box, 1)
     return row, rotulo
 
 
@@ -128,7 +128,8 @@ class PainelVista(QWidget):
         self.campos = {"nome": self.edt_nome, "profundidade": self.edt_profundidade,
                        "corte": self.edt_corte, "fundo": self.edt_fundo}
         for nome, ed in self.campos.items():
-            ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            al_h = Qt.AlignmentFlag.AlignLeft if nome == "nome" else Qt.AlignmentFlag.AlignRight
+            ed.setAlignment(al_h | Qt.AlignmentFlag.AlignVCenter)
             ed.installEventFilter(self)
             ed.editingFinished.connect(lambda n=nome: self._gravar(n))
         self.cmb_escala.activated.connect(self._escolher_escala)
@@ -175,6 +176,8 @@ class PainelVista(QWidget):
         for nome, ed in self.campos.items():
             self._base[nome] = textos[nome]
             ed.setText(pendentes.get(nome, textos[nome]))
+            if nome == "nome":
+                ed.setCursorPosition(0)
             ed.setEnabled(editavel)
         self.edt_profundidade.setReadOnly(bool(quadro) and not quadro.vertical)
         self._r_prof.setVisible(quadro is not None)
@@ -235,6 +238,8 @@ class PainelVista(QWidget):
         for nome, ed in self.campos.items():
             if ed.text() != self._base.get(nome, ""):
                 ed.setText(self._base.get(nome, ""))
+                if nome == "nome":
+                    ed.setCursorPosition(0)
 
     def eventFilter(self, obj, ev):
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_Escape:
@@ -242,6 +247,8 @@ class PainelVista(QWidget):
             if obj.text() != base or not self.lbl_erro.isHidden():
                 if ev.type() == QEvent.Type.KeyPress:
                     obj.setText(base)
+                    if obj is self.edt_nome:
+                        obj.setCursorPosition(0)
                     self.lbl_erro.hide()
                 ev.accept()  # o Esc é do campo, não do atalho da janela
                 return True

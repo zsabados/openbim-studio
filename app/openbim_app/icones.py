@@ -23,14 +23,18 @@ def codigos() -> list[str]:
 
 
 @lru_cache(maxsize=None)
-def pixmap(codigo: str, tamanho: int = 16, estado: str = "repouso") -> QPixmap:
+def _imagem(codigo: str, tamanho: int = 16, estado: str = "repouso") -> QImage:
     svg = (PASTA / f"{codigo}.svg").read_text(encoding="utf-8").replace("currentColor", CORES[estado])
     img = QImage(tamanho, tamanho, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
     QSvgRenderer(QByteArray(svg.encode())).render(p)
     p.end()
-    return QPixmap.fromImage(img)
+    return img
+
+
+def pixmap(codigo: str, tamanho: int = 16, estado: str = "repouso") -> QPixmap:
+    return QPixmap.fromImage(_imagem(codigo, tamanho, estado))
 
 
 def icone(codigo: str, tamanho: int = 16, estado: str | None = None) -> QIcon:

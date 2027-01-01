@@ -164,9 +164,9 @@ def test_botao_parede_na_coluna(qapp):
         c.definir_largura(largura)
         c.show()
         QTest.qWait(30)
-        pos = {n: c.widgetForAction(c._acoes[n]).geometry().topLeft() for n in ("selecionar", "medir", "parede")}
+        pos = {n: c.widgetForAction(c._acoes[n]).geometry().topLeft() for n in ("selecionar", "medir", "mover", "parede")}
         assert pos["parede"].x() == pos["selecionar"].x() and pos["parede"].y() > pos["selecionar"].y()
-        assert pos["parede"].y() > pos["medir"].y() and (pos["medir"].y() == pos["selecionar"].y()) == (largura == 76)  # 76: 2 por linha
+        assert pos["parede"].y() > pos["medir"].y() and (pos["medir"].y() == pos["mover"].y()) == (largura == 76)  # 76: 2 por linha
     c.close()
 
 

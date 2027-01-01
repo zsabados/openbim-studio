@@ -347,20 +347,21 @@ class PainelViewport3D(QWidget):
     def _posicionar_sobreposto(self, w: QWidget, pos: QPoint, visivel: bool, topo: QWidget) -> None:
         if not visivel:
             return w.hide()
-        fw = QGuiApplication.focusWindow() if self._cena is not None else None
+        eh_janela = self._cena is not None and w.isWindow()
+        fw = QGuiApplication.focusWindow() if eh_janela else None
         era_visivel = w.isVisible()
-        w.move(self.mapToGlobal(pos) if self._cena is not None else pos)
-        if self._cena is not None and not era_visivel and topo.windowHandle() is not None:
+        w.move(self.mapToGlobal(pos) if eh_janela else pos)
+        if eh_janela and not era_visivel and topo.windowHandle() is not None:
             w.winId()
             if w.windowHandle() is not None:
                 w.windowHandle().setTransientParent(topo.windowHandle())
         w.show()
-        if self._cena is not None and w.windowHandle() is not None and topo.windowHandle() is not None:
+        if eh_janela and w.windowHandle() is not None and topo.windowHandle() is not None:
             w.windowHandle().setTransientParent(topo.windowHandle())
         if fw is not None and not era_visivel:
             wh = w.windowHandle()
             QTimer.singleShot(0, lambda: shiboken6.isValid(wh) and shiboken6.isValid(fw) and QGuiApplication.focusWindow() is wh and fw.requestActivate())
-        if self._cena is None:
+        if not eh_janela:
             w.raise_()
 
     def _aplicar_visibilidade_superficies(self) -> None:
@@ -481,6 +482,8 @@ class PainelViewport3D(QWidget):
         return True
 
     def eventFilter(self, obj, ev):
+        if not shiboken6.isValid(self) or not shiboken6.isValid(obj):
+            return False
         tipo = ev.type()
         if self.cubo_vistas is not None and obj is self.cubo_vistas:
             return self._aberto and not self._oculto_por_sobreposicao and self._repassar_do_cubo(ev)
@@ -1628,7 +1631,8 @@ class PainelViewport3D(QWidget):
             return
         self._aberto = False
         for w in self.__dict__.get("_rotulos_w", []):
-            w.hide()
+            if shiboken6.isValid(w):
+                w.hide()
         self._medicao_ctrl.fechar()
         self._parede_ctrl.fechar()
         self._timer_cam.stop()
