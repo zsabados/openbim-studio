@@ -476,7 +476,7 @@ class _AbasDockV4(QObject):
         for k in [k for k in self._estado_icone if k[0] == chave_barra]:
             self._estado_icone.pop(k, None)
 
-    def _desanexar(self) -> None:
+    def desanexar(self) -> None:
         if shiboken6.isValid(self._janela):
             self._janela.removeEventFilter(self)
         for barra in self._barras:
@@ -565,9 +565,6 @@ class _AbasDockV4(QObject):
 
     def eventFilter(self, obj, ev) -> bool:
         if not shiboken6.isValid(self) or not shiboken6.isValid(self._janela) or not shiboken6.isValid(obj):
-            return False
-        if obj is self._janela and ev.type() == QEvent.Type.Close:
-            self._desanexar()
             return False
         if obj is self._janela and ev.type() == QEvent.Type.ChildPolished and isinstance(ev.child(), QTabBar):
             self._anexar(ev.child())

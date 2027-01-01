@@ -394,14 +394,15 @@ class BarraSuperior(QObject):
             self._redim = None; return True
         return False
 
+    def desanexar(self) -> None:
+        """So depois do fechamento aceito: "Cancelar" mantem a barra viva."""
+        self._atualizar_cursor_borda(Qt.Edges())
+        if shiboken6.isValid(self._mb):
+            self._mb.removeEventFilter(self)
+        self.janela.removeEventFilter(self)
+
     def eventFilter(self, obj, ev):
         if not shiboken6.isValid(self) or not shiboken6.isValid(self.janela) or not shiboken6.isValid(obj):
-            return False
-        if obj is self.janela and ev.type() == QEvent.Type.Close:
-            self._atualizar_cursor_borda(Qt.Edges())
-            if shiboken6.isValid(self._mb):
-                self._mb.removeEventFilter(self)
-            self.janela.removeEventFilter(self)
             return False
         if obj is self.janela and ev.type() == QEvent.Type.WindowStateChange:
             if shiboken6.isValid(self.btn_maximizar):
