@@ -1,3 +1,9 @@
+tests/test_f2_aj_aviso_geracao.py
+tests/test_f2_aj_c2d_oraculo.py
+tests/test_f2_aj_c2d_polilinha.py
+tests/test_f2_aj_nav_vistas.py
+tests/test_f2_aj_niveis.py
+tests/test_f2_aj_sel.py
 tests/test_f2_s02_c1_oraculo.py
 tests/test_f2_s02_c2_oraculo.py
 tests/test_f2_s02_c2_tamanho.py

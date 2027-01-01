@@ -8,13 +8,14 @@ import math
 from collections import namedtuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFont, QPen, QPolygonF
 
 log = logging.getLogger(__name__)
 # pontas (x, y) em metros; olhar = unitário para onde o corte enxerga
 # vertical False = girado ou inclinado (de fora): a geometria não se edita
 LinhaCorte = namedtuple("LinhaCorte", "gid nome p1 p2 olhar vertical", defaults=(True,))
 TOLERANCIA_PX = 5.0
+TEXTO_MM = 2.5  # altura do texto no papel
 
 
 def ler(a) -> tuple:
@@ -55,26 +56,64 @@ def acertar(cortes, para_tela, x, y):
     return achado
 
 
-def pintar(pt, cortes, para_tela, realce, cor, cor_realce) -> None:
-    """Traço-ponto, uma seta em cada ponta para onde o corte olha e o nome ao lado da seta."""
+def px_por_mm(escala, mpp) -> float:
+    """Pixels na tela de 1 mm no papel, na escala da vista (denominador) e no zoom (metros por pixel)."""
+    return escala / 1000.0 / mpp
+
+
+def _fonte(pt, mm) -> int:
+    """Texto do tamanho de papel; devolve a altura em px. Menor que 3 px não se lê e não é pintado."""
+    # shortcut: teto de 400 px no zoom extremo, para o Qt não montar letra gigante
+    alto = min(400, round(TEXTO_MM * mm))
+    fonte = QFont(pt.font())
+    fonte.setPixelSize(max(1, alto))
+    pt.setFont(fonte)
+    return alto
+
+
+def pintar(pt, cortes, para_tela, realce, cor, cor_realce, mm) -> None:
+    """Traço-ponto, uma seta em cada ponta para onde o corte olha e o nome ao lado da seta. Medidas em mm de papel."""
+    pt.save()
+    alto = _fonte(pt, mm)
     fm = pt.fontMetrics()
     for c in cortes:
         tinta = QColor(cor_realce if c.gid == realce else cor)
         a, b = QPointF(*para_tela(*c.p1)), QPointF(*para_tela(*c.p2))
-        pt.setPen(QPen(tinta, 1.0, Qt.PenStyle.DashDotLine))
+        pt.setPen(QPen(tinta, max(1.0, 0.18 * mm), Qt.PenStyle.DashDotLine))
         pt.drawLine(a, b)
         ox, oy = c.olhar[0], -c.olhar[1]  # na tela o y desce
         for p in (a, b):
             def q(frente, lado, p=p):
-                return QPointF(p.x() + ox * frente - oy * lado, p.y() + oy * frente + ox * lado)
-            pt.setPen(QPen(tinta, 2.0))
-            pt.drawLine(p, q(14, 0))
+                return QPointF(p.x() + (ox * frente - oy * lado) * mm, p.y() + (oy * frente + ox * lado) * mm)
+            pt.setPen(QPen(tinta, max(1.0, 0.35 * mm)))
+            pt.drawLine(p, q(3.5, 0))
             pt.setPen(Qt.PenStyle.NoPen)
             pt.setBrush(tinta)
-            pt.drawPolygon(QPolygonF([q(22, 0), q(12, 5), q(12, -5)]))
-            largura, centro = fm.horizontalAdvance(c.nome) + 8.0, q(34, 0)
-            r = QRectF(centro.x() - largura / 2, centro.y() - 9, largura, 18)
+            pt.drawPolygon(QPolygonF([q(5.5, 0), q(3, 1.25), q(3, -1.25)]))
+            pt.setBrush(Qt.BrushStyle.NoBrush)
+            if alto < 3:
+                continue
+            largura, centro = fm.horizontalAdvance(c.nome) + 0.8 * alto, q(8.5, 0)
+            r = QRectF(centro.x() - largura / 2, centro.y() - 0.7 * alto, largura, 1.4 * alto)
             pt.fillRect(r, Qt.GlobalColor.white)
             pt.setPen(QPen(tinta, 1.0))
             pt.drawText(r, Qt.AlignmentFlag.AlignCenter, c.nome)
-            pt.setBrush(Qt.BrushStyle.NoBrush)
+    pt.restore()
+
+
+def pintar_niveis(pt, niveis, janela_u, para_tela, cor, mm) -> None:
+    """Corte: linha traço-ponto de cada nível [(texto, v)], com o triângulo e o texto à direita da janela."""
+    pt.save()
+    alto = _fonte(pt, mm)
+    for texto, v in niveis:
+        (x0, y), (x1, _) = para_tela(janela_u[0], v), para_tela(janela_u[1], v)
+        fim = x1 + 6.0 * mm
+        pt.setPen(QPen(QColor(cor), max(1.0, 0.18 * mm), Qt.PenStyle.DashDotLine))
+        pt.drawLine(QPointF(x0 - 4.0 * mm, y), QPointF(fim, y))
+        pt.setPen(QPen(QColor(cor), 1.0))
+        pt.setBrush(QColor("#FFFFFF"))
+        pt.drawPolygon(QPolygonF([QPointF(fim, y), QPointF(fim - 1.5 * mm, y - 2.5 * mm),
+                                  QPointF(fim + 1.5 * mm, y - 2.5 * mm)]))
+        if alto >= 3:
+            pt.drawText(QPointF(fim + 2.5 * mm, y - 0.8 * mm), texto)
+    pt.restore()

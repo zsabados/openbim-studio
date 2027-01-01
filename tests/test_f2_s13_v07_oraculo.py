@@ -1,19 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Oráculo F2-S13-V07 (T3): mover, esticar e inverter o corte, no IFC. Quem implementa não edita este arquivo.
-Fontes: decisão 1 do PO (27/12), spec F2-VISTAS §2.4 e §3 (armadilhas 3, 4 e 5), ADR-003.
+Fontes: decisão 1 do PO (27/12), decisão do PO de 29/12 (desenho 2D preso ao prédio; casos completos em `test_f2_aj_c2d_oraculo.py`),
+spec F2-VISTAS §2.4 e §3 (armadilhas 3, 4 e 5), ADR-003.
 
 CONTRATO
 `app/openbim_app/vistas_ifc.py` (recebem o `ifcopenshell.file`; escrever só dentro de `Historico.transacao`, que é de quem chama):
   mover_corte(ifc, gid, vetor) -> None
       vetor = (dx, dy) em METROS, nos eixos do MUNDO (mesmo que a vista penda de uma posição girada). Altura, lado, janela e profundidade
-      ficam. Os desenhos 2D do corte vão junto.
+      ficam. O desenho 2D fica preso ao prédio: de lado não sai do lugar no mundo (na vista, a' = a - vetor.u); para frente vai com o plano.
   esticar_corte(ifc, gid, umin, umax) -> None
       Pontas novas da linha em METROS ao longo de `u`, a partir da origem da vista: os dois primeiros números de `ler_quadro(...).janela`.
       Muda só `Position.Location.x` e `XLength` do bloco; a posição da vista não muda, por isso o desenho 2D fica parado.
       umax - umin >= 0.10 m (0,10 exato vale, com folga de arredondamento); menos, ou pontas trocadas: ValueError.
   inverter_corte(ifc, gid) -> None
       u e w trocam de sinal, v fica; origem nova = origem + u * (umin + umax): a linha fica no mesmo lugar e a janela não muda.
-      Não toca no desenho 2D (coordenadas dele na vista iguais): avisar e pedir confirmação é da tela (V08).
+      O desenho 2D não sai do lugar no mundo; na vista, espelha (a' = umin + umax - a).
   Mover e inverter mudam a MESMA `ObjectPlacement` (os desenhos penduram nela), salvo se outra vista também a usa.
   Entidade que serve a outra vista (volume, posição, ponto, eixo; IFC de fora) é copiada antes de mudar: a outra não sai do lugar. Se a própria
   `ObjectPlacement` serve a duas vistas, o corte ganha a sua e só os desenhos DELE (`desenho2d.desenhos_da_vista`) passam para ela.
@@ -208,9 +209,12 @@ def test_corte_de_fora_com_bloco_centrado(f):
 
 # ---------- desenho 2D ----------
 PONTOS = [(1.0, 1.0), (2.0, 3.0)]  # no corte norte: (3; 5; 0,5) e (4; 5; 2,5) no mundo
-DESENHO = [(3, 5, 0.5), (4, 5, 2.5)]
-DESENHO_DEPOIS = {"mover": [(4.5, 2.75, 0.5), (5.5, 2.75, 2.5)], "esticar": DESENHO,
-                  "inverter": [(6, 5, 0.5), (5, 5, 2.5)]}  # origem nova (7, 5), u = -x: sai do lugar, a tela avisa
+DESENHO = (PONTOS, [(3, 5, 0.5), (4, 5, 2.5)])  # (na vista, no mundo)
+DESENHO_DEPOIS = {
+    "mover": ([(-0.5, 1), (0.5, 3)], [(3, 2.75, 0.5), (4, 2.75, 2.5)]),  # vetor.u = 1,5; só o -2,25 leva o desenho
+    "esticar": DESENHO,
+    "inverter": ([(4, 1), (3, 3)], DESENHO[1]),  # a' = 5 - a
+}
 
 
 def _no_mundo(f, gid):
@@ -221,8 +225,12 @@ def _no_mundo(f, gid):
     return [tuple(float(x) * k for x in (m @ (*p.Coordinates[:2], 0.0, 1.0))[:3]) for p in linha.Points]
 
 
-def _confere_desenho(f, gid, pontos):
-    assert _no_mundo(f, gid) == [_quase(p) for p in pontos]
+def _confere_desenho(f, vista, gid, esperado):
+    """As duas leituras: só o mundo não acusa, no inverter, um desenho que ficou preso à posição antiga."""
+    (x,) = [x for x in desenho2d.ler_desenhos(f, vista) if x.guid == gid]
+    assert (x.classe, x.tipo, x.contorno) == ("linha", "media", None)
+    assert list(x.pontos) == [_quase(p) for p in esperado[0]], "na vista"
+    assert _no_mundo(f, gid) == [_quase(p) for p in esperado[1]], "no mundo"
 
 
 @pytest.mark.parametrize("acao", ACOES)
@@ -230,11 +238,9 @@ def test_desenho_2d(f, acao):
     gid = _criar(f)
     c = _abrir(f)
     d = desenho2d.criar_linha(c.s, c.h, gid, PONTOS, "media")
-    _confere_desenho(f, d, DESENHO)
-    na_vista = desenho2d.ler_desenhos(f, gid)
+    _confere_desenho(f, gid, d, DESENHO)
     _ida_e_volta(c, lambda: _passo(c, ACOES[acao][0], gid))
-    _confere_desenho(f, d, DESENHO_DEPOIS[acao])
-    assert desenho2d.ler_desenhos(f, gid) == na_vista, "coordenadas na vista iguais"
+    _confere_desenho(f, gid, d, DESENHO_DEPOIS[acao])
 
 
 # ---------- partilhado com outro corte (IFC de fora) ----------
@@ -290,8 +296,8 @@ def test_lugar_partilhado_cada_desenho_segue_o_seu_corte(f, acao):
     c = _abrir(f)
     da, db = (desenho2d.criar_linha(c.s, c.h, g, PONTOS, "media") for g in (a, b))
     _ida_e_volta(c, lambda: _passo(c, ACOES[acao][0], b))
-    _confere_desenho(f, db, DESENHO_DEPOIS[acao])
-    _confere_desenho(f, da, DESENHO)
+    _confere_desenho(f, b, db, DESENHO_DEPOIS[acao])
+    _confere_desenho(f, a, da, DESENHO)
     _confere(f, a, CRIADO["norte"], (0, 5))
 
 
@@ -312,12 +318,12 @@ def test_lugar_partilhado_desenho_de_fora_segue_o_seu_corte(f, acao, como):
             else:
                 eixo = f.createIfcAxis2Placement3D(f.createIfcCartesianPoint((0.0, 0.0, 0.0)), None, None)
                 d.ObjectPlacement.PlacementRelTo = f.createIfcLocalPlacement(lugar, eixo)
-    for g in (da, db):
-        _confere_desenho(f, g, DESENHO)
+    for g, d in ((a, da), (b, db)):
+        _confere_desenho(f, g, d, DESENHO)
     soltos = _soltos(f)
     _ida_e_volta(c, lambda: _passo(c, ACOES[acao][0], b))
-    _confere_desenho(f, db, DESENHO_DEPOIS[acao])
-    _confere_desenho(f, da, DESENHO)
+    _confere_desenho(f, b, db, DESENHO_DEPOIS[acao])
+    _confere_desenho(f, a, da, DESENHO)
     _confere(f, b, ACOES[acao][1]["norte"], ACOES[acao][2])
     _confere(f, a, CRIADO["norte"], (0, 5))
     assert _soltos(f) <= soltos, "ficou entidade solta"
@@ -345,8 +351,8 @@ def test_vista_pendurada_no_corte_fica_e_o_arquivo_segue_valido(f, acao):
     _ida_e_volta(c, lambda: _passo(c, ACOES[acao][0], a))
     _confere(f, a, ACOES[acao][1]["norte"], ACOES[acao][2])
     _confere(f, b, CRIADO["norte"], (0, 5))
-    _confere_desenho(f, da, DESENHO_DEPOIS[acao])
-    _confere_desenho(f, db, DESENHO)
+    _confere_desenho(f, a, da, DESENHO_DEPOIS[acao])
+    _confere_desenho(f, b, db, DESENHO)
     assert _erros(f) - erros == Counter(), "erro novo no validador"
     assert _soltos(f) <= soltos, "ficou entidade solta"
 

@@ -241,6 +241,7 @@ def test_b5_compativel_duble_sem_cena_e_sem_lock(base, erros, monkeypatch):
         escondidos_mudaram=t.v.escondidos_mudaram,
         parede_ativa=t.v.parede_ativa,
         definir_seta_parede=t.v.definir_seta_parede,
+        carga_em_curso=t.v.carga_em_curso,
     )
     with monkeypatch.context() as m:
         m.setattr(t.w, "viewport_3d", v_duble)

@@ -350,6 +350,8 @@ class PainelModelo(QDockWidget):
         for parte, peso in ((self.painel_vistas, 0), (self._pilha, 3), (self.painel_pastas, 1)):
             self._divisor.addWidget(parte)
             self._divisor.setStretchFactor(self._divisor.count() - 1, peso)
+        self._divisor.setCollapsible(0, False)
+        self._divisor.splitterMoved.connect(self.painel_vistas.divisoria_movida)
         layout.addWidget(self._divisor, 1)
         self.setWidget(conteudo)
 
