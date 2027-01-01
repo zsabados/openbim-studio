@@ -5,9 +5,10 @@ from types import SimpleNamespace
 from PySide6.QtCore import QTranslator
 from PySide6.QtWidgets import QApplication
 
-from openbim_app import tela_inicial
+from openbim_app import novo_projeto as NP, tela_inicial
 from openbim_app.planta2d.esquadria_ferramenta import FerramentaEsquadria2D
-from test_f1_s08_c6a2_oraculo_a import _janela_isolada
+from test_f1_s08_c6a2_oraculo_a import _aguardar, _janela_isolada
+from test_f1_s08_c6b1_oraculo import _abrir_e_esperar
 
 
 def test_menus_alt_e_selecionar_do_comando(tmp_path, monkeypatch):
@@ -45,3 +46,27 @@ def test_datas_da_tela_inicial_traduziveis(tmp_path):
         assert tela_inicial._data_relativa(str(arq)) == "today"
     finally:
         app.removeTranslator(t)
+
+
+def test_barra_de_opcoes_nao_alarga_janela_de_1024(tmp_path, monkeypatch):
+    casa = NP.criar_par(NP.ler_modelo(NP.PASTA_MODELOS / "brasil.json"), tmp_path / "Casa.ifc", "pt_BR")
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        w.resize(1024, 700)
+        w.show()
+        _abrir_e_esperar(w, casa)
+        assert _aguardar(lambda: w.projeto is not None and not w.abertura_em_curso(), 10.0)
+        w._atualizar_menu_plantas()
+        next(a for a in w.menu_plantas.actions() if a.text() and a.isEnabled()).trigger()
+        assert _aguardar(lambda: w.ligacao_ativa() is not None, 20.0)
+        w._acionar_comando("piso")
+        barra = w.barra_piso
+        botoes = (barra._btn_confirmar, barra._btn_cancelar)
+        for b in botoes:
+            b.setVisible(True)
+        for _ in range(3):
+            QApplication.processEvents()
+            w.resize(1024, 700)
+        QApplication.processEvents()
+        assert barra.isVisible() and w.width() == 1024
+        for b in botoes:
+            assert b.mapTo(w, b.rect().topRight()).x() < 1024 and b.visibleRegion().boundingRect().width() == b.width()

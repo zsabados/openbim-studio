@@ -195,11 +195,14 @@ def estilo_barra_opcoes(
     for w in barra.findChildren(QWidget):
         if isinstance(w, QComboBox):
             w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            w.setMinimumWidth(48)  # a lista encolhe em tela estreita; sem isto a barra alarga a janela e corta Confirmar/Cancelar
         if isinstance(w, (QComboBox, QLineEdit, QDoubleSpinBox, QPushButton)):
             w.setFixedHeight(24)
         if isinstance(w, (QComboBox, QPushButton, QCheckBox)):
             w.setCursor(Qt.CursorShape.PointingHandCursor)
         if isinstance(w, QCheckBox):
             w.setStyle(_estilo_check())
+    for w in barra.findChildren(QLabel, options=Qt.FindChildOption.FindDirectChildrenOnly):
+        w.setMinimumWidth(1)  # idem para os rótulos: em tela estreita cedem antes dos botões
     barra.setStyleSheet(_qss_barra(barra.objectName()))
     return pilula
