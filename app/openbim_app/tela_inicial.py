@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import weakref
 
-from PySide6.QtCore import QRectF, QSize, Qt
+from PySide6.QtCore import QCoreApplication, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPainter
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -34,7 +34,9 @@ def _data_relativa(caminho: str) -> str:
     except OSError:
         return ""
     diff = (datetime.now().date() - dia).days
-    return "hoje" if diff == 0 else ("ontem" if diff == 1 else dia.strftime("%d/%m"))
+    if diff == 0:
+        return QCoreApplication.translate("TelaInicialV4", "hoje")
+    return QCoreApplication.translate("TelaInicialV4", "ontem") if diff == 1 else dia.strftime("%d/%m")
 
 
 class _RotuloCaminho(QLabel):

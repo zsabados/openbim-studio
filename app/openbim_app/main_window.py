@@ -1789,7 +1789,7 @@ class MainWindow(QMainWindow):
             else:
                 self.coluna_ferramentas.escolher_ferramenta("mover")
             return
-        if comando in ("parede", "piso", "forro", "rodape", "pilar", "viga", "porta", "janela", "medir", "linha", "area",
+        if comando in ("selecionar", "parede", "piso", "forro", "rodape", "pilar", "viga", "porta", "janela", "medir", "linha", "area",
                        "copiar", "girar", "espelhar", "alinhar", "aparar_estender"):
             if self.coluna_ferramentas.ferramenta() == comando:
                 self._ferramenta_escolhida(comando)
@@ -2070,7 +2070,7 @@ class MainWindow(QMainWindow):
                 self._atualizar_titulo()
 
     def _build_menus(self):
-        file_menu = self.menuBar().addMenu(self.tr("Arquivo"))
+        file_menu = self.menuBar().addMenu(self.tr("&Arquivo"))
         self.action_new = QAction(self.tr("Novo projeto…"), self)
         self.action_new.setShortcut(QKeySequence.StandardKey.New)
         self.action_new.triggered.connect(lambda _checked=False: self._novo_projeto())
@@ -2104,7 +2104,7 @@ class MainWindow(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(self.action_quit)
 
-        self.menu_editar = self.menuBar().addMenu(self.tr("Editar"))
+        self.menu_editar = self.menuBar().addMenu(self.tr("&Editar"))
         self.menu_editar.aboutToShow.connect(self._atualizar_menu_editar)
         self.action_desfazer, self.action_refazer, self.action_apagar, self.action_renomear = (
             self._acao_editar(self.tr(t), teclas, fn) for t, teclas, fn in (
@@ -2115,7 +2115,7 @@ class MainWindow(QMainWindow):
             )
         )
         self.menu_editar.insertSeparator(self.action_apagar)
-        self.menu_modelo = self.menuBar().addMenu(self.tr("Modelo"))
+        self.menu_modelo = self.menuBar().addMenu(self.tr("&Modelo"))
         self.acao_niveis = self.menu_modelo.addAction(self.tr("Níveis…"))
         self.acao_niveis.triggered.connect(lambda _c=False: self.abrir_niveis())
         self.acao_eixos = self.menu_modelo.addAction(self.tr("Eixos…"))
@@ -2129,7 +2129,7 @@ class MainWindow(QMainWindow):
         self.barra_estado.botao_desfazer.clicked.connect(self.desfazer_global)
         self.viewport_3d.selecao_mudou.connect(lambda _g: self._atualizar_menu_editar())
 
-        view_menu = self.menuBar().addMenu(self.tr("Vista"))
+        view_menu = self.menuBar().addMenu(self.tr("&Vista"))
         for nome in FACES_PT:
             self._add_view_action(view_menu, nome, nome)
         self._add_view_action(view_menu, "Isométrica", "iso")
@@ -2158,7 +2158,7 @@ class MainWindow(QMainWindow):
         self.menu_cortes.aboutToShow.connect(lambda: self._atualizar_menu_plantas("CORTE"))
         view_menu.aboutToShow.connect(lambda: self._atualizar_menu_plantas())  # submenu cinza nunca se atualizaria sozinho
 
-        help_menu = self.menuBar().addMenu(self.tr("Ajuda"))
+        help_menu = self.menuBar().addMenu(self.tr("A&juda"))
         self.action_about = QAction(self.tr("Sobre"), self)
         self.action_about.triggered.connect(self._show_about)
         help_menu.addAction(self.action_about)
