@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """F2-V4-S13 correção: atalhos Alt dos menus, Inverter lado, Selecionar no Ctrl+K e datas traduzíveis."""
+import pytest
 from types import SimpleNamespace
 
 from PySide6.QtCore import QTranslator
 from PySide6.QtWidgets import QApplication
 
-from openbim_app import novo_projeto as NP, tela_inicial
+from openbim_app import novo_projeto as NP, tela_inicial, tema
+from openbim_app.localidade import criar_aplicacao
 from openbim_app.planta2d.esquadria_ferramenta import FerramentaEsquadria2D
 from test_f1_s08_c6a2_oraculo_a import _aguardar, _janela_isolada
 from test_f1_s08_c6b1_oraculo import _abrir_e_esperar
@@ -48,7 +50,9 @@ def test_datas_da_tela_inicial_traduziveis(tmp_path):
         app.removeTranslator(t)
 
 
-def test_barra_de_opcoes_nao_alarga_janela_de_1024(tmp_path, monkeypatch):
+@pytest.mark.parametrize("furo", [False, True])
+def test_barra_de_opcoes_nao_alarga_janela_de_1024(tmp_path, monkeypatch, furo):
+    tema.aplicar_tema(criar_aplicacao([]))  # como main.py: sem o tema a barra sai mais estreita que a real
     casa = NP.criar_par(NP.ler_modelo(NP.PASTA_MODELOS / "brasil.json"), tmp_path / "Casa.ifc", "pt_BR")
     with _janela_isolada(tmp_path, monkeypatch) as (w, _):
         w.resize(1024, 700)
@@ -61,6 +65,7 @@ def test_barra_de_opcoes_nao_alarga_janela_de_1024(tmp_path, monkeypatch):
         w._acionar_comando("piso")
         barra = w.barra_piso
         botoes = (barra._btn_confirmar, barra._btn_cancelar)
+        barra.definir_furo(furo)
         for b in botoes:
             b.setVisible(True)
         for _ in range(3):

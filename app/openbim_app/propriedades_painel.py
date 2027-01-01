@@ -208,7 +208,8 @@ class PainelPropriedades(QDockWidget):
         cab_v.addWidget(self.btn_salvar_3d)
         self.painel_campos = PainelCampos(conteudo)
         self.painel_campos.topo_mudou.connect(self._sincronizar_cabecalho_tipo)
-        self.painel_campos.novo_tipo_pedido.connect(lambda: self._painel_da_classe().btn_novo_tipo.click())
+        self.painel_campos.novo_tipo_pedido.connect(
+            lambda: (p := self._painel_da_classe()) is not None and p.btn_novo_tipo.click())
         self.painel_campos.menu_tipo.aboutToShow.connect(
             lambda: self.painel_campos.act_novo_tipo.setEnabled(self._painel_da_classe() is not None))
         cab_v.addWidget(self.painel_campos.topo)
