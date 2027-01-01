@@ -96,6 +96,17 @@ class AbasVistas(QWidget):
         layout.addLayout(faixa, 0)
         layout.addWidget(self.pilha, 1)
 
+    def definir_camadas_abertas(self, aberto: bool) -> None:
+        """Destaca o botao Camadas em #0D99FF com icone branco enquanto o popover esta aberto."""
+        self.botao_camadas.setIcon(icone("layers", 16, "ativo" if aberto else "repouso"))
+        if aberto:
+            self.botao_camadas.setStyleSheet(
+                "QToolButton { background: #0D99FF; border: 1px solid #0975C7; border-radius: 6px; padding: 0px; }"
+                "QToolButton:hover { background: #0B87E3; }"
+            )
+        else:
+            self.botao_camadas.setStyleSheet(_ESTILO_BOTAO.replace("padding: 0 8px;", "padding: 0px;"))
+
     def _botao_fechar(self, indice: int) -> None:
         """X plano de 12 px no lugar do botao padrao do Fusion (caixa cinza)."""
         b = QToolButton(self.barra)
