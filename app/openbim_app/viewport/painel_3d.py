@@ -22,6 +22,7 @@ from openbim_app import estado_projeto as ep, registro
 from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
                                    interpolar_camera, orbitar_em_pivo)
 from openbim_app.cubo_vistas import CuboDeVistas
+from openbim_app.icones import PASTA as _PASTA_ICONES
 from openbim_app.navegacao_3d import ControladorNavegacao3D
 from openbim_app.sessao_modelo import ModeloOcupado
 
@@ -293,7 +294,7 @@ class PainelViewport3D(QWidget):
     def _criar_botao_corte(self) -> None:
         btn = QToolButton(self)
         btn.setObjectName("BotaoCorte")
-        btn.setFixedSize(34, 28)
+        btn.setFixedSize(36, 26)
         btn.setText(self.tr("Corte"))
         btn.setToolTip(self.tr("Corte"))
         btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
@@ -303,11 +304,15 @@ class PainelViewport3D(QWidget):
         btn.setCursor(Qt.ArrowCursor)
         btn.setCheckable(True)
         btn.setPopupMode(QToolButton.MenuButtonPopup)
+        seta = (_PASTA_ICONES / "down.svg").as_posix()
         btn.setStyleSheet(
             "QToolButton#BotaoCorte { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
-            " border-radius: 6px; padding: 0px 10px 0px 2px; }"
+            " border-radius: 6px; padding: 0px 14px 0px 4px; }"
             "QToolButton#BotaoCorte:hover { background-color: #F2F2F2; }"
-            "QToolButton#BotaoCorte:checked { background-color: #E3EFFD; border-color: #4A90E2; }"
+            "QToolButton#BotaoCorte:checked { background-color: #E8F5FF; border-color: #0D99FF; }"
+            "QToolButton#BotaoCorte::menu-button { border: none; background: transparent; width: 14px;"
+            " subcontrol-position: right center; subcontrol-origin: padding; }"
+            f"QToolButton#BotaoCorte::menu-arrow {{ image: url({seta}); width: 9px; height: 9px; }}"
         )
         menu = QMenu(btn)
         grupo = QActionGroup(menu)
