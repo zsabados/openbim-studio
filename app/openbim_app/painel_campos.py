@@ -4,11 +4,13 @@ import ifcopenshell.util.element
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QVBoxLayout, QWidget,
+    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu, QPushButton, QSizePolicy, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from openbim_app import esquadrias as ES, juncoes, niveis as N, paredes as PA, propriedades_edicao as PE, tipos_projeto as TP, unidades
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
+from openbim_app.icones import icone
 from openbim_app.sessao_modelo import ModeloOcupado
 from openbim_app.tema import CheckV4, TOKENS
 from openbim_app.painel_parede import _ICONES
@@ -52,6 +54,7 @@ class PainelCampos(QWidget):
     tipos_pedido = Signal(str)  # guid do tipo mostrado
     editar_tipo_pedido = Signal(str)
     topo_mudou = Signal(bool)
+    novo_tipo_pedido = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -75,6 +78,8 @@ class PainelCampos(QWidget):
             f" font-weight: 500; color: {TOKENS['text-primary']}; }}\n"
             "QComboBox#ComboTipo::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 14px; border: none; background: transparent; }\n"
             f"QComboBox#ComboTipo::down-arrow {{ image: url({seta}); width: 9px; height: 9px; }}\n"
+            "QToolButton#MaisTipo { background: transparent; border: none; padding: 0; }\n"
+            "QToolButton#MaisTipo::menu-indicator { image: none; width: 0; }\n"
             "QPushButton#LinkEditarTipo { background: transparent; border: none; color: #0B7FD4; font-size: 11.5px; font-weight: 600; padding: 0 2px; }\n"
             "QPushButton#LinkEditarTipo:hover { color: #0969B0; text-decoration: underline; }\n"
             f"QPushButton#LinkEditarTipo:disabled {{ color: {TOKENS['text-disabled']}; text-decoration: none; }}\n"
@@ -119,6 +124,13 @@ class PainelCampos(QWidget):
                 b.setObjectName("LinkEditarTipo"); b.setFlat(True); b.setAutoDefault(False)
                 b.setCursor(Qt.CursorShape.PointingHandCursor); b.clicked.connect(self._pedir_editar_tipo)
                 hl.addWidget(b)
+                self.btn_mais_tipo = m = QToolButton(caixa)
+                m.setObjectName("MaisTipo"); m.setAutoRaise(True); m.setIcon(icone("down", 10, "repouso"))
+                m.setToolTip(self.tr("Mais opções de tipo")); m.setAccessibleName(m.toolTip())
+                m.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+                self.menu_tipo = menu = QMenu(m)
+                self.act_novo_tipo = menu.addAction(self.tr("Novo tipo…"), self._pedir_novo_tipo)
+                m.setMenu(menu); hl.addWidget(m)
                 t.addWidget(caixa); t.addWidget(nota)
                 self._linhas[nome] = (caixa, rot, ed, uni, nota)
                 continue
@@ -205,6 +217,10 @@ class PainelCampos(QWidget):
         guid = self.combos["tipo"].currentData()
         if guid and self.gravar_pendente(reverter=False):
             self.tipos_pedido.emit(guid)
+
+    def _pedir_novo_tipo(self) -> None:
+        if self.gravar_pendente(reverter=False):
+            self.novo_tipo_pedido.emit()
 
     def _pedir_editar_tipo(self) -> None:
         guid = self.combos["tipo"].currentData()

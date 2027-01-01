@@ -210,6 +210,9 @@ class PainelPropriedades(QDockWidget):
         cab_v.addWidget(self.btn_salvar_3d)
         self.painel_campos = PainelCampos(conteudo)
         self.painel_campos.topo_mudou.connect(self._sincronizar_cabecalho_tipo)
+        self.painel_campos.novo_tipo_pedido.connect(lambda: self._painel_da_classe().btn_novo_tipo.click())
+        self.painel_campos.menu_tipo.aboutToShow.connect(
+            lambda: self.painel_campos.act_novo_tipo.setEnabled(self._painel_da_classe() is not None))
         cab_v.addWidget(self.painel_campos.topo)
         self._cab_ajuste.hide(); layout.addWidget(self._cab_ajuste)
 
@@ -462,6 +465,12 @@ class PainelPropriedades(QDockWidget):
         self.lbl_vazio.setText(self.tr("Nenhum elemento selecionado."))
         self._pilha.show()
         self._pilha.setCurrentWidget(self.lbl_vazio)
+
+    def _painel_da_classe(self):
+        """Painel de classe em uso (um so), ou None: Nível, várias peças ou peça travada."""
+        return next((p for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
+                                 self.painel_estrutura, self.painel_esquadria)
+                     if not p.isHidden() and p.btn_mais_tipo.isEnabled()), None)
 
     def _sincronizar_cabecalho_tipo(self, visivel: bool) -> None:
         if self._ficha is None:
