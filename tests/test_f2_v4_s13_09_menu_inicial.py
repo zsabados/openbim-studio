@@ -2,16 +2,26 @@
 """Testes F2-V4-S13-09: Menu Inicial v4 sem projeto aberto."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDropEvent
 from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
+import test_f1_s08_c6a2_oraculo_a as oraculo_a
 from openbim_app import novo_projeto as NP
 from openbim_app.main_window import MainWindow
 from openbim_app.preferencias import Preferencias, carregar_preferencias, salvar_preferencias
 from openbim_app.tela_inicial import TelaInicialV4
 from test_f1_s08_c6a2_oraculo_a import _aguardar, _janela_isolada
 from test_f1_s08_c6b1_oraculo import _abrir_e_esperar
+
+
+@contextmanager
+def _janela_inicio(tmp_path, monkeypatch):
+    monkeypatch.setattr(oraculo_a, "MainWindow", lambda *a, **kw: MainWindow(*a, mostrar_inicio=True, **kw))
+    with _janela_isolada(tmp_path, monkeypatch) as par:
+        yield par
 
 
 def _mime_ifc(caminho) -> QMimeData:
@@ -21,7 +31,7 @@ def _mime_ifc(caminho) -> QMimeData:
 
 
 def test_menu_inicial_visivel_sem_projeto_e_preserva_abas(tmp_path, monkeypatch):
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_inicio(tmp_path, monkeypatch) as (w, _):
         w.resize(1120, 680)
         w.show()
         QApplication.processEvents()
@@ -41,7 +51,7 @@ def test_menu_inicial_oculta_ao_abrir_e_reaparece_ao_fechar(tmp_path, monkeypatc
     obra = tmp_path / "obra"
     obra.mkdir()
     casa = NP.criar_par(NP.ler_modelo(NP.PASTA_MODELOS / "brasil.json"), obra / "Casa.ifc", "pt_BR")
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_inicio(tmp_path, monkeypatch) as (w, _):
         w.resize(1120, 680)
         w.show()
         QApplication.processEvents()
@@ -70,7 +80,7 @@ def test_menu_inicial_item_existente_ausente_e_tirar(tmp_path, monkeypatch):
     casa = NP.criar_par(NP.ler_modelo(NP.PASTA_MODELOS / "brasil.json"), obra / "Casa.ifc", "pt_BR")
     ausente = obra / "Galpao Norte.ifc"
 
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_inicio(tmp_path, monkeypatch) as (w, _):
         salvar_preferencias(Preferencias(modo_mouse="A", recentes=[str(casa), str(ausente)]))
         w.tela_inicial.atualizar()
         w.resize(1120, 680)
@@ -101,7 +111,7 @@ def test_menu_inicial_item_existente_ausente_e_tirar(tmp_path, monkeypatch):
 
 
 def test_menu_inicial_drag_and_drop_ifc(tmp_path, monkeypatch):
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_inicio(tmp_path, monkeypatch) as (w, _):
         w.resize(1120, 680)
         w.show()
         QApplication.processEvents()
@@ -155,7 +165,7 @@ def test_menu_inicial_oculta_superficies_e_flutuantes_3d_no_obimcore(tmp_path, m
     monkeypatch.setattr(painel_3d, "_nome_plataforma", lambda: "xcb")
     monkeypatch.setattr(painel_3d, "_carregar_obimcore", lambda: SimpleNamespace(Cena=_Cena, agora=lambda: 0.0))
 
-    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+    with _janela_inicio(tmp_path, monkeypatch) as (w, _):
         w.resize(1120, 680)
         w.show()
         QApplication.processEvents()
@@ -197,3 +207,30 @@ def test_menu_inicial_oculta_superficies_e_flutuantes_3d_no_obimcore(tmp_path, m
     for j in janelas:
         if shiboken6.isValid(j) and j.parent() is not None:
             j.parent().destroy()
+
+
+def test_menu_inicial_scroll_v4_e_folga_sem_cortar_tirar(tmp_path, monkeypatch):
+    obra = tmp_path / "obra"
+    obra.mkdir()
+    existentes = [NP.criar_par(NP.ler_modelo(NP.PASTA_MODELOS / "brasil.json"), obra / f"Proj{i}.ifc", "pt_BR") for i in range(4)]
+    ausentes = [obra / "Falta1.ifc", obra / "Falta2.ifc"]
+    with _janela_inicio(tmp_path, monkeypatch) as (w, _):
+        salvar_preferencias(Preferencias(modo_mouse="A", recentes=[str(c) for c in existentes[:4]]))
+        w.tela_inicial.atualizar()
+        w.resize(1120, 680)
+        w.show()
+        QApplication.processEvents()
+        sc = w.tela_inicial._scroll
+        assert sc.verticalScrollBar().maximum() == 0
+        assert "width: 6px" in sc.styleSheet() and "#D4D4D4" in sc.styleSheet() and "height: 0px" in sc.styleSheet()
+
+        salvar_preferencias(Preferencias(modo_mouse="A", recentes=[str(existentes[0]), str(ausentes[0]), str(ausentes[1]), *(str(c) for c in existentes[1:])]))
+        w.tela_inicial.atualizar()
+        QApplication.processEvents()
+        QApplication.processEvents()
+        assert sc.verticalScrollBar().maximum() > 0
+        assert w.tela_inicial._lista_lay.contentsMargins().right() >= 10
+        sb_x = sc.verticalScrollBar().mapTo(sc, sc.verticalScrollBar().rect().topLeft()).x()
+        for btn in w.tela_inicial.findChildren(QPushButton, "btn_tirar_recente"):
+            b_dir = btn.mapTo(sc, btn.rect().topRight()).x()
+            assert b_dir < sb_x
