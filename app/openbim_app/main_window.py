@@ -175,6 +175,7 @@ class MainWindow(QMainWindow):
         self._resumo = ""
         self._caminho_ifc = None
         self.projeto = None
+        self._lote_avulso_3d = False
         self._projeto_anterior = None
         self._camera_anterior = None
         self._geracao_abertura = 0
@@ -380,7 +381,9 @@ class MainWindow(QMainWindow):
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.parede_criada.connect(self._parede_criada)
-        v.dica_mudou.connect(self.barra_estado.definir_dica)
+        v.dica_mudou.connect(self._ao_receber_dica_3d)
+        if hasattr(v, "pecas_mudaram"):
+            v.pecas_mudaram.connect(self._ao_mudar_pecas_3d)
         if hasattr(v, "medida_mudou"):
             v.medida_mudou.connect(self.barra_estado.definir_medida)
         v.voo_mudou.connect(self._voo_mudou)
@@ -451,11 +454,14 @@ class MainWindow(QMainWindow):
         self.setMenuBar(BarraMenuV4(self))
         self._build_menus()
         self.barra_superior = BarraSuperior(self)
-        self.statusBar().showMessage(self.tr("Pronto"))
+        self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
 
         # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
         self.preferencias = carregar_preferencias()
         self._atualizar_menu_recentes()
+        from openbim_app.tela_inicial import TelaInicialV4
+        self.tela_inicial = TelaInicialV4(self)
+        self._sincronizar_tela_inicial()
         self._prefs_sujas = False
         self._dialogo_mouse = None
         self._dialogo_menu_linux = None
@@ -1800,8 +1806,53 @@ class MainWindow(QMainWindow):
         self.preferencias.tampa_corte = bool(ativa)
         self._salvar()
 
+    def _posicionar_tela_inicial(self) -> None:
+        if not hasattr(self, "tela_inicial"):
+            return
+        topo = self.menuBar().height() if self.menuBar().isVisible() else 0
+        rodape = self.statusBar().height() if self.statusBar().isVisible() else 0
+        self.tela_inicial.setGeometry(0, topo, self.width(), max(0, self.height() - topo - rodape))
+        if self.tela_inicial.isVisible():
+            self.tela_inicial.raise_()
+
+    def _tela_inicial_visivel(self) -> bool:
+        return self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d
+
+    def _ao_receber_dica_3d(self, texto: str) -> None:
+        if texto == "Pronto" and self._tela_inicial_visivel() and self.statusBar().currentMessage():
+            return
+        self.barra_estado.definir_dica(texto)
+
+    def _ao_mudar_pecas_3d(self, lote, _remover) -> None:
+        if lote is not None and self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d:
+            self._lote_avulso_3d = True
+            self._sincronizar_tela_inicial()
+
+    def _sincronizar_tela_inicial(self) -> None:
+        if not hasattr(self, "tela_inicial"):
+            return
+        mostrar = self._tela_inicial_visivel()
+        self.viewport_3d.definir_oculto_por_sobreposicao(mostrar)
+        if mostrar:
+            self.tela_inicial.atualizar()
+            self.tela_inicial.show()
+            self._posicionar_tela_inicial()
+            if not self.statusBar().currentMessage() and not self.last_error:
+                self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
+        else:
+            self.tela_inicial.hide()
+            self.viewport_3d._posicionar_cubo()
+        if hasattr(self, "barra_superior"):
+            self.barra_superior.atualizar()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._posicionar_tela_inicial()
+
     def showEvent(self, event):
         super().showEvent(event)
+        self._sincronizar_tela_inicial()
+        self._posicionar_tela_inicial()
         if self._dialogo_mouse is None and self.preferencias.modo_mouse is None and self.show_error_dialogs:
             d = self._dialogo_mouse = DialogoEscolhaMouseInicial(self)
             d.modo_escolhido.connect(self._modo_escolhido)
@@ -3367,6 +3418,8 @@ class MainWindow(QMainWindow):
         self.action_limpar_recentes.setEnabled(bool(lista))
         self.action_limpar_recentes.triggered.connect(self._limpar_recentes_ui)
         self.menu_recentes.addAction(self.action_limpar_recentes)
+        if hasattr(self, "tela_inicial") and self.projeto is None:
+            self.tela_inicial.atualizar()
 
     def _registrar_recente(self, caminho) -> None:
         if self._e_sem_nome(caminho):
@@ -3907,7 +3960,9 @@ class MainWindow(QMainWindow):
         self.viewport_3d.cancelar_carga()
         self._soltar_recarga()
         self._resetar_camera_inicial()
+        self._lote_avulso_3d = False
         self._atualizar_titulo()
+        self._sincronizar_tela_inicial()
 
     def _desvincular_paineis_projeto(self, *, limpar_visibilidade=False):
         self._sincronizando_pastas = True
@@ -3947,6 +4002,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.definir_eixos([], [])
         pr = self.projeto
         self.projeto = None
+        self._lote_avulso_3d = False
         self._atualizar_menu_plantas()
         self._parcial_pend, self._parcial_gen = [], self._parcial_gen + 1  # resultado do parcial em curso é descartado
         self._estado_inicial_pendente = None
@@ -3956,6 +4012,8 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades.definir_sessao(None)
         self._desvincular_paineis_projeto(limpar_visibilidade=True)
         self._atualizar_titulo()
+        self._sincronizar_tela_inicial()
+        self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
 
     def _abortar_projeto_por_erro(self, pr, exc):
         if self.projeto is pr:
@@ -3990,6 +4048,7 @@ class MainWindow(QMainWindow):
         self._produtos_3d = {}
         self._arvore_pronta = False
         self._modelo_ifc = None
+        self._lote_avulso_3d = False
         self._estado_inicial_pendente = None
         self._resumo = ""
         self._definir_pecas_sem_desenho([])
@@ -4254,6 +4313,8 @@ class MainWindow(QMainWindow):
             self._limpar_interface_projeto()
             self.barra_estado.encerrar_progresso()
             self._definir_controles_edicao(True)
+            if not aviso and not erro:
+                self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
         if aviso:
             # gravando a recarga do anterior: a barra segue avisando do desenho
             if self._grav_cancel is not None:
@@ -4344,6 +4405,7 @@ class MainWindow(QMainWindow):
             self.barra_estado.iniciar_progresso(cancelavel=True)
             self._definir_controles_edicao(False)
             self._atualizar_etapa_barra()
+            self._sincronizar_tela_inicial()
         else:
             self._abertura_s10["geracao"] = geracao
 
@@ -4544,6 +4606,7 @@ class MainWindow(QMainWindow):
             if self._vp_pronto or self._primeiro_lote_3d:
                 self._aplicar_estado_3d_pendente()
             self._atualizar_titulo()
+            self._sincronizar_tela_inicial()
             self.statusBar().clearMessage()
             avisos = [str(a).strip() for a in (getattr(pr, "avisos", ()) or ()) if str(a).strip()]
             if avisos:

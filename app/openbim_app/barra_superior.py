@@ -47,6 +47,7 @@ def _botao(codigo: str, tamanho: int, dica: str) -> QToolButton:
         f"QToolButton {{ background: rgba(255,255,255,245); border: 1px solid {T['border-control']}; border-radius: 6px; }}"
         f"QToolButton:hover:!disabled {{ background: {T['bg-field']}; }}"
         f"QToolButton:pressed:!disabled {{ background: {T['accent-tint']}; border-color: {T['accent-solid']}; }}"
+        "QToolButton:disabled { background: rgba(255,255,255,215); border: 1px solid #EAEAEA; }"
     )
     return b
 
@@ -290,7 +291,8 @@ class BarraSuperior(QObject):
             f"QMenuBar {{ spacing: 4px; background: transparent; border: none; padding: 0px; }}"
             f"QMenuBar::item {{ padding: 3px 9px; margin: 5px 0px; border-radius: 6px; background: rgba(255,255,255,245); border: 1px solid {T['border-control']}; color: {T['text-primary']}; }}"
             f"QMenuBar::item:selected {{ background: {T['bg-field']}; border: 1px solid {T['border-control']}; color: {T['text-primary']}; }}"
-            f"QMenuBar::item:pressed {{ background: {T['accent-tint']}; border: 1px solid {T['accent-solid']}; color: #0B7FD4; }}" + qss_menu_v4()
+            f"QMenuBar::item:pressed {{ background: {T['accent-tint']}; border: 1px solid {T['accent-solid']}; color: #0B7FD4; }}"
+            "QMenuBar::item:disabled { color: #B0B0B0; background: rgba(255,255,255,215); border: 1px solid #EAEAEA; }" + qss_menu_v4()
         )
         self.monograma = _botao("brand", 18, janela.tr("Menu do programa"))
         self.monograma.setObjectName("monograma"); self.monograma.setFixedSize(38, ALTURA_BARRA - 1)
@@ -409,8 +411,14 @@ class BarraSuperior(QObject):
     def atualizar(self) -> None:
         j = self.janela; self.desfazer.setEnabled(j.action_desfazer.isEnabled()); self.refazer.setEnabled(j.action_refazer.isEnabled())
         self.desfazer.setToolTip(j.action_desfazer.text()); self.refazer.setToolTip(j.action_refazer.text())
-        self.ponto.setVisible(bool(j._caminho_ifc) and j._titulo_modificado)
-        self.nome.setText(Path(j._caminho_ifc).stem if j._caminho_ifc else j.tr("nenhum projeto aberto")); self._centrar()
+        if hasattr(j, "menu_modelo"):
+            j.menu_modelo.menuAction().setEnabled(j.projeto is not None)
+        tem_ifc = bool(j._caminho_ifc)
+        self.ponto.setVisible(tem_ifc and j._titulo_modificado)
+        self.nome.setStyleSheet(
+            f"color: {T['text-primary'] if tem_ifc else '#888888'}; font-size: 12px; font-weight: 500; background: transparent; border: none;"
+        )
+        self.nome.setText(Path(j._caminho_ifc).stem if tem_ifc else j.tr("nenhum projeto aberto")); self._centrar()
 
     def abrir_busca(self) -> None:
         self.dialogo = BuscaComando(self.janela); self.dialogo.show()
