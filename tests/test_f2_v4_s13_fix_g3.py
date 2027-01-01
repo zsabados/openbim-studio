@@ -2,7 +2,7 @@
 """F2-V4-S13 correção: fechar cancelado mantém o visual v4 e o triângulo abre o menu."""
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QTabBar
+from PySide6.QtWidgets import QApplication, QTabBar, QToolButton
 
 from openbim_app.coluna_ferramentas import ColunaFerramentas
 from test_f1_s08_c6a2_oraculo_a import _janela_isolada
@@ -41,3 +41,12 @@ def test_triangulo_da_estrutura_abre_o_menu_com_clique_esquerdo():
         QTest.mouseClick(btn, Qt.MouseButton.LeftButton, pos=QPoint(btn.width() - 3, btn.height() - 3))
         assert abriu, largura
         c.close()
+
+
+def test_menus_cabem_na_barra_superior(tmp_path, monkeypatch):
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        w.resize(1280, 700)
+        w.show()
+        QApplication.processEvents()
+        extra = w.menuBar().findChild(QToolButton, "qt_menubar_ext_button")
+        assert extra is None or not extra.isVisible()  # ">>" = os menus sumiram da barra
