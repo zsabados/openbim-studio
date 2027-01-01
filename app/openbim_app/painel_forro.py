@@ -2,7 +2,7 @@
 """Painel do forro em Ajustes (F2-S07b C2): o do piso, com altura, sem solo nem dividir, e redesenhar contorno."""
 import math
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QLabel, QPushButton
 
 from openbim_app import forros, pisos, unidades
@@ -16,11 +16,14 @@ class PainelForro(PainelPiso):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.edt_altura = self.edt_topo
+        self._lbl_solo.hide()
         self.ck_solo.hide()
         self.btn_dividir.hide()
         g = self.layout()
         g.itemAtPosition(2, 0).widget().setText(self.tr("Altura"))
         self.btn_contorno = QPushButton(self.tr("Redesenhar contorno"), self)
+        self.btn_contorno.setObjectName("btn_sec_v4")
+        self.btn_contorno.setCursor(Qt.CursorShape.PointingHandCursor)
         g.addWidget(self.btn_contorno, 3, 0, 1, 3)
         self.btn_contorno.clicked.connect(lambda: self._ctx and self.contorno_pedido.emit(self._ctx[0]))
 
@@ -41,6 +44,7 @@ class PainelForro(PainelPiso):
             rec = forros.reconhecer_editavel(f, guid)
             geo = forros.ler(f, guid) if rec.estado == "editavel" else None
         self.lbl_aviso.setText("")
+        self.lbl_aviso.hide()
         self.edt_topo.setStyleSheet("")
         self.cmb_tipo.clear()
         for t in tipos:
@@ -54,9 +58,11 @@ class PainelForro(PainelPiso):
             self.edt_topo.setText("")
             self.lbl_contorno.setText("—")
             self.lbl_motivo.setText(self.tr("Forro travado ({m}): só mover e apagar.").format(m=rec.motivo or "importado"))
+            self.lbl_motivo.show()
             self.show()
             return True
         self.lbl_motivo.setText("")
+        self.lbl_motivo.hide()
         self.cmb_tipo.setCurrentIndex(next((i for i, t in enumerate(tipos) if t.guid == geo.tipo), -1))
         esp = next((math.fsum(c.espessura for c in t.camadas) for t in tipos if t.guid == geo.tipo), 0.0)
         # duas casas a mais: o gesso de 1,25 cm nao pode virar "0,01 m"
@@ -83,6 +89,7 @@ class PainelForro(PainelPiso):
         except ValueError:
             self.edt_topo.setStyleSheet("color:#C92A2A")
             self.lbl_aviso.setText(self.tr("Altura do forro inválida."))
+            self.lbl_aviso.show()
             return
         self.edt_topo.setStyleSheet("")
         self._aplicar(altura=float(v))

@@ -22,7 +22,8 @@ import shiboken6
 from PySide6.QtCore import QEvent, QLocale, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QToolBar, QWidget,
+    QAbstractSpinBox, QApplication, QComboBox, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QTabWidget, QToolBar, QWidget,
 )
 
 from openbim_app import __version__, autosave, caminhos, unidades, vistas_ifc, estado_projeto as ep, gravacao_par, menu_linux, novo_projeto, obim_zip, registro
@@ -75,6 +76,7 @@ from openbim_app.preferencias import (
 from openbim_app.propriedades_ligacao import ControladorPropriedades
 from openbim_app.propriedades_painel import PainelPropriedades
 from openbim_app.sessao_modelo import ModeloOcupado
+from openbim_app.tema import configurar_abas_dock_v4
 from openbim_app.trava import ProjetoJaAberto
 from openbim_app.viewport.painel_3d import PainelViewport3D
 from openbim_app.vistas_abas import AbasVistas
@@ -160,9 +162,9 @@ class MainWindow(QMainWindow):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(self.tr("OpenBIM Studio"))
-        icone = icone_aplicacao()
-        if not icone.isNull():
-            self.setWindowIcon(icone)
+        ic_app = icone_aplicacao()
+        if not ic_app.isNull():
+            self.setWindowIcon(ic_app)
         self.resize(1024, 700)
         self._profundidade_corte = None  # F2-V2D-B5: a última usada, em metros
         self.setAcceptDrops(True)
@@ -310,6 +312,13 @@ class MainWindow(QMainWindow):
         self.painel_modelo.painel_vistas.apagar_pedido.connect(self._apagar_vista)
         self.painel_propriedades.setMinimumWidth(240)
         self.painel_modelo.setMinimumWidth(240)
+        self.painel_propriedades.setWindowIcon(icone("adj", 15, "repouso"))
+        self.painel_modelo.setWindowIcon(icone("tree", 15, "repouso"))
+        self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+        self._abas_dock_v4 = configurar_abas_dock_v4(self, {
+            self.painel_modelo: "tree",
+            self.painel_propriedades: "adj",
+        })
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_propriedades)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.painel_modelo)
         self.splitDockWidget(self.painel_propriedades, self.painel_modelo, Qt.Orientation.Vertical)
@@ -380,6 +389,7 @@ class MainWindow(QMainWindow):
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.tipos_pedido.connect(self.abrir_tipos)
+        self.painel_propriedades.painel_campos.editar_tipo_pedido.connect(self.abrir_editor_tipo)
         self._ctrl_propriedades.fonte_vista = lambda: None if self.projeto is None else (
             self.projeto.sessao, self.projeto.historico, self._edicao_ligada())
         self.painel_propriedades.painel_vista.editou.connect(lambda r: self._aplicar_resumo(r))
@@ -2207,13 +2217,12 @@ class MainWindow(QMainWindow):
         self._editar_vista(passo)
 
     def _confirmar_apagar_vista(self, nome, pranchas, desenhos) -> bool:
+        from openbim_app.tema import _DialogoConfirmarV4
         texto = self.tr("Apagar a vista \"%s\"?\nEla está em %d prancha(s) e tem %d desenho(s) 2D. Ctrl+Z traz de volta.")
         texto = texto % (nome, pranchas, desenhos) if pranchas or desenhos else self.tr("Apagar %s?\nCtrl+Z traz de volta.") % nome
-        box = QMessageBox(QMessageBox.Icon.Question, self.tr("Apagar vista"), texto, parent=self)
-        sim = box.addButton(self.tr("Apagar"), QMessageBox.ButtonRole.DestructiveRole)
-        box.setDefaultButton(box.addButton(self.tr("Cancelar"), QMessageBox.ButtonRole.RejectRole))
+        box = _DialogoConfirmarV4(self.tr("Apagar vista"), texto, self.tr("Apagar vista"), parent=self)
         box.exec()
-        return box.clickedButton() is sim
+        return box.clickedButton() is box.sim
 
     def _criar_planta_do_pavimento(self, gid_pav, nome_pav, tipo="PLANTA"):
         if not self._edicao_ligada():
@@ -3191,6 +3200,26 @@ class MainWindow(QMainWindow):
             unidade = ("m", 1.0, 2)
         try:
             dialogo_tipos.abrir(pr.sessao, pr.historico, unidade, selecionado=guid, parent=self, aplicar=self._aplicar_resumo)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+
+    def abrir_editor_tipo(self, guid: str) -> None:
+        if not guid or not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            unidade = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"]
+        except Exception as e:
+            registro.log.warning("Unidades ilegiveis: %s", e)
+            unidade = ("m", 1.0, 2)
+        try:
+            with pr.sessao.ler(espera=0.5) as f:
+                classe = next((t.classe for t in dialogo_tipos.TP.listar(f) if t.guid == guid), None)
+            if classe is None:
+                return self.abrir_tipos(guid)
+            dlg = dialogo_tipos.editor(pr.sessao, pr.historico, unidade, classe, guid, self)
+            if getattr(dlg, "valido", True) and dlg.exec() and getattr(dlg, "resumo", None) is not None:
+                self._aplicar_resumo(dlg.resumo)
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
 

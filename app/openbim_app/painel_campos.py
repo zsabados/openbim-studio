@@ -2,15 +2,17 @@
 """Campos de uma ou várias peças no painel Propriedades (F2-S10): tipo, nível, altura e textos."""
 import ifcopenshell.util.element
 from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSizePolicy, QVBoxLayout,
-    QWidget,
+    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMenu, QPushButton, QSizePolicy, QToolButton,
+    QVBoxLayout, QWidget,
 )
 
 from openbim_app import esquadrias as ES, juncoes, niveis as N, paredes as PA, propriedades_edicao as PE, tipos_projeto as TP, unidades
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
+from openbim_app.icones import icone
 from openbim_app.sessao_modelo import ModeloOcupado
-from openbim_app.tema import TOKENS
+from openbim_app.tema import CheckV4, TOKENS
 from openbim_app.painel_parede import _ICONES
 
 
@@ -50,6 +52,9 @@ class _Lista(QComboBox):
 class PainelCampos(QWidget):
     editou = Signal(object)
     tipos_pedido = Signal(str)  # guid do tipo mostrado
+    editar_tipo_pedido = Signal(str)
+    topo_mudou = Signal(bool)
+    novo_tipo_pedido = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,75 +62,141 @@ class PainelCampos(QWidget):
         self.confirmar = self._perguntar
         self.campos, self.combos, self._linhas = {}, {}, {}
         self._fabrica = {}  # índice na lista de tipo -> tipo de fábrica ainda fora do projeto
-        self.topo = QWidget(self)  # a lista de tipo; PainelPropriedades a põe no alto, junto de "Editar tipo…"
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        from openbim_app.painel_vista import QSS_AJUSTE_LINHAS, _fonte_mono
+        seta = (_ICONES / "down.svg").as_posix()
+        self.setStyleSheet(
+            QSS_AJUSTE_LINHAS
+            + f"PainelCampos {{ background: {TOKENS['bg-canvas']}; }}\n"
+            + f"QLineEdit[invalido=\"true\"], QLineEdit[invalido=\"true\"]:focus {{ background: {TOKENS['danger-bg']};"
+            + f" border: 1px solid {TOKENS['danger']}; color: {TOKENS['danger']}; }}\n"
+        )
+        self.topo = QWidget(self)  # a lista de tipo + "Editar tipo"; PainelPropriedades a põe no cabeçalho
+        self.topo.setStyleSheet(
+            f"QFrame#CaixaTipo {{ background: #F7F7F7; border: 1px solid {TOKENS['border-control']}; border-radius: 6px; min-height: 30px; }}\n"
+            "QComboBox#ComboTipo { background: transparent; border: none; padding: 0 4px 0 0; font-size: 11.5px;"
+            f" font-weight: 500; color: {TOKENS['text-primary']}; }}\n"
+            "QComboBox#ComboTipo::drop-down { subcontrol-origin: padding; subcontrol-position: center right; width: 14px; border: none; background: transparent; }\n"
+            f"QComboBox#ComboTipo::down-arrow {{ image: url({seta}); width: 9px; height: 9px; }}\n"
+            "QToolButton#MaisTipo { background: transparent; border: none; padding: 0; }\n"
+            "QToolButton#MaisTipo::menu-indicator { image: none; width: 0; }\n"
+            "QPushButton#LinkEditarTipo { background: transparent; border: none; color: #0B7FD4; font-size: 11.5px; font-weight: 600; padding: 0 2px; }\n"
+            "QPushButton#LinkEditarTipo:hover { color: #0969B0; text-decoration: underline; }\n"
+            f"QPushButton#LinkEditarTipo:disabled {{ color: {TOKENS['text-disabled']}; text-decoration: none; }}\n"
+        )
         t = QVBoxLayout(self.topo)
-        t.setContentsMargins(0, 4, 0, 0)
-        t.setSpacing(2)
-        self.botoes_tipo = []  # "Editar tipo…" de cada painel de classe (abre a lista)
+        t.setContentsMargins(0, 0, 0, 0)
+        t.setSpacing(4)
+        self.botoes_tipo = []  # mantido oculto nos painéis de classe para compatibilidade com testes
         self.lbl_erro = QLabel(self)
         self.lbl_erro.setWordWrap(True)
-        self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}")
+        self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}; font-size: 11px;")
         self.lbl_erro.hide()
-        self._grade = g = QGridLayout(self)
-        g.setContentsMargins(0, 4, 0, 4)
-        g.setSpacing(2)
-        g.setColumnMinimumWidth(0, 88)
-        g.setColumnStretch(1, 1)
+        raiz = QVBoxLayout(self)
+        raiz.setContentsMargins(0, 0, 0, 0)
+        raiz.setSpacing(0)
         rotulos = {"tipo": self.tr("Tipo"), "nivel": self.tr("Nível"), "altura": self.tr("Altura"), "nome": self.tr("Nome"),
                    "descricao": self.tr("Descrição"), "observacoes": self.tr("Observações")}
-        for i, (nome, texto) in enumerate(rotulos.items()):  # 3 linhas por campo: campo, motivo, erro
+        for nome, texto in rotulos.items():
             ed = self._lista(nome) if nome in ("tipo", "nivel") else QLineEdit(self)
             rot, uni, nota = QLabel(texto, self), QLabel(self), QLabel(self)
-            rot.setStyleSheet(f"color: {TOKENS['text-secondary']}")
-            uni.setStyleSheet(f"color: {TOKENS['text-muted']}")
-            nota.setStyleSheet(f"color: {TOKENS['text-muted']}")
+            rot.setObjectName("rot_prop")
+            uni.setObjectName("uni_prop")
+            nota.setStyleSheet(f"color: {TOKENS['text-muted']}; font-size: 11px;")
             nota.setWordWrap(True)
             rot.setVisible(False)
             uni.setVisible(False)
             rot.setBuddy(ed)
             ed.setAccessibleName(texto)
-            self._linhas[nome] = (rot, ed, uni, nota, i)
-            if nome == "tipo":  # sem rótulo, largura toda
-                t.addWidget(ed)
-                t.addWidget(nota)
+            if nome == "tipo":
+                ed.setObjectName("ComboTipo")
+                ed.setStyleSheet("")
+                caixa = QFrame(self.topo)
+                caixa.setObjectName("CaixaTipo")
+                caixa.setFixedHeight(30)
+                hl = QHBoxLayout(caixa)
+                hl.setContentsMargins(8, 0, 6, 0); hl.setSpacing(5); hl.addWidget(ed, 1)
+                div_v = QFrame(caixa)
+                div_v.setFixedSize(1, 16)
+                div_v.setStyleSheet(f"background: {TOKENS['border-frame']}; border: none;")
+                hl.addWidget(div_v)
+                self.btn_editar_tipo = b = QPushButton(self.tr("Editar tipo"), caixa)
+                b.setObjectName("LinkEditarTipo"); b.setFlat(True); b.setAutoDefault(False)
+                b.setCursor(Qt.CursorShape.PointingHandCursor); b.clicked.connect(self._pedir_editar_tipo)
+                hl.addWidget(b)
+                self.btn_mais_tipo = m = QToolButton(caixa)
+                m.setObjectName("MaisTipo"); m.setAutoRaise(True); m.setIcon(icone("down", 10, "repouso"))
+                m.setToolTip(self.tr("Mais opções de tipo")); m.setAccessibleName(m.toolTip())
+                m.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+                self.menu_tipo = menu = QMenu(m)
+                self.act_novo_tipo = menu.addAction(self.tr("Novo tipo…"), self._pedir_novo_tipo)
+                m.setMenu(menu); hl.addWidget(m)
+                t.addWidget(caixa); t.addWidget(nota)
+                self._linhas[nome] = (caixa, rot, ed, uni, nota)
                 continue
-            if nome == "altura":  # um só campo "Altura": o modo troca o controle de baixo
+            row = QFrame(self)
+            row.setObjectName("linha_prop")
+            row.setMinimumHeight(30)
+            rv = QVBoxLayout(row)
+            rv.setContentsMargins(12, 3, 12, 3)
+            rv.setSpacing(2)
+            hl = QHBoxLayout()
+            hl.setContentsMargins(0, 0, 0, 0)
+            hl.setSpacing(6)
+            rot.setMinimumHeight(22)
+            al_v = Qt.AlignmentFlag.AlignTop if nome == "altura" else Qt.AlignmentFlag.AlignVCenter
+            hl.addWidget(rot, 1, al_v)
+            dir_box = QWidget(row)
+            dir_box.setFixedWidth(138)
+            if nome == "altura":
                 self.cmb_modo, self.cmb_ate = self._combo(), self._combo()
                 self.cmb_modo.addItems([self.tr("Altura fixa"), self.tr("Até nível")])
                 self.cmb_modo.setAccessibleName(self.tr("Modo da altura"))
                 self.cmb_ate.setAccessibleName(self.tr("Nível do topo"))
                 self.cmb_modo.activated.connect(lambda i: self._topo(topo_preso=i == 1))
                 self.cmb_ate.activated.connect(lambda i: self._topo(topo_nivel=self.cmb_ate.itemData(i)))
-                cel = QWidget(self)
-                v, h = QVBoxLayout(cel), QHBoxLayout()
-                v.setContentsMargins(0, 0, 0, 0)
-                v.setSpacing(2)
-                v.addWidget(self.cmb_modo)
-                h.addWidget(ed)
-                h.addWidget(uni)
-                v.addLayout(h)
-                v.addWidget(self.cmb_ate)
-                cel.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-                rot.setMinimumHeight(24)  # alinha com a 1ª linha da célula
-                g.addWidget(rot, 3 * i, 0, Qt.AlignmentFlag.AlignTop)
-                g.addWidget(cel, 3 * i, 1, 1, 2, Qt.AlignmentFlag.AlignTop)
-            if nome == "nivel":
-                g.addWidget(rot, 3 * i, 0)
-                g.addWidget(ed, 3 * i, 1, 1, 2)
-                g.addWidget(nota, 3 * i + 1, 0, 1, 3)
-                continue
-            ed.setAlignment(Qt.AlignmentFlag.AlignRight)
-            ed.installEventFilter(self)
-            ed.editingFinished.connect(lambda n=nome: self._gravar(n))
-            if nome != "altura":
-                g.addWidget(rot, 3 * i, 0)
-                g.addWidget(ed, 3 * i, 1)
-                g.addWidget(uni, 3 * i, 2)
-            g.addWidget(nota, 3 * i + 1, 0, 1, 3)
-            self.campos[nome] = ed
-        self.ck_juntar = QCheckBox(self.tr("Juntar paredes"), self)  # só quando tudo o que está selecionado é parede
+                ed.setFont(_fonte_mono())
+                uni.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+                uni.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                v, h = QVBoxLayout(dir_box), QHBoxLayout()
+                v.setContentsMargins(0, 0, 0, 0); v.setSpacing(3)
+                h.setContentsMargins(0, 0, 0, 0); h.setSpacing(3)
+                h.addWidget(ed, 1); h.addWidget(uni)
+                v.addWidget(self.cmb_modo); v.addLayout(h); v.addWidget(self.cmb_ate)
+            else:
+                hl_dir = QHBoxLayout(dir_box)
+                hl_dir.setContentsMargins(0, 0, 0, 0); hl_dir.setSpacing(3)
+                hl_dir.addWidget(ed, 1)
+                if nome != "nivel":
+                    hl_dir.addWidget(uni)
+                    pal = ed.palette()
+                    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor("#8C8C8C"))
+                    ed.setPalette(pal)
+            hl.addWidget(dir_box, 0, Qt.AlignmentFlag.AlignRight | al_v)
+            rv.addLayout(hl)
+            rv.addWidget(nota)
+            raiz.addWidget(row)
+            self._linhas[nome] = (row, rot, ed, uni, nota)
+            if nome != "nivel":
+                ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                ed.installEventFilter(self)
+                ed.editingFinished.connect(lambda n=nome: self._gravar(n))
+                self.campos[nome] = ed
+        self._row_juntar = QFrame(self)
+        self._row_juntar.setObjectName("linha_prop")
+        self._row_juntar.setMinimumHeight(30)
+        hj = QHBoxLayout(self._row_juntar)
+        hj.setContentsMargins(12, 4, 12, 4)
+        hj.setSpacing(6)
+        lbl_j = QLabel(self.tr("Juntar paredes"), self._row_juntar)
+        lbl_j.setObjectName("rot_prop")
+        self.ck_juntar = CheckV4("", self._row_juntar)
+        self.ck_juntar.setAccessibleName(self.tr("Juntar paredes"))
+        lbl_j.setBuddy(self.ck_juntar)
         self.ck_juntar.clicked.connect(self._juntar)
-        g.addWidget(self.ck_juntar, 3 * len(rotulos), 0, 1, 3)
+        hj.addWidget(lbl_j, 1)
+        hj.addWidget(self.ck_juntar, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        raiz.addWidget(self._row_juntar)
         self._estado_juntar = None
         self.topo.hide()
         self.hide()
@@ -147,6 +218,21 @@ class PainelCampos(QWidget):
         if guid and self.gravar_pendente(reverter=False):
             self.tipos_pedido.emit(guid)
 
+    def _pedir_novo_tipo(self) -> None:
+        if self.gravar_pendente(reverter=False):
+            self.novo_tipo_pedido.emit()
+
+    def _pedir_editar_tipo(self) -> None:
+        guid = self.combos["tipo"].currentData()
+        if guid and self.gravar_pendente(reverter=False):
+            self.editar_tipo_pedido.emit(guid)
+
+    def _marcar_erro(self, ed: QLineEdit, erro: bool) -> None:
+        if bool(ed.property("invalido")) != erro:
+            ed.setProperty("invalido", erro)
+            ed.style().unpolish(ed)
+            ed.style().polish(ed)
+
     def _lista(self, nome) -> QComboBox:
         c = self.combos[nome] = self._combo()
         c.activated.connect(lambda i, n=nome: self._escolher(n, i))
@@ -157,9 +243,9 @@ class PainelCampos(QWidget):
         c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)  # nome longo não alarga o painel
         c.setStyleSheet(
             f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; "
-            f"border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
-            f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
-            f"QComboBox::down-arrow {{ image: url({(_ICONES / 'down.svg').as_posix()}); width: 10px; height: 10px; }}")
+            f"border-radius: 5px; padding: 0 6px; min-height: 22px; max-height: 22px; font-size: 11.5px; }}\n"
+            f"QComboBox::drop-down {{ border: none; width: 16px; background: transparent; }}\n"
+            f"QComboBox::down-arrow {{ image: url({(_ICONES / 'down.svg').as_posix()}); width: 9px; height: 9px; }}")
         return c
 
     def mostrar(self, guids, sessao, historico, unidade=None) -> bool:
@@ -175,6 +261,7 @@ class PainelCampos(QWidget):
         """Esquece as peças sem gravar (troca de projeto)."""
         self._ctx = None
         self.topo.hide()
+        self.topo_mudou.emit(False)
         self.hide()
 
     def gravar_pendente(self, reverter=True) -> bool:
@@ -196,6 +283,7 @@ class PainelCampos(QWidget):
                 if ev.type() == QEvent.Type.KeyPress:
                     obj.setText(self._base.get(nome, ""))
                     self.lbl_erro.hide()
+                    self._marcar_erro(obj, False)
                 ev.accept()  # o Esc é do campo, não do atalho da janela
                 return True
         return super().eventFilter(obj, ev)
@@ -213,9 +301,10 @@ class PainelCampos(QWidget):
             lido, opcoes, topo, juntar = {}, {}, None, None
         antes, self._ocupado = self._ocupado, True  # esconder campo com foco dispara editingFinished
         self.lbl_erro.hide()
-        for nome, (rot, ed, uni, nota, _i) in self._linhas.items():
+        for nome, (row, rot, ed, uni, nota) in self._linhas.items():
             c = lido.get(nome)
             fora = {"tipo": (rot, uni), "nivel": (uni,)}.get(nome, ())  # não estão no layout
+            row.setVisible(c is not None)
             for w in (rot, ed, uni, nota):
                 w.setVisible(c is not None and w not in fora)
             if nome in self.combos:
@@ -224,6 +313,7 @@ class PainelCampos(QWidget):
                     nota.setText("" if not c.motivo else self._motivo(c.motivo))
                     nota.setVisible(bool(nota.text()))
                 continue
+            self._marcar_erro(ed, False)
             texto = ""
             if c is not None and c.valor is not PE.VARIOS and c.valor is not None:
                 texto = unidades.numero(c.valor / mpu, simbolo, casas) if nome == "altura" else c.valor
@@ -232,23 +322,29 @@ class PainelCampos(QWidget):
             if c is None:
                 continue
             do_tipo = c.motivo == "do tipo"
-            ed.setPlaceholderText(self.tr("vários") if c.valor is PE.VARIOS else "")
+            ph = self.tr("vários") if c.valor is PE.VARIOS else (self.tr("—") if nome in ("descricao", "observacoes") else "")
+            ed.setPlaceholderText(ph)
             ed.setReadOnly(not c.editavel)
             ed.setToolTip(c.motivo if do_tipo or not c.motivo else self._motivo(c.motivo))
             uni.setText(" ".join(filter(None, (simbolo if nome == "altura" else "", self.tr("do tipo") if do_tipo else ""))))
+            uni.setVisible(bool(uni.text()))
             nota.setText("" if do_tipo or not c.motivo else self._motivo(c.motivo))
             nota.setVisible(bool(nota.text()))
         self._topo_lido = topo
         self._mostrar_topo(topo)
         self._estado_juntar = juntar
+        self._row_juntar.setVisible(juntar is not None)
         self.ck_juntar.setVisible(juntar is not None)
         if juntar is not None:
             self.ck_juntar.setTristate(juntar == Qt.CheckState.PartiallyChecked)
             self.ck_juntar.setCheckState(juntar)
+        tem_tipo = "tipo" in lido and self.combos["tipo"].currentData() is not None
+        self.btn_editar_tipo.setEnabled(tem_tipo)
         for b in self.botoes_tipo:
-            b.setEnabled("tipo" in lido and self.combos["tipo"].currentData() is not None)
+            b.setEnabled(tem_tipo)
         nomes = set(lido) & set(self._linhas)
         self.topo.setVisible("tipo" in nomes)
+        self.topo_mudou.emit("tipo" in nomes)
         self.setVisible(bool(nomes - {"tipo"}))
         self._ocupado = antes
         return bool(nomes)
@@ -273,7 +369,7 @@ class PainelCampos(QWidget):
         return alvo, [(n.nome or "", n.guid) for n in niveis if n.cota > z or n.guid == alvo], editavel
 
     def _mostrar_topo(self, topo) -> None:
-        rot, ed, uni, nota, _i = self._linhas["altura"]
+        _row, rot, ed, uni, nota = self._linhas["altura"]
         alvo, acima, editavel = topo or (None, [], False)
         self.cmb_modo.setVisible(topo is not None)
         self.cmb_ate.setVisible(alvo is not None)
@@ -413,14 +509,14 @@ class PainelCampos(QWidget):
         return DialogoAjuste(problemas, self).exec() == QDialog.DialogCode.Accepted
 
     def _erro(self, nome, texto) -> None:
-        for layout in (self._grade, self.topo.layout()):
-            layout.removeWidget(self.lbl_erro)
-        if nome == "tipo":
-            self.topo.layout().addWidget(self.lbl_erro)
-        else:
-            self._grade.addWidget(self.lbl_erro, 3 * self._linhas[nome][4] + 2, 0, 1, 3)  # logo abaixo do campo
+        if self.lbl_erro.parentWidget() and self.lbl_erro.parentWidget().layout():
+            self.lbl_erro.parentWidget().layout().removeWidget(self.lbl_erro)
+        alvo = self.topo if nome == "tipo" else self._linhas[nome][0]
+        alvo.layout().addWidget(self.lbl_erro)
         self.lbl_erro.setText(texto)
         self.lbl_erro.show()
+        if nome in self.campos:
+            self._marcar_erro(self.campos[nome], True)
 
     def _gravar(self, nome) -> bool:
         ed = self.campos[nome]

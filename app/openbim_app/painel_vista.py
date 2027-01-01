@@ -3,12 +3,14 @@
 Na planta, altura do corte e fundo (V09).
 Na vista 3D salva (V11): nome e o botão de regravar o ângulo."""
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QFont, QPalette
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget
 
 from openbim_app import registro, unidades, vistas_ifc, vistas_painel
 from openbim_app.painel_campos import PainelCampos
 from openbim_app.sessao_modelo import ModeloOcupado
-from openbim_app.tema import TOKENS
+from openbim_app.tema import FONTE_MONO, FONTE_TEXTO, TOKENS, faixa_secao
+
 
 def _ler_faixa(f, gid):
     from openbim_app.planta2d import leve  # tardio: a janela abre sem planta2d
@@ -16,6 +18,59 @@ def _ler_faixa(f, gid):
 
 
 _ESCALAS = ("1:20", "1:25", "1:50", "1:75", "1:100", "1:200", "1:500")
+QSS_BTN_SEC = (
+    f"QPushButton#btn_sec_v4 {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['border-control']};"
+    " border-radius: 6px; min-height: 28px; max-height: 28px; padding: 0 10px; font-size: 11.5px; font-weight: 500; color: #1A1A1A; }\n"
+    f"QPushButton#btn_sec_v4:hover {{ background: {TOKENS['bg-field']}; }}\n"
+    f"QPushButton#btn_sec_v4:disabled {{ color: {TOKENS['text-disabled']}; border-color: {TOKENS['border-divider']}; }}\n"
+)
+QSS_AJUSTE_LINHAS = (
+    f"PainelVista, PainelNivel, QFrame#linha_prop {{ background: {TOKENS['bg-canvas']}; }}\n"
+    f"QFrame#linha_prop {{ border: none; border-bottom: 1px solid {TOKENS['border-divider']}; }}\n"
+    f"QLabel#rot_prop {{ color: {TOKENS['text-secondary']}; font-size: 12px; background: transparent; border: none; }}\n"
+    f"QLabel#uni_prop {{ color: #8C8C8C; font-family: '{FONTE_MONO}'; font-size: 11px; background: transparent; border: none; }}\n"
+    "QLabel#val_ro { color: #1A1A1A; font-size: 12px; padding-right: 4px; background: transparent; border: none; }\n"
+    "QLineEdit { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0 4px;"
+    " min-height: 22px; max-height: 22px; color: #1A1A1A; font-size: 12px; }\n"
+    f"QLineEdit:hover {{ background: {TOKENS['bg-field']}; border: 1px solid {TOKENS['border-control']}; }}\n"
+    f"QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
+    "QLineEdit:disabled { color: #8C8C8C; }\n" + QSS_BTN_SEC
+)
+
+
+def _fonte_mono(px: int = 12) -> QFont:
+    f = QFont(FONTE_MONO)
+    f.setPixelSize(px)
+    f.setWeight(QFont.Weight.Medium)
+    return f
+
+
+def linha_ajuste(pai, texto: str, campo: QWidget, unidade: QLabel | None = None, dir_larg: int = 130) -> tuple[QFrame, QLabel]:
+    """Cria linha v4 de 2 colunas com divisória horizontal e coluna direita alinhada."""
+    row = QFrame(pai)
+    row.setObjectName("linha_prop")
+    row.setMinimumHeight(30)
+    hl = QHBoxLayout(row)
+    hl.setContentsMargins(12, 3, 12, 3)
+    hl.setSpacing(6)
+    rotulo = QLabel(texto, row)
+    rotulo.setObjectName("rot_prop")
+    rotulo.setBuddy(campo)
+    campo.setAccessibleName(texto)
+    hl.addWidget(rotulo, 1)
+    dir_box = QWidget(row)
+    dir_box.setFixedWidth(dir_larg)
+    dl = QHBoxLayout(dir_box)
+    dl.setContentsMargins(0, 0, 0, 0)
+    dl.setSpacing(3)
+    dl.addWidget(campo, 1)
+    if unidade is not None:
+        unidade.setObjectName("uni_prop")
+        unidade.setFixedWidth(14)
+        unidade.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        dl.addWidget(unidade)
+    hl.addWidget(dir_box, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    return row, rotulo
 
 
 class PainelVista(QWidget):
@@ -25,57 +80,66 @@ class PainelVista(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.gid, self._ctx, self._base, self._ocupado = None, None, {}, False
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(QSS_AJUSTE_LINHAS)
         v = QVBoxLayout(self)
-        v.setContentsMargins(0, 4, 0, 4)
-        v.setSpacing(2)
-        grupo = QLabel(self.tr("Vista"), self)
-        grupo.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {TOKENS['text-secondary']};")
-        v.addWidget(grupo)
-        g = QGridLayout()
-        g.setSpacing(2)
-        g.setColumnMinimumWidth(0, 88)
-        g.setColumnStretch(1, 1)
-        v.addLayout(g)
-
-        def linha(i, texto, campo):
-            rotulo = QLabel(texto, self)
-            rotulo.setStyleSheet(f"color: {TOKENS['text-secondary']}")
-            rotulo.setBuddy(campo)
-            campo.setAccessibleName(texto)
-            g.addWidget(rotulo, i, 0)
-            g.addWidget(campo, i, 1)
-            return rotulo, campo
-
-        self.edt_nome = linha(0, self.tr("Nome"), QLineEdit(self))[1]
-        self._l_pav, self.lbl_pavimento = linha(1, self.tr("Pavimento"), QLabel(self))
-        self._l_escala, self.cmb_escala = linha(2, self.tr("Escala"), PainelCampos._combo(self))
-        self._l_prof, self.edt_profundidade = linha(3, self.tr("Profundidade"), QLineEdit(self))
-        self.lbl_unidade = QLabel(self)
-        self.lbl_unidade.setStyleSheet(f"color: {TOKENS['text-muted']}")
-        g.addWidget(self.lbl_unidade, 3, 2)
-        self._l_corte, self.edt_corte = linha(4, self.tr("Altura do corte"), QLineEdit(self))
-        self._l_fundo, self.edt_fundo = linha(5, self.tr("Fundo"), QLineEdit(self))
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(faixa_secao(self.tr("Vista"), self))
+        self.edt_nome, self.lbl_pavimento = QLineEdit(self), QLabel(self)
+        self.lbl_pavimento.setObjectName("val_ro")
+        self.lbl_pavimento.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.cmb_escala = PainelCampos._combo(self)
+        self.cmb_escala.setFixedHeight(24)
+        self.edt_profundidade, self.lbl_unidade = QLineEdit(self), QLabel(self)
+        self.edt_corte, self.edt_fundo = QLineEdit(self), QLineEdit(self)
+        for ed in (self.edt_profundidade, self.edt_corte):
+            ed.setFont(_fonte_mono())
         self.edt_fundo.setPlaceholderText(self.tr("sem limite"))
+        pal = self.edt_fundo.palette()
+        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor("#8C8C8C"))
+        self.edt_fundo.setPalette(pal)
+        self.edt_fundo.textChanged.connect(self._estilo_fundo)
+        self._estilo_fundo("")
         self._unidades_faixa = QLabel(self), QLabel(self)
-        for i, rotulo in enumerate(self._unidades_faixa, 4):
-            rotulo.setStyleSheet(f"color: {TOKENS['text-muted']}")
-            g.addWidget(rotulo, i, 2)
-        self.btn_atualizar_3d = QPushButton(self.tr("Atualizar com o ângulo atual"), self)
+        self._r_nome, _ = linha_ajuste(self, self.tr("Nome"), self.edt_nome)
+        self._r_pav, self._l_pav = linha_ajuste(self, self.tr("Pavimento"), self.lbl_pavimento)
+        self._r_escala, self._l_escala = linha_ajuste(self, self.tr("Escala"), self.cmb_escala)
+        self._r_prof, self._l_prof = linha_ajuste(self, self.tr("Profundidade"), self.edt_profundidade, self.lbl_unidade)
+        self._r_corte, self._l_corte = linha_ajuste(self, self.tr("Altura do corte"), self.edt_corte, self._unidades_faixa[0])
+        self._r_fundo, self._l_fundo = linha_ajuste(self, self.tr("Fundo"), self.edt_fundo, self._unidades_faixa[1])
+        for row in (self._r_nome, self._r_pav, self._r_escala, self._r_prof, self._r_corte, self._r_fundo):
+            v.addWidget(row)
+        self._wrap_btn_3d = QWidget(self)
+        wb = QVBoxLayout(self._wrap_btn_3d)
+        wb.setContentsMargins(12, 10, 12, 4)
+        self.btn_atualizar_3d = QPushButton(self.tr("Atualizar com o ângulo atual"), self._wrap_btn_3d)
+        self.btn_atualizar_3d.setObjectName("btn_sec_v4")
+        self.btn_atualizar_3d.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_atualizar_3d.clicked.connect(lambda: self.atualizar_3d.emit(self.gid))
-        v.addWidget(self.btn_atualizar_3d, 0, Qt.AlignmentFlag.AlignLeft)
+        wb.addWidget(self.btn_atualizar_3d)
+        v.addWidget(self._wrap_btn_3d)
+
         self.lbl_nota, self.lbl_erro = QLabel(self), QLabel(self)
         for rotulo, cor in ((self.lbl_nota, "text-muted"), (self.lbl_erro, "danger")):
             rotulo.setWordWrap(True)
-            rotulo.setStyleSheet(f"color: {TOKENS[cor]}")
+            rotulo.setStyleSheet(f"color: {TOKENS[cor]}; font-size: 11px; padding: 6px 12px 2px 12px;")
             v.addWidget(rotulo)
         self.campos = {"nome": self.edt_nome, "profundidade": self.edt_profundidade,
                        "corte": self.edt_corte, "fundo": self.edt_fundo}
         for nome, ed in self.campos.items():
-            ed.setAlignment(Qt.AlignmentFlag.AlignRight)
+            ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             ed.installEventFilter(self)
             ed.editingFinished.connect(lambda n=nome: self._gravar(n))
         self.cmb_escala.activated.connect(self._escolher_escala)
         self.hide()
+
+    def _estilo_fundo(self, txt: str) -> None:
+        f = _fonte_mono() if txt else QFont(FONTE_TEXTO)
+        if not txt:
+            f.setPixelSize(11)
+            f.setItalic(True)
+        self.edt_fundo.setFont(f)
 
     def mostrar(self, gid, sessao, historico, editavel, unidade=None, na_3d=False):
         """(nome, tipo) da vista, ou None se ela não existe. ModeloOcupado sobe para quem chamou."""
@@ -113,12 +177,16 @@ class PainelVista(QWidget):
             ed.setText(pendentes.get(nome, textos[nome]))
             ed.setEnabled(editavel)
         self.edt_profundidade.setReadOnly(bool(quadro) and not quadro.vertical)
+        self._r_prof.setVisible(quadro is not None)
         for w in (self._l_prof, self.edt_profundidade, self.lbl_unidade):
             w.setVisible(quadro is not None)
+        self._r_corte.setVisible(faixa is not None)
+        self._r_fundo.setVisible(faixa is not None)
         for w in (self._l_corte, self.edt_corte, self._l_fundo, self.edt_fundo, *self._unidades_faixa):
             w.setVisible(faixa is not None)
         for w in self._unidades_faixa:
             w.setText(simbolo)
+        self._r_pav.setVisible(planta and pavimento is not None)
         for w in (self._l_pav, self.lbl_pavimento):
             w.setVisible(planta and pavimento is not None)
         self.lbl_pavimento.setText(pavimento or "")
@@ -130,9 +198,11 @@ class PainelVista(QWidget):
         self._base["escala"] = c.currentText()
         c.setEnabled(editavel)
         tres_d = vista["tipo"] == "3D"
+        self._r_escala.setVisible(not tres_d)
         for w in (self._l_escala, c):
             w.setVisible(not tres_d)
         sem_lugar = tres_d and vista["origem"] is None  # só IFC de fora
+        self._wrap_btn_3d.setVisible(tres_d)
         self.btn_atualizar_3d.setVisible(tres_d)
         self.btn_atualizar_3d.setEnabled(editavel and na_3d and not sem_lugar)
         nota = "" if quadro is None or quadro.vertical else self.tr("Corte de outro programa: só dá para ver.")

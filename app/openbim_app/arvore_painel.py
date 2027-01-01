@@ -8,9 +8,9 @@ from dataclasses import replace
 
 import ifcopenshell
 from PySide6.QtCore import (
-    QAbstractItemModel, QByteArray, QItemSelection, QItemSelectionModel, QMimeData, QModelIndex, Qt, Signal,
+    QAbstractItemModel, QByteArray, QItemSelection, QItemSelectionModel, QMimeData, QModelIndex, QSize, Qt, Signal,
 )
-from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QBrush, QColor, QIcon, QKeySequence, QPalette, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QHBoxLayout, QLabel, QLineEdit,
     QMenu, QPushButton, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QToolButton, QTreeView, QVBoxLayout,
@@ -19,10 +19,11 @@ from PySide6.QtWidgets import (
 
 from openbim_app import registro
 from openbim_app.arvore_modelo import No, construir_arvore, editar_arvore, filtrar_classes, guids_do_no
+from openbim_app.icones import icone
 from openbim_app.nomes_classes import NOMES_CLASSES_PT, nome_classe_pt
 from openbim_app.pastas_painel import MIME_GUIDS, PainelPastas
 from openbim_app.pastas_sessao import SessaoPastas
-from openbim_app.tema import qss_painel, titulo_painel
+from openbim_app.tema import TOKENS, qss_menu_v4, qss_painel, titulo_painel
 from openbim_app.vistas_painel import PainelVistas, _normalizar
 
 CLASSE_CONEXAO = "IfcDistributionPort"
@@ -67,14 +68,15 @@ def _filtrar_busca(no: No, termo_norm: str) -> No | None:
     return replace(no, filhos=filhos, contagem=sum(x.contagem for x in filhos)) if filhos else None
 
 
-def _criar_icones(style: QStyle) -> dict[str, QIcon]:
-    sp = QStyle.StandardPixmap
-    mapa = {
-        "projeto": sp.SP_DriveHDIcon, "terreno": sp.SP_DirHomeIcon,
-        "edificio": sp.SP_ComputerIcon, "pavimento": sp.SP_DirOpenIcon,
-        "sem_pavimento": sp.SP_DirIcon, "categoria": sp.SP_DirClosedIcon, "elemento": sp.SP_FileIcon,
-    }
-    return {k: style.standardIcon(v) for k, v in mapa.items()}
+_ICONES_NO = {
+    "projeto": "casa", "terreno": "terreno", "edificio": "edificio",
+    "pavimento": "level", "sem_pavimento": "folder", "categoria": "folder", "elemento": "cube",
+}
+_ICONES_CLASSE = {"IfcWall": "wa", "IfcWallStandardCase": "wa", "IfcDoor": "po", "IfcWindow": "ja", "IfcSlab": "pi"}
+
+
+def _criar_icones() -> dict[str, QIcon]:
+    return {k: icone(cod, 16, "repouso") for k, cod in _ICONES_NO.items()}
 
 
 class ModeloArvore(QAbstractItemModel):
@@ -89,7 +91,7 @@ class ModeloArvore(QAbstractItemModel):
         self._busca_ativa = False
         self._vis = None
         self._ocultos: frozenset[str] = frozenset()
-        self._icones = _criar_icones(QApplication.style())
+        self._icones = _criar_icones()
 
     def definir_visibilidade(self, vis) -> None:
         """Define o motor de visibilidade da arvore (ou None para limpar)."""
@@ -181,6 +183,8 @@ class ModeloArvore(QAbstractItemModel):
                 return QBrush(QColor("#8C8C8C"))
             return None
         if role == Qt.ItemDataRole.DecorationRole:
+            if no.tipo == "elemento" and no.classe in _ICONES_CLASSE:
+                return icone(_ICONES_CLASSE[no.classe], 16, "repouso")
             return self._icones.get(no.tipo)
         if role == Qt.ItemDataRole.ToolTipRole and no.tipo == "elemento":
             cam = self._caminhos.get(id(no), "")
@@ -288,21 +292,42 @@ class PainelModelo(QDockWidget):
         conteudo = QWidget(self)
         conteudo.setStyleSheet(qss_painel())
         layout = QVBoxLayout(conteudo)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         barra = QHBoxLayout()
+        barra.setContentsMargins(8, 8, 8, 8)
+        barra.setSpacing(6)
         self.campo_busca = QLineEdit(conteudo)
         self.campo_busca.setPlaceholderText(self.tr("Buscar elemento..."))
         self.campo_busca.setClearButtonEnabled(True)
+        self.campo_busca.addAction(icone("search", 13, "repouso"), QLineEdit.ActionPosition.LeadingPosition)
+        self.campo_busca.setStyleSheet(
+            f"QLineEdit {{ background: {TOKENS['bg-field']}; border: 1px solid transparent;"
+            " border-radius: 6px; padding: 3px 6px; min-height: 20px; }"
+            f" QLineEdit:hover {{ border: 1px solid {TOKENS['border-control']}; }}"
+            f" QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}"
+        )
         self.campo_busca.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # nao rouba as teclas do 3D ao abrir a janela
         self.campo_busca.textChanged.connect(self._atualizar_visao)
         barra.addWidget(self.campo_busca, 1)
 
         self.btn_filtro = QToolButton(conteudo)
         self.btn_filtro.setText(self.tr("Classes"))
+        self.btn_filtro.setFixedHeight(26)
+        self.btn_filtro.setIcon(icone("down", 10, "repouso"))
+        self.btn_filtro.setIconSize(QSize(10, 10))
+        self.btn_filtro.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.btn_filtro.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.btn_filtro.setStyleSheet(
+            f"QToolButton {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']};"
+            f" border-radius: 6px; padding: 0 8px; color: {TOKENS['text-primary']}; font-weight: 500; }}"
+            f" QToolButton:hover {{ background: {TOKENS['bg-field']}; }}"
+            " QToolButton::menu-indicator { image: none; width: 0px; }"
+        )
         self.btn_filtro.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu_filtro = QMenu(self.btn_filtro)
+        self.menu_filtro.setStyleSheet(qss_menu_v4())
         self.btn_filtro.setMenu(self.menu_filtro)
         self.btn_filtro.setEnabled(False)
         barra.addWidget(self.btn_filtro)
@@ -323,6 +348,18 @@ class PainelModelo(QDockWidget):
         self.lbl_vazio = QLabel(self.tr("Nenhum projeto aberto."), self._pilha)
         self.lbl_vazio.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.arvore_view = QTreeView(self._pilha)
+        pal_arvore = self.arvore_view.palette()
+        pal_arvore.setColor(QPalette.ColorRole.Highlight, QColor(TOKENS["accent-tint"]))
+        pal_arvore.setColor(QPalette.ColorRole.HighlightedText, QColor("#1A1A1A"))
+        self.arvore_view.setPalette(pal_arvore)
+        self.arvore_view.setStyleSheet(
+            f"QTreeView {{ background: {TOKENS['bg-canvas']}; border: none; outline: 0;"
+            f" show-decoration-selected: 1; selection-background-color: {TOKENS['accent-tint']};"
+            " selection-color: #1A1A1A; }\n"
+            "QTreeView::item { min-height: 24px; border-radius: 0px; }\n"
+            f"QTreeView::item:hover {{ background: {TOKENS['bg-field']}; }}\n"
+            f"QTreeView::item:selected {{ background: {TOKENS['accent-tint']}; color: #1A1A1A; }}\n"
+        )
         self._modelo = ModeloArvore(self.arvore_view)
         self.arvore_view.setModel(self._modelo)
         self.arvore_view.setItemDelegate(DelegateArvore(self.arvore_view))
@@ -526,6 +563,7 @@ class PainelModelo(QDockWidget):
             self.sessao_pastas.reiniciar()
         self._nomes_pastas()
         self.painel_pastas.show()
+        self.painel_vistas._repartir()
 
     def _nomes_pastas(self) -> None:
         nomes = {g: n for g, n in _mapa_nomes(self._raiz_original).items() if g not in self._apagados}

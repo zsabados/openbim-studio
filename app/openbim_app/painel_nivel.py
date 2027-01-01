@@ -2,12 +2,13 @@
 """Nome e cota do nível clicado, no painel Ajustes (F2-S13-V05); quem grava e pergunta é a janela Níveis, sem abrir."""
 import ifcopenshell.util.unit as ifc_unit
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QLineEdit, QVBoxLayout, QWidget
 
 from openbim_app import niveis, registro, unidades
 from openbim_app.dialogo_niveis import COTA, NOME, DialogoNiveis
+from openbim_app.painel_vista import QSS_AJUSTE_LINHAS, _fonte_mono, linha_ajuste
 from openbim_app.sessao_modelo import ModeloOcupado
-from openbim_app.tema import TOKENS
+from openbim_app.tema import TOKENS, faixa_secao
 
 
 class PainelNivel(QWidget):
@@ -16,34 +17,24 @@ class PainelNivel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.gid, self._ctx, self._base, self._ocupado = None, None, {}, False
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(QSS_AJUSTE_LINHAS)
         v = QVBoxLayout(self)
-        v.setContentsMargins(0, 4, 0, 4)
-        v.setSpacing(2)
-        grupo = QLabel(self.tr("Nível"), self)
-        grupo.setStyleSheet(f"font-size: 11px; font-weight: 600; color: {TOKENS['text-secondary']};")
-        v.addWidget(grupo)
-        g = QGridLayout()
-        g.setSpacing(2)
-        g.setColumnMinimumWidth(0, 88)
-        g.setColumnStretch(1, 1)
-        v.addLayout(g)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(faixa_secao(self.tr("Nível"), self))
         self.edt_nome, self.edt_cota = QLineEdit(self), QLineEdit(self)
+        self.edt_cota.setFont(_fonte_mono())
+        self.lbl_unidade, self.lbl_erro = QLabel(self), QLabel(self)
         self.campos = {"nome": self.edt_nome, "cota": self.edt_cota}
-        for i, (nome, texto) in enumerate((("nome", self.tr("Nome")), ("cota", self.tr("Cota")))):
-            rotulo, ed = QLabel(texto, self), self.campos[nome]
-            rotulo.setStyleSheet(f"color: {TOKENS['text-secondary']}")
-            rotulo.setBuddy(ed)
-            ed.setAccessibleName(texto)
-            ed.setAlignment(Qt.AlignmentFlag.AlignRight)
+        for nome, texto, uni in (("nome", self.tr("Nome"), None), ("cota", self.tr("Cota"), self.lbl_unidade)):
+            ed = self.campos[nome]
+            ed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             ed.installEventFilter(self)
             ed.editingFinished.connect(lambda n=nome: self._gravar(n))
-            g.addWidget(rotulo, i, 0)
-            g.addWidget(ed, i, 1)
-        self.lbl_unidade, self.lbl_erro = QLabel(self), QLabel(self)
-        self.lbl_unidade.setStyleSheet(f"color: {TOKENS['text-muted']}")
-        g.addWidget(self.lbl_unidade, 1, 2)
+            v.addWidget(linha_ajuste(self, texto, ed, uni)[0])
         self.lbl_erro.setWordWrap(True)
-        self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}")
+        self.lbl_erro.setStyleSheet(f"color: {TOKENS['danger']}; font-size: 11px; padding: 6px 12px 2px 12px;")
         v.addWidget(self.lbl_erro)
         self.hide()
 

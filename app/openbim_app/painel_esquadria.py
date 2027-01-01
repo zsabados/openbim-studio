@@ -18,7 +18,7 @@ from openbim_app import esquadrias as ES, paredes as PA, unidades
 from openbim_app.dialogo_tipo_esquadria import DialogoTipoEsquadria
 from openbim_app.icones import PASTA as _ICONES, icone
 from openbim_app.sessao_modelo import ModeloOcupado
-from openbim_app.tema import TOKENS
+from openbim_app.tema import TOKENS, desenhar_divisorias_grade, estilo_classe_v4
 
 _COL_ROTULO = 88
 
@@ -46,29 +46,17 @@ class PainelEsquadria(QWidget):
         self.lbl_giro = QLabel(self.tr("Abertura"), self)
         self.btn_inverter_lado = QPushButton(self.tr("Inverter lado"), self)
         self.btn_inverter_dobradica = QPushButton(self.tr("Inverter dobradiça"), self)
+        for b in (self.btn_inverter_lado, self.btn_inverter_dobradica):
+            b.setObjectName("btn_sec_v4")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lbl_motivo = QLabel(self)
         self.lbl_motivo.setWordWrap(True)
         self.lbl_motivo.hide()
         self.lbl_aviso = QLabel(self)
         self.lbl_aviso.setWordWrap(True)
-        self.lbl_aviso.setStyleSheet("color:#C92A2A")
+        self.lbl_aviso.setStyleSheet(f"color:{TOKENS['danger']}; font-size:11px; padding:4px 0;")
         self.lbl_aviso.hide()
 
-        seta = (_ICONES / "down.svg").as_posix()
-        self.setStyleSheet(
-            f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
-            f"QFrame#CaixaTipo {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; }}\n"
-            f"QComboBox#ComboTipo {{ background: transparent; border: none; }}\n"
-            f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
-            f"QComboBox::down-arrow {{ image: url({seta}); width: 10px; height: 10px; }}\n"
-            f"QPushButton#LinkTipo, QToolButton#LinkTipo {{ background: transparent; border: none; color: {TOKENS['accent-pressed']}; padding: 0 2px; }}\n"
-            f"QToolButton#LinkTipo::menu-indicator {{ image: none; width: 0; }}\n"
-            f"QPushButton#LinkTipo:hover {{ text-decoration: underline; }}\n"
-            f"QLabel {{ color: {TOKENS['text-secondary']}; }}\n"
-            f"QLineEdit {{ background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; }}\n"
-            f"QLineEdit:hover {{ background: {TOKENS['bg-field']}; border: 1px solid {TOKENS['border-control']}; }}\n"
-            f"QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
-        )
         for b in (self.btn_editar_tipo, self.btn_novo_tipo):
             b.setObjectName("LinkTipo")
             b.setFlat(True)
@@ -81,6 +69,7 @@ class PainelEsquadria(QWidget):
         self.menu_tipo = QMenu(self.btn_mais_tipo)
         self.menu_tipo.addAction(self.tr("Novo tipo…"), self.btn_novo_tipo.click)
         self.btn_mais_tipo.setMenu(self.menu_tipo)
+        self.btn_mais_tipo.hide()
 
         self.cont_tipo = QFrame(self)
         self.cont_tipo.setObjectName("CaixaTipo")
@@ -94,15 +83,13 @@ class PainelEsquadria(QWidget):
 
         self._box_giro = QWidget(self)
         hg = QHBoxLayout(self._box_giro)
-        hg.setContentsMargins(0, 0, 0, 0)
+        hg.setContentsMargins(0, 4, 0, 4)
         hg.setSpacing(4)
         hg.addWidget(self.btn_inverter_lado)
         hg.addWidget(self.btn_inverter_dobradica)
 
         g = QGridLayout(self)
-        g.setColumnMinimumWidth(0, _COL_ROTULO)
-        g.setContentsMargins(0, 4, 0, 4)
-        g.setSpacing(4)
+        estilo_classe_v4(self, g, (_ICONES / "down.svg").as_posix(), edits=(self.edt_peitoril, self.edt_boneca, self.edt_posicao))
         for w, r, c, n in (
             (self.cont_tipo, 0, 0, 3),
             (self.lbl_peitoril, 1, 0, 1), (self.edt_peitoril, 1, 1, 2),
@@ -113,7 +100,8 @@ class PainelEsquadria(QWidget):
             (self.lbl_aviso, 6, 0, 3),
         ):
             g.addWidget(w, r, c, 1, n)
-        g.setColumnStretch(1, 1)
+            if c == 0 and isinstance(w, QLabel) and n == 1:
+                w.setMinimumHeight(30)
 
         self.cmb_tipo.activated.connect(self._escolher_tipo)
         self.cmb_tipo.currentIndexChanged.connect(
@@ -126,6 +114,9 @@ class PainelEsquadria(QWidget):
         self.btn_editar_tipo.clicked.connect(lambda: self._abrir_tipo(self.cmb_tipo.currentData()))
         self.btn_novo_tipo.clicked.connect(lambda: self._abrir_tipo(None))
         self.hide()
+
+    def paintEvent(self, _ev) -> None:
+        desenhar_divisorias_grade(self, self.layout())
 
     def _porta_widgets(self):
         return (self.lbl_giro, self._box_giro, self.btn_inverter_lado, self.btn_inverter_dobradica)

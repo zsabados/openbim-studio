@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Painel da parede (F2-S04-C8a, spec §5.1): campos da parede selecionada, 1 passo por edicao."""
-from PySide6.QtCore import QEvent, QT_TR_NOOP, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, QT_TR_NOOP, Qt, Signal
 from PySide6.QtWidgets import QComboBox, QDialog, QFrame, QGridLayout, QLabel, QHBoxLayout, QLineEdit, QMenu, QPushButton, QRadioButton, QToolButton, QWidget
 
 from openbim_app import niveis as N
@@ -9,7 +9,7 @@ from openbim_app import paredes, unidades
 from openbim_app.dialogo_tipo_parede import DialogoTipoParede
 from openbim_app.estado_projeto import EstadoProjetoInvalido, codificar_guid_id
 from openbim_app.sessao_modelo import ModeloOcupado
-from openbim_app.tema import TOKENS
+from openbim_app.tema import TOKENS, desenhar_divisorias_grade, estilo_classe_v4
 from openbim_app.viewport import parede_opcoes as PO
 
 _MOTIVO = {"abertura": QT_TR_NOOP("Tem porta ou janela: a linha não edita aqui.")}
@@ -34,31 +34,23 @@ class PainelParede(QWidget):
         self.rad_fixa, self.rad_nivel = QRadioButton(self.tr("Altura fixa"), self), QRadioButton(self)
         self.edt_altura = QLineEdit(self)
         self.btn_inverter = QPushButton(self)
-        self.btn_inverter.setIcon(icone("mi"))  # "mi" (espelho): o icone mais proximo de inverter lado
+        self.btn_inverter.setObjectName("BtnIconeCompacto")
+        self.btn_inverter.setIcon(icone("mi", 14))  # "mi" (espelho): o icone mais proximo de inverter lado
+        self.btn_inverter.setIconSize(QSize(14, 14))
         self.btn_inverter.setToolTip(self.tr("Inverter lado"))
-        self.btn_inverter.setFixedSize(26, 26)
+        self.btn_inverter.setFixedSize(24, 24)
+        self.btn_inverter.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lbl_motivo, self.lbl_aviso = QLabel(self), QLabel(self)
+        self.lbl_motivo.setWordWrap(True)
+        self.lbl_aviso.setWordWrap(True)
+        for lbl in (self.lbl_motivo, self.lbl_aviso):
+            lbl.hide()
         for r, t in PO._ROT.items():
             self.cmb_linha.addItem(self.tr(t), r)
         g = QGridLayout(self)
-        g.setColumnMinimumWidth(0, _COL_ROTULO)  # rótulos em coluna fixa (design v4)
-        g.setContentsMargins(0, 4, 0, 4)
-        g.setSpacing(4)
-        seta = (_ICONES / "down.svg").as_posix()
-        self.setStyleSheet(
-            f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
-            f"QFrame#CaixaTipo {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; }}\n"
-            f"QComboBox#ComboTipo {{ background: transparent; border: none; }}\n"
-            f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
-            f"QComboBox::down-arrow {{ image: url({seta}); width: 10px; height: 10px; }}\n"
-            f"QPushButton#LinkTipo, QToolButton#LinkTipo {{ background: transparent; border: none; color: {TOKENS['accent-pressed']}; padding: 0 2px; }}\n"
-            f"QToolButton#LinkTipo::menu-indicator {{ image: none; width: 0; }}\n"
-            f"QPushButton#LinkTipo:hover {{ text-decoration: underline; }}\n"
-            f"QLabel {{ color: {TOKENS['text-secondary']}; }}\n"
-            f"QLineEdit {{ background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; }}\n"
-            f"QLineEdit:hover {{ background: {TOKENS['bg-field']}; border: 1px solid {TOKENS['border-control']}; }}\n"
-            f"QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
-        )  # foco: o anel #E8F5FF não existe em QSS; aproximado só pela borda azul
+        estilo_classe_v4(self, g, (_ICONES / "down.svg").as_posix(), edits=(self.edt_altura,), dir_larg=108)
+        g.setColumnMinimumWidth(0, 88)
+        self.cmb_linha.setFixedWidth(108)
         for b in (self.btn_editar_tipo, self.btn_novo_tipo):
             b.setObjectName("LinkTipo")
             b.setFlat(True)
@@ -72,6 +64,7 @@ class PainelParede(QWidget):
         self.menu_tipo = QMenu(self.btn_mais_tipo)
         self.act_novo_tipo = self.menu_tipo.addAction(self.tr("Novo tipo…"), self.btn_novo_tipo.click)
         self.btn_mais_tipo.setMenu(self.menu_tipo)
+        self.btn_mais_tipo.hide()
         self.cont_tipo = QFrame(self)  # caixa unica do design: nome do tipo a esquerda, "Editar tipo…" + seta a direita
         self.cont_tipo.setObjectName("CaixaTipo")
         self.cmb_tipo.setObjectName("ComboTipo")
@@ -89,7 +82,8 @@ class PainelParede(QWidget):
             g.addWidget(w, r, c, 1, n)
             if c == 0 and isinstance(w, QLabel) and n == 1:
                 w.setFixedWidth(_COL_ROTULO)
-        g.setColumnStretch(1, 1)
+                w.setMinimumHeight(30)
+        g.setColumnStretch(1, 0)
         self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
         self.cmb_linha.activated.connect(lambda i: self._aplicar(linha=self.cmb_linha.itemData(i)))
         self.edt_altura.returnPressed.connect(self._altura)
@@ -102,6 +96,9 @@ class PainelParede(QWidget):
         self.novo_tipo_pedido.connect(lambda: self._abrir_tipo(None))
         self.edt_altura.installEventFilter(self)
         self.hide()
+
+    def paintEvent(self, _ev) -> None:
+        desenhar_divisorias_grade(self, self.layout())
 
     def eventFilter(self, obj, ev):
         if obj is self.edt_altura and ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape and self._txt is not None:
@@ -140,6 +137,7 @@ class PainelParede(QWidget):
                 return self._nada()
             rec = paredes.reconhecer_editavel(f, guid)
             self.lbl_aviso.setText("")
+            self.lbl_aviso.hide()
             self.edt_altura.setProperty("invalido", False)
             self.cmb_tipo.clear()
             for t in tipos:
@@ -156,10 +154,12 @@ class PainelParede(QWidget):
                     r.setAutoExclusive(True)
                 self.rad_nivel.setText(self.tr("Até o nível de cima"))
                 self.lbl_motivo.setText(self.tr(_MOTIVO.get(rec.motivo, _GERAL)))
+                self.lbl_motivo.show()
                 self.show()
                 self.seta_mudou.emit(None)
                 return True
             self.lbl_motivo.setText("")
+            self.lbl_motivo.hide()
             self._edit = True
             ns, k = N.ler_niveis(f), paredes._k(f)
             g = paredes.ler(f, guid)
@@ -185,8 +185,10 @@ class PainelParede(QWidget):
             self.edt_altura.setText(self._txt)
             if acima is None:
                 self.lbl_aviso.setText(self.tr("Não há nível acima."))
+                self.lbl_aviso.show()
             if r and r.get("invertida"):
                 self.lbl_aviso.setText(self.tr("O topo ficou abaixo da base; altura mantida."))
+                self.lbl_aviso.show()
             z = cota + g.base
         self.show()
         self.seta_mudou.emit(((*g.p1, z), (*g.p2, z)))
