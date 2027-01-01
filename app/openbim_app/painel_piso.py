@@ -4,7 +4,6 @@ import math
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -22,7 +21,7 @@ from openbim_app import paredes, pisos, unidades
 from openbim_app.dialogo_tipo_piso import DialogoTipoPiso
 from openbim_app.icones import PASTA as _ICONES, icone
 from openbim_app.sessao_modelo import ModeloOcupado
-from openbim_app.tema import TOKENS
+from openbim_app.tema import CheckV4, TOKENS, check_linha_v4, desenhar_divisorias_grade, estilo_classe_v4
 
 _COL_ROTULO = 88
 
@@ -39,33 +38,26 @@ class PainelPiso(QWidget):
         self.btn_editar_tipo = QPushButton(self.tr("Editar tipo…"), self)
         self.btn_novo_tipo = QPushButton(self.tr("Novo tipo…"), self)
         self.lbl_esp = QLabel(self)
+        self.lbl_esp.setObjectName("val_ro")
         self.edt_topo = QLineEdit(self)
-        self.ck_solo = QCheckBox(self.tr("Sobre o solo"), self)
+        self._lbl_solo, self.ck_solo = check_linha_v4(self, self.tr("Sobre o solo"))
         self.lbl_contorno = QLabel(self)
+        self.lbl_contorno.setObjectName("val_ro")
+        self.lbl_contorno.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.btn_add_furo = QPushButton(self.tr("Adicionar furo"), self)
         self.btn_tirar_furos = QPushButton(self.tr("Tirar furos"), self)
         self.btn_dividir = QPushButton(self.tr("Dividir piso"), self)
+        for b in (self.btn_add_furo, self.btn_tirar_furos, self.btn_dividir):
+            b.setObjectName("btn_sec_v4")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lbl_motivo = QLabel(self)
         self.lbl_motivo.setWordWrap(True)
+        self.lbl_motivo.hide()
         self.lbl_aviso = QLabel(self)
         self.lbl_aviso.setWordWrap(True)
-        self.lbl_aviso.setStyleSheet("color:#C92A2A")
+        self.lbl_aviso.setStyleSheet(f"color:{TOKENS['danger']}; font-size:11px; padding:4px 0;")
+        self.lbl_aviso.hide()
 
-        seta = (_ICONES / "down.svg").as_posix()
-        self.setStyleSheet(
-            f"QComboBox {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; padding: 2px 6px; min-height: 20px; }}\n"
-            f"QFrame#CaixaTipo {{ background: {TOKENS['bg-subtle']}; border: 1px solid {TOKENS['border-control']}; border-radius: 5px; }}\n"
-            f"QComboBox#ComboTipo {{ background: transparent; border: none; }}\n"
-            f"QComboBox::drop-down {{ border: none; width: 18px; }}\n"
-            f"QComboBox::down-arrow {{ image: url({seta}); width: 10px; height: 10px; }}\n"
-            f"QPushButton#LinkTipo, QToolButton#LinkTipo {{ background: transparent; border: none; color: {TOKENS['accent-pressed']}; padding: 0 2px; }}\n"
-            f"QToolButton#LinkTipo::menu-indicator {{ image: none; width: 0; }}\n"
-            f"QPushButton#LinkTipo:hover {{ text-decoration: underline; }}\n"
-            f"QLabel {{ color: {TOKENS['text-secondary']}; }}\n"
-            f"QLineEdit {{ background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 2px 6px; }}\n"
-            f"QLineEdit:hover {{ background: {TOKENS['bg-field']}; border: 1px solid {TOKENS['border-control']}; }}\n"
-            f"QLineEdit:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
-        )
         for b in (self.btn_editar_tipo, self.btn_novo_tipo):
             b.setObjectName("LinkTipo")
             b.setFlat(True)
@@ -78,6 +70,7 @@ class PainelPiso(QWidget):
         self.menu_tipo = QMenu(self.btn_mais_tipo)
         self.act_novo_tipo = self.menu_tipo.addAction(self.tr("Novo tipo…"), self.btn_novo_tipo.click)
         self.btn_mais_tipo.setMenu(self.menu_tipo)
+        self.btn_mais_tipo.hide()
 
         self.cont_tipo = QFrame(self)
         self.cont_tipo.setObjectName("CaixaTipo")
@@ -89,27 +82,30 @@ class PainelPiso(QWidget):
         h.addWidget(self.btn_editar_tipo)
         h.addWidget(self.btn_mais_tipo)
 
-        hb_acoes = QHBoxLayout()
+        self._box_acoes = QWidget(self)
+        hb_acoes = QHBoxLayout(self._box_acoes)
+        hb_acoes.setContentsMargins(0, 6, 0, 6)
+        hb_acoes.setSpacing(4)
         hb_acoes.addWidget(self.btn_add_furo)
         hb_acoes.addWidget(self.btn_tirar_furos)
         hb_acoes.addWidget(self.btn_dividir)
 
         g = QGridLayout(self)
-        g.setColumnMinimumWidth(0, _COL_ROTULO)
-        g.setContentsMargins(0, 4, 0, 4)
-        g.setSpacing(4)
+        estilo_classe_v4(self, g, (_ICONES / "down.svg").as_posix(), edits=(self.lbl_esp, self.edt_topo))
         for w, r, c, n in (
             (self.cont_tipo, 0, 0, 3),
             (QLabel(self.tr("Espessura"), self), 1, 0, 1), (self.lbl_esp, 1, 1, 2),
             (QLabel(self.tr("Topo"), self), 2, 0, 1), (self.edt_topo, 2, 1, 2),
-            (self.ck_solo, 3, 0, 3),
+            (self._lbl_solo, 3, 0, 1), (self.ck_solo, 3, 2, 1),
             (QLabel(self.tr("Contorno"), self), 4, 0, 1), (self.lbl_contorno, 4, 1, 2),
+            (self._box_acoes, 5, 0, 3),
             (self.lbl_motivo, 6, 0, 3),
             (self.lbl_aviso, 7, 0, 3),
         ):
-            g.addWidget(w, r, c, 1, n)
-        g.addLayout(hb_acoes, 5, 0, 1, 3)
-        g.setColumnStretch(1, 1)
+            al = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter if w is self.ck_solo else Qt.AlignmentFlag(0)
+            g.addWidget(w, r, c, 1, n, al)
+            if c == 0 and isinstance(w, QLabel) and n == 1:
+                w.setMinimumHeight(30)
 
         self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
         self.edt_topo.returnPressed.connect(self._topo_enter)
@@ -121,6 +117,9 @@ class PainelPiso(QWidget):
         self.btn_novo_tipo.clicked.connect(lambda: self._abrir_tipo(None))
         self.edt_topo.installEventFilter(self)
         self.hide()
+
+    def paintEvent(self, _ev) -> None:
+        desenhar_divisorias_grade(self, self.layout())
 
     def eventFilter(self, obj, ev):
         if obj is self.edt_topo and ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape and self._txt is not None:
@@ -171,6 +170,7 @@ class PainelPiso(QWidget):
             tipos.sort(key=lambda x: x[1])
             rec = pisos.reconhecer_editavel(f, guid)
             self.lbl_aviso.setText("")
+            self.lbl_aviso.hide()
             self.edt_topo.setStyleSheet("")
             self.cmb_tipo.clear()
             for tg, tn, _ in tipos:
@@ -184,6 +184,7 @@ class PainelPiso(QWidget):
                 self.ck_solo.setChecked(False)
                 self.lbl_contorno.setText("—")
                 self.lbl_motivo.setText(self.tr("Piso travado ({m}): só mover e apagar.").format(m=rec.motivo or "importado"))
+                self.lbl_motivo.show()
                 self.show()
                 return True
             geo = pisos.ler(f, guid)
@@ -191,6 +192,7 @@ class PainelPiso(QWidget):
             esp_tot = next((e for tg, _, e in tipos if tg == geo.tipo), 0.0)
         self._edit = True
         self.lbl_motivo.setText("")
+        self.lbl_motivo.hide()
         for c in self._ctl():
             c.setEnabled(True)
         self.cmb_tipo.setCurrentIndex(next((i for i, (tg, _, _) in enumerate(tipos) if tg == geo.tipo), -1))
@@ -224,6 +226,7 @@ class PainelPiso(QWidget):
         except ValueError:
             self.edt_topo.setStyleSheet("color:#C92A2A")
             self.lbl_aviso.setText(self.tr("Deslocamento de topo inválido."))
+            self.lbl_aviso.show()
             return
         self.edt_topo.setStyleSheet("")
         self._aplicar(deslocamento=float(v))
@@ -241,6 +244,7 @@ class PainelPiso(QWidget):
             res = self._mudar(guid, sessao, historico, **kw)
         except (pisos.PisoInvalido, ModeloOcupado) as e:
             self.lbl_aviso.setText(str(e))
+            self.lbl_aviso.show()
             return
         self._mostrar(guid, sessao, historico, unidade)
         self.alterado.emit(res)

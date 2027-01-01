@@ -7,7 +7,8 @@ import xml.etree.ElementTree as ET
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QFontMetrics, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLayout, QMenu, QMessageBox, QPushButton, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu, QMessageBox, QPushButton,
+    QVBoxLayout, QWidget,
 )
 
 TOKENS = {
@@ -335,3 +336,89 @@ def aplicar_tema(app: QApplication) -> None:
         fonte = QFont(FONTE_TEXTO)
         fonte.setPixelSize(12)
         app.setFont(fonte)
+
+
+class CheckV4(QCheckBox):
+    """Checkbox v4 (16x16 arredondado azul) quando sem texto."""
+
+    def __init__(self, texto: str = "", parent: QWidget | None = None) -> None:
+        super().__init__(texto, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if not texto:
+            self.setFixedSize(16, 16)
+
+    def paintEvent(self, ev) -> None:
+        if self.text():
+            return super().paintEvent(ev)
+        p, st = QPainter(self), self.checkState()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        ligado = st != Qt.CheckState.Unchecked
+        borda = TOKENS["accent-solid"] if ligado else TOKENS["border-control"]
+        fundo = TOKENS["accent-solid"] if ligado else TOKENS["bg-canvas"]
+        if not self.isEnabled():
+            borda, fundo = TOKENS["border-control"], TOKENS["bg-field"] if ligado else TOKENS["bg-subtle"]
+        p.setBrush(QColor(fundo)); p.setPen(QPen(QColor(borda), 1))
+        p.drawRoundedRect(0.5, 0.5, 14.0, 14.0, 4.0, 4.0)
+        if st == Qt.CheckState.Checked:
+            from openbim_app.icones import pixmap
+            p.drawPixmap(2, 2, pixmap("check", 11, "ativo" if self.isEnabled() else "desativado"))
+        elif st == Qt.CheckState.PartiallyChecked:
+            p.setPen(QPen(QColor("#FFFFFF" if self.isEnabled() else TOKENS["text-disabled"]), 1.8))
+            p.drawLine(4, 8, 12, 8)
+        p.end()
+
+
+def check_linha_v4(pai: QWidget, texto: str) -> tuple[QLabel, CheckV4]:
+    lbl, ck = QLabel(texto, pai), CheckV4("", pai)
+    ck.setAccessibleName(texto)
+    lbl.setBuddy(ck)
+    return lbl, ck
+
+
+def desenhar_divisorias_grade(widget: QWidget, grade: QGridLayout) -> None:
+    """Desenha divisoria #EFEFEF abaixo de cada linha visivel da grade."""
+    p = QPainter(widget)
+    p.fillRect(widget.rect(), QColor(TOKENS["bg-canvas"]))
+    p.setPen(QPen(QColor(TOKENS["border-divider"]), 1))
+    for r in range(grade.rowCount()):
+        vis = [it.widget() for c in range(grade.columnCount())
+               if (it := grade.itemAtPosition(r, c)) is not None and it.widget() is not None and it.widget().isVisibleTo(widget)]
+        if vis:
+            y = max(w.geometry().bottom() for w in vis)
+            p.drawLine(0, y, widget.width(), y)
+    p.end()
+
+
+def estilo_classe_v4(widget: QWidget, grade: QGridLayout, seta: str, edits=(), dir_larg: int = 138, t: dict[str, str] = TOKENS) -> None:
+    """Aplica QSS, margens, fonte mono e alinhamento v4 nos paineis de classe."""
+    widget.setStyleSheet(
+        f"QFrame#CaixaTipo {{ background: #F7F7F7; border: 1px solid {t['border-control']}; border-radius: 6px; min-height: 30px; }}\n"
+        f"QComboBox {{ background: {t['bg-subtle']}; border: 1px solid {t['border-control']}; border-radius: 5px; padding: 0 6px; min-height: 22px; max-height: 22px; font-size: 11.5px; }}\n"
+        "QComboBox#ComboTipo { background: transparent; border: none; min-height: 22px; padding: 0 4px 0 0; }\n"
+        "QComboBox::drop-down { border: none; width: 16px; background: transparent; }\n"
+        f"QComboBox::down-arrow {{ image: url({seta}); width: 9px; height: 9px; }}\n"
+        f"QPushButton#LinkTipo, QToolButton#LinkTipo {{ background: transparent; border: none; color: {t['accent-pressed']}; padding: 0 2px; }}\n"
+        "QToolButton#LinkTipo::menu-indicator { image: none; width: 0; }\nQPushButton#LinkTipo:hover { text-decoration: underline; }\n"
+        f"QLabel {{ color: {t['text-secondary']}; font-size: 12px; background: transparent; border: none; }}\n"
+        "QLabel#val_ro { color: #1A1A1A; font-size: 12px; padding-right: 4px; }\n"
+        "QLineEdit { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 0 4px; min-height: 22px; max-height: 22px; color: #1A1A1A; font-size: 12px; }\n"
+        f"QLineEdit:hover {{ background: {t['bg-field']}; border: 1px solid {t['border-control']}; }}\n"
+        f"QLineEdit:focus {{ background: {t['bg-canvas']}; border: 1px solid {t['accent-solid']}; }}\n"
+        "QLineEdit:disabled { color: #8C8C8C; }\n"
+        f"QPushButton#BtnIconeCompacto {{ background: {t['bg-subtle']}; border: 1px solid {t['border-control']}; border-radius: 5px; padding: 0; }}\n"
+        f"QPushButton#BtnIconeCompacto:hover {{ background: {t['bg-field']}; }}\n"
+        f"QPushButton#btn_sec_v4 {{ background: {t['bg-canvas']}; border: 1px solid {t['border-control']}; border-radius: 6px; min-height: 26px; max-height: 26px; padding: 0 8px; font-size: 11.5px; font-weight: 500; color: #1A1A1A; }}\n"
+        f"QPushButton#btn_sec_v4:hover {{ background: {t['bg-field']}; }}\n"
+        f"QPushButton#btn_sec_v4:disabled {{ color: {t['text-disabled']}; border-color: {t['border-divider']}; }}\n"
+    )
+    grade.setContentsMargins(12, 0, 12, 0)
+    grade.setHorizontalSpacing(6)
+    grade.setVerticalSpacing(0)
+    grade.setColumnStretch(0, 1)
+    grade.setColumnMinimumWidth(1, dir_larg)
+    f_mono = QFont(FONTE_MONO)
+    f_mono.setPixelSize(12)
+    f_mono.setWeight(QFont.Weight.Medium)
+    for w in edits:
+        w.setFont(f_mono)
+        w.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)

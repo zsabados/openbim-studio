@@ -380,6 +380,7 @@ class MainWindow(QMainWindow):
         pp.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.editou.connect(lambda r: self._aplicar_resumo(r))
         self.painel_propriedades.painel_campos.tipos_pedido.connect(self.abrir_tipos)
+        self.painel_propriedades.painel_campos.editar_tipo_pedido.connect(self.abrir_editor_tipo)
         self._ctrl_propriedades.fonte_vista = lambda: None if self.projeto is None else (
             self.projeto.sessao, self.projeto.historico, self._edicao_ligada())
         self.painel_propriedades.painel_vista.editou.connect(lambda r: self._aplicar_resumo(r))
@@ -3190,6 +3191,26 @@ class MainWindow(QMainWindow):
             unidade = ("m", 1.0, 2)
         try:
             dialogo_tipos.abrir(pr.sessao, pr.historico, unidade, selecionado=guid, parent=self, aplicar=self._aplicar_resumo)
+        except ModeloOcupado:
+            self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
+
+    def abrir_editor_tipo(self, guid: str) -> None:
+        if not guid or not self._edicao_ligada():
+            return
+        pr = self.projeto
+        try:
+            unidade = unidades.escolhas(self._prefs_unidades(), pr.arquivo)["comprimento"]
+        except Exception as e:
+            registro.log.warning("Unidades ilegiveis: %s", e)
+            unidade = ("m", 1.0, 2)
+        try:
+            with pr.sessao.ler(espera=0.5) as f:
+                classe = next((t.classe for t in dialogo_tipos.TP.listar(f) if t.guid == guid), None)
+            if classe is None:
+                return self.abrir_tipos(guid)
+            dlg = dialogo_tipos.editor(pr.sessao, pr.historico, unidade, classe, guid, self)
+            if getattr(dlg, "valido", True) and dlg.exec() and getattr(dlg, "resumo", None) is not None:
+                self._aplicar_resumo(dlg.resumo)
         except ModeloOcupado:
             self._avisar_edicao(self.tr("Modelo ocupado, tente novamente"))
 

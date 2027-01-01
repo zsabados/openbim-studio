@@ -14,8 +14,8 @@ class PainelRodape(PainelPiso):
         for linha, texto in ((2, self.tr("Altura")), (4, self.tr("Perfil"))):
             g.itemAtPosition(linha, 0).widget().setText(texto)
         self.edt_topo.setReadOnly(True)
-        self.edt_topo.setStyleSheet("padding:0; border:none; background:transparent")  # alinha com os outros valores
-        for w in (self.ck_solo, self.btn_add_furo, self.btn_tirar_furos):
+        self.edt_topo.setStyleSheet("padding:0 4px; border:none; background:transparent; color:#1A1A1A")  # alinha com os outros valores
+        for w in (self._lbl_solo, self.ck_solo, self.btn_add_furo, self.btn_tirar_furos):
             w.hide()
         self.btn_dividir.setText(self.tr("Dividir rodapé"))
         self.btn_dividir.clicked.disconnect()  # o do piso emitiria a tupla inteira
@@ -36,7 +36,9 @@ class PainelRodape(PainelPiso):
             usados = set() if travas else {rodapes.ler(f, g).tipo for g in guids}
         self._edit = not travas
         self.lbl_aviso.setText("")
+        self.lbl_aviso.hide()
         self.lbl_motivo.setText(self.tr("Rodapé travado ({m}): só mover e apagar.").format(m=travas[0]) if travas else "")
+        self.lbl_motivo.setVisible(bool(self.lbl_motivo.text()))
         self.cmb_tipo.clear()
         for t in tipos:
             self.cmb_tipo.addItem(t.nome, t.guid)
