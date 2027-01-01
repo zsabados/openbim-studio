@@ -134,7 +134,6 @@ class BarraOpcoesPiso(QWidget):
         eh_contorno = self._forma == "contorno"
         self._cb_borda.setEnabled(eh_comodo)
         self._ck_vinc.setEnabled(eh_comodo)
-        self._ck_vinc.setVisible(eh_comodo)
         self._sync_confirmar()
         self._ck_vinc.setChecked(self._vincular)
         self._ck_solo.setChecked(self._solo)
@@ -152,6 +151,7 @@ class BarraOpcoesPiso(QWidget):
 
     def _sync_confirmar(self):
         desenha = self._forma == "contorno" or self._furo
+        self._ck_vinc.setVisible(self._forma == "comodo" and not self._furo)  # furo não se vincula; a barra cabe em 1024
         self._btn_confirmar.setVisible(desenha)
         self._btn_cancelar.setVisible(desenha)
         self._btn_confirmar.setEnabled(desenha and self._pode_confirmar)

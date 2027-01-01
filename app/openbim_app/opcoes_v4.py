@@ -161,7 +161,7 @@ def estilo_barra_opcoes(
     for w in barra.findChildren(QWidget):
         if isinstance(w, QComboBox):
             w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-            w.setMinimumWidth(48)  # a lista encolhe em tela estreita; sem isto a barra alarga a janela e corta Confirmar/Cancelar
+            w.setMinimumWidth(44)  # a lista encolhe em tela estreita; sem isto a barra alarga a janela e corta Confirmar/Cancelar
         if isinstance(w, (QComboBox, QLineEdit, QDoubleSpinBox, QPushButton)):
             w.setFixedHeight(24)
         if isinstance(w, (QComboBox, QPushButton, QCheckBox)):

@@ -291,7 +291,7 @@ class BarraSuperior(QObject):
         mb = self._mb; mb.setFixedHeight(ALTURA_BARRA)
         mb.setStyleSheet(
             f"QMenuBar {{ spacing: 4px; background: transparent; border: none; padding: 0px; }}"
-            f"QMenuBar::item {{ padding: 3px 9px; margin: 5px 0px; border-radius: 6px; background: rgba(255,255,255,245); border: 1px solid {T['border-control']}; color: {T['text-primary']}; }}"
+            f"QMenuBar::item {{ padding: 4px 9px; margin: 5px 0px; border-radius: 6px; background: rgba(255,255,255,245); border: 1px solid {T['border-control']}; color: {T['text-primary']}; }}"
             f"QMenuBar::item:selected {{ background: {T['bg-field']}; border: 1px solid {T['border-control']}; color: {T['text-primary']}; }}"
             f"QMenuBar::item:pressed {{ background: {T['accent-tint']}; border: 1px solid {T['accent-solid']}; color: #0B7FD4; }}"
             "QMenuBar::item:disabled { color: #B0B0B0; background: rgba(255,255,255,215); border: 1px solid #EAEAEA; }" + qss_menu_v4()
