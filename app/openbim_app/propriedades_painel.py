@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import unicodedata
 
-from PySide6.QtCore import QEvent, QModelIndex, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QShortcut, QStandardItemModel
+from PySide6.QtCore import QEvent, QModelIndex, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QShortcut, QStandardItemModel
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QDockWidget, QHeaderView, QLabel, QLineEdit, QPushButton,
-    QStackedWidget, QTreeView, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QDockWidget, QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton,
+    QStackedWidget, QStyle, QStyledItemDelegate, QTreeView, QVBoxLayout, QWidget,
 )
 
-from openbim_app.tema import TOKENS, qss_painel, titulo_painel
+from openbim_app.icones import icone
+from openbim_app.tema import FONTE_MONO, FONTE_TEXTO, TOKENS, faixa_secao, qss_painel, titulo_painel
 from openbim_app.painel_campos import PainelCampos
 from openbim_app.painel_esquadria import PainelEsquadria
 from openbim_app.painel_estrutura import PainelEstrutura
@@ -20,12 +21,126 @@ from openbim_app.painel_forro import PainelForro
 from openbim_app.painel_piso import PainelPiso
 from openbim_app.painel_rodape import PainelRodape
 from openbim_app.painel_nivel import PainelNivel
-from openbim_app.painel_vista import PainelVista
+from openbim_app.painel_vista import QSS_BTN_SEC, PainelVista
 from openbim_app.propriedades_modelo import Ficha, Linha, grupo_prioritario
 
 _PAPEL_NOME_GRUPO = Qt.ItemDataRole.UserRole + 1
 _MIN_LARGURA_NOME = 64
 _MIN_LARGURA_VALOR = 80
+_ICONES_CLASSE = {
+    "IfcBuildingStorey": "level", "IfcWall": "wa", "IfcWallStandardCase": "wa",
+    "IfcDoor": "po", "IfcWindow": "ja", "IfcSlab": "pi", "IfcCovering": "fo",
+    "IfcColumn": "pl", "IfcBeam": "vg", "IfcRoof": "te", "IfcStair": "es",
+    "IfcStairFlight": "es", "IfcProject": "casa", "IfcSite": "terreno", "IfcBuilding": "edificio",
+}
+
+
+def _icone_vista(subtitulo: str) -> str:
+    s = subtitulo.casefold()
+    for chave, cod in (("planta", "plan"), ("forro", "fo"), ("corte", "cut")):
+        if chave in s:
+            return cod
+    return "cube"
+
+
+def _eh_mono(txt: str) -> bool:
+    if not txt:
+        return False
+    return txt[0].isdigit() or (txt[0] in "+-" and len(txt) > 1 and txt[1].isdigit()) or txt.startswith("Ifc") or (len(txt) == 22 and txt.isalnum())
+
+
+def _txt(p: QPainter, area: QRect, alinha, texto: str, cor: str, px: int = 12,
+         mono: bool = False, peso: QFont.Weight = QFont.Weight.Normal, ital: bool = False) -> None:
+    f = QFont(FONTE_MONO if mono else FONTE_TEXTO)
+    f.setPixelSize(px)
+    f.setWeight(peso)
+    f.setItalic(ital)
+    p.setFont(f)
+    p.setPen(QColor(cor))
+    p.drawText(area, alinha | Qt.AlignmentFlag.AlignVCenter,
+               p.fontMetrics().elidedText(texto, Qt.TextElideMode.ElideRight, max(10, area.width())))
+
+
+class _LabelVazio(QLabel):
+    def __init__(self, texto: str, parent=None) -> None:
+        super().__init__(texto, parent)
+        self._com_icone = False
+
+    def paintEvent(self, ev) -> None:
+        if not self._com_icone:
+            return super().paintEvent(ev)
+        p = QPainter(self)
+        r = self.rect().adjusted(24, 0, -24, 0)
+        tr = p.fontMetrics().boundingRect(r, Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, self.text())
+        top = max(8, (self.height() - (32 + tr.height())) // 2)
+        p.drawPixmap((self.width() - 24) // 2, top, icone("sel", 24, "desativado").pixmap(24, 24))
+        p.setPen(QColor("#8C8C8C"))
+        p.drawText(QRect(r.left(), top + 32, r.width(), tr.height() + 4),
+                   Qt.AlignmentFlag.AlignHCenter | Qt.TextFlag.TextWordWrap, self.text())
+        p.end()
+
+
+class _DelegateProps(QStyledItemDelegate):
+    """Renderiza grupos e linhas de propriedades no padrao visual quieto v4."""
+
+    def sizeHint(self, option, index: QModelIndex) -> QSize:
+        if not index.parent().isValid():
+            return QSize(option.rect.width(), 24)
+        return QSize(54 if index.data() else 0, 27) if index.column() == 2 else QSize(option.rect.width(), 27)
+
+    def paint(self, p: QPainter, option, index: QModelIndex) -> None:
+        r, L, R = option.rect, Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignRight
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not index.parent().isValid():
+            p.fillRect(r, QColor("#F7F7F7"))
+            p.setPen(QPen(QColor("#EFEFEF"), 1))
+            if index.row() > 0:
+                p.drawLine(r.topLeft(), r.topRight())
+            p.drawLine(r.bottomLeft(), r.bottomRight())
+            aberta = bool(option.widget and option.widget.isExpanded(index))
+            p.drawPixmap(r.left() + 12, r.top() + (r.height() - 9) // 2, icone("down" if aberta else "chev", 9, "repouso").pixmap(9, 9))
+            _txt(p, r.adjusted(26, 0, -34, 0), L, str(index.data(_PAPEL_NOME_GRUPO) or index.data() or ""), "#595959", 11, peso=QFont.Weight.DemiBold)
+            _txt(p, r.adjusted(0, 0, -12, 0), R, str(index.model().rowCount(index)), "#8C8C8C", 11, mono=True)
+            p.restore()
+            return
+        busca = index.data(Qt.ItemDataRole.BackgroundRole) is not None
+        sel, hov = bool(option.state & QStyle.StateFlag.State_Selected), bool(option.state & QStyle.StateFlag.State_MouseOver)
+        p.fillRect(r, QColor("#E8F5FF") if (busca or sel) else QColor("#FAFAFA" if hov else "#FFFFFF"))
+        p.setPen(QPen(QColor("#EFEFEF"), 1))
+        p.drawLine(r.bottomLeft(), r.bottomRight())
+        txt, col = str(index.data() or ""), index.column()
+        if col == 0:
+            _txt(p, r.adjusted(12, 0, -6, 0), L, txt, "#0B7FD4" if busca else "#595959")
+        elif col == 1:
+            area = r.adjusted(4, 0, -(4 if index.siblingAtColumn(2).data() else 12), 0)
+            fr = index.data(Qt.ItemDataRole.FontRole)
+            ital = bool(fr and fr.italic())
+            if txt == "-" or ital:
+                _txt(p, area, R, "—" if txt == "-" else txt, "#8C8C8C", ital=ital)
+            else:
+                uni = ""
+                if _eh_mono(txt):
+                    for u in (" m²", " m³", " mm", " cm", " m"):
+                        if txt.endswith(u):
+                            txt, uni = txt[: -len(u)], u.strip()
+                            break
+                if uni:
+                    _txt(p, area, R, uni, "#8C8C8C", 11, mono=True)
+                    area = area.adjusted(0, 0, -(p.fontMetrics().horizontalAdvance(uni) + 3), 0)
+                _txt(p, area, R, txt, "#0B7FD4" if busca else "#1A1A1A", mono=_eh_mono(txt))
+        elif col == 2 and txt == "do tipo":
+            fs = QFont(FONTE_TEXTO)
+            fs.setPixelSize(10)
+            p.setFont(fs)
+            bw = p.fontMetrics().horizontalAdvance(txt) + 10
+            box = QRectF(r.right() - bw - 10, r.top() + 4.5, bw, 18)
+            p.setBrush(QColor("#F5F5F5"))
+            p.setPen(QPen(QColor("#DCDCDC"), 1))
+            p.drawRoundedRect(box, 4, 4)
+            p.setPen(QColor("#595959"))
+            p.drawText(box, Qt.AlignmentFlag.AlignCenter, txt)
+        p.restore()
 
 
 def _normalizar(texto: str) -> str:
@@ -52,29 +167,48 @@ class PainelPropriedades(QDockWidget):
         self._ajustando_colunas = False
         self._viewport_pronto = False
         self._largura_nome = 112
+        self._outras_aberta = True
 
+        self.setStyleSheet(f"QDockWidget#PainelPropriedades {{ background: {TOKENS['bg-canvas']}; }}")
         conteudo = QWidget(self)
+        conteudo.setObjectName("conteudo_ajustes")
+        conteudo.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QVBoxLayout(conteudo)
-        layout.setContentsMargins(6, 6, 6, 6)
-        layout.setSpacing(4)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.setTitleBarWidget(titulo_painel(self.tr("Ajustes"), self))  # windowTitle segue "Propriedades"
-        conteudo.setStyleSheet(qss_painel())
-        self.lbl_titulo = QLabel(conteudo)
-        fonte_titulo = self.lbl_titulo.font()
-        fonte_titulo.setBold(True)
-        self.lbl_titulo.setFont(fonte_titulo)
-        self.lbl_titulo.setWordWrap(True)
-        layout.addWidget(self.lbl_titulo)
-
-        self.lbl_subtitulo = QLabel(conteudo)
-        self.lbl_subtitulo.setWordWrap(True)  # sem quebra, um nome longo impoe largura minima ao painel
-        layout.addWidget(self.lbl_subtitulo)
-
-        self.lbl_tipo = QLabel(conteudo)
-        self.lbl_tipo.setWordWrap(True)
+        conteudo.setStyleSheet(
+            qss_painel() + QSS_BTN_SEC
+            + f"QWidget#conteudo_ajustes, QWidget#sem_ficha, QWidget#espaco_vazio, QStackedWidget {{ background: {TOKENS['bg-canvas']}; border: none; }}\n"
+            + f"QFrame#cab_ajuste, QFrame#wrap_busca {{ background: {TOKENS['bg-canvas']}; border: none; border-bottom: 1px solid {TOKENS['border-divider']}; }}\n"
+            + "QLabel#lbl_titulo { font-size: 13px; font-weight: 600; color: #1A1A1A; background: transparent; border: none; }\n"
+            + "QLabel#lbl_subtitulo, QLabel#lbl_tipo { font-size: 11.5px; color: #8C8C8C; background: transparent; border: none; }\n"
+            + "QLabel#lbl_vazio { background: #FFFFFF; color: #8C8C8C; font-size: 11.5px; padding: 16px 24px; }\n"
+            + f"QLineEdit#campo_busca_props {{ background: {TOKENS['bg-field']}; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; min-height: 22px; }}\n"
+            + f"QLineEdit#campo_busca_props:hover {{ border: 1px solid {TOKENS['border-control']}; }}\n"
+            + f"QLineEdit#campo_busca_props:focus {{ background: {TOKENS['bg-canvas']}; border: 1px solid {TOKENS['accent-solid']}; }}\n"
+        )
+        self._cab_ajuste = QFrame(conteudo)
+        self._cab_ajuste.setObjectName("cab_ajuste")
+        cab_v, cab_h, col_tit = QVBoxLayout(self._cab_ajuste), QHBoxLayout(), QVBoxLayout()
+        cab_v.setContentsMargins(12, 10, 12, 10); cab_v.setSpacing(8)
+        cab_h.setContentsMargins(0, 0, 0, 0); cab_h.setSpacing(8)
+        col_tit.setContentsMargins(0, 0, 0, 0); col_tit.setSpacing(2)
+        self._lbl_icone = QLabel(self._cab_ajuste)
+        self._lbl_icone.setFixedSize(16, 16)
+        cab_h.addWidget(self._lbl_icone, 0, Qt.AlignmentFlag.AlignTop)
+        self.lbl_titulo, self.lbl_subtitulo, self.lbl_tipo = QLabel(self._cab_ajuste), QLabel(self._cab_ajuste), QLabel(self._cab_ajuste)
+        for lbl, nome_obj in ((self.lbl_titulo, "lbl_titulo"), (self.lbl_subtitulo, "lbl_subtitulo"), (self.lbl_tipo, "lbl_tipo")):
+            lbl.setObjectName(nome_obj); lbl.setWordWrap(True); col_tit.addWidget(lbl)
         self.lbl_tipo.hide()
-        layout.addWidget(self.lbl_tipo)
+        cab_h.addLayout(col_tit, 1); cab_v.addLayout(cab_h)
+        self.btn_salvar_3d = QPushButton(self.tr("Salvar vista 3D"), self._cab_ajuste)
+        self.btn_salvar_3d.setObjectName("btn_sec_v4")
+        self.btn_salvar_3d.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_salvar_3d.hide()
+        cab_v.addWidget(self.btn_salvar_3d)
+        self._cab_ajuste.hide(); layout.addWidget(self._cab_ajuste)
 
         self.painel_campos = PainelCampos(conteudo)
         layout.addWidget(self.painel_campos.topo)
@@ -95,29 +229,53 @@ class PainelPropriedades(QDockWidget):
         layout.addWidget(self.painel_nivel)
         self.painel_vista = PainelVista(conteudo)
         layout.addWidget(self.painel_vista)
-        self.btn_salvar_3d = QPushButton(self.tr("Salvar vista 3D"), conteudo)
-        self.btn_salvar_3d.hide()
-        layout.addWidget(self.btn_salvar_3d, 0, Qt.AlignmentFlag.AlignLeft)
         # tipo e altura são dos campos comuns; os widgets antigos seguem existindo, só escondidos
         for p in (self.painel_parede, self.painel_piso, self.painel_forro, self.painel_rodape,
                   self.painel_estrutura, self.painel_esquadria):
             p.cmb_tipo.hide()
             self.painel_campos.novo_botao_tipo(p.btn_editar_tipo)
             p.cont_tipo.layout().addStretch(1)  # sem a lista, "Editar tipo…" fica à esquerda
+            if p.layout():
+                p.layout().setContentsMargins(8, 4, 8, 4)
+        for w in (self.painel_campos.topo, self.painel_campos):
+            if w.layout():
+                w.layout().setContentsMargins(8, 4, 8, 4)
         for w in (self.painel_parede.edt_altura, self.painel_parede.rad_fixa, self.painel_parede.rad_nivel):
             w.hide()
         self.painel_estrutura.sem_altura = True
 
-        self.campo_busca = QLineEdit(conteudo)
-        self.campo_busca.setPlaceholderText(self.tr("Buscar propriedade..."))
+        self._lbl_outras_qtd = QLabel("0", conteudo)
+        self._lbl_outras_qtd.setStyleSheet(f"font-family: '{FONTE_MONO}'; font-size: 11px; font-weight: 400; color: #8C8C8C;")
+        self._sec_outras = faixa_secao(self.tr("Outras propriedades"), conteudo, self._lbl_outras_qtd)
+        self._sec_outras.setFixedHeight(26)
+        self._sec_outras.setCursor(Qt.CursorShape.PointingHandCursor)
+        so = self._sec_outras.layout()
+        so.setContentsMargins(12, 0, 12, 0)
+        self._ic_outras = QLabel(self._sec_outras)
+        self._ic_outras.setFixedSize(10, 10)
+        so.insertWidget(0, self._ic_outras)
+        self._sec_outras.hide()
+        layout.addWidget(self._sec_outras)
+
+        self._wrap_busca = QFrame(conteudo)
+        self._wrap_busca.setObjectName("wrap_busca")
+        wb = QVBoxLayout(self._wrap_busca)
+        wb.setContentsMargins(12, 7, 12, 7)
+        self.campo_busca = QLineEdit(self._wrap_busca)
+        self.campo_busca.setObjectName("campo_busca_props")
+        self.campo_busca.setPlaceholderText(self.tr("Buscar propriedade…"))
+        self.campo_busca.addAction(icone("search", 13, "repouso"), QLineEdit.ActionPosition.LeadingPosition)
         self.campo_busca.setClearButtonEnabled(True)
         self.campo_busca.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.campo_busca.textChanged.connect(self._reconstruir_modelo)
         self.campo_busca.installEventFilter(self)
-        layout.addWidget(self.campo_busca)
+        wb.addWidget(self.campo_busca)
+        self._wrap_busca.hide()
+        layout.addWidget(self._wrap_busca)
 
         self._pilha = QStackedWidget(conteudo)
-        self.lbl_vazio = QLabel(self.tr("Nenhum elemento selecionado."), self._pilha)
+        self.lbl_vazio = _LabelVazio(self.tr("Nenhum elemento selecionado."), self._pilha)
+        self.lbl_vazio.setObjectName("lbl_vazio")
         self.lbl_vazio.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_vazio.setWordWrap(True)
 
@@ -125,25 +283,33 @@ class PainelPropriedades(QDockWidget):
         self._modelo = QStandardItemModel(self.arvore_view)
         self._modelo.setColumnCount(3)
         self.arvore_view.setModel(self._modelo)
-        self.arvore_view.setHeaderHidden(False)
-        self.arvore_view.setIndentation(14)
-        self.arvore_view.setUniformRowHeights(True)
+        self.arvore_view.setItemDelegate(_DelegateProps(self.arvore_view))
+        self.arvore_view.setHeaderHidden(True)
+        self.arvore_view.setIndentation(0)
+        self.arvore_view.setUniformRowHeights(False)
         self.arvore_view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.arvore_view.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._configurar_colunas()
         self.arvore_view.header().sectionResized.connect(self._ao_redimensionar_coluna)
         self.arvore_view.viewport().installEventFilter(self)
+        self.arvore_view.clicked.connect(self._ao_clicar_arvore)
         self.arvore_view.collapsed.connect(self._ao_colapsar)
         self.arvore_view.expanded.connect(self._ao_expandir)
 
         self._sem_ficha = QWidget(self._pilha)  # com a vista no painel a pilha segue ocupando o resto da altura
+        self._sem_ficha.setObjectName("sem_ficha")
         self._pilha.addWidget(self.lbl_vazio)
         self._pilha.addWidget(self.arvore_view)
         self._pilha.addWidget(self._sem_ficha)
         self._pilha.setCurrentWidget(self.lbl_vazio)
         layout.addWidget(self._pilha, 1)
+        self._espaco_vazio = QWidget(conteudo)
+        self._espaco_vazio.setObjectName("espaco_vazio")
+        self._espaco_vazio.hide()
+        layout.addWidget(self._espaco_vazio, 1)
 
         self.setWidget(conteudo)
+        self._sec_outras.installEventFilter(self)
 
         self._atalho_busca = QShortcut(QKeySequence.StandardKey.Find, self)
         self._atalho_busca.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -158,7 +324,10 @@ class PainelPropriedades(QDockWidget):
         self._atalho_copiar.activated.connect(self._copiar_selecao)
 
     def eventFilter(self, obj, event) -> bool:
-        """Limpa o campo de busca ao pressionar Esc e reaplica limite de coluna ao redimensionar."""
+        """Limpa o campo de busca ao pressionar Esc, alterna Outras e reaplica limite de coluna."""
+        if obj is self._sec_outras and event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton:
+            self._alternar_outras()
+            return True
         if obj is self.campo_busca and event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
             self.campo_busca.clear()
             return True
@@ -167,8 +336,26 @@ class PainelPropriedades(QDockWidget):
             self._aplicar_largura_nome()
         return super().eventFilter(obj, event)
 
+    def _alternar_outras(self) -> None:
+        self._outras_aberta = not self._outras_aberta
+        self._atualizar_outras_vis()
+
+    def _atualizar_outras_vis(self) -> None:
+        aberta = self._outras_aberta and self._ficha is not None
+        self._ic_outras.setPixmap(icone("down" if aberta else "chev", 10, "repouso").pixmap(10, 10))
+        self._wrap_busca.setVisible(aberta)
+        self.campo_busca.setVisible(aberta)
+        self._pilha.setVisible(aberta or self._ficha is None)
+        self._espaco_vazio.setVisible(self._ficha is not None and not aberta)
+
+    def _ao_clicar_arvore(self, index: QModelIndex) -> None:
+        if index.isValid() and not index.parent().isValid():
+            self.arvore_view.setExpanded(index, not self.arvore_view.isExpanded(index))
+
     def focar_busca(self) -> None:
         """Move o foco para o campo de busca e seleciona o texto atual."""
+        if self._ficha is not None and not self._outras_aberta:
+            self._alternar_outras()
         self.campo_busca.setFocus()
         self.campo_busca.selectAll()
 
@@ -219,26 +406,43 @@ class PainelPropriedades(QDockWidget):
 
     def definir_vista(self, nome: str, subtitulo: str) -> None:
         """Cabeçalho do painel com a vista (os campos já estão em `painel_vista`)."""
+        self._lbl_icone.setPixmap(icone(_icone_vista(subtitulo), 16, "repouso").pixmap(16, 16))
+        self._cab_ajuste.show()
         self.lbl_titulo.setText(nome)
         self.lbl_subtitulo.setText(subtitulo)
+        self._sec_outras.hide()
+        self._wrap_busca.hide()
         self.campo_busca.hide()
+        self._espaco_vazio.hide()
+        self._pilha.show()
         self._pilha.setCurrentWidget(self._sem_ficha)
 
     def oferecer_vista_3d(self, editavel: bool) -> None:
         """Aba 3D sem vista salva: título e o botão de salvar o ângulo."""
+        self._lbl_icone.setPixmap(icone("cube", 16, "repouso").pixmap(16, 16))
+        self._cab_ajuste.show()
         self.lbl_titulo.setText("3D")
+        self.lbl_subtitulo.setText(self.tr("Vista temporária"))
         self.btn_salvar_3d.setEnabled(editavel)
         self.btn_salvar_3d.show()
+        self._sec_outras.hide()
+        self._wrap_busca.hide()
+        self.campo_busca.hide()
+        self._espaco_vazio.hide()
+        self.lbl_vazio._com_icone = True
+        self.lbl_vazio.setText(self.tr("Selecione uma peça no desenho para ver seus ajustes."))
+        self._pilha.show()
+        self._pilha.setCurrentWidget(self.lbl_vazio)
 
     def _fechar_vista(self) -> None:
         self.btn_salvar_3d.hide()
         self.painel_vista.limpar()
-        self.campo_busca.show()
 
     def limpar(self, manter_vista: bool = False) -> None:
         """Limpa a ficha atual e exibe o estado vazio; `manter_vista` não mexe nos campos da vista (nem no foco)."""
         if not manter_vista:
             self._fechar_vista()
+            self._cab_ajuste.hide()
         self.btn_salvar_3d.hide()
         self.painel_parede.limpar()
         self.painel_piso.limpar()
@@ -254,6 +458,12 @@ class PainelPropriedades(QDockWidget):
         self.lbl_tipo.setText("")
         self.lbl_tipo.hide()
         self._modelo.removeRows(0, self._modelo.rowCount())  # clear() do PySide vaza os itens
+        self._sec_outras.hide()
+        self._wrap_busca.hide()
+        self._espaco_vazio.hide()
+        self.lbl_vazio._com_icone = False
+        self.lbl_vazio.setText(self.tr("Nenhum elemento selecionado."))
+        self._pilha.show()
         self._pilha.setCurrentWidget(self.lbl_vazio)
 
     def definir_ficha(self, ficha: Ficha | None) -> None:
@@ -263,8 +473,11 @@ class PainelPropriedades(QDockWidget):
             return
         self._fechar_vista()
         self._ficha = ficha
+        self._lbl_icone.setPixmap(icone(_ICONES_CLASSE.get(ficha.classe, "cube"), 16, "repouso").pixmap(16, 16))
+        self._cab_ajuste.show()
         self.lbl_titulo.setText(ficha.nome)
-        self.lbl_subtitulo.setText(ficha.classe_pt)
+        sub = self.tr("Pavimento") if ficha.classe == "IfcBuildingStorey" and ficha.classe_pt == "IfcBuildingStorey" else ficha.classe_pt
+        self.lbl_subtitulo.setText(sub)
         if ficha.tipo_nome:
             self.lbl_tipo.setText(f"{ficha.tipo_nome} · {ficha.tipo_contagem} no projeto")
             self.lbl_tipo.show()
@@ -272,6 +485,8 @@ class PainelPropriedades(QDockWidget):
             self.lbl_tipo.setText("")
             self.lbl_tipo.hide()
         self._reconstruir_modelo()
+        self._sec_outras.show()
+        self._atualizar_outras_vis()
         self._pilha.setCurrentWidget(self.arvore_view)
 
     def _ao_colapsar(self, index: QModelIndex) -> None:
@@ -307,8 +522,9 @@ class PainelPropriedades(QDockWidget):
         fonte_italico = QFont(self.arvore_view.font())
         fonte_italico.setItalic(True)
         pincel_selo = QBrush(QColor(TOKENS["text-secondary"]))
-        pincel_busca = QBrush(QColor("#FEF3C7"))
+        pincel_busca = QBrush(QColor("#E8F5FF"))
         pincel_selo_fundo = QBrush(QColor(TOKENS["bg-field"]))
+        self._lbl_outras_qtd.setText(str(sum(len(g.linhas) for g in self._ficha.grupos)))
 
         self._reconstruindo = True
         try:
