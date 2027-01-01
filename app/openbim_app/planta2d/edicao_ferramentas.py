@@ -8,7 +8,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QWidget
 
-from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, paredes as PA, pisos as PI, unidades
+from openbim_app import edicao as ED, esquadrias as ES, estrutura as ET, opcoes_v4, paredes as PA, pisos as PI, unidades
 from openbim_app.planta2d import leve, selecao2d, snaps2d
 from openbim_app.planta2d.vista import lados_peca
 from openbim_app.planta2d.ferramentas import FerramentaPontos2D, PecasDaCamada, desl_xy
@@ -33,9 +33,12 @@ class BarraOpcoesMover(QWidget):
         self._ck_restringir = QCheckBox(self.tr("Restringir"))
         self._ck_desconectar = QCheckBox(self.tr("Desconectar"))
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 2, 6, 2)
         lay.addWidget(self._ck_restringir)
         lay.addWidget(self._ck_desconectar)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(
+            self, "mm", self.tr("Mover"),
+            dica=self.tr("Clique no ponto de origem ou digite a distância · Esc cancela"),
+        )
         self._ck_restringir.toggled.connect(lambda _v: self.mudou.emit())
         self._ck_desconectar.toggled.connect(lambda _v: self.mudou.emit())
 
@@ -62,8 +65,11 @@ class BarraOpcoesEspelhar(QWidget):
         self.setObjectName("BarraOpcoesEspelhar")
         self._ck_copiar = QCheckBox(self.tr("Copiar"))
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(6, 2, 6, 2)
         lay.addWidget(self._ck_copiar)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(
+            self, "mi", self.tr("Espelhar"),
+            dica=self.tr("Clique em dois pontos para definir o eixo · Esc cancela"),
+        )
         self._ck_copiar.toggled.connect(lambda _v: self.mudou.emit())
 
     def copiar(self) -> bool:

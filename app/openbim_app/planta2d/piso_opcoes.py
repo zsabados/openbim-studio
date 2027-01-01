@@ -7,7 +7,7 @@ from PySide6.QtCore import QT_TR_NOOP, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 
 from openbim_app import niveis as N
-from openbim_app import paredes, pisos, unidades
+from openbim_app import opcoes_v4, paredes, pisos, unidades
 
 NivelPiso = namedtuple("NivelPiso", "guid nome cota")
 TipoPisoItem = namedtuple("TipoPisoItem", "guid nome espessura")
@@ -63,21 +63,12 @@ class BarraOpcoesPiso(QWidget):
         self._pode_confirmar = self._furo = False
         self._cb_n, self._cb_t = QComboBox(), QComboBox()
         self._ed_topo = QLineEdit()
+        self._ed_topo.setFixedWidth(74)
         self._cb_forma, self._cb_borda = QComboBox(), QComboBox()
         self._ck_vinc = QCheckBox(self.tr("Vincular às paredes"))
         self._ck_solo = QCheckBox(self.tr("Sobre o solo"))
         self._btn_confirmar = QPushButton(self.tr("✓ Confirmar"))
         self._btn_cancelar = QPushButton(self.tr("✕ Cancelar"))
-        self._btn_confirmar.setStyleSheet(
-            "QPushButton { padding: 2px 10px; border-radius: 4px; }"
-            "QPushButton:enabled { background: #0D99FF; color: #FFFFFF; border: 1px solid #0B87E3; }"
-            "QPushButton:enabled:hover { background: #0B87E3; }"
-            "QPushButton:disabled { background: #F5F5F5; color: #C2C2C2; border: 1px solid #DCDCDC; }"
-        )
-        self._btn_cancelar.setStyleSheet(
-            "QPushButton { background: #FFFFFF; color: #1E1E1E; border: 1px solid #DCDCDC; border-radius: 4px; padding: 2px 10px; }"
-            "QPushButton:hover { background: #FFF5F5; color: #C92A2A; border-color: #C92A2A; }"
-        )
         lay = QHBoxLayout(self)
         for rot, w in (
             (self.tr("Nível"), self._cb_n),
@@ -93,6 +84,9 @@ class BarraOpcoesPiso(QWidget):
             if rot:
                 lay.addWidget(QLabel(rot))
             lay.addWidget(w)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(
+            self, "pi", self.tr("Piso"), campos_num=(self._ed_topo,), botoes_primarios=(self._btn_confirmar,),
+        )
         self._cb_forma.addItems([self.tr(_ROT_FORMA[k]) for k in FORMAS])
         self._cb_borda.addItems([self.tr(_ROT_BORDA[k]) for k in BORDAS])
         self._ck_vinc.setChecked(True)
@@ -140,12 +134,11 @@ class BarraOpcoesPiso(QWidget):
         eh_contorno = self._forma == "contorno"
         self._cb_borda.setEnabled(eh_comodo)
         self._ck_vinc.setEnabled(eh_comodo)
-        self._ck_vinc.setVisible(eh_comodo)
         self._sync_confirmar()
         self._ck_vinc.setChecked(self._vincular)
         self._ck_solo.setChecked(self._solo)
         if self._desl is not None:
-            self._ed_topo.setText(unidades.numero(self._desl / unidades.metros_por(self._simbolo), self._simbolo))
+            self._ed_topo.setText(unidades.formatar(self._desl, self._simbolo))
 
     def definir_pode_confirmar(self, ok: bool) -> None:
         self._pode_confirmar = bool(ok)
@@ -158,6 +151,7 @@ class BarraOpcoesPiso(QWidget):
 
     def _sync_confirmar(self):
         desenha = self._forma == "contorno" or self._furo
+        self._ck_vinc.setVisible(self._forma == "comodo" and not self._furo)  # furo não se vincula; a barra cabe em 1024
         self._btn_confirmar.setVisible(desenha)
         self._btn_cancelar.setVisible(desenha)
         self._btn_confirmar.setEnabled(desenha and self._pode_confirmar)

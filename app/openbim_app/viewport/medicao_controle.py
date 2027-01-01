@@ -173,7 +173,7 @@ class ControladorMedicao(QObject):
 
     def reposicionar_flutuantes(self) -> None:
         """Atualiza texto e posicao global do cartao de medida e do nome da captura."""
-        if not self.ativo() or not self._painel.isVisible() or not getattr(self._painel, "_aberto", True):
+        if not self.ativo() or not self._painel.isVisible() or not getattr(self._painel, "_aberto", True) or getattr(self._painel, "_oculto_por_sobreposicao", False):
             return self.esconder_flutuantes()
         if not self._painel._superficies:
             return self.esconder_flutuantes()

@@ -30,11 +30,21 @@ class FerramentaEsquadria2D(QObject):
         self._hover = None  # (parede_dict, pos_m, valido)
         self._fixo = None  # (parede_dict, pos_m) no passo 2 da porta
         self._ab_esq = True
+        self._inverter = False  # "Inverter lado": vale sobre o lado apontado pelo mouse
         self._dob_ini = True
         self._texto = ""
         self._texto_invalido = False
         self._cache_chave = None
         self._cache_paredes = []
+        if hasattr(barra, "inverter_lado"):
+            barra.inverter_lado.connect(self._inverter_lado)
+
+    def _inverter_lado(self) -> None:
+        if not self._ativa:
+            return
+        self._inverter = not self._inverter
+        self._ab_esq = not self._ab_esq
+        self._lig.widget.update()
 
     def ativa(self) -> bool:
         return self._ativa
@@ -195,7 +205,7 @@ class FerramentaEsquadria2D(QObject):
             cx, cy = w["ox"] + pos_m * w["ux"], w["oy"] + pos_m * w["uy"]
             du = (x - cx) * w["ux"] + (y - cy) * w["uy"]
             dn = (x - cx) * w["nx"] + (y - cy) * w["ny"]
-            self._ab_esq = dn >= 0.0
+            self._ab_esq = (dn >= 0.0) != self._inverter
             self._dob_ini = du < 0.0
         else:
             self._hover = self._achar_parede(x, y)

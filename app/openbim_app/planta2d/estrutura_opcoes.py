@@ -6,7 +6,7 @@ from collections import namedtuple
 from PySide6.QtCore import QT_TR_NOOP, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QWidget
 
-from openbim_app import estrutura as E, niveis as N, paredes, unidades
+from openbim_app import estrutura as E, niveis as N, opcoes_v4, paredes, unidades
 
 NivelEstrutura = namedtuple("NivelEstrutura", "guid nome cota")
 FABRICA_PILAR = (QT_TR_NOOP("Pilar 20x20"), "Concreto")
@@ -79,7 +79,7 @@ class BarraOpcoesPilar(QWidget):
         self._cb_topo = QComboBox()
         self._cb_topo.addItems([self.tr("Até o nível de cima"), self.tr("Altura fixa")])
         self._ed_alt = QLineEdit()
-        self._ed_alt.setMaximumWidth(64)
+        self._ed_alt.setFixedWidth(74)
         self._cb_anc = QComboBox()
         self._cb_anc.addItems([self.tr(_ROT_ANCORA[k]) for k in ANCORAS])
         self._ed_x, self._ed_y = QLineEdit(), QLineEdit()
@@ -106,6 +106,9 @@ class BarraOpcoesPilar(QWidget):
             if rot:
                 lay.addWidget(QLabel(rot))
             lay.addWidget(w)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(
+            self, "pl", self.tr("Pilar"), campos_num=(self._ed_alt, self._ed_x, self._ed_y, self._ed_rot),
+        )
 
         self._cb_n.activated.connect(lambda i: self.definir_nivel(self._niveis[i].guid))
         self._cb_t.activated.connect(lambda i: self.definir_tipo(self._tipos[i].guid if self._tipos else None))
@@ -152,7 +155,7 @@ class BarraOpcoesPilar(QWidget):
         self._cb_topo.setEnabled(self.topo_preso_disponivel())
         self._ed_alt.setEnabled(not self.topo_preso())
         if self._altura is not None:
-            self._ed_alt.setText(unidades.numero(self._altura / unidades.metros_por(self._simbolo), self._simbolo))
+            self._ed_alt.setText(unidades.formatar(self._altura, self._simbolo))
         self._cb_anc.setCurrentIndex(ANCORAS.index(self._ancora))
         self._ed_rot.setText(format(round(self._rotacao, 2), "g"))
         self._ck_est.setChecked(self._estrutural)
@@ -259,7 +262,7 @@ class BarraOpcoesViga(QWidget):
 
         self._cb_n, self._cb_t = QComboBox(), QComboBox()
         self._ed_topo = QLineEdit()
-        self._ed_topo.setMaximumWidth(64)
+        self._ed_topo.setFixedWidth(74)
         self._ck_ac = QCheckBox(self.tr("Acompanhar o nível"))
         self._ck_ac.setChecked(True)
 
@@ -273,6 +276,7 @@ class BarraOpcoesViga(QWidget):
             if rot:
                 lay.addWidget(QLabel(rot))
             lay.addWidget(w)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(self, "vg", self.tr("Viga"), campos_num=(self._ed_topo,))
 
         self._cb_n.activated.connect(lambda i: self.definir_nivel(self._niveis[i].guid))
         self._cb_t.activated.connect(lambda i: self.definir_tipo(self._tipos[i].guid if self._tipos else None))
@@ -302,7 +306,7 @@ class BarraOpcoesViga(QWidget):
         self._cb_n.setEnabled(self._travado is None)
         self._cb_t.setCurrentIndex(next((i for i, t in enumerate(self._tipos) if t.guid == self._tipo), 0))
         if self._desl is not None:
-            self._ed_topo.setText(unidades.numero(self._desl / unidades.metros_por(self._simbolo), self._simbolo))
+            self._ed_topo.setText(unidades.formatar(self._desl, self._simbolo))
         self._ck_ac.setChecked(self._acompanhar)
 
     def _emitir(self):

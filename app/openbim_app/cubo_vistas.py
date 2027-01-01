@@ -32,8 +32,8 @@ _EIXOS_TEXTO = {
 }
 _CARDEAIS = (("N", (0.0, 1.0), True), ("L", (1.0, 0.0), False),
              ("S", (0.0, -1.0), False), ("O", (-1.0, 0.0), False))
-_TAM, _META, _LIMIAR_PX = 120, 28.0, 4  # lado do widget, meia aresta do cubo, limiar de arrasto
-_CASINHA = QRectF(4, 4, 18, 18)
+_TAM, _META, _LIMIAR_PX = 120, 22.0, 4  # lado do widget, meia aresta do cubo, limiar de arrasto
+_CASINHA = QRectF(2, 2, 26, 26)
 _ANEL_R, _ANEL_IN, _ANEL_Z = 52.0, 41.0, -29.0
 
 
@@ -302,12 +302,12 @@ class CuboDeVistas(QWidget):
         hover_casa = self._hover == "casinha"
         p.setBrush(QColor("#E8F5FF" if hover_casa else "#FFFFFF"))
         p.setPen(QPen(QColor("#0D99FF" if hover_casa else "#DCDCDC"), 1.2 if hover_casa else 1.0))
-        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 5.0, 5.0)
-        ic = r.adjusted(3.5, 3.5, -3.5, -3.5)
+        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+        ic = r.adjusted(5.0, 5.0, -5.0, -5.0)
         sx, sy = ic.width() / 16.0, ic.height() / 16.0
         pt = lambda vx, vy: QPointF(ic.left() + vx * sx, ic.top() + vy * sy)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor("#0B7FD4" if hover_casa else "#595959"), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setPen(QPen(QColor("#0B7FD4" if hover_casa else "#595959"), 1.4, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawPolyline(QPolygonF([pt(2.2, 7.0), pt(8.0, 2.2), pt(13.8, 7.0)]))
         p.drawPolyline(QPolygonF([pt(3.6, 6.0), pt(3.6, 13.4), pt(12.4, 13.4), pt(12.4, 6.0)]))
         p.drawPolyline(QPolygonF([pt(6.6, 13.4), pt(6.6, 9.5), pt(9.4, 9.5), pt(9.4, 13.4)]))

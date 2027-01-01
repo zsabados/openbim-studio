@@ -147,7 +147,7 @@ def main(argv=None) -> int:
         app.setWindowIcon(icone)
     if "--selftest-falha" in argv:  # só para o teste do instalador: prova que um erro na abertura fica no registro
         raise RuntimeError("falha provocada por --selftest-falha")
-    window = MainWindow()
+    window = MainWindow(mostrar_inicio=not selftest)
     if selftest:
         ok = bool(window.windowTitle()) and numerico_ok()
         registro.log.info("selftest %s", "OK" if ok else "FALHA")

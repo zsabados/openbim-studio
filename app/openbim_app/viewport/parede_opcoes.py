@@ -7,7 +7,7 @@ from PySide6.QtCore import QT_TR_NOOP, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QHBoxLayout, QLabel, QLineEdit, QWidget
 
 from openbim_app import niveis as N
-from openbim_app import paredes, unidades
+from openbim_app import opcoes_v4, paredes, unidades
 
 NivelParede = namedtuple("NivelParede", "guid nome cota")
 TipoParede = namedtuple("TipoParede", "guid nome espessura")
@@ -67,7 +67,8 @@ class BarraOpcoesParede(QWidget):
         self._cb_n, self._cb_t, self._cb_l = QComboBox(), QComboBox(), QComboBox()
         self._cb_topo, self._cb_ate = QComboBox(), QComboBox()
         self._ed = QLineEdit()
-        self._ck = QCheckBox(self.tr("Encadear"))
+        self._ed.setFixedWidth(74)
+        self._ck = QCheckBox(self.tr("Em cadeia"))
         self._ck_j = QCheckBox(self.tr("Juntar paredes"))
         lay = QHBoxLayout(self)
         for rot, w in ((self.tr("Nível"), self._cb_n), (self.tr("Tipo"), self._cb_t), (self.tr("Altura"), self._cb_topo), ("", self._ed), ("", self._cb_ate),
@@ -75,6 +76,7 @@ class BarraOpcoesParede(QWidget):
             if rot:
                 lay.addWidget(QLabel(rot))
             lay.addWidget(w)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(self, "wa", self.tr("Parede"), campos_num=(self._ed,))
         self._cb_topo.addItems([self.tr("Altura fixa"), self.tr("Até nível")])
         self._cb_l.addItems([self.tr(_ROT[k]) for k in _TODAS])
         self._ck.setChecked(True)
@@ -112,7 +114,7 @@ class BarraOpcoesParede(QWidget):
         self._ck_j.setChecked(self._juntar)
         self._cb_topo.setEnabled(self.topo_preso_disponivel())
         self._cb_topo.setToolTip(self.motivo_topo())
-        self._ed.setText(unidades.numero(self._altura / unidades.metros_por(self._simbolo), self._simbolo) if self._altura is not None else self._ed.text())
+        self._ed.setText(unidades.formatar(self._altura, self._simbolo) if self._altura is not None else self._ed.text())
         preso = self.topo_preso()
         self._ed.setEnabled(not preso)
         self._ed.setVisible(not preso)

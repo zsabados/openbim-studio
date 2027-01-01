@@ -31,7 +31,7 @@ from openbim_app.abertura_thread import PonteAberturaProjeto
 from openbim_app.exportar_ifc2x3 import exportar as exportar_ifc2x3
 from openbim_app.arvore_painel import PainelModelo, mapa_elementos, montar_arvore_sessao
 from openbim_app.atalhos import DespachanteAtalhos
-from openbim_app.barra_superior import BarraSuperior
+from openbim_app.barra_superior import BarraMenuV4, BarraSuperior
 from openbim_app.barra_estado import BarraEstadoStudio, texto_etapa
 from openbim_app.caminhos import ErroCaminho
 from openbim_app.camera_3d import EstadoCamera
@@ -159,8 +159,10 @@ class MainWindow(QMainWindow):
     _grav_fim = Signal(object)  # resultado da gravação da cópia (thread de trabalho -> interface)
     niveis_mudaram = Signal()  # lista de níveis (GlobalId, nome, cota) mudou: painel, Ctrl+Z, Ctrl+Y; nunca em peça
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, mostrar_inicio: bool = False):
         super().__init__(parent)
+        self._mostrar_inicio = bool(mostrar_inicio)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle(self.tr("OpenBIM Studio"))
         ic_app = icone_aplicacao()
         if not ic_app.isNull():
@@ -174,6 +176,7 @@ class MainWindow(QMainWindow):
         self._resumo = ""
         self._caminho_ifc = None
         self.projeto = None
+        self._lote_avulso_3d = False
         self._projeto_anterior = None
         self._camera_anterior = None
         self._geracao_abertura = 0
@@ -298,6 +301,13 @@ class MainWindow(QMainWindow):
         self._tb_espelhar.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self._tb_espelhar)
         self._tb_espelhar.setVisible(False)
+        from openbim_app.opcoes_v4 import configurar_toolbar_opcoes
+        for _tb in (
+            self._tb_parede, self._tb_piso, self._tb_forro, self._tb_desenho2d,
+            self._tb_rodape, self._tb_pilar, self._tb_viga, self._tb_esquadria,
+            self._tb_mover, self._tb_espelhar,
+        ):
+            configurar_toolbar_opcoes(_tb)
         self._tb_selecao = self._criar_barra_contextual_selecao()
         self.painel_propriedades = PainelPropriedades(self)
         self.painel_modelo = PainelModelo(self)
@@ -372,7 +382,9 @@ class MainWindow(QMainWindow):
         v = self.viewport_3d
         v.aviso_estado.connect(self.barra_estado.mostrar_aviso)
         v.parede_criada.connect(self._parede_criada)
-        v.dica_mudou.connect(self.barra_estado.definir_dica)
+        v.dica_mudou.connect(self._ao_receber_dica_3d)
+        if hasattr(v, "pecas_mudaram"):
+            v.pecas_mudaram.connect(self._ao_mudar_pecas_3d)
         if hasattr(v, "medida_mudou"):
             v.medida_mudou.connect(self.barra_estado.definir_medida)
         v.voo_mudou.connect(self._voo_mudou)
@@ -440,13 +452,21 @@ class MainWindow(QMainWindow):
         self._timer_fps.timeout.connect(self._atualizar_fps)
         self._timer_fps.start()
 
+        self.setMenuBar(BarraMenuV4(self))
         self._build_menus()
         self.barra_superior = BarraSuperior(self)
-        self.statusBar().showMessage(self.tr("Pronto"))
+        self.statusBar().showMessage(
+            self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc.")
+            if self._mostrar_inicio
+            else self.tr("Pronto")
+        )
 
         # Restaurar NAO grava: os sinais de salvar so sao ligados depois.
         self.preferencias = carregar_preferencias()
         self._atualizar_menu_recentes()
+        from openbim_app.tela_inicial import TelaInicialV4
+        self.tela_inicial = TelaInicialV4(self)
+        self._sincronizar_tela_inicial()
         self._prefs_sujas = False
         self._dialogo_mouse = None
         self._dialogo_menu_linux = None
@@ -470,6 +490,10 @@ class MainWindow(QMainWindow):
             self._filtro_atalhos.installEventFilter(self)
 
     def eventFilter(self, obj, ev):
+        if not shiboken6.isValid(self) or not shiboken6.isValid(obj):
+            return False
+        if hasattr(self, "barra_superior") and self.barra_superior.filtrar_evento(obj, ev):
+            return True
         # Filtro no QApplication: as teclas da superficie do viewport nao passam pela janela.
         if (ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.MouseButton.LeftButton
                 and self._clique_no_vazio(obj, ev)):
@@ -1761,7 +1785,7 @@ class MainWindow(QMainWindow):
             else:
                 self.coluna_ferramentas.escolher_ferramenta("mover")
             return
-        if comando in ("parede", "piso", "forro", "rodape", "pilar", "viga", "porta", "janela", "medir", "linha", "area",
+        if comando in ("selecionar", "parede", "piso", "forro", "rodape", "pilar", "viga", "porta", "janela", "medir", "linha", "area",
                        "copiar", "girar", "espelhar", "alinhar", "aparar_estender"):
             if self.coluna_ferramentas.ferramenta() == comando:
                 self._ferramenta_escolhida(comando)
@@ -1789,8 +1813,53 @@ class MainWindow(QMainWindow):
         self.preferencias.tampa_corte = bool(ativa)
         self._salvar()
 
+    def _posicionar_tela_inicial(self) -> None:
+        if not hasattr(self, "tela_inicial"):
+            return
+        topo = self.menuBar().height() if self.menuBar().isVisible() else 0
+        rodape = self.statusBar().height() if self.statusBar().isVisible() else 0
+        self.tela_inicial.setGeometry(0, topo, self.width(), max(0, self.height() - topo - rodape))
+        if self.tela_inicial.isVisible():
+            self.tela_inicial.raise_()
+
+    def _tela_inicial_visivel(self) -> bool:
+        return self._mostrar_inicio and self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d
+
+    def _ao_receber_dica_3d(self, texto: str) -> None:
+        if texto == "Pronto" and self._tela_inicial_visivel() and self.statusBar().currentMessage():
+            return
+        self.barra_estado.definir_dica(texto)
+
+    def _ao_mudar_pecas_3d(self, lote, _remover) -> None:
+        if lote is not None and self.projeto is None and not self.abertura_em_curso() and not self._lote_avulso_3d:
+            self._lote_avulso_3d = True
+            self._sincronizar_tela_inicial()
+
+    def _sincronizar_tela_inicial(self) -> None:
+        if not hasattr(self, "tela_inicial"):
+            return
+        mostrar = self._tela_inicial_visivel()
+        self.viewport_3d.definir_oculto_por_sobreposicao(mostrar)
+        if mostrar:
+            self.tela_inicial.atualizar()
+            self.tela_inicial.show()
+            self._posicionar_tela_inicial()
+            if not self.statusBar().currentMessage() and not self.last_error:
+                self.statusBar().showMessage(self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc."))
+        else:
+            self.tela_inicial.hide()
+            self.viewport_3d._posicionar_cubo()
+        if hasattr(self, "barra_superior"):
+            self.barra_superior.atualizar()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._posicionar_tela_inicial()
+
     def showEvent(self, event):
         super().showEvent(event)
+        self._sincronizar_tela_inicial()
+        self._posicionar_tela_inicial()
         if self._dialogo_mouse is None and self.preferencias.modo_mouse is None and self.show_error_dialogs:
             d = self._dialogo_mouse = DialogoEscolhaMouseInicial(self)
             d.modo_escolhido.connect(self._modo_escolhido)
@@ -3356,6 +3425,8 @@ class MainWindow(QMainWindow):
         self.action_limpar_recentes.setEnabled(bool(lista))
         self.action_limpar_recentes.triggered.connect(self._limpar_recentes_ui)
         self.menu_recentes.addAction(self.action_limpar_recentes)
+        if hasattr(self, "tela_inicial") and self.projeto is None:
+            self.tela_inicial.atualizar()
 
     def _registrar_recente(self, caminho) -> None:
         if self._e_sem_nome(caminho):
@@ -3896,7 +3967,9 @@ class MainWindow(QMainWindow):
         self.viewport_3d.cancelar_carga()
         self._soltar_recarga()
         self._resetar_camera_inicial()
+        self._lote_avulso_3d = False
         self._atualizar_titulo()
+        self._sincronizar_tela_inicial()
 
     def _desvincular_paineis_projeto(self, *, limpar_visibilidade=False):
         self._sincronizando_pastas = True
@@ -3936,6 +4009,7 @@ class MainWindow(QMainWindow):
         self.viewport_3d.definir_eixos([], [])
         pr = self.projeto
         self.projeto = None
+        self._lote_avulso_3d = False
         self._atualizar_menu_plantas()
         self._parcial_pend, self._parcial_gen = [], self._parcial_gen + 1  # resultado do parcial em curso é descartado
         self._estado_inicial_pendente = None
@@ -3945,6 +4019,9 @@ class MainWindow(QMainWindow):
         self._ctrl_propriedades.definir_sessao(None)
         self._desvincular_paineis_projeto(limpar_visibilidade=True)
         self._atualizar_titulo()
+        if pr is not None and self._mostrar_inicio and not self.last_error:
+            self.statusBar().clearMessage()
+        self._sincronizar_tela_inicial()
 
     def _abortar_projeto_por_erro(self, pr, exc):
         if self.projeto is pr:
@@ -3979,6 +4056,7 @@ class MainWindow(QMainWindow):
         self._produtos_3d = {}
         self._arvore_pronta = False
         self._modelo_ifc = None
+        self._lote_avulso_3d = False
         self._estado_inicial_pendente = None
         self._resumo = ""
         self._definir_pecas_sem_desenho([])
@@ -4243,6 +4321,12 @@ class MainWindow(QMainWindow):
             self._limpar_interface_projeto()
             self.barra_estado.encerrar_progresso()
             self._definir_controles_edicao(True)
+            if not aviso and not erro and not self.last_error:
+                self.statusBar().showMessage(
+                    self.tr("Escolha um projeto recente ou crie um novo arquivo .ifc.")
+                    if self._mostrar_inicio
+                    else self.tr("Pronto")
+                )
         if aviso:
             # gravando a recarga do anterior: a barra segue avisando do desenho
             if self._grav_cancel is not None:
@@ -4333,6 +4417,7 @@ class MainWindow(QMainWindow):
             self.barra_estado.iniciar_progresso(cancelavel=True)
             self._definir_controles_edicao(False)
             self._atualizar_etapa_barra()
+            self._sincronizar_tela_inicial()
         else:
             self._abertura_s10["geracao"] = geracao
 
@@ -4533,6 +4618,7 @@ class MainWindow(QMainWindow):
             if self._vp_pronto or self._primeiro_lote_3d:
                 self._aplicar_estado_3d_pendente()
             self._atualizar_titulo()
+            self._sincronizar_tela_inicial()
             self.statusBar().clearMessage()
             avisos = [str(a).strip() for a in (getattr(pr, "avisos", ()) or ()) if str(a).strip()]
             if avisos:
@@ -4959,6 +5045,8 @@ class MainWindow(QMainWindow):
         self._modelo_ifc = None
         self.painel_modelo.limpar()
         self.viewport_3d.fechar()
+        self.barra_superior.desanexar()
+        self._abas_dock_v4.desanexar()
         super().closeEvent(event)
 
     def _show_about(self):

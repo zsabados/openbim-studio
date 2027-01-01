@@ -22,6 +22,7 @@ from openbim_app import estado_projeto as ep, registro
 from openbim_app.camera_3d import (EstadoCamera, analisar_elementos_distantes, enquadrar_caixa,
                                    interpolar_camera, orbitar_em_pivo)
 from openbim_app.cubo_vistas import CuboDeVistas
+from openbim_app.icones import PASTA as _PASTA_ICONES
 from openbim_app.navegacao_3d import ControladorNavegacao3D
 from openbim_app.sessao_modelo import ModeloOcupado
 
@@ -156,6 +157,7 @@ class PainelViewport3D(QWidget):
         self._cena = None
         self._cubo = None
         self._superficies = []  # recebem o mouse/teclado; o painel filtra os eventos delas
+        self._oculto_por_sobreposicao = False
         janela = conteiner = motivo = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -293,7 +295,7 @@ class PainelViewport3D(QWidget):
     def _criar_botao_corte(self) -> None:
         btn = QToolButton(self)
         btn.setObjectName("BotaoCorte")
-        btn.setFixedSize(34, 28)
+        btn.setFixedSize(36, 26)
         btn.setText(self.tr("Corte"))
         btn.setToolTip(self.tr("Corte"))
         btn.setToolButtonStyle(Qt.ToolButtonIconOnly)
@@ -303,11 +305,15 @@ class PainelViewport3D(QWidget):
         btn.setCursor(Qt.ArrowCursor)
         btn.setCheckable(True)
         btn.setPopupMode(QToolButton.MenuButtonPopup)
+        seta = (_PASTA_ICONES / "down.svg").as_posix()
         btn.setStyleSheet(
             "QToolButton#BotaoCorte { background-color: #FFFFFF; border: 1px solid #DCDCDC;"
-            " border-radius: 6px; padding: 0px 10px 0px 2px; }"
+            " border-radius: 6px; padding: 0px 14px 0px 4px; }"
             "QToolButton#BotaoCorte:hover { background-color: #F2F2F2; }"
-            "QToolButton#BotaoCorte:checked { background-color: #E3EFFD; border-color: #4A90E2; }"
+            "QToolButton#BotaoCorte:checked { background-color: #E8F5FF; border-color: #0D99FF; }"
+            "QToolButton#BotaoCorte::menu-button { border: none; background: transparent; width: 14px;"
+            " subcontrol-position: right center; subcontrol-origin: padding; }"
+            f"QToolButton#BotaoCorte::menu-arrow {{ image: url({seta}); width: 9px; height: 9px; }}"
         )
         menu = QMenu(btn)
         grupo = QActionGroup(menu)
@@ -341,12 +347,36 @@ class PainelViewport3D(QWidget):
     def _posicionar_sobreposto(self, w: QWidget, pos: QPoint, visivel: bool, topo: QWidget) -> None:
         if not visivel:
             return w.hide()
-        w.move(self.mapToGlobal(pos) if self._cena is not None else pos)
+        eh_janela = self._cena is not None and w.isWindow()
+        fw = QGuiApplication.focusWindow() if eh_janela else None
+        era_visivel = w.isVisible()
+        w.move(self.mapToGlobal(pos) if eh_janela else pos)
+        if eh_janela and not era_visivel and topo.windowHandle() is not None:
+            w.winId()
+            if w.windowHandle() is not None:
+                w.windowHandle().setTransientParent(topo.windowHandle())
         w.show()
-        if self._cena is not None and w.windowHandle() is not None and topo.windowHandle() is not None:
+        if eh_janela and w.windowHandle() is not None and topo.windowHandle() is not None:
             w.windowHandle().setTransientParent(topo.windowHandle())
-        if self._cena is None:
+        if fw is not None and not era_visivel:
+            wh = w.windowHandle()
+            QTimer.singleShot(0, lambda: shiboken6.isValid(wh) and shiboken6.isValid(fw) and QGuiApplication.focusWindow() is wh and fw.requestActivate())
+        if not eh_janela:
             w.raise_()
+
+    def _aplicar_visibilidade_superficies(self) -> None:
+        vis = not self._oculto_por_sobreposicao
+        fw = QGuiApplication.focusWindow() if vis else None
+        for s in self._superficies:
+            if shiboken6.isValid(s) and s.isVisible() != vis:
+                s.setVisible(vis)
+        if fw is not None and shiboken6.isValid(fw) and QGuiApplication.focusWindow() is not fw:
+            fw.requestActivate()
+
+    def definir_oculto_por_sobreposicao(self, oculto: bool) -> None:
+        self._oculto_por_sobreposicao = bool(oculto)
+        self._aplicar_visibilidade_superficies()
+        self._posicionar_cubo()
 
     def _posicionar_cubo(self) -> None:
         cv = self.cubo_vistas
@@ -359,7 +389,7 @@ class PainelViewport3D(QWidget):
                 anterior.removeEventFilter(self)
             topo.installEventFilter(self)
             self._topo = weakref.ref(topo)
-        visivel = self.isVisible() and topo.isVisible() and not topo.isMinimized()
+        visivel = self.isVisible() and topo.isVisible() and not topo.isMinimized() and not self._oculto_por_sobreposicao
         cabe = self.width() >= cv.width() and self.height() >= cv.height()
         m = self._MARGEM_CUBO
         x_cubo, y_cubo = max(0, self.width() - cv.width() - m), max(0, min(m, self.height() - cv.height()))
@@ -377,7 +407,10 @@ class PainelViewport3D(QWidget):
             cabe_bc = cabe_btn and x_bc >= 0 and self.height() >= bc.height()
             self._posicionar_sobreposto(bc, QPoint(x_bc, y_bc), cabe_bc and visivel, topo)
         if hasattr(self, "_medicao_ctrl"):
-            self._medicao_ctrl.reposicionar_flutuantes()
+            if self._oculto_por_sobreposicao:
+                self._medicao_ctrl.esconder_flutuantes()
+            else:
+                self._medicao_ctrl.reposicionar_flutuantes()
             self._parede_ctrl.reposicionar()
             self._reposicionar_rotulos_eixos()
 
@@ -391,6 +424,8 @@ class PainelViewport3D(QWidget):
 
     def showEvent(self, ev):
         super().showEvent(ev)
+        if self._oculto_por_sobreposicao:
+            self._aplicar_visibilidade_superficies()
         self._posicionar_cubo()
         # ao voltar da planta a projeção ainda não vale no showEvent (layout e superfície pendentes): refaz no laço seguinte
         QTimer.singleShot(0, lambda: shiboken6.isValid(self) and self._reposicionar_rotulos_eixos())
@@ -447,15 +482,17 @@ class PainelViewport3D(QWidget):
         return True
 
     def eventFilter(self, obj, ev):
+        if not shiboken6.isValid(self) or not shiboken6.isValid(obj):
+            return False
         tipo = ev.type()
         if self.cubo_vistas is not None and obj is self.cubo_vistas:
-            return self._aberto and self._repassar_do_cubo(ev)
+            return self._aberto and not self._oculto_por_sobreposicao and self._repassar_do_cubo(ev)
         topo = self._obter_topo()
         if topo is not None and obj is topo:
             if tipo in self._EVENTOS_TOPO:
                 self._posicionar_cubo()
             return False
-        if not self._aberto or tipo not in self._EVENTOS:
+        if not self._aberto or self._oculto_por_sobreposicao or tipo not in self._EVENTOS:
             return False
         if tipo == QEvent.MouseButtonPress:
             self._focar_superficie()
@@ -1291,7 +1328,7 @@ class PainelViewport3D(QWidget):
     def _reposicionar_rotulos_eixos(self) -> None:
         """Rótulos flutuantes (um QLabel por eixo) na ponta inicial; somem sem tela, cena ou grade visível."""
         pool = self.__dict__.setdefault("_rotulos_w", [])
-        rot = self.rotulos_eixos() if self._aberto and hasattr(self._cena, "projetar") and self._superficies and self.isVisible() else []
+        rot = self.rotulos_eixos() if self._aberto and not self._oculto_por_sobreposicao and hasattr(self._cena, "projetar") and self._superficies and self.isVisible() else []
         pts = np.array([np.subtract(p, self._eixos_desl) for _, p in rot], float).reshape(-1, 3)
         proj = np.asarray(self._cena.projetar(pts), float) if len(pts) else np.zeros((0, 2))
         while len(pool) < len(rot):
@@ -1594,7 +1631,8 @@ class PainelViewport3D(QWidget):
             return
         self._aberto = False
         for w in self.__dict__.get("_rotulos_w", []):
-            w.hide()
+            if shiboken6.isValid(w):
+                w.hide()
         self._medicao_ctrl.fechar()
         self._parede_ctrl.fechar()
         self._timer_cam.stop()

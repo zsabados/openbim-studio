@@ -3,9 +3,9 @@
 import math
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 
-from openbim_app import esquadrias as ES, unidades
+from openbim_app import esquadrias as ES, opcoes_v4, unidades
 
 
 def ler_tipos(sessao, categoria):
@@ -15,6 +15,7 @@ def ler_tipos(sessao, categoria):
 
 class BarraOpcoesEsquadria(QWidget):
     mudou = Signal()
+    inverter_lado = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -27,15 +28,19 @@ class BarraOpcoesEsquadria(QWidget):
 
         self._cb_t = QComboBox()
         self._ed_peit = QLineEdit()
-        self._ed_peit.setMaximumWidth(68)
+        self._ed_peit.setFixedWidth(74)
+        self._btn_inverter = QPushButton(self.tr("Inverter lado"))
 
         lay = QHBoxLayout(self)
-        for rot, w in ((self.tr("Tipo"), self._cb_t), (self.tr("Peitoril"), self._ed_peit)):
-            lay.addWidget(QLabel(rot))
+        for rot, w in ((self.tr("Tipo"), self._cb_t), (self.tr("Peitoril"), self._ed_peit), ("", self._btn_inverter)):
+            if rot:
+                lay.addWidget(QLabel(rot))
             lay.addWidget(w)
+        self._pilula = opcoes_v4.estilo_barra_opcoes(self, "po", self.tr("Porta"), campos_num=(self._ed_peit,))
 
         self._cb_t.activated.connect(self._ao_escolher_tipo)
         self._ed_peit.editingFinished.connect(lambda: self.digitar_peitoril(self._ed_peit.text()))
+        self._btn_inverter.clicked.connect(self.inverter_lado)
         self.recarregar("porta", [], "m")
 
     def recarregar(self, categoria, tipos, simbolo="m"):
@@ -82,12 +87,15 @@ class BarraOpcoesEsquadria(QWidget):
         return self._opcoes[idx] if 0 <= idx < len(self._opcoes) else self._opcoes[0]
 
     def _sync(self):
+        eh_janela = self._categoria == "janela"
+        self._pilula.definir("ja" if eh_janela else "po", self.tr("Janela") if eh_janela else self.tr("Porta"))
+        self._btn_inverter.setVisible(not eh_janela)
         idx = max(0, self._achar_indice(self._sel[self._categoria]))
         self._cb_t.setCurrentIndex(idx)
         v = self._peit[self._categoria]
         if v is not None:
             self._ed_peit.setStyleSheet("")
-            self._ed_peit.setText(unidades.numero(v / unidades.metros_por(self._simbolo), self._simbolo))
+            self._ed_peit.setText(unidades.formatar(v, self._simbolo))
 
     def _ao_escolher_tipo(self, i):
         if 0 <= i < len(self._opcoes):
