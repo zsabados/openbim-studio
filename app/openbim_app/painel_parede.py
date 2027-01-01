@@ -48,9 +48,7 @@ class PainelParede(QWidget):
         for r, t in PO._ROT.items():
             self.cmb_linha.addItem(self.tr(t), r)
         g = QGridLayout(self)
-        estilo_classe_v4(self, g, (_ICONES / "down.svg").as_posix(), edits=(self.edt_altura,), dir_larg=108)
-        g.setColumnMinimumWidth(0, 88)
-        self.cmb_linha.setFixedWidth(108)
+        estilo_classe_v4(self, g, (_ICONES / "down.svg").as_posix(), edits=(self.edt_altura,))
         for b in (self.btn_editar_tipo, self.btn_novo_tipo):
             b.setObjectName("LinkTipo")
             b.setFlat(True)
@@ -82,8 +80,8 @@ class PainelParede(QWidget):
             g.addWidget(w, r, c, 1, n)
             if c == 0 and isinstance(w, QLabel) and n == 1:
                 w.setFixedWidth(_COL_ROTULO)
-                w.setMinimumHeight(30)
-        g.setColumnStretch(1, 0)
+                w.setMinimumHeight(28)
+        g.setColumnStretch(2, 0)
         self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
         self.cmb_linha.activated.connect(lambda i: self._aplicar(linha=self.cmb_linha.itemData(i)))
         self.edt_altura.returnPressed.connect(self._altura)

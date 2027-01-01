@@ -41,9 +41,11 @@ _ESTILO = f"""
 QToolBar#ColunaFerramentas {{ background: {T['bg-canvas']}; border: 0; border-right: 1px solid {T['border-frame']}; spacing: 2px; padding: 6px 4px; }}
 QToolBar#ColunaFerramentas::separator:vertical {{ background: {T['border-divider']}; height: 1px; margin: 3px 2px; }}
 QToolBar#ColunaFerramentas QToolButton {{ border: 0; border-radius: 4px; padding: 4px 7px; color: {T['text-primary']}; text-align: left; }}
-QToolBar#ColunaFerramentas QToolButton:hover {{ background: {T['bg-hover']}; }}
+QToolBar#ColunaFerramentas QToolButton:enabled:hover {{ background: {T['bg-field']}; }}
 QToolBar#ColunaFerramentas QToolButton:checked {{ background: {T['accent-solid']}; color: {T['text-on-accent']}; }}
+QToolBar#ColunaFerramentas QToolButton:checked:hover {{ background: {T['accent-solid']}; }}
 QToolBar#ColunaFerramentas QToolButton:disabled {{ color: {T['text-disabled']}; background: transparent; }}
+QToolBar#ColunaFerramentas QToolButton:disabled:hover {{ background: transparent; }}
 QToolBar#ColunaFerramentas QToolButton::menu-button {{ border: 0; background: transparent; image: none; width: 10px; height: 10px; subcontrol-origin: padding; subcontrol-position: bottom right; }}
 QToolBar#ColunaFerramentas QToolButton::menu-arrow {{ image: none; width: 0; height: 0; }}
 QToolBar#ColunaFerramentas QToolButton::menu-indicator {{ image: none; width: 0; height: 0; }}
@@ -58,17 +60,27 @@ class _Canto(QWidget):
         super().__init__(botao)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         botao.installEventFilter(self)
+        botao.toggled.connect(lambda _=False: self.update())
         self.setGeometry(botao.rect())
 
     def eventFilter(self, o, e):
         if e.type() == QEvent.Resize:
             self.setGeometry(o.rect())
+        elif e.type() == QEvent.EnabledChange:
+            self.update()
         return False
 
     def paintEvent(self, e):
+        btn = self.parentWidget()
+        if btn is not None and not btn.isEnabled():
+            cor = T["text-disabled"]
+        elif btn is not None and btn.isChecked():
+            cor = T["text-on-accent"]
+        else:
+            cor = T["text-muted"]
         p = QPainter(self)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(T["text-muted"]))
+        p.setBrush(QColor(cor))
         x, y = self.width() - 2, self.height() - 2  # margem 2 px
         p.drawPolygon(QPolygon([QPoint(x, y - 5), QPoint(x, y), QPoint(x - 5, y)]))
 
@@ -118,7 +130,7 @@ class ColunaFerramentas(QToolBar):
         grupo = QActionGroup(self)
         grupo.setExclusive(True)
         self._acoes = {}
-        self._titulos, self._divisorias = [], []
+        self._titulos, self._divisorias, self._grupos_acoes = [], [], []
         grupos = {"selecionar": self.tr("Seleção"), "medir": self.tr("Modificar"), "parede": self.tr("Modelar"),
                   "linha": self.tr("Desenho 2D")}
         for nome, rotulo, dica, codigo in (("selecionar", "Selecionar", DICA_SELECIONAR, "sel"),
@@ -144,6 +156,7 @@ class ColunaFerramentas(QToolBar):
                 titulo = QLabel(grupos[nome])
                 titulo.setObjectName("TituloGrupo")
                 self._titulos.append(self.addWidget(titulo))
+                self._grupos_acoes.append([])
             a = QAction(icone(codigo), self.tr(rotulo), self)
             a.setObjectName("Ferramenta" + rotulo)
             a.setCheckable(True)
@@ -151,6 +164,7 @@ class ColunaFerramentas(QToolBar):
             a.setActionGroup(grupo)
             self.addAction(a)
             self._acoes[nome] = a
+            self._grupos_acoes[-1].append(a)
         self._acoes["selecionar"].setChecked(True)
         grupo.triggered.connect(self._ao_clicar_acao)
         self._modo = MODOS_MEDIR[0][0]
@@ -158,6 +172,7 @@ class ColunaFerramentas(QToolBar):
         self._montar_menu_medir()
         self._montar_menu_estrutura()
         self._medir_disponivel = True
+        self._projeto_aberto = True
         self.definir_medir_disponivel(True)
         self._aplicar()
 
@@ -228,7 +243,7 @@ class ColunaFerramentas(QToolBar):
         for a in self._titulos:
             a.setVisible(self._largura == 148)  # titulo de grupo so no formato largo
         for a in self._divisorias:
-            a.setVisible(self._largura != 76)  # 76: 2 por linha, sem divisoria (tools de grupos diferentes dividem a linha)
+            a.setVisible(True)
         for a in self._acoes.values():
             b = self.widgetForAction(a)
             b.setFixedWidth(33 if self._largura == 76 else self._largura - 8)
@@ -237,16 +252,24 @@ class ColunaFerramentas(QToolBar):
         self._arrumar()
 
     def _arrumar(self):
-        """A barra vertical empilha tudo; no formato 76 sobe o 2o botao para a linha do 1o (2 colunas)."""
+        """A barra vertical empilha tudo; no formato 76 organiza 2 colunas por grupo com divisórias."""
         self._alca.setGeometry(self.width() - LARGURA_ALCA, 0, LARGURA_ALCA, self.height())
         self._alca.raise_()
-        if self._largura == 76:
-            btns = [self.widgetForAction(x) for x in self._acoes.values()]
-            if btns:
-                y0 = btns[0].y()
+        if self._largura == 76 and self._grupos_acoes:
+            y = 6
+            for idx_g, grupo_acoes in enumerate(self._grupos_acoes):
+                if idx_g > 0:
+                    sep = self.widgetForAction(self._divisorias[idx_g - 1])
+                    if sep is not None:
+                        sep.setGeometry(4, y, self.width() - 8, 7)
+                    y += 7
+                btns = [self.widgetForAction(a) for a in grupo_acoes]
                 for idx, btn in enumerate(btns):
                     col, lin = idx % 2, idx // 2
-                    btn.move(4 + col * (btn.width() + 2), y0 + lin * (btn.height() + 2))
+                    btn.move(4 + col * (btn.width() + 2), y + lin * (btn.height() + 2))
+                if btns:
+                    linhas = (len(btns) + 1) // 2
+                    y += linhas * btns[0].height() + max(0, linhas - 1) * 2 + 2
 
     def sizeHint(self):  # a janela dimensiona a coluna pela dica; sem isso o 76 abre com 41 px
         return QSize(self._largura, super().sizeHint().height())
@@ -281,15 +304,19 @@ class ColunaFerramentas(QToolBar):
     def definir_ferramenta(self, nome: str) -> None:
         """Acompanha o painel (ou o codigo): troca a ferramenta sem emitir o sinal."""
         if nome in ("pilar", "viga"):
+            if not self._projeto_aberto:
+                return
             self.definir_modo_estrutura(nome)
             self._acoes["estrutura"].setChecked(True)
             return
-        if nome in self._acoes and (nome != "medir" or self._medir_disponivel):
+        if nome in self._acoes and (nome == "selecionar" or (self._projeto_aberto and (nome != "medir" or self._medir_disponivel))):
             self._acoes[nome].setChecked(True)
 
     def escolher_ferramenta(self, nome: str) -> None:
         """Como um clique do usuario (usado pelos atalhos ME/PL/VG): troca e emite."""
         if nome in ("pilar", "viga"):
+            if not self._acoes["estrutura"].isEnabled():
+                return
             self.definir_modo_estrutura(nome)
             self._acoes["estrutura"].setChecked(True)
             self.ferramenta_escolhida.emit(nome)
@@ -298,10 +325,17 @@ class ColunaFerramentas(QToolBar):
         if a is not None and a.isEnabled() and not a.isChecked():
             a.trigger()
 
+    def definir_projeto_aberto(self, aberto: bool) -> None:
+        self._projeto_aberto = bool(aberto)
+        for nome, a in self._acoes.items():
+            a.setEnabled(True if nome == "selecionar" else (self._projeto_aberto and (self._medir_disponivel if nome == "medir" else True)))
+        if not self._projeto_aberto and self.ferramenta() != "selecionar":
+            self._acoes["selecionar"].setChecked(True)
+
     def definir_medir_disponivel(self, disponivel: bool) -> None:
         self._medir_disponivel = disponivel
         a = self._acoes["medir"]
-        a.setEnabled(disponivel)
+        a.setEnabled(disponivel and self._projeto_aberto)
         a.setToolTip(DICA_MEDIR if disponivel else f"{DICA_MEDIR}\n{MOTIVO_SEM_MEDIR}")
         if not disponivel and a.isChecked():
             self._acoes["selecionar"].trigger()

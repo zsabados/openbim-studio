@@ -89,7 +89,9 @@ class PainelEstrutura(QWidget):
             al = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter if isinstance(w, CheckV4) else Qt.AlignmentFlag(0)
             g.addWidget(w, r, c, 1, n, al)
             if c == 0 and isinstance(w, QLabel) and n <= 2:
-                w.setMinimumHeight(30)
+                if n == 1:
+                    w.setFixedWidth(_COL_ROTULO)
+                w.setMinimumHeight(28)
 
         self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
         self.ck_topo_preso.clicked.connect(lambda v: self._aplicar(topo_preso=bool(v)))

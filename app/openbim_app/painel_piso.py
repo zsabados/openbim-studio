@@ -105,7 +105,8 @@ class PainelPiso(QWidget):
             al = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter if w is self.ck_solo else Qt.AlignmentFlag(0)
             g.addWidget(w, r, c, 1, n, al)
             if c == 0 and isinstance(w, QLabel) and n == 1:
-                w.setMinimumHeight(30)
+                w.setFixedWidth(_COL_ROTULO)
+                w.setMinimumHeight(28)
 
         self.cmb_tipo.activated.connect(lambda i: self._aplicar(tipo=self.cmb_tipo.itemData(i)))
         self.edt_topo.returnPressed.connect(self._topo_enter)

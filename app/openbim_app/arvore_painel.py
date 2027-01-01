@@ -296,7 +296,7 @@ class PainelModelo(QDockWidget):
         layout.setSpacing(0)
 
         barra = QHBoxLayout()
-        barra.setContentsMargins(8, 8, 8, 8)
+        barra.setContentsMargins(12, 8, 12, 8)
         barra.setSpacing(6)
         self.campo_busca = QLineEdit(conteudo)
         self.campo_busca.setPlaceholderText(self.tr("Buscar elemento..."))
@@ -335,7 +335,7 @@ class PainelModelo(QDockWidget):
 
         self.aviso_conexoes = QWidget(conteudo)
         av_lay = QHBoxLayout(self.aviso_conexoes)
-        av_lay.setContentsMargins(4, 2, 4, 2)
+        av_lay.setContentsMargins(12, 4, 12, 4)
         self.lbl_conexoes = QLabel(self.aviso_conexoes)
         self.btn_mostrar_conexoes = QPushButton(self.tr("Mostrar"), self.aviso_conexoes)
         self.btn_mostrar_conexoes.clicked.connect(self._mostrar_conexoes)
@@ -356,7 +356,7 @@ class PainelModelo(QDockWidget):
             f"QTreeView {{ background: {TOKENS['bg-canvas']}; border: none; outline: 0;"
             f" show-decoration-selected: 1; selection-background-color: {TOKENS['accent-tint']};"
             " selection-color: #1A1A1A; }\n"
-            "QTreeView::item { min-height: 24px; border-radius: 0px; }\n"
+            "QTreeView::item { min-height: 24px; border-radius: 5px; }\n"
             f"QTreeView::item:hover {{ background: {TOKENS['bg-field']}; }}\n"
             f"QTreeView::item:selected {{ background: {TOKENS['accent-tint']}; color: #1A1A1A; }}\n"
         )

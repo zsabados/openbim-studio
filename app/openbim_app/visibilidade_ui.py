@@ -66,14 +66,18 @@ _ROLE_CONTAGEM = Qt.ItemDataRole.UserRole + 3
 
 
 @lru_cache(maxsize=8)
-def _pixmap_cor(codigo: str, tamanho: int, cor: str) -> QPixmap:
+def _imagem_cor(codigo: str, tamanho: int, cor: str) -> QImage:
     svg = (_PASTA_ICONES / f"{codigo}.svg").read_text(encoding="utf-8").replace("currentColor", cor)
     img = QImage(tamanho, tamanho, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
     QSvgRenderer(QByteArray(svg.encode())).render(p)
     p.end()
-    return QPixmap.fromImage(img)
+    return img
+
+
+def _pixmap_cor(codigo: str, tamanho: int, cor: str) -> QPixmap:
+    return QPixmap.fromImage(_imagem_cor(codigo, tamanho, cor))
 
 
 class _ListaCamadas(QListWidget):

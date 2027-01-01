@@ -325,6 +325,10 @@ class MainWindow(QMainWindow):
         self.painel_propriedades.setWindowIcon(icone("adj", 15, "repouso"))
         self.painel_modelo.setWindowIcon(icone("tree", 15, "repouso"))
         self.setTabPosition(Qt.DockWidgetArea.AllDockWidgetAreas, QTabWidget.TabPosition.North)
+        self.setStyleSheet(
+            "QMainWindow::separator { background: #E6E6E6; width: 2px; height: 2px; border: none; }\n"
+            "QMainWindow::separator:hover { background: #B8C4D0; }\n"
+        )
         self._abas_dock_v4 = configurar_abas_dock_v4(self, {
             self.painel_modelo: "tree",
             self.painel_propriedades: "adj",
@@ -1851,6 +1855,9 @@ class MainWindow(QMainWindow):
             self.viewport_3d._posicionar_cubo()
         if hasattr(self, "barra_superior"):
             self.barra_superior.atualizar()
+        if not mostrar or self.isVisible():
+            self.coluna_ferramentas.definir_projeto_aberto(not mostrar)
+            self.barra_estado.definir_projeto_aberto(not mostrar)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

@@ -101,3 +101,44 @@ def test_abas_dock_topo_somente_icone():
     assert img.pixelColor(40, 6) == QColor("#0D99FF") and img.pixelColor(10, 6) == QColor("#FFFFFF")
     assert p.windowTitle() == "Propriedades" and m.windowTitle() == "Modelo"
     w.close()
+
+
+def test_ajustes_alinhamento_coluna_unica_sem_linhas_por_campo(tmp_path, monkeypatch):
+    from openbim_app import novo_projeto as NP, paredes as PA
+    from openbim_app.painel_vista import QSS_AJUSTE_LINHAS
+    from openbim_app.tema import montar_qss
+    from test_f1_s08_c6a2_oraculo_a import _aguardar, _janela_isolada
+    from test_f1_s08_c6b1_oraculo import _abrir_e_esperar
+
+    assert "QMainWindow::separator" in montar_qss() and "#E6E6E6" in montar_qss()
+    assert "border-bottom" not in QSS_AJUSTE_LINHAS
+
+    obra = tmp_path / "obra"
+    obra.mkdir()
+    casa = NP.criar_par(NP.ler_modelo(NP.PASTA_MODELOS / "brasil.json"), obra / "Casa.ifc", "pt_BR")
+    with _janela_isolada(tmp_path, monkeypatch) as (w, _):
+        w.resize(1160, 720)
+        w.show()
+        _abrir_e_esperar(w, casa)
+        assert _aguardar(lambda: w.projeto is not None and not w.abertura_em_curso(), 10.0)
+        with w.projeto.sessao.ler() as f:
+            n0 = f.by_type("IfcBuildingStorey")[0].GlobalId
+        g = PA.criar(w.projeto.sessao, w.projeto.historico, PA.Geo(n0, (0, 0), (4, 0), 0.0, 3.0, 0.20, "eixo", None), fabrica=("Parede 20 cm", "Alvenaria"))
+        with w.projeto.sessao.escrever() as esc, w.projeto.historico.transacao(esc) as t:
+            t.ifc.by_guid(g).Name = "Basic Wall:Genérico - 200 mm:2225063"
+        w._aplicar_resumo()
+        w._ctrl_propriedades.selecao_mudou([g])
+        QApplication.processEvents()
+        QApplication.processEvents()
+
+        pp = w.painel_propriedades
+        pc = pp.painel_campos
+        xs = [
+            ctrl.mapTo(pp, ctrl.rect().topLeft()).x()
+            for ctrl in (pp.painel_parede.cmb_linha, pc.combos["nivel"], pc.cmb_modo,
+                         pc.campos["nome"], pc.campos["descricao"], pc.campos["observacoes"])
+        ]
+        assert len(set(xs)) == 1, xs
+        assert pc.campos["nome"].cursorPosition() == 0
+        assert bool(pc.campos["nome"].alignment() & Qt.AlignmentFlag.AlignLeft)
+        assert pc._linhas["altura"][0].height() >= 50

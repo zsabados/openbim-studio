@@ -131,9 +131,10 @@ def test_disposicao_e_texto_de_cada_formato(qapp, largura, estilo_texto, lado_a_
     s, m = botao(c, "FerramentaSelecionar"), botao(c, "FerramentaMedir")
     esperado = Qt.ToolButtonStyle.ToolButtonTextBesideIcon if estilo_texto else Qt.ToolButtonStyle.ToolButtonIconOnly
     assert s.toolButtonStyle() == esperado and m.toolButtonStyle() == esperado
-    if lado_a_lado:  # 2 colunas: mesma linha, um ao lado do outro
-        assert _pos(c, "FerramentaSelecionar").y() == _pos(c, "FerramentaMedir").y()
-        assert _pos(c, "FerramentaSelecionar").x() != _pos(c, "FerramentaMedir").x()
+    if lado_a_lado:  # 2 colunas: ferramentas do mesmo grupo ficam na mesma linha; Selecao fica acima de Modificar
+        assert _pos(c, "FerramentaSelecionar").y() < _pos(c, "FerramentaMedir").y()
+        assert _pos(c, "FerramentaMedir").y() == _pos(c, "FerramentaMover").y()
+        assert _pos(c, "FerramentaMedir").x() != _pos(c, "FerramentaMover").x()
     else:  # 1 coluna: mesmo x, um embaixo do outro
         assert _pos(c, "FerramentaSelecionar").x() == _pos(c, "FerramentaMedir").x()
         assert _pos(c, "FerramentaSelecionar").y() < _pos(c, "FerramentaMedir").y()
@@ -238,7 +239,7 @@ def test_arrastar_grava_e_a_janela_seguinte_abre_com_a_largura(abrir):
     w2 = abrir()
     c2 = w2.coluna_ferramentas
     assert c2.largura_formato() == 76 and c2.width() == 76
-    assert _pos(c2, "FerramentaSelecionar").y() == _pos(c2, "FerramentaMedir").y()
+    assert _pos(c2, "FerramentaMedir").y() == _pos(c2, "FerramentaMover").y()
     arrastar(c2, 30)
     w2.close()
     w3 = abrir()

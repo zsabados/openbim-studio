@@ -10,7 +10,12 @@ from PySide6.QtSvg import QSvgRenderer
 from openbim_app.tema import TOKENS
 
 PASTA = Path(__file__).parent / "recursos" / "icones"
-CORES = {"repouso": TOKENS["text-primary"], "ativo": TOKENS["text-on-accent"], "desativado": TOKENS["text-disabled"]}
+CORES = {
+    "repouso": TOKENS["text-primary"],
+    "ativo": TOKENS["text-on-accent"],
+    "desativado": TOKENS["text-disabled"],
+    "destaque": TOKENS["accent-solid"],
+}
 
 
 def codigos() -> list[str]:
@@ -18,14 +23,18 @@ def codigos() -> list[str]:
 
 
 @lru_cache(maxsize=None)
-def pixmap(codigo: str, tamanho: int = 16, estado: str = "repouso") -> QPixmap:
+def _imagem(codigo: str, tamanho: int = 16, estado: str = "repouso") -> QImage:
     svg = (PASTA / f"{codigo}.svg").read_text(encoding="utf-8").replace("currentColor", CORES[estado])
     img = QImage(tamanho, tamanho, QImage.Format_ARGB32_Premultiplied)
     img.fill(Qt.transparent)
     p = QPainter(img)
     QSvgRenderer(QByteArray(svg.encode())).render(p)
     p.end()
-    return QPixmap.fromImage(img)
+    return img
+
+
+def pixmap(codigo: str, tamanho: int = 16, estado: str = "repouso") -> QPixmap:
+    return QPixmap.fromImage(_imagem(codigo, tamanho, estado))
 
 
 def icone(codigo: str, tamanho: int = 16, estado: str | None = None) -> QIcon:
@@ -36,4 +45,5 @@ def icone(codigo: str, tamanho: int = 16, estado: str | None = None) -> QIcon:
     ic.addPixmap(pixmap(codigo, tamanho, "repouso"), QIcon.Normal, QIcon.Off)
     ic.addPixmap(pixmap(codigo, tamanho, "ativo"), QIcon.Normal, QIcon.On)
     ic.addPixmap(pixmap(codigo, tamanho, "desativado"), QIcon.Disabled, QIcon.Off)
+    ic.addPixmap(pixmap(codigo, tamanho, "desativado"), QIcon.Disabled, QIcon.On)
     return ic
